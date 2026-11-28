@@ -101,24 +101,29 @@ not evidence that a particular app version or notification displayed the name.
 ## Send the right message
 
 Choose controls that fit the task. An open question offers text Reply; a
-decision offers meaningful choices plus text Reply; an informational notice
-offers only Seen. Opening a message is never Seen or an answer. Do not replace
-structured choices with numbered options that the person must type.
+decision lists meaningful choices; an informational notice offers only Seen.
+Opening a message is never Seen or an answer. Do not replace structured
+choices with numbered options that the person must type.
 
-For a decision:
+For a decision, list only the choices. Harklight adds Other automatically, so
+the person can always write their own answer instead, and they may add a note
+to any choice. `--reply` is not needed with choices:
 
 ```sh
 harklight-agent send --session new --sender-id app:example --type request \
-  --title "Choose the next step" --body "Select an option or write a note." \
-  --choice "Proceed" --choice "Defer" --reply
+  --title "Choose the next step" --body "Select an option." \
+  --choice "Proceed" --choice "Defer"
 ```
 
-Omit `--choice` and keep `--reply` for an open question; `--type request`
-needs at least one `--choice` or `--reply`. Use `--type fyi` for a Seen-only
-notice; it cannot be combined with `--choice` or `--reply`. Repeated choices
-submit their exact label as a JSON string. Every send carries a valid
+The answer is the chosen choice, with an optional note in
+`terminal.outcome.note`, or Other's written text as a `reply`. Omit `--choice`
+and keep `--reply` for an open question; `--type request` needs at least one
+`--choice` or `--reply`, and either is enough. Use `--type fyi` for a
+Seen-only notice; it cannot be combined with `--choice` or `--reply`. Repeated
+choices submit their exact label as a JSON string. Every send carries a valid
 `attention-client.actions/1` descriptor: text actions return the entered JSON
-string; value actions return their exact JSON value. The Seen action is:
+string; value actions return their exact JSON value, and a note never changes
+that value. The Seen action is:
 
 ```json
 {"schema":"attention-client.actions/1","actions":[{"id":"seen","label":"Seen","kind":"value","value":{"acknowledgment":"seen"}}]}
@@ -343,9 +348,9 @@ harklight-agent retract --item-id "$HARKLIGHT_ITEM"
 
 Use the current base revision and stop acting on a stale draft after revision;
 the CLI refuses a stale base revision before sending ("base revision does not
-match the current message", exit 2). `--choice` replaces the whole action set,
-including a text Reply; pass `--reply` again to keep it. `--clear-choices`
-removes the choices; with `--reply` it leaves only the text Reply.
+match the current message", exit 2). `--choice` replaces the whole set of
+choices; Harklight adds Other again automatically. `--clear-choices` removes
+the choices; with `--reply` it leaves only the text Reply of an open question.
 Retraction deliberately withdraws an open request by its item ID; it is not a
 person answer and does not erase history. Its optional
 `--in-reply-to ENTRY_ID` form also records that person entry as acted on.
@@ -449,7 +454,8 @@ reads the person's item by `--item-id`, or the item an exact `--sender` and
 Each prints the server's JSON body. Reading needs no read grant. To answer an
 open message, use the item's `request_revision` from the same get/search item
 and a file containing one AnswerBody object: at most one of `choice` (an action
-`id`), `comment` or `result`, or `{}` to answer with no comment. Set
+`id`), `comment` or `result`, or `{}` to answer with no comment. A `choice`
+may also carry `comment` as that choice's note. Set
 `REQUEST_REVISION` from that returned field:
 
 ```sh

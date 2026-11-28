@@ -24,11 +24,17 @@ defmodule AttentionServer.Message do
   @request_needs_controls_reason ~s(message_type "request" needs at least one choice or a reply action in answer_ui; add a "value" choice or {"id":"reply","label":"Reply","kind":"text"}, or set message_type "fyi" with the Seen descriptor)
   @request_needs_ui1_controls_reason ~s(message_type "request" with attention-client.ui/1 answer_ui needs at least one input in "inputs")
   @request_has_seen_reason ~s(message_type "request" cannot carry the Seen action: remove the action with id "seen", or send as message_type "fyi" with only the Seen descriptor)
+  @request_multiple_text_reason ~s(message_type "request" with choices carries at most one "text" action; remove the extra text actions: Harklight adds Other for a written answer automatically)
+  @reserved_id_prefix "harklight:"
+  @other_action %{"id" => "harklight:other", "label" => "Other", "kind" => "text"}
 
   @hosted_notice_sender "app:harklight/notices"
 
   def hosted_notice_sender, do: @hosted_notice_sender
   def seen_descriptor, do: @seen_descriptor
+
+  @doc "The written-answer action Harklight guarantees on a request with choices."
+  def other_action, do: @other_action
 
   def sender_id?(value) when is_binary(value) do
     case String.split(value, ":", parts: 2) do
@@ -240,6 +246,10 @@ defmodule AttentionServer.Message do
           detail -> degrade_answer_ui(message, detail)
         end
 
+      %{"schema" => @actions_schema, "actions" => actions} = answer_ui
+      when is_list(actions) ->
+        {with_other(message, answer_ui, actions), []}
+
       _ ->
         # The actions descriptor is validated with the message type; a version
         # this Server does not know is passed through for the client to show or
@@ -249,6 +259,47 @@ defmodule AttentionServer.Message do
   end
 
   def admit_answer_ui(message, _delivered_file_names, _limits), do: {message, []}
+
+  # A typed request with choices always offers Other: one written-answer
+  # action, labelled Other. A sender's single text action becomes the Other;
+  # a request with none gets the reserved Other action appended. A request
+  # without choices (an open question) and every non-request is unchanged.
+  defp with_other(%{"message_type" => "request"} = message, answer_ui, actions) do
+    choices? = Enum.any?(actions, &choice_action?/1)
+
+    case Enum.split_with(actions, &match?(%{"kind" => "text"}, &1)) do
+      {[], _} when choices? ->
+        Map.put(message, "answer_ui", Map.put(answer_ui, "actions", actions ++ [@other_action]))
+
+      {[_text], _} when choices? ->
+        relabelled =
+          Enum.map(actions, fn
+            %{"kind" => "text"} = action -> Map.put(action, "label", @other_action["label"])
+            action -> action
+          end)
+
+        Map.put(message, "answer_ui", Map.put(answer_ui, "actions", relabelled))
+
+      _ ->
+        message
+    end
+  end
+
+  defp with_other(message, _answer_ui, _actions), do: message
+
+  defp choice_action?(%{"kind" => "value"} = action), do: not seen_action?(action)
+  defp choice_action?(_action), do: false
+
+  @doc """
+  Whether `id` names a choice the person may answer with a note: a value
+  action of the item's actions descriptor other than Seen.
+  """
+  def note_choice?(%{"answer_ui" => %{"schema" => @actions_schema, "actions" => actions}}, id)
+      when is_list(actions) do
+    Enum.any?(actions, &(is_map(&1) and &1["id"] == id and choice_action?(&1)))
+  end
+
+  def note_choice?(_message, _id), do: false
 
   @duplicate_keys :__attention_server_duplicate_keys__
 
@@ -337,6 +388,17 @@ defmodule AttentionServer.Message do
             seen_count = Enum.count(actions, &seen_action?/1)
 
             cond do
+              reserved = Enum.find(actions, &reserved_action?/1) ->
+                {:error,
+                 typed_error(
+                   "request_answer_ui_invalid",
+                   ~s(message_type "request" answer_ui action #{json_value(reserved["id"])} uses the reserved id prefix "#{@reserved_id_prefix}"; choose another id: Harklight adds Other automatically)
+                 )}
+
+              Enum.any?(actions, &choice_action?/1) and
+                  Enum.count(actions, &match?(%{"kind" => "text"}, &1)) > 1 ->
+                {:error, typed_error("request_multiple_text_actions", @request_multiple_text_reason)}
+
               seen_count == 0 ->
                 :ok
 
@@ -456,6 +518,13 @@ defmodule AttentionServer.Message do
   defp action_label(index, id) when is_binary(id), do: "action #{index} (#{json_value(id)})"
   defp action_label(index, nil), do: "action #{index}"
   defp action_label(index, id), do: "action #{index} (id #{json_value(id)})"
+
+  # Only Harklight's own Other action may use the reserved prefix; a sender
+  # may send it back unchanged (for example in a revision).
+  defp reserved_action?(%{"id" => @reserved_id_prefix <> _} = action),
+    do: action != @other_action
+
+  defp reserved_action?(_action), do: false
 
   defp seen_action?(%{
          "id" => "seen",

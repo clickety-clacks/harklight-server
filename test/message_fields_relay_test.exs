@@ -160,11 +160,20 @@ defmodule AttentionServer.MessageFieldsRelayTest do
                "message" => typed
              })
 
+    # The request's single text action is its Other (features.choice_notes).
+    admitted =
+      update_in(typed, ["answer_ui", "actions"], fn actions ->
+        Enum.map(actions, fn
+          %{"kind" => "text"} = action -> %{action | "label" => "Other"}
+          action -> action
+        end)
+      end)
+
     assert {:ok, [delivery], 1} = RelayReaders.events(relay, "reader", 0)
-    assert delivery["message"] == typed
+    assert delivery["message"] == admitted
 
     assert %{"revision" => 1, "message" => content} = origin_message(relay, "typed-request")
-    assert content == without_ids(typed)
+    assert content == without_ids(admitted)
 
     invalid_type = Map.put(%{typed | "message_id" => "bad-type"}, "message_type", "notice")
 
