@@ -4139,6 +4139,13 @@ defmodule AttentionServer.Engine do
             do: Map.put(terminal, :answer_path, frame["answer_path"]),
             else: terminal
 
+        # A choice's optional note (features.choice_notes) is kept beside the
+        # stored answer, which stays the choice's raw value.
+        terminal =
+          if answer? and is_binary(frame["answer_note"]),
+            do: Map.put(terminal, :answer_note, frame["answer_note"]),
+            else: terminal
+
         reply =
           %{"seq" => seq}
           |> then(fn fields ->
@@ -5452,6 +5459,11 @@ defmodule AttentionServer.Engine do
     cond do
       not Map.has_key?(frame, "answer") -> {:error, "answer"}
       Map.get(frame, "answer_path", "result") not in @answer_paths -> {:error, "answer_path"}
+      Map.has_key?(frame, "answer_note") and
+          not (is_binary(frame["answer_note"]) and frame["answer_note"] != "" and
+                 frame["answer_path"] == "choice") ->
+        {:error, "answer_note"}
+
       true -> :ok
     end
   end
@@ -5479,7 +5491,7 @@ defmodule AttentionServer.Engine do
       "message_id" => frame["message_id"],
       "answer" => frame["answer"]
     }
-    |> Map.merge(Map.take(frame, ~w(request_revision answer_path)))
+    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note)))
   end
 
   defp terminal_semantic(frame, false) do
@@ -6051,9 +6063,15 @@ defmodule AttentionServer.Engine do
           frame
       end
 
-    if terminal.answer_present and device == record.origin,
-      do: Map.put(frame, "answer", terminal.answer),
-      else: frame
+    frame =
+      if terminal.answer_present and device == record.origin,
+        do: Map.put(frame, "answer", terminal.answer),
+        else: frame
+
+    if terminal.answer_present and device == record.origin and
+         is_binary(Map.get(terminal, :answer_note)),
+       do: Map.put(frame, "answer_note", terminal.answer_note),
+       else: frame
   end
 
   defp retracted_terminal_snapshot(%{state: "retracted", at: at, seq: seq}) do

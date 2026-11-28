@@ -471,7 +471,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       {_, "answer", true, answer} ->
         if ui1?(record.message),
           do: structured_outcome(terminal, answer),
-          else: action_outcome(record, answer)
+          else: record |> action_outcome(answer) |> with_note(terminal)
 
       _ ->
         nil
@@ -529,6 +529,13 @@ defmodule AttentionServer.ClientAPI.Resources do
         end
     end
   end
+
+  # A choice answered with a note (features.choice_notes) carries it as
+  # `note`; `answer` stays the choice's raw value.
+  defp with_note(%{"kind" => "choice"} = outcome, %{answer_note: note}) when is_binary(note),
+    do: Map.put(outcome, "note", note)
+
+  defp with_note(outcome, _terminal), do: outcome
 
   defp value_action(%{"answer_ui" => %{"actions" => actions}}, answer) when is_list(actions),
     do: Enum.find(actions, &match?(%{"kind" => "value", "value" => ^answer}, &1))

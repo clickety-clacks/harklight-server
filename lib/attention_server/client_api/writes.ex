@@ -31,7 +31,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   import Plug.Conn
 
   alias AttentionServer.Repository.{Command, RecipientItems}
-  alias AttentionServer.{BrowserRecipient, ChangeLog, ConversationFiles, Engine, JSON, Relay}
+  alias AttentionServer.{BrowserRecipient, ChangeLog, ConversationFiles, Engine, JSON, Message, Relay}
 
   alias AttentionServer.ClientAPI.{
     Context,
@@ -386,13 +386,14 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   @doc """
   `POST /v2/items/{item_id}/answer`: answer the item's open request at
-  `request_revision`. `value` is `{:choice, action_id}`, `{:comment, text}`,
-  `{:result, map}` or `:no_comment`. The first answer settles the request.
+  `request_revision`. `value` is `{:choice, action_id}`, `{:choice, action_id,
+  note}`, `{:comment, text}`, `{:result, map}` or `:no_comment`. The first answer settles the request.
   """
   def answer(relay, who, item_id, request_revision, value, idempotency_key) do
     body =
       case value do
         {:choice, id} -> %{"choice" => id}
+        {:choice, id, note} -> %{"choice" => id, "comment" => note}
         {:comment, text} -> %{"comment" => text}
         {:result, result} -> %{"result" => result}
         :no_comment -> %{}
@@ -1236,8 +1237,12 @@ defmodule AttentionServer.ClientAPI.Writes do
                  }}
 
               {:answer, answer} ->
-                frame = answer_frame(key, sender, message_id, revision, answer)
-                {:ok, Map.put(frame, "answer_path", answer_path(value))}
+                frame =
+                  key
+                  |> answer_frame(sender, message_id, revision, answer)
+                  |> Map.put("answer_path", answer_path(value))
+
+                {:ok, put_answer_note(frame, value)}
             end
           end
       end
@@ -1318,6 +1323,12 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp answer_path({:result, _}), do: "result"
   defp answer_path({:comment, _}), do: "comment"
   defp answer_path({:choice, _}), do: "choice"
+  defp answer_path({:choice, _, _}), do: "choice"
+
+  # A choice's optional note travels beside the choice's raw value, so
+  # `answer` keeps exactly the shape existing senders parse.
+  defp put_answer_note(frame, {:choice, _id, note}), do: Map.put(frame, "answer_note", note)
+  defp put_answer_note(frame, _value), do: frame
 
   defp answer_frame(key, sender, message_id, revision, answer) do
     %{
@@ -1350,6 +1361,15 @@ defmodule AttentionServer.ClientAPI.Writes do
 
       _ ->
         {:error, :invalid_field, "choice"}
+    end
+  end
+
+  # A note goes with a listed choice only: not with Seen, not on UI/1.
+  defp stored_answer(record, {:choice, id, _note}) do
+    with {:ok, stored} <- stored_answer(record, {:choice, id}) do
+      if Message.note_choice?(record.message, id),
+        do: {:ok, stored},
+        else: {:error, :invalid_field, "comment"}
     end
   end
 
@@ -1506,9 +1526,22 @@ defmodule AttentionServer.ClientAPI.Writes do
   # (contract rulings round 16).
   @doc false
   def answer_value(body) do
-    case Map.take(body, ["choice", "comment", "result"]) |> Map.to_list() do
+    case Map.take(body, ["choice", "comment", "result"]) |> Map.to_list() |> Enum.sort() do
       [] ->
         {:ok, :no_comment}
+
+      # A choice with a note (features.choice_notes). An empty note is no note.
+      [{"choice", id}, {"comment", ""}] when is_binary(id) and id != "" ->
+        {:ok, {:choice, id}}
+
+      [{"choice", id}, {"comment", note}] when is_binary(id) and id != "" and is_binary(note) ->
+        {:ok, {:choice, id, note}}
+
+      [{"choice", _}, {"comment", note}] when is_binary(note) ->
+        {:error, "invalid_field", "choice"}
+
+      [{"choice", _}, {"comment", _}] ->
+        {:error, "invalid_field", "comment"}
 
       [{"choice", id}] when is_binary(id) and id != "" ->
         {:ok, {:choice, id}}

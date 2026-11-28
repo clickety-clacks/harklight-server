@@ -160,6 +160,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "kind": { "enum": ["seen", "choice", "reply", "result", "default", "no_comment"] },
         "id": { "type": "string", "description": "kind choice: the matched answer_ui action's id" },
         "label": { "type": "string", "description": "kind choice: that action's label" },
+        "note": { "type": "string", "minLength": 1, "description": "kind choice: the person's optional note on that choice (features.choice_notes)" },
         "text": { "type": "string", "description": "kind reply: the plain-text answer" },
         "value": { "description": "kind result: the structured answer, any JSON value including null; kind default: the default answer's value" }
       }
@@ -493,6 +494,11 @@ or the recipient's setting is `"all"`.
   - `server_matched_push_routing`: carried; off unless the operator turns it
     on;
   - `priority_level_editing`: carried; off unless the operator turns it on.
+- **`GET /v2/me` features: `choice_notes`.** `choice_notes: true` advertises
+  the choices-plus-Other contract in §5 (**Choices and Other**): the Server
+  adds Other to every request with choices, and accepts and serves a note on
+  any listed choice. A client offers the note field only when it is true;
+  against a Server without it, `choice` plus `comment` is refused.
 
 ## 5. Writes
 
@@ -504,7 +510,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 | `POST /v2/items/{item_id}/seen` | `{}` |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
-| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value` |
+| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note |
 | `PUT /v2/settings/priority-levels` | `{"levels": [PriorityLevel]}` with `If-Match` |
 | `PUT /v2/settings/alerts` | `{"alerts": "important" \| "all"}` with `If-Match` |
 | `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}` |
@@ -543,12 +549,11 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
       "properties": {
         "request_revision": { "type": "integer", "minimum": 1 },
         "choice": { "type": "string", "minLength": 1 },
-        "comment": { "type": "string" },
+        "comment": { "type": "string", "description": "Alone: the plain-text answer. With choice: that choice's optional note (features.choice_notes)" },
         "result": { "description": "Any JSON value, null included; presence selects a structured answer" }
       },
       "additionalProperties": false,
       "not": { "anyOf": [
-        { "required": ["choice", "comment"] },
         { "required": ["choice", "result"] },
         { "required": ["comment", "result"] }
       ] }
@@ -573,7 +578,8 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   `terminal` is set, an answer is `409 already_answered`, or
   `already_retracted` for a retraction. The body carries at most one of
   `choice`, `comment` and `result`, which keeps today's single stored answer
-  value.
+  value. The one combination is `choice` with `comment` as that choice's
+  note (below).
   - `choice` is the `id` of one `value` action in the item's
     `attention-client.actions/1` `answer_ui`. The server stores that action's
     `value`. An `id` that names no such action is `400 invalid_field`, with
@@ -587,14 +593,74 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
     is `400 invalid_field`, with `field: "result"`.
   - With none of them, the answer is "no comment", today's
     `answer_no_comment`.
-  - More than one of them present is `400 invalid_field`.
+  - `choice` with `comment` answers that choice with a note. It is accepted
+    only for a listed choice: a `value` action of an
+    `attention-client.actions/1` item other than Seen. Anywhere else it is
+    `400 invalid_field` with `field: "comment"`. An empty `comment` is no
+    note. The stored answer is still the action's `value`; the note is kept
+    beside it.
+  - Any other combination is `400 invalid_field`.
   - The answer outcome then reads as `Terminal.answer`: `choice` with the
-    action's `id` and `label`, `reply` with `text` for a plain-text answer
+    action's `id`, `label` and any `note`, `reply` with `text` for a plain-text answer
     (including on a UI/1 item), `result` with `value` for a structured
     answer, `seen`, `default` or `no_comment`. An FYI answered with
     `choice: "seen"` yields `{"kind":"seen"}`. An answer with no matching
     outcome leaves `Terminal.answer` absent. Answers stored before 0.2 on
     UI/1 items keep today's shape-based outcomes.
+- **Choices and Other** (`features.choice_notes`). A request
+  (`message_type: "request"`) whose `attention-client.actions/1` descriptor
+  has at least one choice (a `value` action other than Seen) always offers
+  Other, one written-answer `text` action, labelled `Other`. The Server
+  applies this when it admits every send and revision:
+  - with no `text` action it appends
+    `{"id":"harklight:other","label":"Other","kind":"text"}`;
+  - with exactly one, that action is the Other and its label becomes
+    `Other`;
+  - more than one `text` action alongside choices is refused
+    (`request_multiple_text_actions`);
+  - action ids beginning `harklight:` are reserved; only that exact Other
+    action may be sent back (for example in a revision), and any other use is
+    refused (`request_answer_ui_invalid`).
+
+  **Guarantee.** On a Server with `features.choice_notes`, every request it
+  admits whose descriptor has a choice has **exactly one** `text` action.
+  Clients treat that single `text` action as Other whatever its `id` or
+  `label` (`harklight:other`, or an older sender's `reply`), and show it as
+  the last choice labelled Other. A request stored before the Server had the
+  feature may have no `text` action; a client offers Other there anyway and
+  answers it with `comment`, which every Server accepts.
+
+  **Notes.** A note follows the plain-text answer rules. It travels in the
+  answer body, which is limited to 2 MiB, so a note is always inline text;
+  a larger body is `413 payload_too_large`. Clients trim a note and send an
+  empty one as plain `{"request_revision", "choice"}`; the Server also treats
+  `"comment": ""` with a `choice` as no note. A Server without
+  `choice_notes` answers `choice` plus `comment` with `400 invalid_field`
+  and no `field` member; a client that sees this for a note should refresh
+  `/v2/me` and offer the choice without a note.
+
+  **Where the note appears.** Always as `note` on the choice outcome
+  `{"kind":"choice","id","label","note"?}`, never in the raw answer:
+  - `Item.terminal.answer.note` for the person, and `terminal.outcome.note`
+    on the sending agent's message, whose `terminal.answer` stays the
+    choice's raw `value`;
+  - on a shared or group item, each `shared.answers[]` entry is
+    `{"person_id", "terminal"}`; the note is `terminal.answer.note` in a
+    person's view and `terminal.outcome.note` in the sender's view (beside
+    the raw `terminal.answer`). Other recipients see a person's note exactly
+    as they see a written reply;
+  - the legacy origin frame carries `answer_note` beside the origin-only
+    `answer`.
+
+  Senders list only their choices. A request with only a `text` action stays
+  an open text question and is not relabelled. FYIs (Seen), untyped messages
+  and `attention-client.ui/1` screens are unchanged: a UI/1 screen is the
+  sender's own layout with its own `result`, and keeps its plain written
+  reply. Other is answered with `comment`, so it reads as `reply`, exactly as
+  a Reply has. Every listed choice may carry a note (`choice` plus
+  `comment`). Clients show the text action as the last choice, labelled
+  Other, rather than as a separate Reply. On a shared item each person's
+  answer carries its own note, and the sender reads each in `answers[]`.
 - **Upload handle.** `POST /v2/files` returns `FileCreated.file_id`. Use this
   handle only in a write's `file_ids` (replies, agent sends and revisions) or
   in `DELETE /v2/files/{id}` to discard an unattached upload (204, no body).
@@ -1988,8 +2054,9 @@ The delivery owner's rulings on this draft are applied above:
 1. **Answer** carries at most one of `choice` (an action `id`, and the server
    stores its `value`), `comment` (the plain-text answer, accepted on every
    answerable item) and `result` (`attention-client.ui/1` only). With none of them, the answer is
-   no comment. More than one is `invalid_field`. This keeps today's answer
-   semantics (rulings 1, 9 and 10).
+   no comment. More than one is `invalid_field`, except `choice` with
+   `comment` as that choice's note (`features.choice_notes`). This keeps
+   today's answer semantics (rulings 1, 9 and 10).
 2. **Lifecycle** is removed from the client API. No person-side clear or
    dismiss frame exists today: the only terminal write a person's device can
    make is `answer`, including its Seen choice and `answer_no_comment`. So
@@ -2011,7 +2078,8 @@ The delivery owner's rulings on this draft are applied above:
    read position compare by it.
 9. **Structured answers:** an optional `result` of any JSON type, accepted only for
    `attention-client.ui/1` items (see ruling 1 above).
-10. **Answer members are mutually exclusive** (see ruling 1 above).
+10. **Answer members are mutually exclusive** (see ruling 1 above), except a
+    choice's note.
 
 Rounds 2 to 4 of the contract rulings, and the chat and answer rules, are
 applied as well. Round 4 wins where rounds conflict:
