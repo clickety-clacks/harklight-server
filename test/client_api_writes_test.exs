@@ -1532,7 +1532,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
     GenServer.stop(relay)
   end
 
-  test "answer bodies carry request_revision and at most one of choice, comment and result",
+  test "answer bodies carry request_revision and at most one of choice, comment and result, or a choice with its note",
        %{path: path} do
     relay = scripted_relay(path)
     route = ["items", item_id(relay, "one"), "answer"]
@@ -1540,7 +1540,10 @@ defmodule AttentionServer.ClientAPIWritesTest do
     for {body, field} <- [
           {~s({}), "request_revision"},
           {~s({"request_revision":0}), "request_revision"},
-          {~s({"request_revision":1,"choice":"a","comment":"b"}), nil},
+          # A choice may carry a note (features.choice_notes); here "a" names no choice.
+          {~s({"request_revision":1,"choice":"a","comment":"b"}), "choice"},
+          {~s({"request_revision":1,"choice":"a","comment":5}), "comment"},
+          {~s({"request_revision":1,"choice":"a","comment":"b","result":1}), nil},
           {~s({"request_revision":1,"comment":"b","result":{}}), nil},
           {~s({"request_revision":1,"choice":""}), "choice"},
           {~s({"request_revision":1,"comment":5}), "comment"},

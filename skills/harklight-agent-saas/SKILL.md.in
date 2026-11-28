@@ -71,7 +71,7 @@ For Chat, add `--entry-id "$HARKLIGHT_ENTRY"` using the person's actual entry ID
 
 Choose the next command from the record the agent received, not from how you answered.
 
-**Replies to the request.** Your answer, whether written or chosen from offered options, arrives in a `message` record as the request's `terminal`, with `state` `answered`. It closes the request, so the agent does not answer it with `reply`. The agent reports what it did with that answer using `result` and the status that matches: `applied` only after it has actually performed what the answer asks, `refused` if it will not or cannot, or `received` to report it has the answer before acting, followed later by `applied` or `refused`. For example, after performing the action:
+**Replies to the request.** Your answer, whether written (including Other) or chosen from offered options with an optional note (`terminal.outcome.note`), arrives in a `message` record as the request's `terminal`, with `state` `answered`. It closes the request, so the agent does not answer it with `reply`. The agent reports what it did with that answer using `result` and the status that matches: `applied` only after it has actually performed what the answer asks, `refused` if it will not or cannot, or `received` to report it has the answer before acting, followed later by `applied` or `refused`. For example, after performing the action:
 
 ```sh
 harklight-agent \

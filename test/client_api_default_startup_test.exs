@@ -229,6 +229,7 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
 
         assert decode(me)["features"] == %{
                  "alarm" => true,
+                 "choice_notes" => true,
                  "handoff_captions" => true,
                  "server_matched_push_routing" => false,
                  "priority_level_editing" => false

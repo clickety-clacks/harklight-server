@@ -159,6 +159,94 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert_error(get(ctx, "b1", "/v2/files/" <> handle), 404, "not_found")
   end
 
+  test "a request with choices offers Other, and a choice's note reaches the sender beside its raw value",
+       ctx do
+    other = %{"id" => "harklight:other", "label" => "Other", "kind" => "text"}
+
+    choices = %{
+      "schema" => "attention-client.actions/1",
+      "actions" => [
+        %{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => "approved"},
+        %{"id" => "defer", "label" => "Defer", "kind" => "value", "value" => %{"later" => true}}
+      ]
+    }
+
+    request = %{"message_type" => "request", "answer_ui" => choices}
+    noted = item_id(send_message(ctx, @origin, 1, %{}, "app:test", request))
+    written = item_id(send_message(ctx, @origin, 2, %{}, "app:test", request))
+    plain = item_id(send_message(ctx, @origin, 3, %{}, "app:test", request))
+
+    item = decode(get(ctx, "a2", "/v2/items/#{noted}"))["item"]
+    assert item["message"]["answer_ui"]["actions"] == choices["actions"] ++ [other]
+
+    # Every person sees /v2/me advertise the contract.
+    assert %{"features" => %{"choice_notes" => true}} = decode(get(ctx, "a2", "/v2/me"))
+
+    note = "Only after the review ✓"
+    body = %{"request_revision" => 1, "choice" => "defer", "comment" => note}
+    assert request(ctx, "a2", "POST", answer_path(noted), body, 4).status == 200
+
+    assert %{
+             "state" => "answered",
+             "answer" => %{"later" => true},
+             "outcome" => %{"kind" => "choice", "id" => "defer", "label" => "Defer", "note" => ^note}
+           } = origin_terminal(ctx, noted)
+
+    # The person sees the same outcome on their item.
+    assert %{"kind" => "choice", "id" => "defer", "note" => ^note} =
+             decode(get(ctx, "a2", "/v2/items/#{noted}"))["item"]["terminal"]["answer"]
+
+    # Other is the written answer, read as a reply exactly as Reply always was.
+    written_body = %{"request_revision" => 1, "comment" => "Something else"}
+    assert request(ctx, "a2", "POST", answer_path(written), written_body, 5).status == 200
+
+    assert %{"answer" => "Something else", "outcome" => %{"kind" => "reply", "text" => "Something else"}} =
+             origin_terminal(ctx, written)
+
+    # A choice without a note, or with an empty one, keeps today's outcome.
+    empty = %{"request_revision" => 1, "choice" => "approve", "comment" => ""}
+    assert request(ctx, "a2", "POST", answer_path(plain), empty, 6).status == 200
+    assert %{"answer" => "approved", "outcome" => outcome} = origin_terminal(ctx, plain)
+    assert outcome == %{"kind" => "choice", "id" => "approve", "label" => "Approve"}
+  end
+
+  test "a note goes only with a listed choice", ctx do
+    choices = %{
+      "schema" => "attention-client.actions/1",
+      "actions" => [
+        %{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => "approved"}
+      ]
+    }
+
+    request = %{"message_type" => "request", "answer_ui" => choices}
+    id = item_id(send_message(ctx, @origin, 1, %{}, "app:test", request))
+
+    for {body, field, n} <- [
+          {%{"choice" => "harklight:other", "comment" => "Text"}, "choice", 2},
+          {%{"choice" => "missing", "comment" => "Text"}, "choice", 3},
+          {%{"choice" => "approve", "comment" => 7}, "comment", 4},
+          {%{"choice" => "approve", "comment" => "Text", "result" => 1}, nil, 5}
+        ] do
+      response = request(ctx, "a2", "POST", answer_path(id), Map.put(body, "request_revision", 1), n)
+      assert_error(response, 400, "invalid_field")
+      assert decode(response)["field"] == field
+    end
+
+    fyi =
+      item_id(
+        send_message(ctx, @origin, 6, %{}, "app:test", %{
+          "message_type" => "fyi",
+          "answer_ui" => AttentionServer.Message.seen_descriptor()
+        })
+      )
+
+    seen = %{"request_revision" => 1, "choice" => "seen", "comment" => "Noted"}
+    response = request(ctx, "a2", "POST", answer_path(fyi), seen, 7)
+    assert_error(response, 400, "invalid_field")
+    assert decode(response)["field"] == "comment"
+    assert origin_terminal(ctx, fyi) == nil
+  end
+
   test "the origin reads the exact person answer, choice and no comment, and an agent answer",
        ctx do
     actions = %{

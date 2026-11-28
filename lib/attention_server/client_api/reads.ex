@@ -830,7 +830,8 @@ defmodule AttentionServer.ClientAPI.Reads do
         @client_features
         |> Map.new(&{&1, Map.get(flags, &1) == true})
         |> Map.put("handoff_captions", true)
-        |> Map.put("alarm", true),
+        |> Map.put("alarm", true)
+        |> Map.put("choice_notes", true),
       "limits" => %{
         "upload_cap_bytes_per_file" => if(upload_cap == :none, do: "none", else: upload_cap),
         "inline_decoded_bytes_per_entry" => ConversationFiles.inline_limit(),

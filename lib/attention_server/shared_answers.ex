@@ -252,6 +252,16 @@ defmodule AttentionServer.SharedAnswers do
     end
   end
 
+  # A note goes with a listed choice only; the stored value stays the choice's
+  # value and the note is part of that person's answer outcome.
+  defp format_answer(message, {:choice, id, note}) do
+    with {:ok, raw, outcome} <- format_answer(message, {:choice, id}) do
+      if Message.note_choice?(message, id),
+        do: {:ok, raw, Map.put(outcome, "note", note)},
+        else: {:error, :invalid_field, "comment"}
+    end
+  end
+
   defp format_answer(_message, {:choice, _}), do: {:error, :invalid_field, "choice"}
   defp format_answer(_message, {:result, _}), do: {:error, :invalid_field, "result"}
 end
