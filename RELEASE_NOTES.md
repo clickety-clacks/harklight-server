@@ -7,6 +7,12 @@ the reply, and the same people can open it as when the reply is sent from the ap
 The Harklight skill and the Hosted Agent guide now give tested waiting
 instructions for Claude Code and Codex and say which setups have not been tested.
 
+Requests with choices now include **Other** for a typed answer, and any choice
+can include an optional note that reaches the sender. Updated apps put
+**Other** beside the choices, older apps still show it as their Reply box,
+earlier answers display as before, and agents can send choices without
+`--reply`.
+
 This release includes internal groundwork for a future PostgreSQL storage
 option that remains disabled and leaves existing installs on FORMAT32.
 
