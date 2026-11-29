@@ -97,6 +97,49 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok
     end
 
+    test "inbox rank pages require completed projection and seek within one person's bytewise order" do
+      alias AttentionServer.JSON
+      alias AttentionServer.Repository.Postgres.InboxRanks
+
+      person = "rank-fixture"
+      other = "rank-fixture-neighbor"
+      unready = "rank-fixture-unready"
+
+      for {owner, item, key} <- [{person, "i9", "1a"}, {other, "i7", "1A"}, {unready, "i8", "1A"},
+                                {person, "i3", "1A"}, {person, "i4", "1Ab"}] do
+        assert {:ok, {family, address, body}} = InboxRanks.ordered_fact(
+          [owner, item, key, JSON.encode!(%{"key" => key})]
+        )
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
+          [family, address, body]
+        )
+      end
+
+      assert {:error, :transaction_required} = InboxRanks.page(person, nil, 1)
+      assert {:error, :storage_unavailable} =
+               Transaction.snapshot(fn -> InboxRanks.page(person, nil, 1) end)
+
+      for owner <- [person, other, "rank-fixture-empty"] do
+        assert {:ok, {family, address, body}} = InboxRanks.ready_fact([owner])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
+          [family, address, body]
+        )
+      end
+
+      assert {:ok, {[{"i3", "1A"}, {"i4", "1Ab"}], true}} =
+               Transaction.snapshot(fn -> InboxRanks.page(person, nil, 2) end)
+      assert {:ok, {[{"i9", "1a"}], false}} =
+               Transaction.snapshot(fn -> InboxRanks.page(person, "1Ab", 2) end)
+      assert {:ok, {[{"i7", "1A"}], false}} =
+               Transaction.snapshot(fn -> InboxRanks.page(other, nil, 2) end)
+      assert {:ok, {[], false}} =
+               Transaction.snapshot(fn -> InboxRanks.page("rank-fixture-empty", nil, 2) end)
+      assert {:error, :storage_unavailable} =
+               Transaction.snapshot(fn -> InboxRanks.page(unready, nil, 2) end)
+    end
+
     test "group projection scopes pending invitations and rosters to the viewer's organizations" do
       alias AttentionServer.Repository.Postgres.GroupList
 

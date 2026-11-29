@@ -1,6 +1,6 @@
 defmodule AttentionServer.Migration.VerifyCatalog do
   @moduledoc false
-  alias AttentionServer.Migration.{Bundle, ImportSession, ImportStatus, SourceSchema, SourceTables}
+  alias AttentionServer.Migration.{Bundle, ImportInboxRanks, ImportSession, ImportStatus, SourceSchema, SourceTables}
   alias AttentionServer.Repository.Postgres.Schema
 
   # Coverage boundary for the final report, not a replacement for field/byte
@@ -62,7 +62,8 @@ defmodule AttentionServer.Migration.VerifyCatalog do
   defp families(db) do
     fields = SourceSchema.record_families() |> Map.values() |> List.flatten() |> Enum.map(&Atom.to_string/1)
     tables = for {table, _} <- SourceSchema.tables(), match?({:durable, _}, SourceTables.disposition(table)), do: table
-    allowed = Enum.uniq(fields ++ tables ++ ["origin_feeds", "advisory_feeds" | @derived])
+    derived = ["origin_feeds", "advisory_feeds" | @derived]
+    allowed = Enum.uniq(fields ++ tables ++ derived ++ ImportInboxRanks.fact_families())
     # Dynamic path families are closed field-by-field and by total reference
     # count in VerifyLargeText. This check only admits their exact naming form.
     case ImportSession.query(db, """
@@ -78,10 +79,24 @@ defmodule AttentionServer.Migration.VerifyCatalog do
 
   defp table_counts(db) do
     Enum.reduce_while(@tables, {:ok, %{}}, fn table, {:ok, counts} ->
-      case ImportSession.query(db, "SELECT count(*) FROM harklight." <> table, []) do
+      case table_count(db, table) do
         {:ok, %{rows: [[count]]}} -> {:cont, {:ok, Map.put(counts, table, count)}}
         error -> {:halt, error}
       end
     end)
   end
+
+  # The exact extension families have their own source comparison. Keep them
+  # out of the immutable v1 totals so the same source retains the same digest.
+  defp table_count(db, "compatibility_facts"),
+    do: ImportSession.query(db,
+      "SELECT count(*) FROM harklight.compatibility_facts WHERE NOT (family=ANY($1::text[]))",
+      [ImportInboxRanks.fact_families()])
+
+  defp table_count(db, "import_checkpoints"),
+    do: ImportSession.query(db,
+      "SELECT count(*) FROM harklight.import_checkpoints WHERE NOT (family=ANY($1::text[]))",
+      [ImportInboxRanks.checkpoint_families()])
+
+  defp table_count(db, table), do: ImportSession.query(db, "SELECT count(*) FROM harklight." <> table, [])
 end

@@ -898,7 +898,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_complete_report(db, identity, bundle, root, config) do
-      alias AttentionServer.Migration.{ValidationReport, ValidateImport, ImportMaterial, ImportStatus}
+      alias AttentionServer.Migration.{ImportInboxRanks, ImportMaterial, ImportStatus, ValidateImport, ValidationReport}
       # Complete the shared projections too: the report cannot accept a partial
       # ordinary-only import even when all ordinary checks already passed.
       assert :ok = AttentionServer.Migration.ImportSharedReaderFacts.run(db, identity, bundle)
@@ -946,6 +946,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert validated["validation_sha256"] == report["sha256"]
       assert validated["report"] == report["report"]
       assert validated["material"] == material
+      assert {:ok, ^validated} = ValidateImport.run(db, identity, bundle, staging)
+      assert {:ok, %{rows: [[0]]}} = ImportSession.query(db,
+        "SELECT count(*) FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
+        [ImportInboxRanks.fact_families()])
+      assert {:ok, %{rows: [[0]]}} = ImportSession.query(db,
+        "SELECT count(*) FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
+        [ImportInboxRanks.checkpoint_families()])
+      assert {:error, :import_not_loading} = ImportInboxRanks.run(db, identity, bundle)
       assert {:ok, ^validated} = ValidateImport.run(db, identity, bundle, staging)
       assert {:ok, status} = ImportStatus.read(db, identity)
       assert status["phase"] == "validated"
