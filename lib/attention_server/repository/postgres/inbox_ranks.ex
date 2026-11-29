@@ -7,6 +7,9 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
   @order_family "ordinary_inbox_rank_order"
   @state_family "ordinary_inbox_rank_state"
 
+  def order_family, do: @order_family
+  def state_family, do: @state_family
+
   def ordered_fact([person, "i" <> _ = item, key, json])
       when is_binary(person) and person != "" and is_binary(key) and key != "" and is_binary(json) do
     with {:ok, %{"key" => ^key}} <- JSON.decode_line(json <> "\n") do

@@ -81,6 +81,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert imported["validation_sha256"] == nil
         assert {:ok, ^imported} = CLI.run(["import" | args])
         assert {:ok, %{"phase" => "loading"}} = CLI.run(["status", "--receipt", receipt])
+        stable_digest = verify_rank_extension(bundle, receipt)
         assert Bitwise.band(File.stat!(receipt).mode, 0o777) == 0o600
         staged = Path.join([ImportPipeline.material_root(receipt), "files", "owner", "identity.key"])
         bytes = File.read!(staged)
@@ -91,6 +92,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, validated} = CLI.run(["validate" | args])
         assert validated["command"] == "validate" and validated["phase"] == "validated"
         assert byte_size(validated["validation_sha256"]) == 64
+        assert validated["validation_sha256"] == stable_digest
         assert validated["import_id"] == imported["import_id"]
         assert validated["material"] == imported["material"]
         assert {:ok, ^validated} = CLI.run(["validate" | args])
@@ -108,6 +110,54 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       assert File.read!(source) == original
       assert {:ok, _} = CLI.run(["verify", bundle])
+    end
+
+    defp verify_rank_extension(bundle, receipt) do
+      alias AttentionServer.Migration.{Connection, ImportInboxRanks, ImportReceipt, ImportSession, ValidationReport}
+      alias AttentionServer.Repository.Postgres.InboxRanks
+
+      assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
+      assert {:ok, options} = Connection.options(System.get_env())
+      staging = ImportPipeline.material_root(receipt)
+
+      Connection.with_options(options, fn db ->
+        assert {:ok, %{"report" => report, "sha256" => digest}} =
+                 ValidationReport.run(db, identity, bundle, staging)
+
+        assert {:error, :synthetic_legacy} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: facts}} = ImportSession.query(tx,
+            "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
+            [ImportInboxRanks.fact_families()])
+          assert facts > 0
+          assert {:ok, %{num_rows: 2}} = ImportSession.query(tx,
+            "DELETE FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
+            [ImportInboxRanks.checkpoint_families()])
+          assert {:ok, %{"report" => ^report, "sha256" => ^digest}} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_legacy)
+        end)
+
+        assert {:error, :synthetic_corruption} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: count}} = ImportSession.query(tx,
+            "UPDATE harklight.compatibility_facts SET body='{}'::jsonb WHERE family=$1",
+            [InboxRanks.order_family()])
+          assert count > 0
+          assert {:error, :inbox_rank_fact_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_corruption)
+        end)
+
+        assert {:error, :synthetic_checkpoint_loss} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family=$2",
+            [identity.id, "ordinary-inbox/client_ranks/v1"])
+          assert {:error, :inbox_rank_coverage_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_checkpoint_loss)
+        end)
+
+        digest
+      end)
     end
 
     defp verify_device_reads(fixture, history, shared_profiles, group_views, port, password_file) do
