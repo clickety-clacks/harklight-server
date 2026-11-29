@@ -6,11 +6,51 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: server-ci-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.paths.outputs.build }}
+      postgres: ${{ steps.paths.outputs.postgres }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - name: Classify changed paths
+        id: paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          build=true
+          postgres=true
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            build=false
+            postgres=false
+            # The PR checkout is a merge commit with the tested base as its first parent.
+            git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/server-ci-changes"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                lib/attention_server/migration/*|lib/attention_server/repository/*|lib/attention_server/store/*|priv/postgres/*|scripts/migration/*|scripts/postgres/*|scripts/build-package.sh|rel/*|config/*|mix.exs|mix.lock|.github/workflows/server-ci.yml)
+                  build=true
+                  postgres=true
+                  ;;
+                *) build=true ;;
+              esac
+            done < "$RUNNER_TEMP/server-ci-changes"
+          fi
+          printf 'build=%s\npostgres=%s\n' "$build" "$postgres" >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     name: Build and test
     runs-on: ubuntu-24.04
     steps:
@@ -47,6 +87,8 @@ jobs:
           fi
 
   selfhost-postgres-scripts:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: Self-host PostgreSQL scripts
     runs-on: ubuntu-24.04
     steps:
@@ -67,6 +109,8 @@ jobs:
         run: bash scripts/postgres/migrate-test.sh
 
   postgres-schema:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: PostgreSQL schema
     runs-on: ubuntu-24.04
     services:
@@ -107,6 +151,8 @@ jobs:
         run: ATTENTION_SERVER_ENABLE=0 mix test test/attention_server/repository/postgres_transaction_test.exs
 
   postgres-import-checkpoints:
+    needs: changes
+    if: needs.changes.outputs.postgres == 'true'
     name: PostgreSQL import checkpoints
     runs-on: ubuntu-24.04
     services:
