@@ -7,7 +7,8 @@ defmodule AttentionServer.ClientAPI.GroupRoutes do
 
   alias AttentionServer.{AgentChangeLog, ChangeLog, ConversationFiles, Groups, Store}
   alias AttentionServer.AgentAPI.FeedStep
-  alias AttentionServer.ClientAPI.{AgentWrites, Errors, Idempotency, PeopleProfiles, Reads, SharedCapability, Writes}
+  alias AttentionServer.ClientAPI.{AgentWrites, Auth, Errors, Idempotency, PeopleProfiles, Reads, SharedCapability, Writes}
+  alias AttentionServer.Repository.Postgres.{GroupList, Settings, Transaction}
 
   @impl true
   def routes do
@@ -26,6 +27,42 @@ defmodule AttentionServer.ClientAPI.GroupRoutes do
 
   def list(conn, ctx), do: read(conn, ctx, :person)
   def agent_list(conn, ctx), do: read(conn, ctx, :agent)
+
+  @doc false
+  def postgres_list(conn, ctx, mode) do
+    result =
+      Transaction.snapshot(fn ->
+        with {:ok, principal} <- Auth.device(conn, {:postgres, mode}),
+             :ok <- Settings.check_active(principal.person),
+             true <- principal.kind == :device,
+             :ok <- capability(conn),
+             {:ok, {revision, groups}} <- GroupList.read(principal.person, ctx.shared_features) do
+          groups = Enum.sort_by(groups, &Groups.sort_key/1)
+
+          visible =
+            for group <- groups, group.visible? do
+              group_response(group, group.manager, group.members, group.muted)
+            end
+
+          invitations =
+            for group <- groups, group.invitation do
+              invitation_response(group, principal.person, group.invitation, group.manager)
+            end
+
+          {:ok, %{"rev" => revision, "groups" => visible, "invitations" => invitations}}
+        else
+          false -> {:error, :forbidden}
+          {:error, :unavailable} -> {:error, :retry_later}
+          {:error, token, field} -> {:error, {token, field}}
+          {:error, _} = error -> error
+        end
+      end)
+
+    case result do
+      {:error, {token, field}} -> respond(conn, {:error, token, field})
+      other -> respond(conn, other)
+    end
+  end
 
   def create(conn, ctx), do: write(conn, ctx, :create, ["name"])
   def rename(conn, ctx), do: write(conn, ctx, :rename, ["name"])
@@ -221,17 +258,28 @@ defmodule AttentionServer.ClientAPI.GroupRoutes do
   def identity(group), do: %{"id" => group.id, "organization_id" => group.organization_id, "name" => group.name}
 
   defp group_wire(engine, group, person) do
+    manager = group.manager && PeopleProfiles.speaker(engine, group.manager)
+    members = group.members |> Map.keys() |> Enum.sort() |> Enum.map(&PeopleProfiles.speaker(engine, &1))
+    group_response(group, manager, members, Map.get(group.members, person))
+  end
+
+  defp group_response(group, manager, members, muted) do
     identity(group)
     |> Map.merge(%{
-      "manager" => group.manager && PeopleProfiles.speaker(engine, group.manager),
-      "members" => group.members |> Map.keys() |> Enum.sort() |> Enum.map(&PeopleProfiles.speaker(engine, &1)),
-      "member" => Map.has_key?(group.members, person),
-      "muted" => Map.get(group.members, person, false)
+      "manager" => manager,
+      "members" => members,
+      "member" => not is_nil(muted),
+      "muted" => muted == true
     })
   end
 
   defp invitation_wire(engine, group, person) do
-    %{"id" => Map.fetch!(group.invitations, person), "group_id" => group.id, "group_name" => group.name,
-      "person_id" => person, "invited_by" => PeopleProfiles.speaker(engine, group.manager)}
+    invitation_response(group, person, Map.fetch!(group.invitations, person),
+      PeopleProfiles.speaker(engine, group.manager))
+  end
+
+  defp invitation_response(group, person, id, manager) do
+    %{"id" => id, "group_id" => group.id, "group_name" => group.name,
+      "person_id" => person, "invited_by" => manager}
   end
 end
