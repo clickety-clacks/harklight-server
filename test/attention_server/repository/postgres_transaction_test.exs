@@ -103,8 +103,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       person = "rank-fixture"
       other = "rank-fixture-neighbor"
+      unready = "rank-fixture-unready"
 
-      for {owner, item, key} <- [{person, "i9", "1a"}, {other, "i7", "1A"},
+      for {owner, item, key} <- [{person, "i9", "1a"}, {other, "i7", "1A"}, {unready, "i8", "1A"},
                                 {person, "i3", "1A"}, {person, "i4", "1Ab"}] do
         assert {:ok, {family, address, body}} = InboxRanks.ordered_fact(
           [owner, item, key, JSON.encode!(%{"key" => key})]
@@ -135,6 +136,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                Transaction.snapshot(fn -> InboxRanks.page(other, nil, 2) end)
       assert {:ok, {[], false}} =
                Transaction.snapshot(fn -> InboxRanks.page("rank-fixture-empty", nil, 2) end)
+      assert {:error, :storage_unavailable} =
+               Transaction.snapshot(fn -> InboxRanks.page(unready, nil, 2) end)
     end
 
     test "group projection scopes pending invitations and rosters to the viewer's organizations" do

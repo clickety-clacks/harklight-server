@@ -134,6 +134,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             [ImportInboxRanks.checkpoint_families()])
           assert {:ok, %{"report" => ^report, "sha256" => ^digest}} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
+          verify_empty_rank_extension(tx, identity, Path.dirname(bundle))
           Postgrex.rollback(tx, :synthetic_legacy)
         end)
 
@@ -158,6 +159,40 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         digest
       end)
+    end
+
+    defp verify_empty_rank_extension(tx, identity, root) do
+      alias AttentionServer.Migration.{Frames, ImportInboxRanks, ImportSession}
+      alias AttentionServer.Repository.Postgres.InboxRanks
+
+      person = "rank-fixture-empty"
+      {:ok, ranks} = Frames.write(Path.join(root, "empty-ranks.frames"), [])
+      {:ok, state} = Frames.write(Path.join(root, "empty-rank-state.frames"), [[person]])
+      manifest = %{data: %{tables: %{
+        "client_ranks" => %{file: "empty-ranks.frames", summary: ranks},
+        "client_rank_state" => %{file: "empty-rank-state.frames", summary: state}
+      }}}
+      initial = %{ordinal: 0, digest: :crypto.hash(:sha256, <<>>)}
+      checkpoint = ImportSession.advance(initial, [[person]])
+
+      assert {:ok, _} = ImportSession.query(tx, """
+        INSERT INTO harklight.import_checkpoints (import_id,family,last_ordinal,cumulative_sha256)
+        VALUES ($1,'ordinary-inbox/client_rank_state/v1',$2,$3)
+        """, [identity.id, checkpoint.ordinal, checkpoint.digest])
+      assert {:error, :inbox_rank_fact_mismatch} = ImportInboxRanks.verify(tx, identity, root, manifest)
+
+      assert {:ok, {family, address, body}} = InboxRanks.ready_fact([person])
+      assert {:ok, _} = ImportSession.query(tx, """
+        INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)
+        """, [family, address, body])
+      assert :ok = ImportInboxRanks.verify(tx, identity, root, manifest)
+
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(tx, """
+        DELETE FROM harklight.import_checkpoints
+        WHERE import_id=$1 AND family='ordinary-inbox/client_rank_state/v1'
+        """, [identity.id])
+      assert {:error, :inbox_rank_coverage_mismatch} =
+               ImportInboxRanks.verify(tx, identity, root, manifest)
     end
 
     defp verify_device_reads(fixture, history, shared_profiles, group_views, port, password_file) do
