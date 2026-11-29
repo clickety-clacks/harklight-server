@@ -1,7 +1,7 @@
 defmodule AttentionServer.Migration.VerifyCatalog do
   @moduledoc false
-  alias AttentionServer.Migration.{Bundle, ImportInboxCounts, ImportInboxRanks, ImportSession, ImportStatus, SourceSchema, SourceTables}
-  alias AttentionServer.Repository.Postgres.{InboxCounts, Schema}
+  alias AttentionServer.Migration.{Bundle, ImportEntryViews, ImportInboxCounts, ImportInboxRanks, ImportSession, ImportStatus, SourceSchema, SourceTables}
+  alias AttentionServer.Repository.Postgres.{EntryViews, InboxCounts, Schema}
 
   # Coverage boundary for the final report, not a replacement for field/byte
   # comparisons. Unknown relations/families require an explicit disposition.
@@ -96,9 +96,11 @@ defmodule AttentionServer.Migration.VerifyCatalog do
   defp table_count(db, "import_checkpoints"),
     do: ImportSession.query(db,
       "SELECT count(*) FROM harklight.import_checkpoints WHERE NOT (family=ANY($1::text[]))",
-      [[ImportInboxCounts.checkpoint_family() | ImportInboxRanks.checkpoint_families()]])
+      [[ImportEntryViews.checkpoint_family(), ImportInboxCounts.checkpoint_family() |
+        ImportInboxRanks.checkpoint_families()]])
 
   defp table_count(db, table), do: ImportSession.query(db, "SELECT count(*) FROM harklight." <> table, [])
 
-  defp extension_fact_families, do: [InboxCounts.family() | ImportInboxRanks.fact_families()]
+  defp extension_fact_families,
+    do: EntryViews.families() ++ [InboxCounts.family() | ImportInboxRanks.fact_families()]
 end

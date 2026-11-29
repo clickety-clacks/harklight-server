@@ -15,6 +15,7 @@ defmodule AttentionServer.Migration.ImportPipeline do
     AttentionServer.Migration.ImportAnswers,
     AttentionServer.Migration.ImportUploads,
     AttentionServer.Migration.ImportEntryUploads,
+    AttentionServer.Migration.ImportEntryViews,
     AttentionServer.Migration.ImportItemFacts,
     AttentionServer.Migration.ImportSharedReaderFacts,
     AttentionServer.Migration.ImportSharedEntryUploads]

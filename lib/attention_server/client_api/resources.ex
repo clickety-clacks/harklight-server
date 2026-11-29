@@ -1040,9 +1040,6 @@ defmodule AttentionServer.ClientAPI.Resources do
   entry they refer to as `delivery`.
   """
   def entries(%Engine{} = engine, {person, _, _} = key, _view \\ nil) do
-    record = Map.fetch!(engine.messages, key)
-    item_id = item_id(record)
-
     facts =
       engine.route_b_index.conversations_by_item
       |> Map.get(key, :gb_trees.empty())
@@ -1053,6 +1050,15 @@ defmodule AttentionServer.ClientAPI.Resources do
           {seq, Map.fetch!(engine.conversation_events, {person, seq}).payload}
         end)
       end)
+
+    entries_from_facts(engine, key, facts)
+  end
+
+  @doc false
+  # The supplied facts are the complete conversation, in source position order.
+  def entries_from_facts(%Engine{} = engine, key, facts) do
+    record = Map.fetch!(engine.messages, key)
+    item_id = item_id(record)
 
     by_event_id =
       for {seq, %{"kind" => kind, "event_id" => event_id}} <- facts,
