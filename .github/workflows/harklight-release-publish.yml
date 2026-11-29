@@ -16,7 +16,10 @@ concurrency:
 jobs:
   publish:
     name: Build and publish a stable tag
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(vars.HARKLIGHT_SELF_HOSTED == 'true'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && '["self-hosted","Linux","X64","harklight-server-linux"]' || '["ubuntu-24.04"]') }}
     env:
       GH_TOKEN: ${{ github.token }}
     defaults:

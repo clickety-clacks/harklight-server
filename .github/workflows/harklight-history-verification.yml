@@ -19,7 +19,10 @@ jobs:
   server-inventory:
     if: github.event_name != 'workflow_dispatch' || inputs.proof_json == ''
     name: Preserve predecessor history on the exact Server build
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(vars.HARKLIGHT_SELF_HOSTED == 'true'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && '["self-hosted","Linux","X64","harklight-server-linux"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 25
     env:
       ERL_FLAGS: '+S 2:2 +SDcpu 1 +SDio 1'
@@ -35,7 +38,9 @@ jobs:
           version-type: strict
       - name: Build exact candidate
         run: |
-          dist="$RUNNER_TEMP/history-dist"
+          dist="$(mktemp -d "$RUNNER_TEMP/history-dist.XXXXXX")"
+          echo "HISTORY_DIST=$dist" >> "$GITHUB_ENV"
+          echo "HISTORY_FIXTURE=$dist/fixture" >> "$GITHUB_ENV"
           scripts/build-package.sh "$dist"
           (cd "$dist" && sha256sum --check SHA256SUMS)
           tar -xzf "$dist"/harklight-server-*-linux-x86_64.tar.gz -C "$dist"
@@ -43,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          packages="$RUNNER_TEMP/history-dist"
+          packages="$HISTORY_DIST"
           upstream=https://github.com/clickety-clacks/harklight-server/releases/download
           for version in 0.1.49 0.2.16; do
             mkdir "$packages/$version"
@@ -57,7 +62,7 @@ jobs:
             )
           done
           candidate=("$packages"/harklight-server-*-linux-x86_64/)
-          fixture="$RUNNER_TEMP/history-fixture"
+          fixture="$HISTORY_FIXTURE"
           isolated() {
             sudo systemd-run --quiet --wait --pipe --collect --property=PrivateNetwork=yes \
               --property=MemoryMax=4G --property=MemorySwapMax=0 --uid="$(id -u)" \
@@ -66,16 +71,19 @@ jobs:
           isolated init "$fixture" "$packages/0.1.49"
           isolated upgrade "$fixture" "${candidate[0]}" "$packages/0.2.16"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.HISTORY_FIXTURE != ''
         with:
           name: synthetic-server-history-only
-          path: ${{ runner.temp }}/history-fixture/results/*.json
+          path: ${{ env.HISTORY_FIXTURE }}/results/*.json
 
 
   connected-proof:
     if: github.event_name == 'workflow_dispatch' && inputs.proof_json != ''
     name: Validate the exact candidate's connected iPhone, iPad and Web results
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(vars.HARKLIGHT_SELF_HOSTED == 'true'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && '["self-hosted","Linux","X64","harklight-server-linux"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
