@@ -111,7 +111,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_device_reads(fixture, history, shared_profiles, group_views, port, password_file) do
-      alias AttentionServer.Repository.Postgres.{Repo, Transaction}
+      alias AttentionServer.Repository.Postgres.{InboxRanks, Repo, Transaction}
 
       start_supervised!({Repo, hostname: "127.0.0.1", port: port,
         username: "harklight_migrator", password: File.read!(password_file), database: "migration_cli"})
@@ -148,6 +148,22 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         conn = device_conn(fixture, role, "/v2/groups", features)
         assert group_view(Router.call(conn, opts)) == expected
       end
+
+      [person | _] = history["people"]
+      expected_ranks =
+        Enum.map(history["baseline_final"]["items"], fn item ->
+          {item["item_id"], item["rank"]["key"]}
+        end)
+
+      assert [first_rank, _ | _] = expected_ranks
+      assert {:ok, {^expected_ranks, false}} =
+               Transaction.snapshot(fn -> InboxRanks.page(person, nil, 200) end)
+      assert {:ok, {[^first_rank], true}} =
+               Transaction.snapshot(fn -> InboxRanks.page(person, nil, 1) end)
+      {_item, first_key} = first_rank
+      rest = tl(expected_ranks)
+      assert {:ok, {^rest, false}} =
+               Transaction.snapshot(fn -> InboxRanks.page(person, first_key, 200) end)
 
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
     end
