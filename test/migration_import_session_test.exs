@@ -105,6 +105,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         expected_recipients = source_recipient_expectations(source_path)
         expected_subscriptions = source_subscription_expectations(source_path)
         expected_chats = source_chat_expectations(source_path)
+        expected_inbox_counts = if epoch == 1, do: source_inbox_counts(source_path)
         {:ok, sqlite} = Exqlite.Sqlite3.open(source_path)
 
         {:ok, rows} =
@@ -680,6 +681,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:error, :large_text_hash_count_mismatch} = AttentionServer.Migration.VerifyLargeText.run(db, identity, bundle)
         assert {:ok, _} = ImportSession.query(db, "DELETE FROM harklight.large_texts WHERE sha256=$1", [extra_hash])
         assert {:ok, %{references: 0}} = AttentionServer.Migration.VerifyLargeText.run(db, identity, bundle)
+        if expected_inbox_counts,
+          do: verify_inbox_counts(db, identity, bundle, manifest, expected_inbox_counts)
+
         verify_complete_report(db, identity, bundle, root, config)
         # The expiry/replacement exercise intentionally changes a receipt. Run
         # it only after comparing the untouched imported state with the source.
@@ -897,8 +901,52 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         "tls/ca.pem" => Path.join(certs, "ca.pem"), "tls/ca.key" => Path.join(certs, "ca.key")}
     end
 
+    defp source_inbox_counts(source_path) do
+      alias AttentionServer.Store
+      alias AttentionServer.ClientAPI.Resources
+
+      assert {:ok, engine} = Store.read_stopped_engine(source_path)
+      assert {{person, _, _}, %{"full_bounced_at_ms" => bounced_at, terminal: nil}} =
+               Enum.find(engine.messages, fn {{_, _, id}, _} -> id == "synthetic-migration-advisory" end)
+      assert is_integer(bounced_at)
+      assert Enum.any?(engine.messages, fn {_, record} -> not is_nil(record.terminal) end)
+      {person, Map.new(engine.persons, fn {account, _} -> {account, Resources.counts(engine, account)} end)}
+    end
+
+    defp verify_inbox_counts(db, identity, bundle, manifest, {person, expected}) do
+      alias AttentionServer.Migration.ImportInboxCounts
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks}
+
+      assert {:error, :storage_unavailable} =
+               Transaction.snapshot(fn -> InboxCounts.read(person) end)
+
+      assert :ok = ImportInboxCounts.run(db, identity, bundle)
+      assert :ok = ImportInboxCounts.run(db, identity, bundle)
+      assert :ok = ImportInboxCounts.verify(db, identity, bundle, manifest)
+
+      for {account, counts} <- expected do
+        assert {:ok, ^counts} = Transaction.snapshot(fn -> InboxCounts.read(account) end)
+      end
+
+      # This account was added by the later synthetic high-water fixture.
+      assert {:ok, %{"unresolved" => 0}} =
+               Transaction.snapshot(fn -> InboxCounts.read("synthetic-extra-300") end)
+
+      assert {:error, :storage_unavailable} =
+               Transaction.snapshot(fn -> InboxRanks.page(person, nil, 1) end)
+
+      assert {:error, :synthetic_count_fact_loss} = Postgrex.transaction(db, fn tx ->
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [InboxCounts.family(), Attributes.key(person)])
+        assert {:error, :inbox_count_coverage_mismatch} =
+                 ImportInboxCounts.verify(tx, identity, bundle, manifest)
+        Postgrex.rollback(tx, :synthetic_count_fact_loss)
+      end)
+    end
+
     defp verify_complete_report(db, identity, bundle, root, config) do
-      alias AttentionServer.Migration.{ImportInboxRanks, ImportMaterial, ImportStatus, ValidateImport, ValidationReport}
+      alias AttentionServer.Migration.{ImportInboxCounts, ImportInboxRanks, ImportMaterial, ImportStatus, ValidateImport, ValidationReport}
       # Complete the shared projections too: the report cannot accept a partial
       # ordinary-only import even when all ordinary checks already passed.
       assert :ok = AttentionServer.Migration.ImportSharedReaderFacts.run(db, identity, bundle)
@@ -954,6 +1002,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         "SELECT count(*) FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
         [ImportInboxRanks.checkpoint_families()])
       assert {:error, :import_not_loading} = ImportInboxRanks.run(db, identity, bundle)
+      assert {:error, :import_not_loading} = ImportInboxCounts.run(db, identity, bundle)
       assert {:ok, ^validated} = ValidateImport.run(db, identity, bundle, staging)
       assert {:ok, status} = ImportStatus.read(db, identity)
       assert status["phase"] == "validated"
