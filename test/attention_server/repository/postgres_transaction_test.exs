@@ -97,6 +97,61 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok
     end
 
+    test "group projection scopes pending invitations and rosters to the viewer's organizations" do
+      alias AttentionServer.Repository.Postgres.GroupList
+
+      statements = [
+        {"INSERT INTO harklight.people (id, profile) VALUES ('group-viewer', '{}'), ('group-hosted', '{}'), ('group-manager', $1)",
+         [Attributes.encode(%{"display_name" => "Example manager", "handle" => "manager"})]},
+        {"INSERT INTO harklight.hosted_accounts (external_ref, person_id, attributes) VALUES ('group-fixture', 'group-hosted', $1)",
+         [Attributes.encode(%{label: "Example hosted member"})]},
+        {"INSERT INTO harklight.organizations (id, hosted_ref) VALUES ('group-org', NULL), ('group-hosted-org', 'example'), ('group-other-org', NULL)", []},
+        {"INSERT INTO harklight.organization_members VALUES ('group-org', 'group-viewer'), ('group-hosted-org', 'group-viewer'), ('group-hosted-org', 'group-hosted')", []},
+        {"""
+         INSERT INTO harklight.groups (id, organization_id, manager_id, name, hosted_ref) VALUES
+           ('active-hosted', 'group-hosted-org', NULL, 'Planning', 'example-hosted'),
+           ('managed', 'group-org', 'group-viewer', 'Managed', NULL),
+           ('pending-local', 'group-org', 'group-manager', 'Review', NULL),
+           ('accepted-local', 'group-org', 'group-manager', 'Accepted', NULL),
+           ('outside', 'group-other-org', 'group-manager', 'Outside', NULL)
+         """, []},
+        {"""
+         INSERT INTO harklight.group_members (group_id, person_id, muted) VALUES
+           ('active-hosted', 'group-viewer', true),
+           ('active-hosted', 'group-hosted', false),
+           ('pending-local', 'group-manager', false)
+         """, []},
+        {"""
+         INSERT INTO harklight.group_invitations (id, group_id, person_id, state) VALUES
+           ('pending', 'pending-local', 'group-viewer', 'pending'),
+           ('accepted', 'accepted-local', 'group-viewer', 'accepted'),
+           ('outside', 'outside', 'group-viewer', 'pending')
+         """, []},
+        {"INSERT INTO harklight.stream_heads (person_id, origin_key, head, floor) VALUES ('group-viewer', '', 65, 62)", []}
+      ]
+
+      for {sql, params} <- statements, do: assert({:ok, _} = Transaction.query(sql, params))
+
+      flags = %{shared_messages: true, groups: true}
+      assert {:ok, {65, groups}} = Transaction.snapshot(fn -> GroupList.read("group-viewer", flags) end)
+      assert [hosted, managed, pending] = Enum.sort_by(groups, & &1.id)
+      assert %{id: "active-hosted", visible?: true, muted: true, manager: nil,
+        invitation: nil, members: [hosted_member, viewer]} = hosted
+      assert hosted_member == %{"id" => "group-hosted", "kind" => "person",
+        "display_name" => "Example hosted member", "handle" => nil}
+      assert viewer == %{"id" => "group-viewer", "kind" => "person",
+        "display_name" => "Harklight person", "handle" => nil}
+
+      assert %{id: "managed", visible?: true, muted: nil, manager: ^viewer,
+        invitation: nil, members: []} = managed
+      assert %{id: "pending-local", visible?: false, muted: nil, members: [],
+        invitation: "pending", manager: manager} = pending
+      assert manager == %{"id" => "group-manager", "kind" => "person",
+        "display_name" => "Example manager", "handle" => "manager"}
+      assert {:error, :not_found} = Transaction.snapshot(fn -> GroupList.read("group-manager", flags) end)
+      assert {:error, :not_found} = GroupList.read("group-viewer", %{flags | groups: false})
+    end
+
     test "shared large text verifies actual multi-chunk bytes before bounded reads" do
       alias AttentionServer.Repository.Postgres.LargeText
 

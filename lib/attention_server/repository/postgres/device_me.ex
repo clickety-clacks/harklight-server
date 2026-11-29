@@ -1,8 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.DeviceMe do
   @moduledoc false
 
-  alias AttentionServer.ClientAPI.PeopleProfiles
-  alias AttentionServer.Repository.Postgres.{Attributes, Certificates, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, Certificates, Profiles, Transaction}
 
   def read(person, key, mode, profile?) do
     case Transaction.query(
@@ -25,7 +24,7 @@ defmodule AttentionServer.Repository.Postgres.DeviceMe do
            [person, key, Attributes.key(1), Attributes.key(key)]
          ) do
       {:ok, %{rows: [[instance, delivery, profile, hosted, organizations, senders, auth, roster]]}} ->
-        with {:ok, profile} <- person_profile(profile, hosted, profile?) do
+        with {:ok, profile} <- if(profile?, do: Profiles.decode(profile, hosted), else: {:ok, nil}) do
           {:ok, %{
             instance: instance,
             paused?: delivery == "STOPPED",
@@ -38,27 +37,6 @@ defmodule AttentionServer.Repository.Postgres.DeviceMe do
 
       _ ->
         {:error, :storage_unavailable}
-    end
-  end
-
-  defp person_profile(_profile, _hosted, false), do: {:ok, nil}
-  defp person_profile(profile, nil, true) when profile == %{},
-    do: {:ok, PeopleProfiles.default_profile(nil)}
-
-  defp person_profile(profile, hosted, true) when profile == %{} do
-    with {:ok, %{label: label}} <- Attributes.decode(hosted) do
-      {:ok, PeopleProfiles.default_profile(label)}
-    else
-      _ -> {:error, :storage_unavailable}
-    end
-  end
-
-  defp person_profile(profile, _hosted, true) do
-    with {:ok, profile} when is_map(profile) <- Attributes.decode(profile),
-         true <- PeopleProfiles.valid?(profile) do
-      {:ok, profile}
-    else
-      _ -> {:error, :storage_unavailable}
     end
   end
 end

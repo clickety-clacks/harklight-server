@@ -225,7 +225,7 @@ defmodule AttentionServer.Groups do
       MapSet.member?(organizations, group.organization_id) and
         (group.manager == person or Map.has_key?(group.members, person))
     end)
-    |> Enum.sort_by(&{name_key(&1.name), &1.id})
+    |> Enum.sort_by(&sort_key/1)
   end
 
   def invitations(engine, person) do
@@ -236,8 +236,11 @@ defmodule AttentionServer.Groups do
     |> Enum.filter(fn group ->
       MapSet.member?(organizations, group.organization_id) and Map.has_key?(group.invitations, person)
     end)
-    |> Enum.sort_by(&{name_key(&1.name), &1.id})
+    |> Enum.sort_by(&sort_key/1)
   end
+
+  @doc false
+  def sort_key(%{name: name, id: id}), do: {name_key(name), id}
 
   def member_group(engine, id, person) do
     with %{members: members, organization_id: organization} = group <- engine.groups[id],

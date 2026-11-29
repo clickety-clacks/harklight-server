@@ -80,6 +80,9 @@ defmodule AttentionServer.ClientAPI.PeopleProfiles do
     do: %{"display_name" => hosted_label || "Harklight person", "handle" => nil}
 
   def speaker(engine, person) do
-    Map.merge(for_person(engine, person), %{"kind" => "person", "id" => person})
+    speaker_view(for_person(engine, person), person)
   end
+
+  @doc false
+  def speaker_view(profile, person), do: Map.merge(profile, %{"kind" => "person", "id" => person})
 end
