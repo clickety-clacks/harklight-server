@@ -6,6 +6,9 @@ the reply, and the same people can open it as when the reply is sent from the ap
 
 The Harklight skill and the Hosted Agent guide now give tested waiting
 instructions for Claude Code and Codex and say which setups have not been tested.
+The guides also explain when to send an FYI, a request with choices, or an
+open question, and tell agents to provide choices explicitly instead of
+putting them only in the message text.
 
 Requests with choices now include **Other** for a typed answer, and any choice
 can include an optional note that reaches the sender. Updated apps put
