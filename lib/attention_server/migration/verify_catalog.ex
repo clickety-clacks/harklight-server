@@ -1,7 +1,7 @@
 defmodule AttentionServer.Migration.VerifyCatalog do
   @moduledoc false
-  alias AttentionServer.Migration.{Bundle, ImportInboxRanks, ImportSession, ImportStatus, SourceSchema, SourceTables}
-  alias AttentionServer.Repository.Postgres.Schema
+  alias AttentionServer.Migration.{Bundle, ImportInboxCounts, ImportInboxRanks, ImportSession, ImportStatus, SourceSchema, SourceTables}
+  alias AttentionServer.Repository.Postgres.{InboxCounts, Schema}
 
   # Coverage boundary for the final report, not a replacement for field/byte
   # comparisons. Unknown relations/families require an explicit disposition.
@@ -63,7 +63,7 @@ defmodule AttentionServer.Migration.VerifyCatalog do
     fields = SourceSchema.record_families() |> Map.values() |> List.flatten() |> Enum.map(&Atom.to_string/1)
     tables = for {table, _} <- SourceSchema.tables(), match?({:durable, _}, SourceTables.disposition(table)), do: table
     derived = ["origin_feeds", "advisory_feeds" | @derived]
-    allowed = Enum.uniq(fields ++ tables ++ derived ++ ImportInboxRanks.fact_families())
+    allowed = Enum.uniq(fields ++ tables ++ derived ++ extension_fact_families())
     # Dynamic path families are closed field-by-field and by total reference
     # count in VerifyLargeText. This check only admits their exact naming form.
     case ImportSession.query(db, """
@@ -91,12 +91,14 @@ defmodule AttentionServer.Migration.VerifyCatalog do
   defp table_count(db, "compatibility_facts"),
     do: ImportSession.query(db,
       "SELECT count(*) FROM harklight.compatibility_facts WHERE NOT (family=ANY($1::text[]))",
-      [ImportInboxRanks.fact_families()])
+      [extension_fact_families()])
 
   defp table_count(db, "import_checkpoints"),
     do: ImportSession.query(db,
       "SELECT count(*) FROM harklight.import_checkpoints WHERE NOT (family=ANY($1::text[]))",
-      [ImportInboxRanks.checkpoint_families()])
+      [[ImportInboxCounts.checkpoint_family() | ImportInboxRanks.checkpoint_families()]])
 
   defp table_count(db, table), do: ImportSession.query(db, "SELECT count(*) FROM harklight." <> table, [])
+
+  defp extension_fact_families, do: [InboxCounts.family() | ImportInboxRanks.fact_families()]
 end

@@ -18,6 +18,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       {history, shared_profiles, group_views} = try do
         history = CompatibilityScenarios.run(relay, fixture)
         opts = Router.init(relay: relay, auth: :device)
+        assert %{status: 200, resp_body: page} =
+                 Router.call(device_conn(fixture, :phone, "/v2/inbox?limit=1"), opts)
+        assert {:ok, %{"items" => [_], "counts" => counts}} = JSON.decode_line(page <> "\n")
+        assert counts == history["baseline_final"]["counts"]
 
         shared_profiles =
           for role <- [:phone, :other], into: %{} do
@@ -81,7 +85,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert imported["validation_sha256"] == nil
         assert {:ok, ^imported} = CLI.run(["import" | args])
         assert {:ok, %{"phase" => "loading"}} = CLI.run(["status", "--receipt", receipt])
-        stable_digest = verify_rank_extension(bundle, receipt)
+        stable_digest = verify_inbox_extensions(bundle, receipt)
         assert Bitwise.band(File.stat!(receipt).mode, 0o777) == 0o600
         staged = Path.join([ImportPipeline.material_root(receipt), "files", "owner", "identity.key"])
         bytes = File.read!(staged)
@@ -112,9 +116,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, _} = CLI.run(["verify", bundle])
     end
 
-    defp verify_rank_extension(bundle, receipt) do
-      alias AttentionServer.Migration.{Connection, ImportInboxRanks, ImportReceipt, ImportSession, ValidationReport}
-      alias AttentionServer.Repository.Postgres.InboxRanks
+    defp verify_inbox_extensions(bundle, receipt) do
+      alias AttentionServer.Migration.{Connection, ImportInboxCounts, ImportInboxRanks, ImportReceipt, ImportSession, ValidationReport}
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks}
 
       assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
       assert {:ok, options} = Connection.options(System.get_env())
@@ -127,11 +131,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:error, :synthetic_legacy} = Postgrex.transaction(db, fn tx ->
           assert {:ok, %{num_rows: facts}} = ImportSession.query(tx,
             "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
-            [ImportInboxRanks.fact_families()])
+            [[InboxCounts.family() | ImportInboxRanks.fact_families()]])
           assert facts > 0
-          assert {:ok, %{num_rows: 2}} = ImportSession.query(tx,
+          assert {:ok, %{num_rows: 3}} = ImportSession.query(tx,
             "DELETE FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
-            [ImportInboxRanks.checkpoint_families()])
+            [[ImportInboxCounts.checkpoint_family() | ImportInboxRanks.checkpoint_families()]])
           assert {:ok, %{"report" => ^report, "sha256" => ^digest}} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           verify_empty_rank_extension(tx, identity, Path.dirname(bundle))
@@ -155,6 +159,15 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_rank_coverage_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_checkpoint_loss)
+        end)
+
+        assert {:error, :synthetic_count_corruption} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: 2}} = ImportSession.query(tx,
+            "UPDATE harklight.compatibility_facts SET body=$2 WHERE family=$1",
+            [InboxCounts.family(), AttentionServer.Repository.Postgres.Attributes.encode(999)])
+          assert {:error, :inbox_count_fact_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_count_corruption)
         end)
 
         digest
@@ -196,7 +209,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_device_reads(fixture, history, shared_profiles, group_views, port, password_file) do
-      alias AttentionServer.Repository.Postgres.{InboxRanks, Repo, Transaction}
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Repo, Transaction}
 
       start_supervised!({Repo, hostname: "127.0.0.1", port: port,
         username: "harklight_migrator", password: File.read!(password_file), database: "migration_cli"})
@@ -234,7 +247,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert group_view(Router.call(conn, opts)) == expected
       end
 
-      [person | _] = history["people"]
+      [person, other] = history["people"]
+      expected_counts = history["baseline_final"]["counts"]
+      assert %{"unresolved" => 3} = expected_counts
+      assert {:error, :transaction_required} = InboxCounts.read(person)
+      assert {:ok, %{"unresolved" => 0}} =
+               Transaction.snapshot(fn -> InboxCounts.read(other) end)
+      assert {:error, :storage_unavailable} =
+               Transaction.snapshot(fn -> InboxCounts.read("missing-account") end)
       expected_ranks =
         Enum.map(history["baseline_final"]["items"], fn item ->
           {item["item_id"], item["rank"]["key"]}
@@ -243,8 +263,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert [first_rank, _ | _] = expected_ranks
       assert {:ok, {^expected_ranks, false}} =
                Transaction.snapshot(fn -> InboxRanks.page(person, nil, 200) end)
-      assert {:ok, {[^first_rank], true}} =
-               Transaction.snapshot(fn -> InboxRanks.page(person, nil, 1) end)
+      assert {:ok, {[^first_rank], true, ^expected_counts}} =
+               Transaction.snapshot(fn ->
+                 with {:ok, {page, more?}} <- InboxRanks.page(person, nil, 1),
+                      {:ok, counts} <- InboxCounts.read(person) do
+                   {:ok, {page, more?, counts}}
+                 end
+               end)
       {_item, first_key} = first_rank
       rest = tl(expected_ranks)
       assert {:ok, {^rest, false}} =

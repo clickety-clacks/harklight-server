@@ -5,6 +5,7 @@ defmodule AttentionServer.Migration.ImportPipeline do
   @stages [AttentionServer.Migration.ImportOrganizations,
     AttentionServer.Migration.ImportTables,
     AttentionServer.Migration.ImportInboxRanks,
+    AttentionServer.Migration.ImportInboxCounts,
     AttentionServer.Migration.ImportAuth,
     AttentionServer.Migration.ImportStreams,
     AttentionServer.Migration.ImportReceipts,
