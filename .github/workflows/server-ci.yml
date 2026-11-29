@@ -42,7 +42,6 @@ jobs:
                   build=true
                   postgres=true
                   ;;
-                docs/*|*.md) ;;
                 *) build=true ;;
               esac
             done < "$RUNNER_TEMP/server-ci-changes"
