@@ -74,8 +74,12 @@ def write_outputs(values: dict[str, str]) -> None:
             output.write(f"{name}={value}\n")
 
 
-def source_value(path: Path, pattern: str, label: str) -> str:
+def source_value(path: Path, pattern: str, label: str, *, allow_identical: bool = False) -> str:
     matches = re.findall(pattern, path.read_text(encoding="utf-8"), re.MULTILINE)
+    if allow_identical and matches:
+        if len(set(matches)) > 1:
+            fail(f"conflicting {label} pins in {path}: {', '.join(sorted(set(matches)))}")
+        return matches[0]
     if len(matches) != 1:
         fail(f"could not read one {label} from {path}")
     return matches[0]
@@ -83,8 +87,12 @@ def source_value(path: Path, pattern: str, label: str) -> str:
 
 def cmd_toolchain(_args) -> None:
     server_ci = Path(".github/workflows/server-ci.yml")
-    otp = source_value(server_ci, r"^\s+otp-version:\s*['\"]?([^'\"\s]+)", "OTP version")
-    elixir = source_value(server_ci, r"^\s+elixir-version:\s*['\"]?([^'\"\s]+)", "Elixir version")
+    otp = source_value(
+        server_ci, r"^\s+otp-version:\s*['\"]?([^'\"\s]+)", "OTP version", allow_identical=True
+    )
+    elixir = source_value(
+        server_ci, r"^\s+elixir-version:\s*['\"]?([^'\"\s]+)", "Elixir version", allow_identical=True
+    )
     write_outputs({"otp": otp, "elixir": elixir})
     print(f"Using Server CI pins: OTP {otp}, Elixir {elixir}")
 
