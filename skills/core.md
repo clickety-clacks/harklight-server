@@ -100,27 +100,34 @@ not evidence that a particular app version or notification displayed the name.
 
 ## Send the right message
 
-Choose controls that fit the task. An open question offers text Reply; a
-decision lists meaningful choices; an informational notice offers only Seen.
-Opening a message is never Seen or an answer. Do not replace structured
-choices with numbered options that the person must type.
+- **FYI (`--type fyi`):** Information only, with nothing for the person to
+  decide. Seen acknowledges it.
+- **Request with choices (`--type request` with `--choice` or `--choices-json`):**
+  Whenever you offer options, including yes/no or approve/defer, list every
+  option as a choice. Never write the options only in the body text; keep the
+  body for context and your recommendation.
+- **Open question (`--type request --reply`, no choices):** Use only when the
+  answer genuinely cannot be a set of options.
 
-For a decision, list only the choices. Harklight adds Other automatically, so
-the person can always write their own answer instead, and they may add a note
-to any choice. `--reply` is not needed with choices:
+Harklight adds Other automatically on Servers that support it. On an older
+Server, add `--reply` if a free-text answer is useful. The CLI keeps sending
+`--reply` and only warns on Servers that add Other.
+
+Opening a message is never Seen or an answer. For example, offer a decision
+with choices:
 
 ```sh
 harklight-agent send --session new --sender-id app:example --type request \
-  --title "Choose the next step" --body "Select an option." \
+  --title "Choose the next step" --body "The checks passed; I recommend proceeding." \
   --choice "Proceed" --choice "Defer"
 ```
 
 The answer is the chosen choice, with an optional note in
-`terminal.outcome.note`, or Other's written text as a `reply`. Omit `--choice`
-and keep `--reply` for an open question; `--type request` needs at least one
-`--choice` or `--reply`, and either is enough. Use `--type fyi` for a
-Seen-only notice; it cannot be combined with `--choice` or `--reply`. Repeated
-choices submit their exact label as a JSON string. Every send carries a valid
+`terminal.outcome.note`, or Other's written text as a `reply` on a Server
+that supports Other. A request needs choices (`--choice` or `--choices-json`)
+or `--reply`; either is enough. An FYI cannot be combined with choices or
+`--reply`. Repeated `--choice` options submit their exact label as a JSON string.
+Every send carries a valid
 `attention-client.actions/1` descriptor: text actions return the entered JSON
 string; value actions return their exact JSON value, and a note never changes
 that value. The Seen action is:
