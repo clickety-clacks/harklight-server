@@ -1,6 +1,6 @@
 defmodule AttentionServer.Migration.ValidationReport do
   @moduledoc false
-  alias AttentionServer.Migration.{Bundle, ImportInboxCounts, ImportInboxRanks, ImportReceipt, ImportSession, ImportStatus, VerifyMaterial, VerifyMessageUploads}
+  alias AttentionServer.Migration.{Bundle, ImportEntryViews, ImportInboxCounts, ImportInboxRanks, ImportReceipt, ImportSession, ImportStatus, VerifyMaterial, VerifyMessageUploads}
   alias AttentionServer.Repository.Postgres.{Attributes, Schema}
 
   # A fixed complete comparison set: callers cannot omit a slow or failed check.
@@ -61,6 +61,7 @@ defmodule AttentionServer.Migration.ValidationReport do
          {:ok, shared} <- VerifyMessageUploads.run(db, identity, bundle, :shared),
          :ok <- ImportInboxRanks.verify(db, identity, bundle, manifest),
          :ok <- ImportInboxCounts.verify(db, identity, bundle, manifest),
+         :ok <- ImportEntryViews.verify(db, identity, bundle, manifest),
          {:ok, ^before} <- ImportStatus.read(db, identity),
          {:ok, ^material} <- VerifyMaterial.run(bundle, identity, material_root),
          {:ok, ^manifest, ^summary} <- Bundle.verify(bundle) do
