@@ -15,13 +15,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       on_exit(fn -> File.rm_rf!(root) end)
       fixture = CompatibilityScenarios.fixture(Path.join(root, "source"))
       {:ok, relay} = CompatibilityScenarios.start(fixture)
-      {history, shared_profiles, group_views} = try do
+      {history, shared_profiles, group_views, inbox_views} = try do
         history = CompatibilityScenarios.run(relay, fixture)
         opts = Router.init(relay: relay, auth: :device)
-        assert %{status: 200, resp_body: page} =
-                 Router.call(device_conn(fixture, :phone, "/v2/inbox?limit=1"), opts)
-        assert {:ok, %{"items" => [_], "counts" => counts}} = JSON.decode_line(page <> "\n")
-        assert counts == history["baseline_final"]["counts"]
+        inbox_views = source_inbox_views(fixture, opts, history)
 
         shared_profiles =
           for role <- [:phone, :other], into: %{} do
@@ -43,7 +40,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert %{status: 401} = group_views[{nil, "groups"}]
         assert %{status: 400, body: %{"field" => "features"}} = group_views[{:phone, "groups"}]
         assert %{status: 404} = group_views[{:phone, "shared_messages"}]
-        {history, shared_profiles, group_views}
+        {history, shared_profiles, group_views, inbox_views}
       after
         GenServer.stop(relay)
       end
@@ -106,7 +103,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert resumed["material"] == validated["material"]
         assert {:ok, %{"migration_ready" => false}} = CLI.run(["capabilities"])
         assert {:error, :invalid_arguments} = CLI.run(["activate", "--receipt", receipt])
-        verify_device_reads(fixture, history, shared_profiles, group_views, uri.port, password)
+        verify_device_reads(fixture, history, shared_profiles, group_views, inbox_views, uri.port, password)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -208,7 +205,38 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                ImportInboxRanks.verify(tx, identity, root, manifest)
     end
 
-    defp verify_device_reads(fixture, history, shared_profiles, group_views, port, password_file) do
+    defp source_inbox_views(fixture, opts, history) do
+      first_path = "/v2/inbox?limit=1"
+      assert %{status: 200, resp_body: page} =
+               Router.call(device_conn(fixture, :phone, first_path), opts)
+      assert {:ok, %{"items" => [_], "counts" => counts, "next_page" => cursor}} =
+               JSON.decode_line(page <> "\n")
+      assert counts == history["baseline_final"]["counts"]
+
+      last = List.last(history["baseline_final"]["items"])["rank"]["key"]
+      past_end = "p" <> Base.url_encode64(last, padding: false)
+
+      requests = [
+        {:phone, "/v2/inbox", nil, 200},
+        {:tablet, "/v2/inbox?limit=400", nil, 200},
+        {:phone, first_path, nil, 200},
+        {:tablet, "#{first_path}&page=#{cursor}", nil, 200},
+        {:phone, "#{first_path}&page=#{past_end}", nil, 200},
+        {:phone, "/v2/inbox?limit=0", nil, 400},
+        {:phone, "/v2/inbox?page=p!", nil, 400},
+        {:phone, "/v2/inbox?page=s.old", nil, 410},
+        {:phone, "/v2/inbox", "groups", 400},
+        {nil, "/v2/inbox", nil, 401}
+      ]
+
+      for {role, path, features, status} <- requests, into: %{} do
+        conn = Router.call(device_conn(fixture, role, path, features), opts)
+        assert conn.status == status
+        {{role, path, features}, inbox_view(conn)}
+      end
+    end
+
+    defp verify_device_reads(fixture, history, shared_profiles, group_views, inbox_views, port, password_file) do
       alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Repo, Transaction}
 
       start_supervised!({Repo, hostname: "127.0.0.1", port: port,
@@ -275,8 +303,58 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, {^rest, false}} =
                Transaction.snapshot(fn -> InboxRanks.page(person, first_key, 200) end)
 
+      verify_inbox_views(fixture, opts, inbox_views, person, first_rank)
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
     end
+
+    defp verify_inbox_views(fixture, opts, inbox_views, person, {id, _rank_key}) do
+      alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
+
+      for {{role, path, features}, expected} <- inbox_views do
+        conn = Router.call(device_conn(fixture, role, path, features), opts)
+        assert inbox_view(conn) == expected
+      end
+
+      for features <- ["shared_messages", "shared_messages,groups"] do
+        conn = Router.call(device_conn(fixture, :phone, "/v2/inbox", features), opts)
+        assert %{status: 400, body: %{"error" => "unsupported"}} = inbox_view(conn)
+      end
+
+      path = "/v2/inbox?limit=1"
+      %{encoded: page, etag: [etag]} = Map.fetch!(inbox_views, {:phone, path, nil})
+      conn = device_conn(fixture, :phone, path) |> Plug.Conn.put_req_header("if-none-match", etag)
+      assert %{status: 304, resp_body: ""} = Router.call(conn, opts)
+
+      # Isolated projection fixture. Keep the leading rank but make the item
+      # invisible and verify the cursor still advances past the scanned rank.
+      assert {:ok, %{"counts" => counts, "next_page" => cursor, "rev" => head}} =
+               JSON.decode_line(page <> "\n")
+      assert {:ok, %{rows: [[stored]]}} = Transaction.query(
+        "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2",
+        [person, id])
+      assert {:ok, metadata} = Attributes.decode(stored)
+      assert {:ok, %{num_rows: 1}} = Transaction.query(
+        "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2",
+        [person, id, Attributes.encode(Map.put(metadata, :visible, false))])
+
+      try do
+        assert %{status: 200, resp_body: hidden_page} =
+                 Router.call(device_conn(fixture, :phone, path), opts)
+        assert {:ok, %{"items" => [], "next_page" => ^cursor, "counts" => ^counts, "rev" => ^head}} =
+                 JSON.decode_line(hidden_page <> "\n")
+      after
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2",
+          [person, id, stored])
+      end
+    end
+
+    defp inbox_view(%{status: 200} = conn) do
+      %{status: 200, encoded: conn.resp_body, etag: Plug.Conn.get_resp_header(conn, "etag"),
+        cache: Plug.Conn.get_resp_header(conn, "cache-control")}
+    end
+
+    defp inbox_view(conn), do: group_view(conn)
 
     defp group_view(conn) do
       assert {:ok, body} = JSON.decode_line(conn.resp_body <> "\n")

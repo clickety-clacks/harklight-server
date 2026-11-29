@@ -36,7 +36,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   alias AttentionServer.ClientAPI.{Context, Errors, PeopleProfiles, Projection, Resources, Search, SharedAttachments, SharedCapability, SharedContinuation, SharedReads}
   alias AttentionServer.ClientAPI.Auth
   alias AttentionServer.Repository.RecipientItems
-  alias AttentionServer.Repository.Postgres.{DeviceMe, Identities, Settings, SharedAccess, Transaction}
+  alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, Identities, Settings, SharedAccess, Transaction}
 
   # The client features still behind an operator flag at 0.2 (contract §4).
   @client_features ~w(server_matched_push_routing priority_level_editing)
@@ -78,6 +78,42 @@ defmodule AttentionServer.ClientAPI.Reads do
       error ->
         respond(conn, error)
     end
+  end
+
+  @doc false
+  def get_postgres_inbox(conn, %Context{}, mode) do
+    result =
+      postgres_recipient_read(conn, {:certificate, mode}, fn principal, capability ->
+        postgres_ordinary_inbox(conn, principal, capability)
+      end)
+
+    respond_streamed(conn, result)
+  end
+
+  defp postgres_ordinary_inbox(_conn, _principal, %{shared?: true}),
+    do: {:error, :unsupported}
+
+  defp postgres_ordinary_inbox(conn, principal, %{shared?: false}) do
+    params = conn |> fetch_query_params() |> query(~w(limit page))
+
+    if String.starts_with?(params["page"] || "", "s.") do
+      {:error, :cursor_expired}
+    else
+      with {:ok, limit} <- limit(params),
+           {:ok, after_key} <- page(params),
+           {:ok, {head, items, counts, next_key}} <-
+             DeviceInbox.read(principal, after_key, limit) do
+        {:ok, inbox_body(head, items, counts, next_key)}
+      end
+    end
+  end
+
+  defp inbox_body(position, items, counts, next_key) do
+    body = %{"rev" => position, "items" => items, "counts" => counts}
+
+    if next_key,
+      do: Map.put(body, "next_page", "p" <> Base.url_encode64(next_key, padding: false)),
+      else: body
   end
 
   @doc false
@@ -165,23 +201,31 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp postgres_item_read(conn, ctx, auth, read) do
+    postgres_recipient_read(conn, auth, fn %{person: person} = principal, capability ->
+      with :ok <- SharedAccess.check(person, capability, ctx.shared_features), do: read.(principal)
+    end)
+  end
+
+  defp postgres_recipient_read(conn, auth, read) do
     Transaction.snapshot(fn ->
       with {:ok, %{kind: kind, person: person} = principal} when kind in [:browser, :device] <-
-             postgres_item_authority(conn, auth),
+             postgres_authority(conn, auth),
            :ok <- Settings.check_active(person),
-           {:ok, capability} <- SharedCapability.parse(conn),
-           :ok <- SharedAccess.check(person, capability, ctx.shared_features) do
-        read.(principal)
+           {:ok, capability} <- SharedCapability.parse(conn) do
+        read.(principal, capability)
       else
         {:ok, _agent} -> {:error, :not_found}
         {:error, :unavailable} -> {:error, :retry_later}
-        {:error, token, field} -> {:error, {token, field}}
-        {:error, _} = error -> error
+        error -> error
+      end
+      |> case do
+        {:error, token, field} -> {:error, {to_string(token), field}}
+        result -> result
       end
     end)
   end
 
-  defp postgres_item_authority(conn, :browser) do
+  defp postgres_authority(conn, :browser) do
     case Auth.web(conn, Identities, :postgres) do
       {:ok, %{kind: :browser}} = browser -> browser
       {:ok, _native} -> {:error, :not_found}
@@ -189,9 +233,9 @@ defmodule AttentionServer.ClientAPI.Reads do
     end
   end
 
-  defp postgres_item_authority(conn, :web), do: Auth.web(conn, Identities, :postgres)
+  defp postgres_authority(conn, :web), do: Auth.web(conn, Identities, :postgres)
 
-  defp postgres_item_authority(conn, {:certificate, mode}) when mode in [:self_hosted, :saas],
+  defp postgres_authority(conn, {:certificate, mode}) when mode in [:self_hosted, :saas],
     do: Auth.device(conn, {:postgres, mode})
 
   defp postgres_render_principal(%{kind: :browser} = principal), do: browser_render_principal(principal)
@@ -571,14 +615,8 @@ defmodule AttentionServer.ClientAPI.Reads do
               render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id))
             end)
 
-          body = %{"rev" => position, "items" => items, "counts" => Resources.counts(engine, person)}
-
-          if more? do
-            {_item_id, %{"key" => last_key}} = List.last(shown)
-            {:ok, Map.put(body, "next_page", "p" <> Base.url_encode64(last_key, padding: false))}
-          else
-            {:ok, body}
-          end
+          next_key = if more?, do: elem(List.last(shown), 1)["key"]
+          {:ok, inbox_body(position, items, Resources.counts(engine, person), next_key)}
 
         _ ->
           {:error, :storage_unavailable}
