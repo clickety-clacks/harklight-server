@@ -36,7 +36,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   alias AttentionServer.ClientAPI.{Context, Errors, PeopleProfiles, Projection, Resources, Search, SharedAttachments, SharedCapability, SharedContinuation, SharedReads}
   alias AttentionServer.ClientAPI.Auth
   alias AttentionServer.Repository.RecipientItems
-  alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, Identities, Settings, SharedAccess, Transaction}
+  alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, EntryViews, Identities, Settings, SharedAccess, Transaction}
 
   # The client features still behind an operator flag at 0.2 (contract §4).
   @client_features ~w(server_matched_push_routing priority_level_editing)
@@ -175,6 +175,21 @@ defmodule AttentionServer.ClientAPI.Reads do
     SharedReads.respond(conn, ctx, :person, {:entries, params}, fn ->
       respond(conn, entries(ctx.relay, ctx.principal, ctx.params.item_id, params))
     end)
+  end
+
+  @doc false
+  def get_postgres_entries(conn, %Context{params: %{item_id: item}} = ctx, auth) do
+    result =
+      postgres_item_read(conn, ctx, auth, fn %{person: person} ->
+        params = conn |> fetch_query_params() |> query(~w(before limit))
+
+        case EntryViews.page(person, item, params["before"], limit(params)) do
+          {:error, {:invalid_field, field}} -> {:error, :invalid_field, field}
+          response -> response
+        end
+      end)
+
+    respond_streamed(conn, result)
   end
 
   @doc false
