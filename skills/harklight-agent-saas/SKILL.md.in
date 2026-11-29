@@ -35,18 +35,31 @@ Hosted Web composer Chat passed on Linux. On self-hosted macOS, Chat passed thro
 
 Once enrollment is approved with its sender ID, the agent can start a conversation with you. An agent works only in conversations it started; enrollment does not give it access to other senders' conversations.
 
-The agent creates a conversation with its first message:
+- **FYI (`--type fyi`):** Information only, with nothing for the person to
+  decide. Seen acknowledges it.
+- **Request with choices (`--type request` with `--choice` or `--choices-json`):**
+  Whenever you offer options, including yes/no or approve/defer, list every
+  option as a choice. Never write the options only in the body text; keep the
+  body for context and your recommendation.
+- **Open question (`--type request --reply`, no choices):** Use only when the
+  answer genuinely cannot be a set of options.
+
+Harklight adds Other automatically on Servers that support it. On an older
+Server, add `--reply` if a free-text answer is useful. The CLI keeps sending
+`--reply` and only warns on Servers that add Other.
+
+The agent creates a conversation with its first message. For a connection check, offer a confirmation choice:
 
 ```sh
 harklight-agent \
   send --session new --sender-id app:agent/example \
-  --type request --reply --title "Connection check" \
-  --body "Please reply to confirm you received this message."
+  --type request --choice "Received" --title "Connection check" \
+  --body "Please confirm you received this message."
 ```
 
 Save the returned session handle, item ID and operation ID with the original agent session. Use the same enrolled identity and local Agent journal for reads and writes. Record the journal ID from `harklight-agent journal-id` if you use a separate state directory or may need to recover an operation. Subsequent sends in the same conversation pass the saved handle to `--session`. An accepted send means the service took the message, not that you have seen it. This example does not enable background listening.
 
-In Harklight Web, open **Connection check**. Use **Send answer** to complete the request with your written answer. Use **Chat** to send a separate message without answering the request.
+In Harklight Web, open **Connection check**. Choose **Received** and use **Send answer** to confirm. Use **Chat** to send a separate message without answering the request.
 
 ## Read and hand off to the originating session
 
