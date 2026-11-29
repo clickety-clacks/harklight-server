@@ -2475,9 +2475,18 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           assert %{status: 404} = Router.call(outsider, postgres_cert)
         end
 
-        for path <- ["/v2/items/shared_unknown", "/v2/items/shared_unknown/revisions/1", "/v2/items/i1/entries"] do
+        shared_paths = [
+          "/v2/items/shared_unknown",
+          "/v2/items/shared_unknown/revisions/1",
+          "/v2/items/shared_unknown/entries"
+        ]
+        for path <- shared_paths do
           assert %{status: 404} = Router.call(make_certificate.(path, der), postgres_cert)
         end
+
+        entry_request = make_certificate.("/v2/items/i1/entries", der)
+        assert %{status: 503, assigns: %{client_api_error: "storage_unavailable"}} =
+                 Router.call(entry_request, postgres_cert)
 
         assert %{status: 401} = denied = Router.call(Plug.Test.conn(:get, "/v2/items/i1"), postgres_cert)
         assert Plug.Conn.get_resp_header(denied, "connection") == ["close"]
