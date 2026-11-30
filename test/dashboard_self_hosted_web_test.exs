@@ -4,9 +4,9 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   alias AttentionServer.{DashboardReadHTTP, JSON}
 
   @origin "https://server.example.test:9443"
-  @web_commit "09b2773fbe5d2209a3fe4c0a7fd0b65ba0e06c5c"
-  @web_archive "harklight-web-09b2773fbe5d2209a3fe4c0a7fd0b65ba0e06c5c.tar.gz"
-  @web_archive_sha256 "f77eb4300f6146b24b857ab2f24f6bfe55e625aac8474c49b50d11e8c6002e69"
+  @web_commit "1d7108bfc01ce70eca9fe810ae6f78cd4aab37e9"
+  @web_archive "harklight-web-1d7108bfc01ce70eca9fe810ae6f78cd4aab37e9.tar.gz"
+  @web_archive_sha256 "5708c53c099b9aa05655335e437ba1e1573ccfaa4ac07b075d08262a5f7d5dcd"
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
 
   @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; base-uri 'none'; frame-ancestors 'none'"
