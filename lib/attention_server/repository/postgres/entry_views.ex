@@ -18,9 +18,12 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
     end) ++ [ready]
   end
 
-  def page(person, item, before, limit) when limit in 1..200 do
+  # Check visibility before surfacing the parsed limit, as FORMAT32 does for
+  # missing or hidden items. Authorization, the head and page share a snapshot.
+  def page(person, item, before, limit_result) do
     if Repo.in_transaction?() do
-      with :ok <- authorize(person, item),
+      with {:ok, head} <- visible_head(person, item),
+           {:ok, limit} when limit in 1..200 <- limit_result,
            :ok <- ready(person, item),
            {:ok, upper} <- upper(person, item, before),
            {:ok, %{rows: rows}} <- Transaction.query(
@@ -31,23 +34,29 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
              """, [@rows, prefix(person, item) <> <<0>>, upper, limit + 1]),
            {page, extra} = Enum.split(rows, limit),
            {:ok, visible} <- decode(page) do
-        {:ok, {visible, extra != []}}
+        {:ok, %{"rev" => head, "entries" => visible, "older" => extra != []}}
+      else
+        {:ok, _} -> {:error, {:invalid_field, "limit"}}
+        error -> error
       end
     else
       {:error, :transaction_required}
     end
   end
 
-  defp authorize(person, item) do
+  defp visible_head(person, item) do
     case Transaction.query(
            """
-           SELECT recipient.attributes FROM harklight.message_recipients recipient
+           SELECT recipient.attributes, coalesce(stream.head, 0)
+           FROM harklight.message_recipients recipient
            JOIN harklight.messages message ON message.id=recipient.message_id
              AND message.person_id=recipient.person_id AND message.kind='ordinary'
+           LEFT JOIN harklight.stream_heads stream
+             ON stream.person_id=recipient.person_id AND stream.origin_key=''
            WHERE recipient.person_id=$1 AND recipient.item_id=$2
            """, [person, item]) do
-      {:ok, %{rows: [[body]]}} ->
-        with {:ok, _} <- Items.recipient_attributes(body), do: :ok
+      {:ok, %{rows: [[body, head]]}} ->
+        with {:ok, _} <- Items.recipient_attributes(body), do: {:ok, head}
 
       {:ok, %{rows: []}} -> {:error, :not_found}
       {:error, _} -> {:error, :storage_unavailable}

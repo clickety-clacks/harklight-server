@@ -117,6 +117,7 @@ defmodule AttentionServer.ClientAPI.Router do
   }
   @postgres_device_reads %{
     get_item: :get_postgres_item,
+    get_entries: :get_postgres_entries,
     get_revision: :get_postgres_revision
   }
 
