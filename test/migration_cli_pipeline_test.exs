@@ -18,7 +18,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       {history, shared_profiles, group_views, device_views} = try do
         history = CompatibilityScenarios.run(relay, fixture)
         opts = Router.init(relay: relay, auth: :device)
-        device_views = Map.merge(source_inbox_views(fixture, opts, history), source_entry_views(fixture, opts, history))
+        device_views =
+          source_inbox_views(fixture, opts, history)
+          |> Map.merge(source_entry_views(fixture, opts, history))
+          |> Map.merge(source_upload_views(fixture, opts, history["attachment"]))
 
         shared_profiles =
           for role <- [:phone, :other], into: %{} do
@@ -277,6 +280,26 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
     end
 
+    defp source_upload_views(fixture, opts, attachment) do
+      path = "/v2/files/" <> attachment["file_id"]
+      assert "fu" <> _ = attachment["file_id"]
+      requests = [{:tablet, nil, 200}, {:tablet, "groups", 200}, {:other, nil, 404}, {nil, nil, 401}]
+
+      views =
+        for {role, features, status} <- requests, into: %{} do
+          conn = Router.call(device_conn(fixture, role, path, features), opts)
+          assert conn.status == status
+          {{role, path, features}, read_view(conn)}
+        end
+
+      tag = ~s("#{attachment["sha256"]}")
+      assert %{encoded: bytes, etag: [^tag], content_type: ["text/plain"]} =
+               Map.fetch!(views, {:tablet, path, nil})
+      assert bytes == attachment["bytes"]
+      verify_upload_conditional(fixture, opts, path, tag)
+      views
+    end
+
     defp verify_device_reads(fixture, history, shared_profiles, group_views, device_views, port, password_file) do
       alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Repo, Transaction}
 
@@ -351,7 +374,89 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       verify_inbox_views(fixture, opts, device_views, person, first_rank)
       verify_entry_views(history, person, other, fixture, opts, device_views)
+      verify_upload_chunks(fixture, opts, person, history["attachment"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
+    end
+
+    defp verify_upload_conditional(fixture, opts, path, tag) do
+      conn =
+        device_conn(fixture, :tablet, path)
+        |> Plug.Conn.put_req_header("if-none-match", ~s("unmatched", W/#{tag}))
+        |> Router.call(opts)
+
+      assert %{status: 304, resp_body: ""} = conn
+      assert Plug.Conn.get_resp_header(conn, "etag") == [tag]
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["private, no-cache"]
+      assert Plug.Conn.get_resp_header(conn, "content-type") == []
+    end
+
+    defp verify_upload_chunks(fixture, opts, person, %{"file_id" => "fu" <> retained, "sha256" => hex}) do
+      alias AttentionServer.Repository.Postgres.{Attributes, Transaction, Uploads}
+
+      verify_upload_conditional(fixture, opts, "/v2/files/fu" <> retained, ~s("#{hex}"))
+      id = "synthetic-chunked-attachment"
+      path = "/v2/files/fu" <> id
+      first = :binary.copy(<<0, 255>>, div(Uploads.chunk_bytes(), 2))
+      last = <<42, 0, 255>>
+      bytes = first <> last
+      size = byte_size(bytes)
+      hash = :crypto.hash(:sha256, bytes)
+      attrs = Attributes.encode(%{id: id, person: person, size: size, sha256: Base.encode16(hash, case: :lower)})
+
+      assert {:ok, %{num_rows: 1}} =
+               Transaction.query(
+                 "INSERT INTO harklight.uploads (id, person_id, size_bytes, sha256, attributes) VALUES ($1,$2,$3,$4,$5)",
+                 [id, person, size, hash, attrs]
+               )
+
+      request = fn role -> Router.call(device_conn(fixture, role, path), opts) end
+
+      try do
+        assert {:ok, %{num_rows: 1}} =
+                 Transaction.query("""
+                 INSERT INTO harklight.message_uploads (message_id, revision, ordinal, upload_id)
+                 SELECT message_id, revision, 10000, $2
+                 FROM harklight.message_uploads WHERE upload_id = $1 LIMIT 1
+                 """, [retained, id])
+
+        assert %{status: 404} = request.(:tablet)
+        assert {:ok, :stored} = Uploads.put_chunk({person, nil, id}, 0, first)
+        assert {:ok, :stored} = Uploads.put_chunk({person, nil, id}, 1, last)
+        assert {:ok, ^id} = Uploads.complete({person, nil, id}, 1)
+        assert %{status: 200, resp_body: ^bytes} = conn = request.(:tablet)
+        assert Plug.Conn.get_resp_header(conn, "content-type") == ["application/octet-stream"]
+        assert %{status: 404} = request.(:other)
+
+        assert {:ok, %{num_rows: 1}} =
+                 Transaction.query(
+                   "UPDATE harklight.upload_chunks SET bytes = $2 WHERE upload_id = $1 AND chunk_number = 1",
+                   [id, <<41, 0, 255>>]
+                 )
+
+        assert %{status: 503, body: %{"error" => "storage_unavailable"}, etag: []} =
+                 read_view(request.(:tablet))
+
+        assert {:ok, %{num_rows: 1}} =
+                 Transaction.query("DELETE FROM harklight.upload_chunks WHERE upload_id = $1 AND chunk_number = 1", [id])
+        assert %{status: 503, etag: []} = read_view(request.(:tablet))
+
+        oversized = 9_223_372_036_854_775_807
+        oversized_attrs = Attributes.encode(%{id: id, person: person, size: oversized,
+          sha256: Base.encode16(hash, case: :lower)})
+        assert {:ok, %{num_rows: 1}} =
+                 Transaction.query("UPDATE harklight.uploads SET size_bytes = $2, attributes = $3 WHERE id = $1",
+                   [id, oversized, oversized_attrs])
+        assert {:error, :storage_unavailable} = Uploads.ordinary_download(person, id)
+        assert %{status: 503, etag: []} = read_view(request.(:tablet))
+        assert %{status: 404} = request.(:other)
+
+        assert {:ok, %{num_rows: 1}} =
+                 Transaction.query("DELETE FROM harklight.message_uploads WHERE upload_id = $1", [id])
+        assert %{status: 404} = request.(:tablet)
+      after
+        Transaction.query("DELETE FROM harklight.message_uploads WHERE upload_id = $1", [id])
+        Transaction.query("DELETE FROM harklight.uploads WHERE id = $1", [id])
+      end
     end
 
     defp verify_entry_views(history, person, other, fixture, opts, device_views) do
@@ -449,7 +554,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp read_view(%{status: 200} = conn) do
       %{status: 200, encoded: conn.resp_body, etag: Plug.Conn.get_resp_header(conn, "etag"),
-        cache: Plug.Conn.get_resp_header(conn, "cache-control")}
+        cache: Plug.Conn.get_resp_header(conn, "cache-control"),
+        content_type: Plug.Conn.get_resp_header(conn, "content-type")}
     end
 
     defp read_view(conn), do: group_view(conn)
