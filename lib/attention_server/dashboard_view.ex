@@ -125,8 +125,8 @@ defmodule AttentionServer.DashboardView do
 
     setup_section = """
     <section>
-      <h2>Connect an agent</h2>
-      <p>#{starting_point} If you only use the Harklight client, you can skip agent setup.</p>
+      <h2>Agent Install</h2>
+      <p>#{starting_point} If you only use the Harklight client, you can skip Agent Install.</p>
       <ol class="setup-steps">
         <li>Install the Harklight Agent CLI on the computer that runs the coding agent or script.
           It lets that agent send messages and receive answers through Harklight.
@@ -171,7 +171,7 @@ defmodule AttentionServer.DashboardView do
       )
 
     body =
-      ~s(<header class="page-head"><div><h1>Components</h1><p>Harklight is an attention-based UI for messages and requests from your agents.</p></div></header>) <>
+      ~s(<header class="page-head"><div><h1>Setup</h1><p>Harklight is an attention-based UI for messages and requests from your agents.</p></div></header>) <>
         setup_section <>
         ~s(<h2 class="reference-heading">Component reference</h2>) <>
         app_section <>
@@ -181,14 +181,14 @@ defmodule AttentionServer.DashboardView do
         ~s(<section><h2>For developers integrating with Harklight</h2><p>Look up how identities, sender grants, messages, replies, and Chat work.</p><p><a href="/agent-skills/core.md">Read shared core</a></p></section>) <>
         ~s(<script src="/components.js" defer></script>)
 
-    layout(person_name, "Components", body, chrome)
+    layout(person_name, "Setup", body, chrome)
   end
 
   defp app_section(nil),
-    do: ~s(<section><h2>App</h2><p class="status">Not available yet</p></section>)
+    do: ~s(<section><h2>iPhone Setup</h2><p class="status">Not available yet</p></section>)
 
   defp app_section(url) when is_binary(url) do
-    ~s(<section><h2>App</h2><p><a href="#{escape(url)}">Install Harklight for iPhone with TestFlight</a></p></section>)
+    ~s(<section><h2>iPhone Setup</h2><p><a href="#{escape(url)}">Install Harklight for iPhone with TestFlight</a></p></section>)
   end
 
   def prioritization(person_name, settings, message \\ nil, chrome \\ []) do
@@ -399,7 +399,7 @@ defmodule AttentionServer.DashboardView do
         do: ~s(<a href="/prioritization">Prioritization</a>),
         else: ""
 
-    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}<style>#{css()}</style></head><body><div class="shell"><aside>#{DashboardBrand.lockup()}<nav><a href="/devices">Devices</a><a href="/components">Components</a>#{prioritization_link}#{account_link}</nav><div class="account">#{escape(person_name)}#{sign_out}</div></aside><main>#{content}</main></div></body></html>)
+    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}<style>#{css()}</style></head><body><div class="shell"><aside>#{DashboardBrand.lockup()}<nav><a href="/devices">Devices</a><a href="/components">Setup</a>#{prioritization_link}#{account_link}</nav><div class="account">#{escape(person_name)}#{sign_out}</div></aside><main>#{content}</main></div></body></html>)
   end
 
   defp css do
