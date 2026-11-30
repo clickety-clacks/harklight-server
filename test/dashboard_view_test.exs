@@ -88,7 +88,7 @@ defmodule AttentionServer.DashboardViewTest do
     refute html =~ ~s(<form action="/devices/invitation/new" method="post">)
   end
 
-  test "the components page shows the packaged skill version and no invented app link" do
+  test "the components page starts with verified iPhone setup and shows packaged skill versions" do
     html = DashboardView.components("Dana", {:ok, "0.1.0"}, {:ok, "0.2.0"}, {:ok, "0.3.0"})
 
     assert html =~ "v0.1.0"
@@ -98,7 +98,18 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ ~s(href="/agent-skills/SKILL.md")
     assert html =~ ~s(<div class="account">Dana</div>)
 
-    assert html =~ ~s(<section><h2>App</h2><p class="status">Not available yet</p></section>)
+    assert [_, iphone_at, agent_at, reference_at] =
+             Regex.run(
+               ~r/(Set up Harklight on iPhone).*(Connect an agent \(optional\)).*(Component reference)/s,
+               html,
+               return: :index
+             )
+
+    assert elem(iphone_at, 0) < elem(agent_at, 0)
+    assert elem(agent_at, 0) < elem(reference_at, 0)
+    assert html =~ ~s(href="https://testflight.apple.com/join/3Wqg8g11")
+    assert html =~ "Open in Harklight"
+    assert html =~ "server and account"
   end
 
   test "the components page presents a wrapped, copyable install command" do

@@ -330,8 +330,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       hosted: true,
       account_url: addresses.account,
       sign_out: true,
-      agent_enrollment_only: "email_code" in sign_in_methods(opts),
-      testflight_url: opts.hosted_testflight_url
+      agent_enrollment_only: "email_code" in sign_in_methods(opts)
     ]
 
   defp chrome(opts) do

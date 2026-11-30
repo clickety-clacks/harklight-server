@@ -80,8 +80,6 @@ defmodule AttentionServer.DashboardView do
         skill_version_harklight,
         chrome \\ []
       ) do
-    app_section = app_section(Keyword.get(chrome, :testflight_url))
-
     hosted? = Keyword.get(chrome, :hosted, false)
 
     starting_point =
@@ -100,7 +98,7 @@ defmodule AttentionServer.DashboardView do
 
         """
         <li>In <a href="/devices">Devices</a>, choose #{invitation_action}.
-          On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
+          Use a separate invitation for the agent. On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
           Run the command on the computer running the agent.</li>
         <li>Return to <a href="/devices">Devices</a> and open <strong>Review exact request</strong>.
           Match the code in the browser to the one printed by setup, enter <code>app:agent/</code>
@@ -123,13 +121,28 @@ defmodule AttentionServer.DashboardView do
     install_command =
       ~s(<div class="install-command"><pre id="install-command"><code>brew install <span class="brew-namespace">clickety-clacks</span>/<wbr>tap/<wbr>harklight-agent</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>)
 
+    iphone_section = """
+    <section>
+      <h2>Set up Harklight on iPhone</h2>
+      <ol class="setup-steps">
+        <li>On your iPhone, <a href="https://testflight.apple.com/join/3Wqg8g11">join the Harklight public beta on TestFlight</a>
+          and follow the prompts to install Harklight.</li>
+        <li>Return to the same invitation you received and choose <strong>Open in Harklight</strong>.
+          The invitation provides the server and account you’re joining automatically. Review them in
+          Harklight and follow the prompts to join.</li>
+        <li>Open Harklight and check that you receive your first message. If you’re expecting a request,
+          open it and send an answer.</li>
+      </ol>
+    </section>
+    """
+
     setup_section = """
     <section>
-      <h2>Connect an agent</h2>
+      <h2>Connect an agent (optional)</h2>
       <p>#{starting_point} If you only use the Harklight client, you can skip agent setup.</p>
       <ol class="setup-steps">
         <li>Install the Harklight Agent CLI on the computer that runs the coding agent or script.
-          It lets that agent send messages and receive answers through Harklight.
+          It lets Claude Code, Codex, or your script send messages and receive answers through Harklight.
           Use Homebrew or download a <a href="https://github.com/clickety-clacks/harklight-agent/releases/latest">prebuilt release</a>.
           #{install_command}</li>
         #{enrollment_steps}
@@ -172,9 +185,9 @@ defmodule AttentionServer.DashboardView do
 
     body =
       ~s(<header class="page-head"><div><h1>Components</h1><p>Harklight is an attention-based UI for messages and requests from your agents.</p></div></header>) <>
+        iphone_section <>
         setup_section <>
         ~s(<h2 class="reference-heading">Component reference</h2>) <>
-        app_section <>
         coding_agent_skill_section <>
         skill_section <>
         skill_section_saas <>
@@ -182,13 +195,6 @@ defmodule AttentionServer.DashboardView do
         ~s(<script src="/components.js" defer></script>)
 
     layout(person_name, "Components", body, chrome)
-  end
-
-  defp app_section(nil),
-    do: ~s(<section><h2>App</h2><p class="status">Not available yet</p></section>)
-
-  defp app_section(url) when is_binary(url) do
-    ~s(<section><h2>App</h2><p><a href="#{escape(url)}">Install Harklight for iPhone with TestFlight</a></p></section>)
   end
 
   def prioritization(person_name, settings, message \\ nil, chrome \\ []) do
