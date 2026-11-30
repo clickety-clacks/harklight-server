@@ -1226,11 +1226,19 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       button.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(field.value);
+          await navigator.clipboard.writeText(field.value ?? field.textContent);
           status.textContent = copied;
         } catch (_error) {
-          field.focus();
-          field.select();
+          if (field instanceof HTMLInputElement) {
+            field.focus();
+            field.select();
+          } else {
+            const range = document.createRange();
+            range.selectNodeContents(field);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
           status.textContent = `Automatic copy is unavailable. The ${label} is selected.`;
         }
       });

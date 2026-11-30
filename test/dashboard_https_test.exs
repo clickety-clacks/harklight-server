@@ -283,10 +283,10 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert invitation =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute invitation =~ ~s(<form action="/devices/add" method="post">)
     assert [_, link] = Regex.run(~r/value="(harklight:\/\/join#[^"]+)"/, invitation)
-    assert invitation =~ ~s(<label for="agent-setup-command">On a computer</label>)
+    assert invitation =~ ~s(<p id="agent-setup-label"><strong>On a computer</strong></p>)
 
     assert invitation =~
-             ~s(id="agent-setup-command" readonly value="harklight-agent setup &#39;#{link}&#39;")
+             ~s(id="agent-setup-command"><code>harklight-agent setup &#39;#{link}&#39;</code></pre>)
 
     assert invitation =~
              ~s(id="copy-agent-setup" type="button" aria-controls="agent-setup-command")
@@ -358,7 +358,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert share_script =~ "HTTP/1.1 200"
     assert share_script =~ ~s(["copy-agent-setup", setup, "Setup command copied.")
-    assert share_script =~ "navigator.clipboard.writeText(field.value)"
+    assert share_script =~ "navigator.clipboard.writeText(field.value ?? field.textContent)"
     refute share_script =~ payload["invite_token"]
 
     unsigned_script =

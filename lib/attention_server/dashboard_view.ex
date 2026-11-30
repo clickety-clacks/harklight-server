@@ -73,18 +73,75 @@ defmodule AttentionServer.DashboardView do
           {:ok, String.t()} | :error,
           keyword()
         ) :: String.t()
-  def components(person_name, skill_version, skill_version_saas, skill_version_harklight, chrome \\ []) do
+  def components(
+        person_name,
+        skill_version,
+        skill_version_saas,
+        skill_version_harklight,
+        chrome \\ []
+      ) do
     app_section = app_section(Keyword.get(chrome, :testflight_url))
 
-    setup_instructions =
-      if Keyword.get(chrome, :hosted, false) or Keyword.get(chrome, :invitations_configured) do
-        ~s(<p>After installing, open <a href="/devices">Devices</a>, choose Create invitation, and copy the full link. Run the setup command with that link.</p><pre><code>harklight-agent setup 'harklight://join#…'</code></pre>)
+    hosted? = Keyword.get(chrome, :hosted, false)
+
+    starting_point =
+      if hosted? do
+        ~s(Your Hosted account already includes the Server. Open <a href="/app/">Harklight Web</a> in the same account to answer the setup question.)
       else
-        ""
+        "You already have a self-hosted Server. Open your usual Harklight client for this Server to answer the setup question."
       end
 
-    cli_section =
-      ~s(<section><h2>Command-line agent</h2><div class="install-command"><pre id="install-command"><code>brew install <span class="brew-namespace">clickety-clacks</span>/<wbr>tap/<wbr>harklight-agent</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>#{setup_instructions}<p><a href="https://github.com/clickety-clacks/harklight-agent/releases/latest">Prebuilt releases</a></p></section>)
+    enrollment_steps =
+      if hosted? or Keyword.get(chrome, :invitations_configured) do
+        invitation_action =
+          if Keyword.get(chrome, :agent_enrollment_only, false),
+            do: "<strong>Create Agent invitation</strong>",
+            else: "<strong>Create invitation</strong> or <strong>Create a new invitation</strong>"
+
+        """
+        <li>In <a href="/devices">Devices</a>, choose #{invitation_action}.
+          On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
+          Run the command on the computer running the agent.</li>
+        <li>Return to <a href="/devices">Devices</a> and open <strong>Review exact request</strong>.
+          Match the code in the browser to the one printed by setup, enter <code>app:agent/</code>
+          in <strong>Sender IDs</strong> and approve the request.</li>
+        <li>Keep setup running and answer <strong>Harklight is connected</strong> in your
+          Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
+        """
+      else
+        """
+        <li>Ask your Server owner for a private invitation file. The
+          <a href="https://github.com/clickety-clacks/harklight-server/blob/main/SELF_HOST.md#connect-claude-code-or-codex">self-hosted guide</a>
+          explains how the owner can create and approve an invitation with the owner CLI.
+          Run <code>harklight-agent setup FILE</code> with the invitation file on the agent’s computer.</li>
+        <li>Give the approval code printed by setup to the Server owner. Once they approve
+          it with sender access, answer <strong>Harklight is connected</strong> in your
+          Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
+        """
+      end
+
+    install_command =
+      ~s(<div class="install-command"><pre id="install-command"><code>brew install <span class="brew-namespace">clickety-clacks</span>/<wbr>tap/<wbr>harklight-agent</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>)
+
+    setup_section = """
+    <section>
+      <h2>Connect an agent</h2>
+      <p>#{starting_point} If you only use the Harklight client, you can skip agent setup.</p>
+      <ol class="setup-steps">
+        <li>Install the Harklight Agent CLI on the computer that runs the coding agent or script.
+          It lets that agent send messages and receive answers through Harklight.
+          Use Homebrew or download a <a href="https://github.com/clickety-clacks/harklight-agent/releases/latest">prebuilt release</a>.
+          #{install_command}</li>
+        #{enrollment_steps}
+      </ol>
+      <p>An agent authorized to install and run software on its host can install the CLI
+        and run setup with an invitation you give it privately. The account owner creates
+        the invitation and approves the matching request.</p>
+      <p>Setup installs the Harklight skill for supported coding tools it finds on that computer.
+        Ask Claude Code or Codex to send a question through Harklight, then answer it in the client.
+        Scripts can use the CLI directly.</p>
+    </section>
+    """
 
     skill_section =
       skill_section(
@@ -115,8 +172,9 @@ defmodule AttentionServer.DashboardView do
 
     body =
       ~s(<header class="page-head"><div><h1>Components</h1><p>Harklight is an attention-based UI for messages and requests from your agents.</p></div></header>) <>
+        setup_section <>
+        ~s(<h2 class="reference-heading">Component reference</h2>) <>
         app_section <>
-        cli_section <>
         coding_agent_skill_section <>
         skill_section <>
         skill_section_saas <>
@@ -211,7 +269,7 @@ defmodule AttentionServer.DashboardView do
 
     body =
       ~s(<h1>Invitation ready</h1>) <>
-        ~s(<section><p>Destination: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" readonly value="#{tappable}" style="width:100%"><p><button class="button" id="share-invitation" type="button">Share invitation</button> <button class="button" id="copy-invitation" type="button">Copy tappable link</button></p><label for="join-link">Full invitation for Paste</label><input id="join-link" readonly value="#{link}" style="width:100%"><p><button class="button" id="copy-full-invitation" type="button">Copy full link</button></p><label for="agent-setup-command">On a computer</label><input id="agent-setup-command" readonly value="#{setup_command}" style="width:100%"><p><button class="button" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></p><p id="share-status" role="status" aria-live="polite"></p></section>) <>
+        ~s(<section><p class="invitation-destination">Destination: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" readonly value="#{tappable}" style="width:100%"><p><button class="button" id="share-invitation" type="button">Share invitation</button> <button class="button" id="copy-invitation" type="button">Copy tappable link</button></p><label for="join-link">Full invitation for Paste</label><input id="join-link" readonly value="#{link}" style="width:100%"><p><button class="button" id="copy-full-invitation" type="button">Copy full link</button></p><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><p><button class="button" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></p><p id="share-status" role="status" aria-live="polite"></p></section>) <>
         ~s(#{new_invitation_form(new_request_id)}<p><a href="/devices">Back to devices</a></p><script src="/invitation-share.js" defer></script>)
 
     layout(person, "Invitation ready", body, chrome)
@@ -355,9 +413,11 @@ defmodule AttentionServer.DashboardView do
       "main{box-sizing:border-box;max-width:100%;min-width:0}" <>
       ".status.version{text-transform:none;letter-spacing:normal}" <>
       ".install-command{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}" <>
-      ".install-command pre{box-sizing:border-box;width:100%;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f6f8;border:1px solid #dce1e7;border-radius:8px;padding:14px;margin:0}" <>
-      ".install-command code{font:14px ui-monospace,SFMono-Regular,monospace}" <>
+      ".install-command pre,.wrapped-command{box-sizing:border-box;width:100%;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f6f8;border:1px solid #dce1e7;border-radius:8px;padding:14px;margin:0}" <>
+      ".install-command code,.wrapped-command code{font:14px ui-monospace,SFMono-Regular,monospace}" <>
       ".install-command code .brew-namespace{white-space:nowrap}" <>
+      ".invitation-destination{overflow-wrap:anywhere}@media(max-width:680px){nav{flex-wrap:wrap}}" <>
+      ".reference-heading{margin:32px 0 0}.setup-steps{padding-left:24px}.setup-steps>li+li{margin-top:12px}.install-command{margin-top:8px}" <>
       ".install-command .button{justify-self:start;margin:0}" <>
       ".copy-status{min-height:1.25em;color:#5f6874;font-size:14px;margin:0}"
   end
