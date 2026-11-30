@@ -696,23 +696,8 @@ defmodule AttentionServer.HostedAccountTest do
   end
 
   describe "hosted listener" do
-    setup %{certs: certs, dir: dir} do
-      {:ok, server} =
-        Server.start_link(
-          store_path: Path.join(dir, "state.sqlite3"),
-          certfile: Path.join(certs, "server.pem"),
-          keyfile: Path.join(certs, "server.key"),
-          cacertfile: Path.join(certs, "ca.pem"),
-          deployment_mode: :saas,
-          upload_cap: 1_000_000,
-          public_base_url: @origin <> "/",
-          hosted_port: 0,
-          hosted_test_account: @test_account,
-          relay_name: :"hosted_http_#{System.unique_integer([:positive])}"
-        )
-
-      Process.unlink(server)
-      on_exit(fn -> if Process.alive?(server), do: Supervisor.stop(server) end)
+    setup ctx do
+      server = start_hosted_listener(ctx)
       %{server: server, port: Server.hosted_port(server)}
     end
 
@@ -789,28 +774,205 @@ defmodule AttentionServer.HostedAccountTest do
         "message" => %{"title" => "Connector test", "created_at" => 1}
       }
 
-      assert {200, %{"conversation" => conversation, "item_id" => _} = sent} =
+      assert {200, %{"conversation" => conversation, "item_id" => item} = sent} =
                post(port, "/connector-grants/#{grant}/send", send_body)
 
       assert {200, ^sent} = post(port, "/connector-grants/#{grant}/send", send_body)
 
-      assert {200, %{"conversation" => peer_conversation}} =
+      assert {200, %{"conversation" => peer_conversation, "item_id" => peer_item}} =
                post(port, "/connector-grants/#{peer}/send", send_body)
 
-      assert {200, %{"conversation" => other_conversation}} =
+      assert {200, %{"conversation" => other_conversation, "item_id" => other_item}} =
                post(port, "/connector-grants/#{other}/send", send_body)
 
       assert MapSet.size(MapSet.new([conversation, peer_conversation, other_conversation])) == 3
 
-      for {caller, target} <- [
-            {grant, peer_conversation},
-            {peer, conversation},
-            {grant, other_conversation},
-            {other, conversation}
+      for {caller, target, target_item} <- [
+            {grant, peer_conversation, peer_item},
+            {peer, conversation, item},
+            {grant, other_conversation, other_item},
+            {other, conversation, item}
           ] do
         assert {404, _} =
                  post(port, "/connector-grants/#{caller}/updates", %{"conversation" => target})
+
+        assert {404, _} =
+                 post(port, "/connector-grants/#{caller}/reply", %{
+                   "conversation" => target,
+                   "item_id" => target_item,
+                   "in_reply_to" => target <> ".2",
+                   "text" => "Outside this grant",
+                   "op_id" => connector_id(11)
+                 })
       end
+    end
+
+    test "connector catches up with an answer and Chat, and revoke survives a keyed reopen",
+         ctx do
+      %{port: port, server: server} = ctx
+      relay = Server.relay(server)
+      assert %{mode: :keyed} = :sys.get_state(relay).store
+
+      assert {200, %{"person_id" => person}} =
+               post(port, "/accounts", %{"account_ref" => "connector-account"})
+
+      grant = connector_id(1)
+      peer = connector_id(2)
+      binding = %{"account_ref" => "connector-account", "grant_id" => grant}
+      assert {200, _} = post(port, "/connector-grants", binding)
+      assert {200, _} = post(port, "/connector-grants", %{binding | "grant_id" => peer})
+      base = "/connector-grants/#{grant}"
+      peer_base = "/connector-grants/#{peer}"
+      message = %{"title" => "Question", "created_at" => 1}
+      send_body = %{"op_id" => connector_id(10), "message" => message}
+
+      assert {400, %{"error" => "invalid_request"}} =
+               post(port, base <> "/send", %{
+                 send_body
+                 | "message" => Map.put(message, "sender_id", "app:test")
+               })
+
+      assert {200, %{"conversation" => conversation, "item_id" => item}} =
+               post(port, base <> "/send", send_body)
+
+      assert {200, %{"conversation" => peer_conversation, "item_id" => peer_item}} =
+               post(port, peer_base <> "/send", send_body)
+
+      assert {409, %{"error" => "operation_conflict"}} =
+               post(port, base <> "/send", %{
+                 send_body
+                 | "message" => %{message | "title" => "Different"}
+               })
+
+      assert {200, %{"events" => [], "next_cursor" => nil, "has_more" => false}} =
+               post(port, base <> "/updates", %{"conversation" => conversation})
+
+      assert :ok = Relay.setup_device(relay, person, "fixture-recipient")
+      assert map_size(relay_engine(relay).devices) == 1
+
+      {sender, origin} = connector_message(relay, person, conversation)
+      {peer_sender, _} = connector_message(relay, person, peer_conversation)
+      assert sender != peer_sender
+      assert {:error, _} = Engine.authorized_person(relay_engine(relay), origin)
+
+      assert %{"type" => "ok"} =
+               connector_person_write(relay, sender, conversation, "answer", 20, %{
+                 "answer" => nil
+               })
+
+      assert %{"type" => "ok"} =
+               connector_person_write(relay, sender, conversation, "discussion", 21, %{
+                 "text" => "Follow-up"
+               })
+
+      assert %{"type" => "ok"} =
+               connector_person_write(relay, peer_sender, peer_conversation, "discussion", 22, %{
+                 "text" => "Other grant"
+               })
+
+      page = %{"conversation" => conversation, "limit" => 1}
+
+      assert {200,
+              %{
+                "events" => [
+                  %{
+                    "kind" => "answer",
+                    "item_id" => ^item,
+                    "answer" => nil,
+                    "event_id" => answer_id
+                  }
+                ],
+                "next_cursor" => answer_id,
+                "has_more" => true
+              }} =
+               post(port, base <> "/updates", page)
+
+      next = Map.put(page, "after", answer_id)
+
+      assert {200,
+              %{
+                "events" => [
+                  %{
+                    "kind" => "chat",
+                    "item_id" => ^item,
+                    "text" => "Follow-up",
+                    "entry_id" => chat
+                  }
+                ],
+                "next_cursor" => chat,
+                "has_more" => false
+              } = chat_page} =
+               post(port, base <> "/updates", next)
+
+      assert {200, ^chat_page} = post(port, base <> "/updates", next)
+
+      assert {404, _} =
+               post(port, peer_base <> "/updates", %{next | "conversation" => peer_conversation})
+
+      assert {404, _} =
+               post(port, base <> "/updates", Map.put(page, "after", conversation <> ".999"))
+
+      assert {200, %{"events" => [%{"entry_id" => peer_chat}]}} =
+               post(port, peer_base <> "/updates", %{"conversation" => peer_conversation})
+
+      reply = %{
+        "conversation" => conversation,
+        "item_id" => item,
+        "in_reply_to" => chat,
+        "text" => "Connector reply",
+        "op_id" => connector_id(30)
+      }
+
+      assert {404, _} = post(port, base <> "/reply", %{reply | "in_reply_to" => answer_id})
+      assert {404, _} = post(port, base <> "/reply", %{reply | "in_reply_to" => peer_chat})
+      assert {404, _} = post(port, base <> "/reply", %{reply | "item_id" => peer_item})
+      assert {404, _} = post(port, peer_base <> "/reply", reply)
+      assert {200, %{"entry_id" => _} = replied} = post(port, base <> "/reply", reply)
+      assert {200, ^replied} = post(port, base <> "/reply", reply)
+      assert {404, _} = post(port, base <> "/reply", %{reply | "item_id" => peer_item})
+
+      assert {409, %{"error" => "operation_conflict"}} =
+               post(port, base <> "/reply", %{reply | "text" => "Different"})
+
+      assert {204, ""} = delete_connector(port, base)
+      assert {204, ""} = delete_connector(port, base)
+      assert {404, _} = post(port, base <> "/reply", reply)
+      assert {404, _} = post(port, base <> "/send", send_body)
+      assert {404, _} = post(port, base <> "/updates", page)
+      assert {410, %{"error" => "grant_revoked"}} = post(port, "/connector-grants", binding)
+      assert {404, _} = delete_connector(port, "/connector-grants/#{connector_id(999)}")
+
+      assert %{"type" => "ok"} =
+               connector_person_write(relay, sender, conversation, "discussion", 31, %{
+                 "text" => "Customer history remains usable"
+               })
+
+      assert :ok = Supervisor.stop(server)
+      restarted = start_hosted_listener(ctx)
+      port = Server.hosted_port(restarted)
+      relay = Server.relay(restarted)
+
+      assert {410, _} = post(port, "/connector-grants", binding)
+      assert {404, _} = post(port, base <> "/reply", reply)
+      assert {404, _} = post(port, base <> "/send", send_body)
+      assert {404, _} = post(port, base <> "/updates", page)
+
+      assert {200, _} =
+               post(port, peer_base <> "/updates", %{"conversation" => peer_conversation})
+
+      engine = relay_engine(relay)
+
+      assert %{terminal: %{state: "answered", answer: nil}} =
+               engine.messages[{person, sender, conversation}]
+
+      assert [
+               %{"text" => "Follow-up"},
+               %{"text" => "Connector reply"},
+               %{"text" => "Customer history remains usable"}
+             ] =
+               engine
+               |> ClientAPI.Resources.entries({person, sender, conversation})
+               |> Enum.filter(&(&1["kind"] == "reply"))
     end
 
     test "notices use normal FYI delivery and persist a receipt scoped to the person", %{
@@ -1423,6 +1585,61 @@ defmodule AttentionServer.HostedAccountTest do
   end
 
   defp post(port, path, body), do: raw_post(port, path, JSON.encode!(body))
+
+  defp start_hosted_listener(%{certs: certs, dir: dir}) do
+    {:ok, server} =
+      Server.start_link(
+        store_path: Path.join(dir, "state.sqlite3"),
+        certfile: Path.join(certs, "server.pem"),
+        keyfile: Path.join(certs, "server.key"),
+        cacertfile: Path.join(certs, "ca.pem"),
+        deployment_mode: :saas,
+        upload_cap: 1_000_000,
+        public_base_url: @origin <> "/",
+        hosted_port: 0,
+        hosted_test_account: @test_account,
+        relay_name: :"hosted_http_#{System.unique_integer([:positive])}"
+      )
+
+    Process.unlink(server)
+    on_exit(fn -> if Process.alive?(server), do: Supervisor.stop(server) end)
+    server
+  end
+
+  defp connector_id(n) do
+    "00000000-0000-4000-8000-" <> String.pad_leading(Integer.to_string(n), 12, "0")
+  end
+
+  defp connector_message(relay, person, conversation) do
+    [{{^person, sender, ^conversation}, %{origin: origin}}] =
+      Enum.filter(relay_engine(relay).messages, fn {{p, _, id}, _} ->
+        p == person and id == conversation
+      end)
+
+    {sender, origin}
+  end
+
+  defp connector_person_write(relay, sender, conversation, type, op, extra) do
+    frame =
+      Map.merge(extra, %{
+        "v" => 1,
+        "type" => type,
+        "op_id" => connector_id(op),
+        "sender_id" => sender,
+        "message_id" => conversation,
+        "request_revision" => 1
+      })
+
+    assert {:ok, line} =
+             Relay.request_line(relay, "fixture-recipient", JSON.encode!(frame) <> "\n")
+
+    assert {:ok, response} = JSON.decode_line(line)
+    response
+  end
+
+  defp delete_connector(port, path) do
+    request(port, "DELETE #{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  end
 
   defp hosted_post(relay, path, body) do
     conn =

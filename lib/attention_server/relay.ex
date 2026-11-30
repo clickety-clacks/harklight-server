@@ -25,6 +25,7 @@ defmodule AttentionServer.Relay do
     BounceDecision,
     BouncePolicy,
     ChangeLog,
+    ConnectorGrants,
     Conversation,
     ConversationFiles,
     Diagnostics,
@@ -352,6 +353,10 @@ defmodule AttentionServer.Relay do
 
   def hosted_account_create(server, account_ref),
     do: GenServer.call(server, {:hosted_account_create, account_ref}, :infinity)
+
+  @doc false
+  def connector_grant(server, operation, id, body),
+    do: GenServer.call(server, {:connector_grant, operation, id, body}, :infinity)
 
   @doc """
   Issue a one-use browser sign-in for a hosted person under its server-held owner
@@ -1451,6 +1456,30 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:delete_hosted_group, _}, _from, state),
+    do: {:reply, {:error, :not_found}, state}
+
+  defp dispatch_call({:connector_grant, operation, id, body}, _from, %{deployment_mode: :saas} = state) do
+    engine = state.store.engine
+
+    {next, result, touched} =
+      Engine.with_touches(engine, &ConnectorGrants.transition(&1, operation, id, body, state.clock.()))
+
+    if MapSet.size(touched) == 0 do
+      {:reply, result, state}
+    else
+      grant_id = if operation == :provision, do: body["grant_id"], else: id
+      grant = Map.fetch!(next.connector_grants, grant_id)
+      audit = %{person: grant.person, actor: "hosted_component", action: "connector_#{operation}"}
+      next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+
+      case commit(state.store, next, audit) do
+        {:ok, store} -> {:reply, result, %{state | store: store}}
+        _ -> {:reply, {:error, :storage_unavailable}, state}
+      end
+    end
+  end
+
+  defp dispatch_call({:connector_grant, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
 
   defp dispatch_call({:hosted_account_create, account_ref}, _from, state) do

@@ -1739,7 +1739,7 @@ defmodule AttentionServer.Store do
   # delivery acks and the owning device of every touched scope.
   defp keyed_address_valid?(engine, {:row, :origin_feeds, {person, origin} = scope}) do
     not Map.has_key?(engine.origin_feeds, scope) or
-      get_in(engine.devices, [origin, :person]) == person
+      Conversation.historical_origin?(engine, person, origin)
   end
 
   defp keyed_address_valid?(engine, {:origin_feed, {person, _origin} = scope, {:entry, seq}}) do
@@ -1808,6 +1808,7 @@ defmodule AttentionServer.Store do
     :browser_sign_ins,
     :maintainer_grants,
     :hosted_accounts,
+    :connector_grants,
     :hosted_organizations,
     :local_organizations,
     :delivery_states,
@@ -1869,6 +1870,9 @@ defmodule AttentionServer.Store do
 
   defp valid_keyed_row?(engine, :hosted_accounts, ref, record),
     do: valid_hosted_account?(engine, ref, record)
+
+  defp valid_keyed_row?(engine, :connector_grants, id, record),
+    do: AttentionServer.ConnectorGrants.valid_record?(engine, id, record)
 
   defp valid_keyed_row?(engine, :hosted_organizations, ref, record),
     do: Engine.valid_hosted_organization?(engine, ref, record)
@@ -2898,6 +2902,9 @@ defmodule AttentionServer.Store do
         BrowserSignIn.valid_state?(engine) and
         valid_maintainers?(engine) and
         valid_hosted_accounts?(engine) and
+        Enum.all?(engine.connector_grants, fn {id, record} ->
+          AttentionServer.ConnectorGrants.valid_record?(engine, id, record)
+        end) and
         Enum.all?(engine.hosted_organizations, fn {ref, record} ->
           Engine.valid_hosted_organization?(engine, ref, record)
         end) and
@@ -3141,6 +3148,7 @@ defmodule AttentionServer.Store do
 
   defp valid_item?(engine, {person, sender, id} = key, record) do
     (owns?(engine, person, record.origin) or
+       AttentionServer.ConnectorGrants.historical_item?(engine, person, record.origin, sender) or
        (record.origin == sender and system_notice_actor?(engine, person, sender))) and
       record.message["sender_id"] == sender and record.message["message_id"] == id and
       valid_seq?(engine, person, record.accepted_seq) and
@@ -3624,7 +3632,9 @@ defmodule AttentionServer.Store do
         Map.has_key?(engine.persons, person)
 
   defp receipt_actor?(engine, person, key),
-    do: system_notice_actor?(engine, person, key) or actor_owns?(engine, person, key)
+    do:
+      system_notice_actor?(engine, person, key) or actor_owns?(engine, person, key) or
+        AttentionServer.ConnectorGrants.historical_origin?(engine, person, key)
 
   defp actor_owns?(engine, person, key),
     do:
