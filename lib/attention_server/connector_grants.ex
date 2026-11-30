@@ -142,14 +142,15 @@ defmodule AttentionServer.ConnectorGrants do
     end
   end
 
-  defp operate(engine, :updates, scope, %{"conversation" => conversation} = body, _now) do
+  defp operate(engine, :updates, {person, _, _} = scope, %{"conversation" => conversation} = body, _now) do
     limit = Map.get(body, "limit", @default_limit)
 
     with true <- Enum.all?(Map.keys(body), &(&1 in ~w(conversation after limit))),
          true <- is_integer(limit) and limit > 0 and limit <= @max_limit,
          {:ok, record} <- owned_item(engine, scope, conversation),
          feed = Map.fetch!(engine.origin_feeds, origin_scope(scope)),
-         {:ok, after_seq} <- position(feed, scope, conversation, Map.fetch(body, "after")) do
+         {:ok, after_seq} <- position(feed, scope, conversation, Map.fetch(body, "after")),
+         true <- not Engine.delivery_stopped?(engine, person) || {:error, :account_paused} do
       {engine, {:page, feed, scope, conversation, Resources.item_id(record), after_seq, limit}}
     else
       false -> {engine, {:error, :invalid_request}}

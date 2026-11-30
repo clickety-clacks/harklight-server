@@ -74,8 +74,9 @@ empty 400. The response is marked `Cache-Control: no-store`.
 | Status | Error | Meaning |
 | --- | --- | --- |
 | 400 | `invalid_json`, `invalid_request`, `invalid_message` | Body is malformed, inputs are invalid, or ordinary message validation refused the content. `invalid_message` may include a string `field`. |
+| 403 | `account_paused` | The existing account delivery pause prevents updates and new sends or replies. |
 | 404 | `not_found` | Account, active grant or exact owned target is absent. A foreign or nonexistent cursor also returns 404. DELETE returns 404 for an unknown binding. |
-| 409 | `grant_conflict`, `operation_conflict`, `already_closed`, `stale_request`, `account_paused` | Binding or operation mismatch, ordinary reply state conflict, or normal account delivery pause. |
+| 409 | `grant_conflict`, `operation_conflict`, `already_closed`, `stale_request` | Binding or operation mismatch or ordinary reply state conflict. |
 | 410 | `grant_revoked` | Provision attempted to reactivate the same revoked grant. |
 | 413 | `too_large` | JSON body exceeds the loopback request limit. |
 | 503 | `storage_unavailable` | The Server could not commit the operation. Retry with the same operation ID. |

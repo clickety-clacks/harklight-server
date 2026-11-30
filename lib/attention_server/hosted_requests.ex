@@ -84,6 +84,7 @@ defmodule AttentionServer.HostedRequests do
   end
 
   defp connector_status(:invalid_request), do: 400
+  defp connector_status(:account_paused), do: 403
   defp connector_status(:not_found), do: 404
   defp connector_status(:grant_revoked), do: 410
   defp connector_status(:storage_unavailable), do: 503

@@ -934,6 +934,18 @@ defmodule AttentionServer.HostedAccountTest do
       assert {409, %{"error" => "operation_conflict"}} =
                post(port, base <> "/reply", %{reply | "text" => "Different"})
 
+      assert {:ok, %{state: "STOPPED"}} = Relay.hosted_delivery_state(relay, person, "STOPPED")
+      assert {403, %{"error" => "account_paused"}} = post(port, base <> "/updates", page)
+
+      assert {403, %{"error" => "account_paused"}} =
+               post(port, base <> "/send", %{send_body | "op_id" => connector_id(32)})
+
+      assert {403, %{"error" => "account_paused"}} =
+               post(port, base <> "/reply", %{reply | "op_id" => connector_id(33)})
+
+      assert {:ok, %{state: "RESTORED"}} = Relay.hosted_delivery_state(relay, person, "RESTORED")
+      assert {200, ^chat_page} = post(port, base <> "/updates", next)
+
       assert {204, ""} = delete_connector(port, base)
       assert {204, ""} = delete_connector(port, base)
       assert {404, _} = post(port, base <> "/reply", reply)
