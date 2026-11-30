@@ -768,6 +768,51 @@ defmodule AttentionServer.HostedAccountTest do
       assert {404, _} = post(port, "/other", %{})
     end
 
+    test "connector grants bind to one Hosted account and scope send replay", %{port: port} do
+      assert {200, %{"person_id" => _}} = post(port, "/accounts", %{"account_ref" => "first"})
+      assert {200, %{"person_id" => _}} = post(port, "/accounts", %{"account_ref" => "second"})
+
+      grant = "00000000-0000-4000-8000-000000000001"
+      peer = "00000000-0000-4000-8000-000000000002"
+      other = "00000000-0000-4000-8000-000000000003"
+      first = %{"account_ref" => "first", "grant_id" => grant}
+      assert {200, provisioned} = post(port, "/connector-grants", first)
+      assert {200, ^provisioned} = post(port, "/connector-grants", first)
+      assert {409, _} = post(port, "/connector-grants", %{first | "account_ref" => "second"})
+      assert {200, _} = post(port, "/connector-grants", %{first | "grant_id" => peer})
+
+      assert {200, _} =
+               post(port, "/connector-grants", %{"account_ref" => "second", "grant_id" => other})
+
+      send_body = %{
+        "op_id" => "00000000-0000-4000-8000-000000000010",
+        "message" => %{"title" => "Connector test", "created_at" => 1}
+      }
+
+      assert {200, %{"conversation" => conversation, "item_id" => _} = sent} =
+               post(port, "/connector-grants/#{grant}/send", send_body)
+
+      assert {200, ^sent} = post(port, "/connector-grants/#{grant}/send", send_body)
+
+      assert {200, %{"conversation" => peer_conversation}} =
+               post(port, "/connector-grants/#{peer}/send", send_body)
+
+      assert {200, %{"conversation" => other_conversation}} =
+               post(port, "/connector-grants/#{other}/send", send_body)
+
+      assert MapSet.size(MapSet.new([conversation, peer_conversation, other_conversation])) == 3
+
+      for {caller, target} <- [
+            {grant, peer_conversation},
+            {peer, conversation},
+            {grant, other_conversation},
+            {other, conversation}
+          ] do
+        assert {404, _} =
+                 post(port, "/connector-grants/#{caller}/updates", %{"conversation" => target})
+      end
+    end
+
     test "notices use normal FYI delivery and persist a receipt scoped to the person", %{
       port: port,
       server: server
