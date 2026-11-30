@@ -267,9 +267,17 @@ defmodule AttentionServer.DashboardView do
     server = escape(invitation["server_name"] || "unknown server")
     enrollment = escape(invitation["enrollment_url"] || "unknown enrollment endpoint")
 
+    instructions =
+      if Keyword.get(chrome, :agent_enrollment_only, false) do
+        ~s(<p>This invitation connects an Agent. Share or copy the invitation, then use the setup command below.</p>)
+      else
+        ~s(<h2>Connect on iPhone</h2><p>Install a supported Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Devices. The account owner must approve that request separately.</p>)
+      end
+
     body =
       ~s(<h1>Invitation ready</h1>) <>
-        ~s(<section><p class="invitation-destination">Destination: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" readonly value="#{tappable}" style="width:100%"><p><button class="button" id="share-invitation" type="button">Share invitation</button> <button class="button" id="copy-invitation" type="button">Copy tappable link</button></p><label for="join-link">Full invitation for Paste</label><input id="join-link" readonly value="#{link}" style="width:100%"><p><button class="button" id="copy-full-invitation" type="button">Copy full link</button></p><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><p><button class="button" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></p><p id="share-status" role="status" aria-live="polite"></p></section>) <>
+        ~s(<section><p class="invitation-destination">Destination: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>#{instructions}<label for="tappable-link">Tappable invitation link</label><input id="tappable-link" readonly value="#{tappable}" style="width:100%"><p><button class="button" id="share-invitation" type="button">Share invitation</button> <button class="button" id="copy-invitation" type="button">Copy tappable link</button></p><label for="join-link">Full invitation for Paste</label><input id="join-link" readonly value="#{link}" style="width:100%"><p><button class="button" id="copy-full-invitation" type="button">Copy full link</button></p><p id="share-status" role="status" aria-live="polite"></p></section>) <>
+        ~s(<section><h2>Agent CLI setup</h2><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><p><button class="button" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></p></section>) <>
         ~s(#{new_invitation_form(new_request_id)}<p><a href="/devices">Back to devices</a></p><script src="/invitation-share.js" defer></script>)
 
     layout(person, "Invitation ready", body, chrome)
