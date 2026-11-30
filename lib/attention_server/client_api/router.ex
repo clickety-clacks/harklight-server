@@ -246,6 +246,18 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["files", "fu" <> _],
+         {:ok, Reads, :get_file, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), Reads, :get_postgres_file, ctx, opts, [mode])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
          ["items", "i" <> _ | _],
          {:ok, Reads, handler, params, _},
          request_id

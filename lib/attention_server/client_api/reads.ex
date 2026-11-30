@@ -36,7 +36,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   alias AttentionServer.ClientAPI.{Context, Errors, PeopleProfiles, Projection, Resources, Search, SharedAttachments, SharedCapability, SharedContinuation, SharedReads}
   alias AttentionServer.ClientAPI.Auth
   alias AttentionServer.Repository.RecipientItems
-  alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, EntryViews, Identities, Settings, SharedAccess, Transaction}
+  alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, EntryViews, Identities, Settings, SharedAccess, Transaction, Uploads}
 
   # The client features still behind an operator flag at 0.2 (contract §4).
   @client_features ~w(server_matched_push_routing priority_level_editing)
@@ -222,20 +222,27 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp postgres_recipient_read(conn, auth, read) do
-    Transaction.snapshot(fn ->
-      with {:ok, %{kind: kind, person: person} = principal} when kind in [:browser, :device] <-
-             postgres_authority(conn, auth),
-           :ok <- Settings.check_active(person),
-           {:ok, capability} <- SharedCapability.parse(conn) do
+    postgres_recipient_snapshot(conn, auth, fn principal ->
+      with {:ok, capability} <- SharedCapability.parse(conn) do
         read.(principal, capability)
-      else
-        {:ok, _agent} -> {:error, :not_found}
-        {:error, :unavailable} -> {:error, :retry_later}
-        error -> error
       end
       |> case do
         {:error, token, field} -> {:error, {to_string(token), field}}
         result -> result
+      end
+    end)
+  end
+
+  defp postgres_recipient_snapshot(conn, auth, read) do
+    Transaction.snapshot(fn ->
+      with {:ok, %{kind: kind, person: person} = principal} when kind in [:browser, :device] <-
+             postgres_authority(conn, auth),
+           :ok <- Settings.check_active(person) do
+        read.(principal)
+      else
+        {:ok, _agent} -> {:error, :not_found}
+        {:error, :unavailable} -> {:error, :retry_later}
+        error -> error
       end
     end)
   end
@@ -323,27 +330,68 @@ defmodule AttentionServer.ClientAPI.Reads do
   @doc false
   def get_file(conn, %Context{} = ctx) do
     case file_result_for_request(conn, ctx) do
-      {:ok, file} ->
-        tag = file_etag(file)
+      {:ok, file} -> send_download(conn, ctx.principal, file)
+      error -> respond(conn, error)
+    end
+  end
 
-        conn =
-          conn
-          |> put_resp_header("etag", tag)
-          |> put_resp_header("cache-control", "private, no-cache")
+  @doc false
+  def get_postgres_file(conn, %Context{params: %{file_id: "fu" <> id}}, mode) do
+    result =
+      postgres_recipient_snapshot(conn, {:certificate, mode}, fn principal ->
+        Uploads.ordinary_download(principal.person, id)
+      end)
 
-        cond do
-          not_modified?(conn, tag) ->
-            send_resp(conn, 304, "")
+    case result do
+      {:ok, file} -> spool_download(conn, file)
+      {:error, token} = error when token in [:unauthorized, :account_paused, :not_found, :retry_later] ->
+        respond(conn, error)
 
-          Map.has_key?(file, :path) ->
-            conn |> file_headers(ctx.principal, file) |> send_file(200, file.path)
+      _ -> respond(conn, {:error, :storage_unavailable})
+    end
+  end
 
-          true ->
-            conn |> file_headers(ctx.principal, file) |> send_resp(200, file.data)
+  # Copy after releasing the authority snapshot. Each read still requires a
+  # completed upload of the same account, and a missing or changed chunk
+  # fails verification before any response headers are sent.
+  defp spool_download(conn, file) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+    directory = Path.join(System.tmp_dir!(), "harklight-upload-response-" <> suffix)
+    path = Path.join(directory, "upload")
+
+    case File.mkdir(directory) do
+      :ok ->
+        try do
+          with :ok <- File.chmod(directory, 0o700),
+               {:ok, :ok} <-
+                 File.open(path, [:write, :binary, :exclusive], &Uploads.copy_download(file, &1)) do
+            send_download(conn, %{kind: :device}, Map.put(file, :path, path))
+          else
+            _ -> respond(conn, {:error, :storage_unavailable})
+          end
+        after
+          _ = File.rm(path)
+          _ = File.rmdir(directory)
         end
 
-      error ->
-        respond(conn, error)
+      {:error, _} ->
+        respond(conn, {:error, :storage_unavailable})
+    end
+  end
+
+  defp send_download(conn, principal, file) do
+    tag = file_etag(file)
+    conn = read_headers(conn, tag)
+
+    cond do
+      not_modified?(conn, tag) ->
+        send_resp(conn, 304, "")
+
+      Map.has_key?(file, :path) ->
+        conn |> file_headers(principal, file) |> send_file(200, file.path)
+
+      true ->
+        conn |> file_headers(principal, file) |> send_resp(200, file.data)
     end
   end
 
