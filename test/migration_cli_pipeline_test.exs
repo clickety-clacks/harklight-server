@@ -15,18 +15,24 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       on_exit(fn -> File.rm_rf!(root) end)
       schema_fixture = CompatibilityScenarios.fixture(Path.join(root, "source"))
       certs = Path.join(schema_fixture.root, "certs")
-      TLSFixtures.make_self_signed_client!(certs, "progress")
-      progress_der = TLSFixtures.certificate_der!(certs, "progress")
-      fixture = put_in(schema_fixture.ders[:progress], progress_der)
+      extra_ders =
+        for role <- [:progress, :hidden], into: %{} do
+          name = Atom.to_string(role)
+          TLSFixtures.make_self_signed_client!(certs, name)
+          {role, TLSFixtures.certificate_der!(certs, name)}
+        end
+
+      fixture = update_in(schema_fixture.ders, &Map.merge(&1, extra_ders))
       {:ok, relay} = CompatibilityScenarios.start(schema_fixture)
-      {history, shared_profiles, group_views, device_views} = try do
+      {history, shared_profiles, group_views, device_views, hidden_item, hidden_key} = try do
         history = CompatibilityScenarios.run(relay, schema_fixture)
         opts = Router.init(relay: relay, auth: :device)
 
         # Keep both original Schema 2 accounts intact, including the empty
         # account used to check cross-account refusal of person-local IDs.
         assert :ok = Relay.setup_person(relay, "synthetic-progress")
-        assert {:ok, progress_key} = Relay.setup_device_certificate(relay, "synthetic-progress", progress_der)
+        assert {:ok, progress_key} =
+                 Relay.setup_device_certificate(relay, "synthetic-progress", fixture.ders.progress)
         assert :ok = Relay.setup_sender(relay, progress_key, "app:compatibility")
         item = add_dismissed_progress(fixture, opts)
         history = Map.put(history, "progress_item", item)
@@ -60,7 +66,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert %{status: 401} = group_views[{nil, "groups"}]
         assert %{status: 400, body: %{"field" => "features"}} = group_views[{:phone, "groups"}]
         assert %{status: 404} = group_views[{:phone, "shared_messages"}]
-        {history, shared_profiles, group_views, device_views}
+        assert :ok = Relay.setup_person(relay, "synthetic-hidden-entry")
+        assert {:ok, hidden_key} =
+                 Relay.setup_device_certificate(relay, "synthetic-hidden-entry", fixture.ders.hidden)
+        assert :ok = Relay.setup_sender(relay, hidden_key, "app:compatibility")
+        {history, shared_profiles, group_views, device_views, add_hidden_entry(fixture, opts), hidden_key}
       after
         GenServer.stop(relay)
       end
@@ -78,6 +88,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       map = Path.join(root, "material-map.json")
       File.write!(map, JSON.encode!(material))
       source = Path.join(fixture.root, "relay.sqlite3")
+      hidden_entry = hide_retained_entry(source, hidden_item, hidden_key)
       original = File.read!(source)
       bundle = Path.join(root, "bundle")
       receipt = Path.join(root, "receipt.json")
@@ -124,6 +135,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, %{"migration_ready" => false}} = CLI.run(["capabilities"])
         assert {:error, :invalid_arguments} = CLI.run(["activate", "--receipt", receipt])
         verify_device_reads(fixture, history, shared_profiles, group_views, device_views, uri.port, password)
+        verify_hidden_entry(hidden_entry)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -274,8 +286,64 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       id
     end
 
-    defp device_write(fixture, role, path, body, suffix) do
-      Plug.Test.conn(:post, path, JSON.encode!(body))
+    defp add_hidden_entry(fixture, opts) do
+      message = %{"title" => "Visible before full bounce", "created_at" => 11}
+
+      assert %{status: 200, body: %{"message" => %{"item_id" => item}}} =
+               fixture
+               |> device_write(:hidden, "/v2/agent/messages",
+                   %{"sender" => "app:compatibility", "message" => message,
+                     "session" => "20000000-0000-4000-8000-000000000004"}, "4")
+               |> Router.call(opts)
+               |> group_view()
+
+      assert %{status: 200, body: %{"message" => %{"revision" => 2}}} =
+               fixture
+               |> device_write(:hidden, "/v2/agent/messages/#{item}",
+                   %{"message" => %{message | "title" => "Retained revision"}}, "5", :put)
+               |> Plug.Conn.put_req_header("if-match", "1")
+               |> Router.call(opts)
+               |> group_view()
+
+      item
+    end
+
+    defp hide_retained_entry(path, item, device_key) do
+      alias AttentionServer.{ChangeLog, Engine, Store}
+      alias AttentionServer.ClientAPI.{FeedRenderer, Resources}
+
+      person = "synthetic-hidden-entry"
+      assert {:ok, store} = Store.open_relay(path)
+      try do
+        assert {:ok, key} = Resources.item_key(store.engine, person, item)
+        context = %{engine: store.engine, store: store, view: nil, compact_entries?: true}
+        assert {:ok, rows, false, _} = ChangeLog.read(store, person, 0, 200)
+        assert %{kind: :entry, resource_id: resource} = row = Enum.find(rows, fn row ->
+          match?({:ok, %{"item_id" => ^item, "kind" => "revision"}},
+            FeedRenderer.render(context, device_key, row))
+        end)
+        assert {:entry, seq} = ChangeLog.decode_resource(resource)
+
+        # Seed the final durable visibility state while keeping the revision's
+        # real conversation fact and change-log row in the stopped store.
+        {engine, :ok, touched} = Engine.with_touches(store.engine, fn engine ->
+          record = Map.fetch!(engine.messages, key)
+          record = Map.put(record, "full_bounced_at_ms", record.revision_accepted_at + 1)
+          {Engine.put_message(engine, key, record), :ok}
+        end)
+        assert {:ok, hidden} = Store.commit(store, {engine, touched},
+                 %{person: person, actor: "fixture", action: "full_bounce"})
+        assert {:ok, retained, false, _} = ChangeLog.read(hidden, person, 0, 200)
+        assert row in retained
+        assert :skip = FeedRenderer.render(%{context | engine: hidden.engine, store: hidden}, device_key, row)
+        {person, item, seq, row.rev}
+      after
+        Store.close(store)
+      end
+    end
+
+    defp device_write(fixture, role, path, body, suffix, method \\ :post) do
+      Plug.Test.conn(method, path, JSON.encode!(body))
       |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1,
           ssl_cert: Map.fetch!(fixture.ders, role)})
       |> Plug.Conn.put_req_header("content-type", "application/json")
@@ -497,6 +565,22 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert skipped > 0
       assert more == catchup["more"]
       assert position == catchup["rev"]
+    end
+
+    defp verify_hidden_entry({person, item, seq, rev}) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.Repository.Postgres.{Attributes, EntryViews, Streams, Transaction}
+
+      id = ChangeLog.entry_resource(seq)
+      assert {:ok, :skip} = Transaction.snapshot(fn ->
+        assert {:ok, rows, false, _} = Streams.person_page(person, 0, 200)
+        assert Enum.any?(rows, &match?(%{kind: "entry", resource_id: ^id, rev: ^rev}, &1))
+        assert {:ok, %{rows: [[body]]}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [EntryViews.feed_family(), Attributes.key({person, seq})])
+        assert {:ok, {^item, ^seq}} = Attributes.decode(body)
+        {:ok, EntryViews.feed_change(person, seq, rev)}
+      end)
     end
 
     defp assert_device_me_parity(expected, observed) do

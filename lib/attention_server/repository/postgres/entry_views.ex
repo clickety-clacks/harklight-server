@@ -33,10 +33,12 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
           :skip
 
         {item, position} when is_binary(item) and position in 1..@max_position ->
-          with {:ok, %{"rev" => newest} = entry} when is_integer(newest) <-
+          with {:ok, _} <- visible_head(person, item),
+               {:ok, %{"rev" => newest} = entry} when is_integer(newest) <-
                  view_fact(@rows, address(person, item, position)) do
             if newest > rev, do: :skip, else: {:ok, Resources.stamp(entry, rev)}
           else
+            {:error, :not_found} -> :skip
             _ -> {:error, :storage_unavailable}
           end
 
