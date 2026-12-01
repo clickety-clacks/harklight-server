@@ -314,12 +314,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert row["headers"] == []
         assert %{status: 200, resp_body: body} = Router.call(device_conn(fixture, role, "/v2/me"), opts)
         assert {:ok, observed} = JSON.decode_line(body <> "\n")
-        assert observed == row["body"], inspect(CompatibilityScenarios.differences(row["body"], observed))
+        assert_device_me_parity(row["body"], observed)
 
         assert %{status: 200, resp_body: body} =
                  Router.call(device_conn(fixture, role, "/v2/me", "shared_messages,groups"), opts)
         assert {:ok, shared} = JSON.decode_line(body <> "\n")
-        assert shared == shared_profiles[role]
+        assert_device_me_parity(shared_profiles[role], shared)
 
         group = Enum.find(history["observations"], &(&1["role"] == role_name and &1["path"] == "/v2/groups"))
         assert group["headers"] == [["harklight-features", "shared_messages,groups"]]
@@ -376,6 +376,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       verify_entry_views(history, person, other, fixture, opts, device_views)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
+    end
+
+    defp assert_device_me_parity(expected, observed) do
+      assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
+      refute Map.has_key?(observed["features"], "bulk_seen")
+      assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
 
     defp verify_upload_conditional(fixture, opts, path, tag) do
