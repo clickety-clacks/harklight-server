@@ -91,6 +91,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "message": { "type": "object", "description": "Current message content, passed through unchanged" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Every file the item offers: the current revision's files plus any earlier revision's files that the current answer_ui references by name. Answer forms validate against this list alone." },
         "seen": { "type": "boolean", "description": "Mark Seen for the current substantive revision (today's opened)" },
+        "progress_dismissed": { "type": "boolean", "description": "The recipient dismissed this Progress item. Missing means false." },
         "created_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Display only: the record's stored acceptance time. Absent when the record has none; every item accepted by 0.2 has it." },
         "arrival": { "type": "integer", "minimum": 1, "description": "Today's per-person free-order arrival counter; orders the new-messages area. Absent on items from before free order, which sit in Rank.group earlier_messages." },
         "thread": { "type": "string", "description": "The item's effective group thread (possibly inherited). Group key is (sender, thread); members are adjacent in Rank.key order." },
@@ -505,12 +506,38 @@ or the recipient's setting is `"all"`.
 The opt-in device [bulk Seen operation](bulk-seen.md) marks an explicit
 snapshot of displayed FYIs. Discover support through `features.bulk_seen`.
 
+Discover Progress dismissal with `GET /v2/me` and
+`features.progress_dismissal: true` on the Relay-backed device or browser
+API. Older servers and the native PostgreSQL read-only API omit this
+capability. Clients offer dismissal only when it is advertised.
+
+Dismiss takes the displayed Progress item's positive `request_revision`
+and a required `Idempotency-Key`. Use the usual browser write Origin and
+shared/group capability checks where applicable. Only Progress FYIs are
+eligible, including finished and Seen Progress. Dismiss leaves Seen,
+Chat, detail and history access intact. A mismatched revision returns
+`409 stale_request` with field `request_revision`. An eligible revision
+of a non-Progress item returns `400 unsupported`. Shared frozen history
+retains its usual write refusal.
+
+A successful dismiss returns `WriteResult.item` with
+`progress_dismissed: true`. Device and browser snapshots and the person
+feed carry the same field. A shared item's dismissal belongs to that
+recipient. Clients keep the item in their cache and hide it from their
+list while the field is true. A newer revision with changed Progress
+content clears dismissal with an item change on the same ID. Repeated
+Progress content, Seen and Chat changes preserve dismissal. Same-key
+successful replay returns the current item and confirms the original
+write without changing the current dismissal. A duplicate intent while
+already dismissed creates no second item change.
+
 Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 `WriteResult` holding the resources it changed at their new `rev`.
 
 | Request | Body |
 |---|---|
 | `POST /v2/items/{item_id}/seen` | `{}` |
+| `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
 | `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note |
@@ -1564,7 +1591,11 @@ send replay. It leaves the acceptance of the write and the Agent reply
   integer `revision`; a missing or mismatched precondition answers
   `412 precondition_failed`. A retracted message refuses revision with
   `409 already_retracted`. Progress updates are revisions of an FYI using
-  its `progress` member. On send, `supersedes` closes earlier messages of
+  its `progress` member. A session-backed Progress FYI has the existing
+  recipient Chat route. An explicitly declared process sender has no writable
+  Chat. A changed Progress payload can make a dismissed recipient item
+  reappear with the same ID. Dismissal has no Agent write or feed event.
+  On send, `supersedes` closes earlier messages of
   the same agent and sender under today's transition rules. Duplicates
   are considered once in input order. Invalid, missing or inaccessible,
   and already-terminal targets produce `invalid`, `unknown` and `closed`

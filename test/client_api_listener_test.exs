@@ -1365,6 +1365,113 @@ defmodule AttentionServer.ClientAPIListenerTest do
       end
     end
 
+    for surface <- [:device, :browser] do
+      @tag surface: surface
+      test "#{surface} dismisses Progress at an exact revision and replay follows the current item", ctx do
+        surface = ctx.surface
+        other_surface = if surface == :device, do: :browser, else: :device
+        message = %{progress_message() | "progress" => %{"percent" => 10}}
+        id = send_progress(ctx, message)
+        path = "/v2/items/#{id}"
+
+        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
+        assert json(me)["features"]["progress_dismissal"] == true
+        assert %{status: 200} = detail = progress_request(ctx, other_surface, "GET", path)
+        assert %{"item" => %{"request_revision" => 1, "seen" => false, "chat" => %{"available" => true}}} =
+                 json(detail)
+
+        assert %{status: 200} = origin_before =
+                 progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
+
+        changes = "/v2/changes?after=#{json(detail)["rev"]}"
+        {conn, feed} = open_progress_feed(ctx, other_surface, changes)
+        key = progress_op()
+        assert %{status: 200} = dismissed = dismiss_progress(ctx, surface, id, 1, key)
+        assert %{"item" => %{"item_id" => ^id, "seen" => false, "progress_dismissed" => true}} =
+                 json(dismissed)
+
+        dismissed_item = json(dismissed)["item"]
+        rev = dismissed_item["rev"]
+        {conn, event} = progress_change_at(conn, feed, rev)
+        assert %{event: "item", id: ^rev, data: ^dismissed_item} = event
+        Mint.HTTP.close(conn)
+        assert %{status: 200} = batch = progress_request(ctx, other_surface, "GET", changes)
+        assert %{"changes" => [%{"kind" => "item", "data" => ^dismissed_item}]} = json(batch)
+        assert %{status: 200} = origin_after =
+                 progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
+        assert json(origin_before) == json(origin_after)
+
+        assert %{status: 200} = repeat = dismiss_progress(ctx, other_surface, id, 1, progress_op())
+        assert json(repeat) == json(dismissed)
+
+        assert %{status: 200} = chat =
+                 progress_request(
+                   ctx,
+                   other_surface,
+                   "POST",
+                   path <> "/replies",
+                   [{"content-type", "application/json"}, {"idempotency-key", progress_op()},
+                    {"origin", ctx.origin}],
+                   JSON.encode!(%{"text" => "How is it going?"})
+                 )
+        assert %{"entry" => %{"request_revision" => 1}} = json(chat)
+        assert %{status: 200} = still_dismissed = progress_request(ctx, surface, "GET", path)
+        assert %{"item" => %{"request_revision" => 1, "progress_dismissed" => true}} =
+                 json(still_dismissed)
+
+        assert %{status: 200} = seen = mark_progress_seen(ctx, other_surface, id)
+        assert %{"item" => %{"seen" => true, "progress_dismissed" => true}} = json(seen)
+
+        same = Map.put(message, "created_at", 2)
+        same_headers = [
+          {"content-type", "application/json"},
+          {"idempotency-key", progress_op()},
+          {"if-match", "1"}
+        ]
+        same_body = JSON.encode!(%{"message" => same})
+
+        for _ <- 1..2 do
+          assert %{status: 200} = resent =
+                   progress_request(ctx, :agent, "PUT", "/v2/agent/messages/#{id}", same_headers, same_body)
+          assert json(resent)["message"]["revision"] == 2
+        end
+        assert %{status: 200} = unchanged = progress_request(ctx, other_surface, "GET", path)
+        assert %{"item" => %{"request_revision" => 2, "progress_dismissed" => true}} =
+                 json(unchanged)
+
+        after_same = "/v2/changes?after=#{json(unchanged)["rev"]}"
+        {conn, feed} = open_progress_feed(ctx, surface, after_same)
+        newer = Map.merge(same, %{"progress" => %{"percent" => 100}, "title" => "Complete"})
+        assert %{status: 200} = revise_progress(ctx, id, 2, newer)
+        assert %{status: 409} = stale = dismiss_progress(ctx, surface, id, 2, progress_op())
+        assert %{"error" => "stale_request", "field" => "request_revision"} = json(stale)
+
+        assert %{status: 200} = replay = dismiss_progress(ctx, other_surface, id, 1, key)
+        assert header(replay, "idempotent-replayed") == ["true"]
+        assert %{"item" => %{"item_id" => ^id, "request_revision" => 3} = visible} = json(replay)
+        refute visible["progress_dismissed"]
+
+        {conn, event} = progress_change_at(conn, feed, visible["rev"])
+        assert %{event: "item", data: ^visible} = event
+        Mint.HTTP.close(conn)
+
+        assert %{status: 200} = inbox = progress_request(ctx, surface, "GET", "/v2/inbox")
+        assert [^visible] = Enum.filter(json(inbox)["items"], &(&1["item_id"] == id))
+
+        assert %{status: 200} = finished = dismiss_progress(ctx, surface, id, 3, progress_op())
+        assert json(finished)["item"]["progress_dismissed"]
+
+        assert %{status: 409} = conflict = dismiss_progress(ctx, surface, id, 3, key)
+        assert json(conflict)["error"] == "idempotency_conflict"
+      end
+    end
+
+    test "ordinary FYI cannot be dismissed as Progress", ctx do
+      id = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      assert %{status: 400} = refused = dismiss_progress(ctx, :device, id, 1, progress_op())
+      assert json(refused)["error"] == "unsupported"
+    end
+
     # Opt in with paths to checksum-verified releases or a local Agent build.
     for binary <-
           String.split(System.get_env("HARKLIGHT_PROGRESS_AGENT_BINARIES", ""), ":", trim: true),
@@ -1703,6 +1810,19 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp progress_write(ctx, method, path, body, headers) do
     headers = [{"idempotency-key", progress_op()}, {"content-type", "application/json"} | headers]
     progress_request(ctx, :agent, method, path, headers, JSON.encode!(body))
+  end
+
+  defp dismiss_progress(ctx, surface, id, revision, key) do
+    headers = [
+      {"content-type", "application/json"},
+      {"idempotency-key", key},
+      {"origin", ctx.origin}
+    ]
+
+    progress_request(
+      ctx, surface, "POST", "/v2/items/#{id}/dismiss", headers,
+      JSON.encode!(%{"request_revision" => revision})
+    )
   end
 
   defp mark_progress_seen(ctx, surface, id) do

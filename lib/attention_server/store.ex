@@ -1246,6 +1246,7 @@ defmodule AttentionServer.Store do
   end
 
   defp rank_change_persons(touched, _heads, %{item_refresh: _}), do: touched
+  defp rank_change_persons(touched, _heads, %{progress_dismissal: _}), do: touched
 
   defp rank_change_persons(touched, heads, _audit),
     do: MapSet.union(touched, MapSet.new(Map.keys(heads)))
@@ -1285,6 +1286,7 @@ defmodule AttentionServer.Store do
       log =
         case audit do
           %{item_refresh: keys} -> AttentionServer.ChangeLog.refresh_items(old, keys)
+          %{progress_dismissal: _} -> progress_dismissal_log(old, audit)
           _ -> keyed_change_log(store, next, touched, projected)
         end
 
@@ -2072,6 +2074,18 @@ defmodule AttentionServer.Store do
     AttentionServer.ChangeLog.append_shared_freeze(log, person, id, group?)
   end
 
+  defp progress_dismissal_log(engine, %{progress_dismissal: {person, _, _, _, resource}}) do
+    case resource do
+      {:ordinary, key} ->
+        AttentionServer.ChangeLog.refresh_items(engine, [key])
+
+      {:shared, id} ->
+        engine
+        |> AttentionServer.ChangeLog.refresh_items([])
+        |> AttentionServer.ChangeLog.append_shared_item(person, id)
+    end
+  end
+
   defp shared_send_log(log, engine, %{shared_send_receipt: {scope, _, _, id, outcomes}}) do
     session = Map.get(Map.fetch!(engine.shared_messages, id), "session")
     log = AgentChangeLog.append_shared_message(log, scope, id, session)
@@ -2314,6 +2328,7 @@ defmodule AttentionServer.Store do
       if store.change_log do
         case audit do
           %{item_refresh: keys} -> AttentionServer.ChangeLog.refresh_items(store.engine, keys)
+          %{progress_dismissal: _} -> progress_dismissal_log(store.engine, audit)
           _ -> AttentionServer.ChangeLog.commit_log(store.engine, next, projected_entries)
         end
       end
@@ -2441,6 +2456,7 @@ defmodule AttentionServer.Store do
              [audit.person, audit.actor, audit.action, System.system_time(:millisecond)]
            ),
          {:ok, heads, agent_heads} <- KeyedTransaction.append_change_logs(db, log, version + 1),
+         :ok <- KeyedTransaction.write_progress_dismissal_receipt(db, audit),
          :ok <- record_committed_migration(db, audit),
          :ok <- KeyedTransaction.write_auth_changes(db, audit),
          :ok <- Sqlite3.execute(db, "COMMIT") do

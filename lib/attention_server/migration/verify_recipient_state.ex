@@ -33,7 +33,8 @@ defmodule AttentionServer.Migration.VerifyRecipientState do
            {:member, :opened_revisions, {person, sender, external, revision}}),
          seen = if(opened == true, do: revision),
          expected = Attributes.encode(%{visible: BounceDecision.person_visible?(record),
-           substantive_revision: revision, origin_result: Map.get(record, :origin_result)}),
+           substantive_revision: revision, origin_result: Map.get(record, :origin_result)}
+           |> Map.merge(Map.take(record, [:progress_dismissed_revision]))),
          {:ok, %{rows: [[^seen, ^expected]]}} <- ImportSession.query(db,
            "SELECT seen_revision,attributes FROM harklight.message_recipients WHERE message_id=$1 AND person_id=$2", [id, person]) do
       :ok
