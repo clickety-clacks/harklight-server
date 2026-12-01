@@ -804,6 +804,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       response =
         principal
         |> me_base(engine.relay_instance_id, Engine.delivery_stopped?(engine, person), flags, state.upload_cap)
+        |> me_bulk_seen(principal)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
         |> with_sender_names(engine, principal)
@@ -941,6 +942,11 @@ defmodule AttentionServer.ClientAPI.Reads do
       }
     }
   end
+
+  defp me_bulk_seen(response, %{kind: :device}),
+    do: put_in(response, ["features", "bulk_seen"], true)
+
+  defp me_bulk_seen(response, _principal), do: response
 
   defp me_organization_features(response, [], _groups?), do: response
 

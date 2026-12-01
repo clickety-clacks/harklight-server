@@ -502,6 +502,9 @@ or the recipient's setting is `"all"`.
 
 ## 5. Writes
 
+The opt-in device [bulk Seen operation](bulk-seen.md) marks an explicit
+snapshot of displayed FYIs. Discover support through `features.bulk_seen`.
+
 Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 `WriteResult` holding the resources it changed at their new `rev`.
 
