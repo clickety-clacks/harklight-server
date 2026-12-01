@@ -89,7 +89,7 @@ defmodule AttentionServer.ClientAPI.Router do
 
   require Logger
 
-  alias AttentionServer.ClientAPI.{AgentReads, AgentWrites, Auth, Context, Errors, GroupRoutes, Projection, Reads, Writes}
+  alias AttentionServer.ClientAPI.{AgentReads, AgentWrites, Auth, Context, Errors, GroupRoutes, Projection, Reads, SharedReads, Writes}
   alias AttentionServer.{Diagnostics, Relay}
   alias AttentionServer.Repository.Postgres.{Identities, Settings}
 
@@ -301,6 +301,19 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["items", "shared_" <> _, "revisions", _],
+         {:ok, Reads, :get_revision, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), SharedReads, :get_postgres_revision, ctx, opts,
+      [opts.shared_features, {:certificate, mode}])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
          ["items", "i" <> _ | _],
          {:ok, Reads, handler, params, _},
          request_id
@@ -326,7 +339,7 @@ defmodule AttentionServer.ClientAPI.Router do
        )
        when is_map_key(@postgres_settings_writes, handler) do
     with {:ok, principal} <- Auth.web(conn, Identities, :postgres),
-         :ok <- postgres_settings_scope(principal, handler),
+         :ok <- postgres_settings_scope(principal),
          :ok <- Settings.check_active(principal.person),
          true <- pending_allowed?(conn.method, segments, principal) and
                    origin_ok?(conn, opts.auth, principal) do
@@ -436,9 +449,8 @@ defmodule AttentionServer.ClientAPI.Router do
   defp principal_allowed?(%{kind: :agent}, :nomatch), do: false
   defp principal_allowed?(_principal, _route), do: true
 
-  defp postgres_settings_scope(%{kind: :browser}, _handler), do: :ok
-  defp postgres_settings_scope(%{kind: :device}, :put_alerts), do: :ok
-  defp postgres_settings_scope(_principal, _handler), do: {:error, :not_found}
+  defp postgres_settings_scope(%{kind: kind}) when kind in [:browser, :device], do: :ok
+  defp postgres_settings_scope(_principal), do: {:error, :not_found}
 
   defp origin_ok?(conn, {:browser, _backend, origin}, %{kind: :browser}),
     do: Auth.browser_origin_ok?(conn, origin)

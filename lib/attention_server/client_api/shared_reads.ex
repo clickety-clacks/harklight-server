@@ -32,9 +32,9 @@ defmodule AttentionServer.ClientAPI.SharedReads do
   end
 
   @doc false
-  def get_postgres_revision(conn, %{params: %{item_id: id, n: raw_revision}}, features) do
+  def get_postgres_revision(conn, %{params: %{item_id: id, n: raw_revision}}, features, auth \\ :browser) do
     result = Transaction.snapshot(fn ->
-      with {:ok, %{kind: :browser, person: person}} <- Auth.web(conn, Identities, :postgres),
+      with {:ok, %{person: person}} <- postgres_recipient(conn, auth),
            :ok <- Settings.check_active(person),
            {:ok, %{shared?: true} = capability} <- SharedCapability.parse(conn),
            :ok <- SharedAccess.check(person, capability, features),
@@ -42,7 +42,7 @@ defmodule AttentionServer.ClientAPI.SharedReads do
            {:ok, revision} <- Reads.revision_number(raw_revision) do
         RecipientItems.shared_revision(:postgres, scope, revision)
       else
-        {:ok, _native} -> {:error, :not_found}
+        {:ok, %{shared?: false}} -> {:error, :not_found}
         {:error, :unavailable} -> {:error, :retry_later}
         {:error, token, field} -> {:error, {token, field}}
         {:error, _} = error -> error
@@ -53,6 +53,22 @@ defmodule AttentionServer.ClientAPI.SharedReads do
       {:error, {token, field}} when is_binary(token) -> Reads.respond(conn, {:error, token, field})
       {:ok, body} -> Errors.send_streamed_json(conn, 200, body, &Reads.streamed_read_headers/2)
       error -> Reads.respond(conn, error)
+    end
+  end
+
+  defp postgres_recipient(conn, :browser) do
+    case Auth.web(conn, Identities, :postgres) do
+      {:ok, %{kind: :browser}} = recipient -> recipient
+      {:ok, _other} -> {:error, :not_found}
+      error -> error
+    end
+  end
+
+  defp postgres_recipient(conn, {:certificate, mode}) do
+    case Auth.device(conn, {:postgres, mode}) do
+      {:ok, %{kind: :device}} = recipient -> recipient
+      {:ok, _other} -> {:error, :not_found}
+      error -> error
     end
   end
 
