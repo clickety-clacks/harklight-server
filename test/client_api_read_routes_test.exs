@@ -497,6 +497,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert %{"features" => features} = body(Reads.get_me(get("/v2/me"), ctx(ctx)))
     assert features == %{
              "alarm" => true,
+             "bulk_seen" => true,
              "choice_notes" => true,
              "handoff_captions" => true,
              "server_matched_push_routing" => false,
