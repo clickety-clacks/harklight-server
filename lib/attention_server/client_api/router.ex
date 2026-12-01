@@ -268,6 +268,18 @@ defmodule AttentionServer.ClientAPI.Router do
   end
 
   defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["agent", "messages", "i" <> _, "entries", _, "receipt"],
+         {:ok, AgentWrites, :chat_receipt, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), AgentWrites, :postgres_handoff_replay, ctx, opts, [mode])
+  end
+
+  defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
          ["agent", "messages", "i" <> _],

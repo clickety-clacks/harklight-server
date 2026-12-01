@@ -2,10 +2,12 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   @moduledoc false
 
   alias AttentionServer.{ChangeLog, Conversation, Engine}
-  alias AttentionServer.ClientAPI.AgentResources
+  alias AttentionServer.ClientAPI.{AgentResources, Resources}
   alias AttentionServer.Repository.AgentItems
   alias AttentionServer.Repository.Postgres.{Attributes, Items, Transaction}
   alias AttentionServer.Store.AuthSchema
+
+  @max_position 9_223_372_036_854_775_807
 
   def read({person, origin} = scope, item, mode) do
     with {:ok, key, record} <- AgentItems.owned_item(:postgres, scope, item),
@@ -21,6 +23,62 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
       {:error, reason} when reason in [:not_found, :unsupported] -> {:error, reason}
       _ -> {:error, :storage_unavailable}
     end
+  end
+
+  def handoff_entry({person, origin} = scope, item, position)
+      when position in 1..@max_position do
+    with {:ok, key, record} <- AgentItems.owned_item(:postgres, scope, item),
+         {:ok, head, rev, at, event} <- entry_fact(person, origin, item, position, key),
+         :ok <- supported_reply(event.payload),
+         {:ok, facts} <- answer_feed(scope, key, event),
+         events = Map.put(Map.get(facts, :conversation_events, %{}), {person, position}, event),
+         engine = struct!(Engine, Map.put(facts, :conversation_events, events)),
+         %{} = raw <- Resources.agent_entry(engine, key, record, position) do
+      {:ok, %{"rev" => head, "entry" => AgentResources.project_entry(raw, engine, scope, rev, at)}}
+    else
+      {:error, :not_found} = error -> error
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  def handoff_entry(_scope, _item, _position), do: {:error, :not_found}
+
+  defp entry_fact(person, origin, item, position, key) do
+    resource = ChangeLog.entry_resource(position)
+
+    with {:ok, %{rows: [[head, rev, at, body]]}} <-
+           Transaction.query(
+             """
+             SELECT stream.head, coalesce(stamp.revision, nullif(stream.seed_revision, 0)),
+                    first_seen.first_seen_at_ms, entry.body
+             FROM harklight.message_recipients AS recipient
+             JOIN harklight.messages AS message ON message.id=recipient.message_id
+               AND message.person_id=$1 AND message.origin_key=$2 AND message.kind='ordinary'
+             JOIN harklight.conversations AS convo ON convo.message_id=message.id
+             JOIN harklight.conversation_entries AS entry ON entry.conversation_id=convo.id AND entry.position=$4
+             JOIN harklight.stream_heads AS stream ON stream.person_id=$1 AND stream.origin_key=$2
+             LEFT JOIN harklight.stream_resource_revisions AS stamp ON stamp.person_id=$1 AND stamp.origin_key=$2
+               AND stamp.resource_kind='entry' AND stamp.resource_id=$5
+             LEFT JOIN harklight.stream_resource_revisions AS first_seen ON first_seen.person_id=$1 AND first_seen.origin_key=''
+               AND first_seen.resource_kind='entry' AND first_seen.resource_id=$5
+             WHERE recipient.person_id=$1 AND recipient.item_id=$3
+             """,
+             [person, origin, item, position, resource]
+           ),
+         true <- is_integer(rev) and rev > 0 and rev <= head,
+         {:ok, %{key: ^key, payload: %{"kind" => "discussion", "event_id" => event_id}} = event}
+         when is_binary(event_id) <- Attributes.decode(body) do
+      {:ok, head, rev, at, event}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  # Correlated replies and upload metadata need their own bounded lookup.
+  defp supported_reply(payload) do
+    if is_nil(payload["in_reply_to"]) and Map.get(payload, "files", []) == [],
+      do: :ok,
+      else: {:error, :storage_unavailable}
   end
 
   defp position({person, origin}, item, key) do
