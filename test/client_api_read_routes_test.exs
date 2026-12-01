@@ -471,6 +471,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert body["account"] == %{"state" => "active"}
 
     assert body["features"] == %{
+             "bulk_seen" => true,
              "alarm" => true,
              "choice_notes" => true,
              "handoff_captions" => true,

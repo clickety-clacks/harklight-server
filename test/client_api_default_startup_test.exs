@@ -228,6 +228,7 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
         assert me.status == 200
 
         assert decode(me)["features"] == %{
+                 "bulk_seen" => true,
                  "alarm" => true,
                  "choice_notes" => true,
                  "handoff_captions" => true,
