@@ -126,10 +126,19 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
         skill_path: __ENV__.file
       )
 
+    signed_in_history = fn ->
+      %{Plug.Test.conn(:get, "/api/connect-agent") | scheme: :https, port: 443}
+      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
+      |> DashboardReadHTTP.call(dashboard)
+    end
+
+    assert {:ok, %{"agent_connected" => false}} =
+             JSON.decode_line(signed_in_history.().resp_body <> "\n")
+
     {:ok, browser_owner} = DashboardBackend.resolve_session(backend, cookie)
     request_id = "00000000-0000-4000-8000-000000000001"
     {:ok, invitation} = DashboardBackend.create_invitation(backend, {browser_owner, request_id})
-    {request, approval} = request_agent_enrollment(c, invitation, "a2")
+    {request, approval} = request_agent_enrollment(c, invitation, "a2", %{"enrollment_kind" => "agent"})
     fields = %{
       "key" => approval["expected_device_id"],
       "deadline" => "",
@@ -151,6 +160,8 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     }
 
     assert {404, %{"error" => "not_found"}} = post(c, "/enroll", anonymous_request)
+    assert {404, %{"error" => "not_found"}} =
+             post(c, "/enroll", Map.put(anonymous_request, "enrollment_kind", "agent"))
 
     old_fields = %{
       "key" => c.legacy_pending.key,
@@ -167,14 +178,17 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
 
     assert approve.(approval["approval_code"], %{fields | "senders" => "app:fixture"}).status == 303
     assert_agent_enrollment(c, request, person, approval["expected_device_id"])
+    assert {:ok, %{"agent_connected" => true}} =
+             JSON.decode_line(signed_in_history.().resp_body <> "\n")
   end
 
-  defp request_agent_enrollment(c, invitation, identity) do
+  defp request_agent_enrollment(c, invitation, identity, fields \\ %{}) do
     request = %{
       "invite_token" => invitation["invite_token"],
       "status_secret" => String.duplicate("b", 64),
       "public_certificate" => File.read!(Path.join(c.certs, identity <> ".pem"))
     }
+    |> Map.merge(fields)
 
     assert {200, %{"state" => "pending", "approval_code" => code, "device_id" => key,
                    "expires_at" => deadline}} = post(c, "/enroll", request)

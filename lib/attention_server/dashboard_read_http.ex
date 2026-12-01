@@ -257,6 +257,9 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   # A hosted deployment sends a browser with no usable dashboard session to its
   # sign-in page for other requests.
+  defp no_session(%{method: "GET", request_path: "/api/connect-agent"} = conn, %{hosted: true}),
+    do: send_levels_json(conn, %{"error" => "unauthorized"}, 401)
+
   defp no_session(conn, %{hosted: true, hosted_addresses: %{sign_in: url}}) when is_binary(url) do
     conn
     |> delete_resp_cookie(@cookie, secure: true, http_only: true, same_site: "Lax", path: "/")
@@ -447,14 +450,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     case backend_call(opts.backend, :list_devices, principal) do
       {:ok, %{person_name: name, devices: devices, waiting: waiting}}
       when is_list(devices) and is_list(waiting) ->
-        new_form_request_id =
-          case Map.get(conn.req_cookies, @invite_cookie) do
-            request_id when is_binary(request_id) ->
-              if Message.uuid_v4?(request_id), do: nil, else: new_request_id()
-
-            _ ->
-              new_request_id()
-          end
+        new_form_request_id = if new_invitation_request?(conn), do: new_request_id()
 
         conn
         |> put_resp_content_type("text/html", "utf-8")
@@ -756,6 +752,23 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
+  defp route(
+         %{method: "GET", request_path: "/api/connect-agent"} = conn,
+         %{hosted: true} = opts,
+         principal
+       ) do
+    content =
+      DashboardView.hosted_agent_setup(
+        "email_code" in sign_in_methods(opts),
+        new_invitation_request?(conn),
+        skill_version(opts.skill_path_harklight),
+        skill_version(opts.skill_path_saas)
+      )
+      |> Map.put("agent_connected", agent_connected(opts.backend, principal))
+
+    send_levels_json(conn, content, 200)
+  end
+
   defp route(%{method: "GET", request_path: "/agent-skills"} = conn, _opts, _principal) do
     conn |> put_resp_header("location", "/components") |> send_resp(303, "")
   end
@@ -776,6 +789,24 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp agent_connected({module, _} = backend, principal) do
+    with true <- function_exported?(module, :agent_connected, 2),
+         {:ok, value} when is_boolean(value) <- backend_call(backend, :agent_connected, principal) do
+      value
+    else
+      _ -> nil
+    end
+  end
+
+  defp agent_connected(_backend, _principal), do: nil
+
+  defp new_invitation_request?(conn) do
+    case Map.get(conn.req_cookies, @invite_cookie) do
+      request_id when is_binary(request_id) -> not Message.uuid_v4?(request_id)
+      _ -> true
+    end
+  end
 
   defp serve_web_index(conn, opts) do
     conn

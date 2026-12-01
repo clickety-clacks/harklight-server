@@ -185,6 +185,9 @@ defmodule AttentionServer.EnrollmentHTTPS do
              ) do
         {status, response, operation_id} =
           case read_request(tls) do
+            {:ok, :enroll_discovery, _body} ->
+              {200, %{"capabilities" => ["enrollment_kind"]}, nil}
+
             {:ok, "/device/remove", body} ->
               {status, response} = remove_device(relay, tls, body)
               {status, response, Diagnostics.operation_id(body)}
@@ -254,8 +257,7 @@ defmodule AttentionServer.EnrollmentHTTPS do
     try do
       with {:ok, header, remainder} <- read_header(socket, <<>>),
            {:ok, path, size} <- parse_header(header),
-           {:ok, body} <- read_body(socket, remainder, size),
-           {:ok, request} <- JSON.decode_line(body <> "\n") do
+           {:ok, request} <- read_json_body(socket, remainder, size) do
         {:ok, path, request}
       else
         {:error, reason} ->
@@ -271,6 +273,13 @@ defmodule AttentionServer.EnrollmentHTTPS do
         Diagnostics.failure(:enrollment_https, :request_read, error, :rejected)
         {:error, :bad_request}
     end
+  end
+
+  defp read_json_body(_socket, _remainder, 0), do: {:ok, %{}}
+
+  defp read_json_body(socket, remainder, size) do
+    with {:ok, body} <- read_body(socket, remainder, size),
+         do: JSON.decode_line(body <> "\n")
   end
 
   defp read_header(socket, buffer) do
@@ -296,6 +305,15 @@ defmodule AttentionServer.EnrollmentHTTPS do
 
   defp parse_header(header) do
     case String.split(header, "\r\n") do
+      ["GET /enroll HTTP/1.1" | fields] ->
+        with {:ok, headers} <- headers(fields, %{}),
+             false <- Map.has_key?(headers, "transfer-encoding"),
+             true <- Map.get(headers, "content-length", "0") == "0" do
+          {:ok, :enroll_discovery, 0}
+        else
+          _ -> {:error, :bad_request}
+        end
+
       ["POST " <> rest | fields] ->
         with [path, "HTTP/1.1"] <- String.split(rest, " ", trim: true),
              true <-
@@ -361,11 +379,14 @@ defmodule AttentionServer.EnrollmentHTTPS do
            request
        )
        when is_binary(pem) and byte_size(pem) <= @max_certificate do
-    if Enum.sort(Map.keys(request)) in [
+    fields = request |> Map.delete("enrollment_kind") |> Map.keys() |> Enum.sort()
+
+    if fields in [
          ~w(invite_token public_certificate status_secret),
          ~w(invite_token label public_certificate status_secret)
        ] do
-      with {:ok, der} <- certificate_der(pem),
+      with {:ok, kind} <- enrollment_kind(request),
+           {:ok, der} <- certificate_der(pem),
            {:ok, result} <-
              Diagnostics.result(
                :enrollment_https,
@@ -375,7 +396,8 @@ defmodule AttentionServer.EnrollmentHTTPS do
                  token,
                  der,
                  Map.get(request, "label", "New device"),
-                 secret
+                 secret,
+                 kind
                ),
                :automatic
              ) do
@@ -397,14 +419,15 @@ defmodule AttentionServer.EnrollmentHTTPS do
   end
 
   defp dispatch(relay, "/enroll", %{"public_certificate" => pem, "label" => label} = request)
-       when map_size(request) == 2 and is_binary(pem) and is_binary(label) and
-              byte_size(pem) <= @max_certificate do
-    with {:ok, der} <- certificate_der(pem),
+       when is_binary(pem) and is_binary(label) and byte_size(pem) <= @max_certificate do
+    with 2 <- map_size(Map.delete(request, "enrollment_kind")),
+         {:ok, kind} <- enrollment_kind(request),
+         {:ok, der} <- certificate_der(pem),
          {:ok, result} <-
            Diagnostics.result(
              :enrollment_https,
              :request_dispatch,
-             Relay.pending_enroll(relay, der, label),
+             Relay.pending_enroll(relay, der, label, kind),
              :automatic
            ) do
       {200,
@@ -532,6 +555,14 @@ defmodule AttentionServer.EnrollmentHTTPS do
   end
 
   defp remove_device(_relay, _socket, _request), do: {400, %{"error" => "invalid_request"}}
+
+  defp enrollment_kind(request) do
+    case Map.fetch(request, "enrollment_kind") do
+      :error -> {:ok, nil}
+      {:ok, kind} when kind in ["agent", "device"] -> {:ok, kind}
+      _ -> {:error, :invalid_request}
+    end
+  end
 
   defp certificate_der(pem) do
     try do

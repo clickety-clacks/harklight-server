@@ -1,6 +1,6 @@
 defmodule AttentionServer.HostedRequests do
   @moduledoc """
-  The requests the hosted account component may post to the loopback listener
+  The requests the hosted account component may make to the loopback listener
   that `AttentionServer.HostedHTTP` runs. See that module for what each one
   may and may not reach.
   """
@@ -41,6 +41,9 @@ defmodule AttentionServer.HostedRequests do
       {"POST", "/sign-in-links", _} -> with_request(conn, &create_sign_in_link(&1, &2, opts))
       {"POST", "/delivery-state", _} -> with_request(conn, &set_delivery_state(&1, &2, opts))
       {"POST", "/test-reset", _} -> with_request(conn, &test_reset(&1, &2, opts))
+      {"GET", _, ["persons", person, "agent-connected"]} ->
+        agent_connected(conn, opts.relay, person)
+
       {"POST", _, ["persons", person, "notices"]} ->
         with_request(conn, &create_notice(&1, &2, opts.relay, person))
 
@@ -57,6 +60,14 @@ defmodule AttentionServer.HostedRequests do
     error ->
       Diagnostics.failure(:hosted_http, :request_dispatch, error, :outcome_unknown)
       reraise error, __STACKTRACE__
+  end
+
+  defp agent_connected(conn, relay, person) do
+    case Relay.hosted_agent_connected(relay, person) do
+      {:ok, value} -> json(conn, 200, %{"agent_connected" => value})
+      {:error, :unknown_person} -> json(conn, 404, %{"error" => "unknown_person"})
+      {:error, :storage_unavailable} -> json(conn, 503, %{"error" => "storage_unavailable"})
+    end
   end
 
   defp create_notice(conn, request, relay, person) do

@@ -3445,6 +3445,7 @@ defmodule AttentionServer.Store do
       valid_pending_deadlines?(item.expires_at, item.status_expires_at) and
       is_integer(item.request_generation) and item.request_generation > 0 and
       Map.get(item, :joined, false) in [true, false] and
+      Map.get(item, :enrollment_kind) in [nil, "agent", "device"] and
       case item do
         %{state: :pending, person: nil} ->
           true
@@ -3603,7 +3604,9 @@ defmodule AttentionServer.Store do
   end
 
   defp valid_hosted_account?(engine, ref, record) do
-    is_binary(ref) and byte_size(ref) >= 1 and map_size(record) == 3 and
+    is_binary(ref) and byte_size(ref) >= 1 and
+      (map_size(record) == 3 or (map_size(record) == 4 and Map.has_key?(record, :agent_connected))) and
+      Map.get(record, :agent_connected) in [true, false, nil] and
       Map.has_key?(engine.persons, record.person) and
       Map.has_key?(engine.owners, record.person) and
       (is_nil(record.label) or

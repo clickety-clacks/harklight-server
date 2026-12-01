@@ -824,7 +824,7 @@ defmodule AttentionServer.Engine do
 
       true ->
         with {:ok, next} <- operator_bootstrap(engine, person, owner_key) do
-          record = %{person: person, label: nil, test: test?}
+          record = %{person: person, label: nil, test: test?, agent_connected: false}
 
           {:ok, put_row(next, :hosted_accounts, account_ref, record), record}
         end
@@ -950,6 +950,35 @@ defmodule AttentionServer.Engine do
     Enum.find_value(engine.hosted_accounts, fn {ref, record} ->
       if record.person == person, do: Map.put(record, :account_ref, ref)
     end)
+  end
+
+  def hosted_agent_connected(%__MODULE__{} = engine, person) do
+    case hosted_account(engine, person) do
+      account when is_map(account) -> {:ok, Map.get(account, :agent_connected)}
+      nil -> {:error, :unknown_person}
+    end
+  end
+
+  defp record_agent_enrollment(engine, _person, "device"), do: engine
+
+  defp record_agent_enrollment(engine, person, kind) do
+    case hosted_account(engine, person) do
+      %{agent_connected: true} ->
+        engine
+
+      %{account_ref: ref} = account ->
+        next = if kind == "agent", do: true, else: nil
+
+        if Map.get(account, :agent_connected) == next do
+          engine
+        else
+          account = account |> Map.delete(:account_ref) |> Map.put(:agent_connected, next)
+          put_row(engine, :hosted_accounts, ref, account)
+        end
+
+      nil ->
+        engine
+    end
   end
 
   @doc false
@@ -1227,7 +1256,7 @@ defmodule AttentionServer.Engine do
             enrollment_revision: 1
           }
 
-          {:ok, put_row(engine, :agents, key, agent)}
+          {:ok, engine |> put_row(:agents, key, agent) |> record_agent_enrollment(person, "agent")}
       end
     end
   end
@@ -1414,10 +1443,10 @@ defmodule AttentionServer.Engine do
   end
 
   @doc "Create a content-free pending request; only the secret hash is persisted. A waiting request does not expire."
-  def pending_enroll(%__MODULE__{} = engine, cert_der, label, code, secret_hash) do
+  def pending_enroll(%__MODULE__{} = engine, cert_der, label, code, secret_hash, kind \\ nil) do
     with {:ok, key} <- DeviceIdentity.from_certificate(cert_der) do
       cond do
-        not bounded_text?(label) or not valid_code?(code) or
+        kind not in [nil, "agent", "device"] or not bounded_text?(label) or not valid_code?(code) or
             not (is_binary(secret_hash) and byte_size(secret_hash) == 32) ->
           {:error, :invalid_request}
 
@@ -1446,6 +1475,7 @@ defmodule AttentionServer.Engine do
             request_generation: 1
           }
 
+          item = if kind, do: Map.put(item, :enrollment_kind, kind), else: item
           {:ok, put_row(engine, :pending_enrollments, code, item)}
       end
     else
@@ -1664,6 +1694,7 @@ defmodule AttentionServer.Engine do
 
             {:ok,
              granted
+             |> record_agent_enrollment(person, Map.get(item, :enrollment_kind))
              |> delete_row(:pending_enrollments, code)
              |> put_row(:pending_history, code, receipt), item.key}
           end

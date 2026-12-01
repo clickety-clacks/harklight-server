@@ -8,6 +8,40 @@ defmodule AttentionServer.DashboardView do
   does not decide account access or infer presence from enrollment.
   """
 
+  @agent_namespace "clickety-clacks"
+  @agent_install_command "brew install #{@agent_namespace}/tap/harklight-agent"
+  @agent_releases_url "https://github.com/clickety-clacks/harklight-agent/releases/latest"
+  @agent_sender_prefix "app:agent/"
+  @coding_skill_url "/agent-skills/harklight/SKILL.md"
+  @hosted_guide_url "/agent-skills/harklight-agent-saas/SKILL.md"
+  @shared_core_url "/agent-skills/core.md"
+
+  def hosted_agent_setup(agent_only?, new_request?, coding_version, hosted_version) do
+    %{
+      "install_command" => @agent_install_command,
+      "releases_url" => @agent_releases_url,
+      "devices_url" => "/devices",
+      "invitation_label" => invitation_label(agent_only?, new_request?),
+      "sender_prefix" => @agent_sender_prefix,
+      "enrollment_mode" => if(agent_only?, do: "agent_only", else: "device_and_agent"),
+      "skills" => [
+        skill_link("Harklight skill for coding agents", @coding_skill_url, coding_version),
+        skill_link("Hosted Agent guide", @hosted_guide_url, hosted_version)
+      ],
+      "setup_links" => [%{"label" => "Shared conversation core", "url" => @shared_core_url}]
+    }
+  end
+
+  defp skill_link(label, url, {:ok, version}),
+    do: %{"label" => label, "url" => url, "version" => version}
+
+  defp skill_link(label, url, :error),
+    do: %{"label" => label, "url" => url, "version" => nil}
+
+  defp invitation_label(true, _new_request?), do: "Create Agent invitation"
+  defp invitation_label(false, true), do: "Create a new invitation"
+  defp invitation_label(false, false), do: "Create invitation"
+
   @spec devices(String.t(), list(map()), list(map()), String.t() | nil, keyword()) :: String.t()
   def devices(person_name, devices, waiting, new_request_id \\ nil, chrome \\ [])
       when is_list(devices) and is_list(waiting) do
@@ -30,14 +64,11 @@ defmodule AttentionServer.DashboardView do
       end
 
     agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
-    invitation_label = if agent_only?, do: "Create Agent invitation", else: "Create invitation"
+    invitation_label = invitation_label(agent_only?, false)
 
     invitation_action =
       if is_binary(new_request_id) do
-        new_invitation_form(
-          new_request_id,
-          if(agent_only?, do: invitation_label, else: "Create a new invitation")
-        )
+        new_invitation_form(new_request_id, invitation_label(agent_only?, true))
       else
         invitation_form(invitation_label)
       end
@@ -152,7 +183,7 @@ defmodule AttentionServer.DashboardView do
           On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
           Run the command on the computer running the agent.</li>
         <li>Return to <a href="/devices">Devices</a> and open <strong>Review exact request</strong>.
-          Match the code in the browser to the one printed by setup, enter <code>app:agent/</code>
+          Match the code in the browser to the one printed by setup, enter <code>#{@agent_sender_prefix}</code>
           in <strong>Sender IDs</strong> and approve the request.</li>
         <li>Keep setup running and answer <strong>Harklight is connected</strong> in your
           Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
@@ -169,8 +200,13 @@ defmodule AttentionServer.DashboardView do
         """
       end
 
+    install_command_markup =
+      @agent_install_command
+      |> String.replace("/", "/<wbr>")
+      |> String.replace(@agent_namespace, ~s(<span class="brew-namespace">#{@agent_namespace}</span>))
+
     install_command =
-      ~s(<div class="install-command"><pre id="install-command"><code>brew install <span class="brew-namespace">clickety-clacks</span>/<wbr>tap/<wbr>harklight-agent</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>)
+      ~s(<div class="install-command"><pre id="install-command"><code>#{install_command_markup}</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>)
 
     setup_section = """
     <section>
@@ -179,7 +215,7 @@ defmodule AttentionServer.DashboardView do
       <ol class="setup-steps">
         <li>Install the Harklight Agent CLI on the computer that runs the coding agent or script.
           It lets that agent send messages and receive answers through Harklight.
-          Use Homebrew or download a <a href="https://github.com/clickety-clacks/harklight-agent/releases/latest">prebuilt release</a>.
+          Use Homebrew or download a <a href="#{@agent_releases_url}">prebuilt release</a>.
           #{install_command}</li>
         #{enrollment_steps}
       </ol>
@@ -207,7 +243,7 @@ defmodule AttentionServer.DashboardView do
         "Connect an agent to your Hosted account and send a test question.",
         "harklight-agent-saas",
         skill_version_saas,
-        "/agent-skills/harklight-agent-saas/SKILL.md"
+        @hosted_guide_url
       )
 
     coding_agent_skill_section =
@@ -216,7 +252,7 @@ defmodule AttentionServer.DashboardView do
         "Ask people questions, offer choices, and read their replies.",
         "harklight",
         skill_version_harklight,
-        "/agent-skills/harklight/SKILL.md"
+        @coding_skill_url
       )
 
     body =
@@ -227,7 +263,7 @@ defmodule AttentionServer.DashboardView do
         coding_agent_skill_section <>
         skill_section <>
         skill_section_saas <>
-        ~s(<section><h2>For developers integrating with Harklight</h2><p>Look up how identities, sender grants, messages, replies, and Chat work.</p><p><a href="/agent-skills/core.md">Read shared core</a></p></section>) <>
+        ~s(<section><h2>For developers integrating with Harklight</h2><p>Look up how identities, sender grants, messages, replies, and Chat work.</p><p><a href="#{@shared_core_url}">Read shared core</a></p></section>) <>
         ~s(<script src="/components.js" defer></script>)
 
     layout(person_name, "Setup", body, chrome)
