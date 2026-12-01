@@ -25,6 +25,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   @cookie "__Host-harklight"
   @invite_cookie "__Host-harklight-invite"
   @invite_cookie_age 30 * 24 * 60 * 60
+  @invite_recovery "We could not reopen your invitation from this browser. Use the original link if you still have it. Create a new invitation only if you need another link."
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
   # Where a self-hosted browser lands after signing out or losing its session.
   # The sign-in page shows that it is signed out instead of an invalid link.
@@ -256,6 +257,9 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   # A hosted deployment sends a browser with no usable dashboard session to its
   # sign-in page for other requests.
+  defp no_session(%{method: "GET", request_path: "/api/connect-agent"} = conn, %{hosted: true}),
+    do: send_levels_json(conn, %{"error" => "unauthorized"}, 401)
+
   defp no_session(conn, %{hosted: true, hosted_addresses: %{sign_in: url}}) when is_binary(url) do
     conn
     |> delete_resp_cookie(@cookie, secure: true, http_only: true, same_site: "Lax", path: "/")
@@ -446,14 +450,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     case backend_call(opts.backend, :list_devices, principal) do
       {:ok, %{person_name: name, devices: devices, waiting: waiting}}
       when is_list(devices) and is_list(waiting) ->
-        new_form_request_id =
-          case Map.get(conn.req_cookies, @invite_cookie) do
-            request_id when is_binary(request_id) ->
-              if Message.uuid_v4?(request_id), do: nil, else: new_request_id()
-
-            _ ->
-              new_request_id()
-          end
+        new_form_request_id = if new_invitation_request?(conn), do: new_request_id()
 
         conn
         |> put_resp_content_type("text/html", "utf-8")
@@ -648,7 +645,7 @@ defmodule AttentionServer.DashboardReadHTTP do
                 opts,
                 principal,
                 409,
-                "This browser lost its invitation request identity.",
+                @invite_recovery,
                 :new
               )
             end
@@ -659,7 +656,7 @@ defmodule AttentionServer.DashboardReadHTTP do
               opts,
               principal,
               403,
-              "The invitation request was not accepted or its browser cookie is missing.",
+              @invite_recovery,
               :new
             )
         end
@@ -670,7 +667,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           403,
-          "The invitation request was not accepted or its browser cookie is missing.",
+          "This invitation form could not be verified.",
           :new
         )
     end
@@ -738,6 +735,23 @@ defmodule AttentionServer.DashboardReadHTTP do
       {:error, reason} ->
         approval_failure(conn, opts, principal, reason)
     end
+  end
+
+  defp route(
+         %{method: "GET", request_path: "/api/connect-agent"} = conn,
+         %{hosted: true} = opts,
+         principal
+       ) do
+    content =
+      DashboardView.hosted_agent_setup(
+        "email_code" in sign_in_methods(opts),
+        new_invitation_request?(conn),
+        skill_version(opts.skill_path_harklight),
+        skill_version(opts.skill_path_saas)
+      )
+      |> Map.put("agent_connected", agent_connected(opts.backend, principal))
+
+    send_levels_json(conn, content, 200)
   end
 
   defp route(%{method: "GET", request_path: "/agent-skills"} = conn, _opts, _principal) do
@@ -859,6 +873,24 @@ defmodule AttentionServer.DashboardReadHTTP do
     conn
     |> put_resp_content_type("text/html", "utf-8")
     |> send_resp(409, html)
+  end
+
+  defp agent_connected({module, _} = backend, principal) do
+    with true <- function_exported?(module, :agent_connected, 2),
+         {:ok, value} when is_boolean(value) <- backend_call(backend, :agent_connected, principal) do
+      value
+    else
+      _ -> nil
+    end
+  end
+
+  defp agent_connected(_backend, _principal), do: nil
+
+  defp new_invitation_request?(conn) do
+    case Map.get(conn.req_cookies, @invite_cookie) do
+      request_id when is_binary(request_id) -> not Message.uuid_v4?(request_id)
+      _ -> true
+    end
   end
 
   defp serve_web_index(conn, opts) do

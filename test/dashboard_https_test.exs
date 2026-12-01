@@ -400,7 +400,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert without_request_cookie =~ "HTTP/1.1 200"
-    assert without_request_cookie =~ "cannot recover an earlier invitation"
+    refute without_request_cookie =~ "We could not reopen your invitation from this browser."
     assert without_request_cookie =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute without_request_cookie =~ ~s(<form action="/devices/add" method="post">)
     refute without_request_cookie =~ "Set-Cookie: __Host-harklight-invite="
@@ -418,7 +418,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert refused_ordinary_create =~ "HTTP/1.1 403"
 
     assert refused_ordinary_create =~
-             "The invitation request was not accepted or its browser cookie is missing."
+             "Use the original link if you still have it."
 
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 1
 

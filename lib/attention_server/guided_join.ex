@@ -178,7 +178,7 @@ defmodule AttentionServer.GuidedJoin do
     end
   end
 
-  def redeem(engine, hash, certificate, label, secret_hash, code, configuration) do
+  def redeem(engine, hash, certificate, label, secret_hash, code, configuration, kind \\ nil) do
     with true <- hash?(hash) and hash?(secret_hash),
          {:ok, key} <- DeviceIdentity.from_certificate(certificate),
          invite when is_map(invite) <- Map.get(engine.join_invitations, hash),
@@ -188,7 +188,7 @@ defmodule AttentionServer.GuidedJoin do
       # pending request, as other pre-cutover pending enrollments do; an
       # unused one is refused so the owner issues a v2 invitation instead.
       case {served_configuration(invite, configuration), invite.code} do
-        {:current, nil} -> consume(engine, hash, invite, certificate, label, secret_hash, code)
+        {:current, nil} -> consume(engine, hash, invite, certificate, label, secret_hash, code, kind)
         {:current, _code} -> retry(engine, invite, key, secret_hash)
         {:v1, nil} -> {:error, :reissue_required}
         {:v1, _code} -> retry(engine, invite, key, secret_hash)
@@ -217,8 +217,8 @@ defmodule AttentionServer.GuidedJoin do
 
   defp same_server_v1?(_stored, _current), do: false
 
-  defp consume(engine, hash, invite, certificate, label, secret_hash, code) do
-    with {:ok, pending} <- Engine.pending_enroll(engine, certificate, label, code, secret_hash) do
+  defp consume(engine, hash, invite, certificate, label, secret_hash, code, kind) do
+    with {:ok, pending} <- Engine.pending_enroll(engine, certificate, label, code, secret_hash, kind) do
       item = Map.fetch!(pending.pending_enrollments, code)
       bound = item |> Map.put(:person, invite.person) |> Map.put(:joined, true)
 

@@ -91,6 +91,7 @@ defmodule AttentionServer.Repository.Postgres.Items do
             accepted_at: accepted, revision_accepted_at: edited, accepted_seq: position,
             free_order: order, revision: revision
           }
+          |> Map.merge(Map.take(attributes, [:progress_dismissed_revision]))
 
           {:ok, {person, sender, external_id}, record, files}
         else

@@ -448,7 +448,7 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert missing_request.status == 403
-    assert missing_request.resp_body =~ "browser cookie is missing"
+    assert missing_request.resp_body =~ "Use the original link if you still have it."
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 0
 
     bad_origin =
