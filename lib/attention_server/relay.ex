@@ -3175,6 +3175,11 @@ defmodule AttentionServer.Relay do
 
   defp client_command_enabled(_state, _command), do: :ok
 
+  @doc false
+  def apply_bulk_seen_command(state, key, %{"type" => type} = command)
+      when type in ["message_open", "answer"],
+      do: perform_command(state, key, command, %{})
+
   defp perform_command(state, key, command, staged_sources, durable \\ nil) do
     {next_engine, reply} =
       Command.execute(state.store, key, command, staged_sources, state.clock.())

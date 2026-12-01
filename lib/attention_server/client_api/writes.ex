@@ -34,6 +34,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   alias AttentionServer.{BrowserRecipient, ChangeLog, ConversationFiles, Engine, JSON, Message, Relay}
 
   alias AttentionServer.ClientAPI.{
+    BulkSeen,
     Context,
     Errors,
     FeedRenderer,
@@ -42,6 +43,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     Projection,
     Reads,
     Resources,
+    SharedCapability,
     SharedChat,
     Uploads
   }
@@ -56,6 +58,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   def routes do
     [
       {"POST", ["items", :item_id, "seen"], :post_seen},
+      {"POST", ["items", "seen"], :post_bulk_seen},
       {"PUT", ["items", :item_id, "read-position"], :put_read_position},
       {"POST", ["items", :item_id, "replies"], :post_replies},
       {"POST", ["items", :item_id, "answer"], :post_answer, granted_agent: true},
@@ -67,6 +70,69 @@ defmodule AttentionServer.ClientAPI.Writes do
       {"DELETE", ["files", :file_id], :delete_file},
       {"PUT", ["devices", "me", "focus"], :put_focus}
     ]
+  end
+
+  @doc false
+  def post_bulk_seen(conn, %Context{} = ctx) do
+    with :ok <- device_only(ctx.principal),
+         :ok <- call(ctx.relay, :bulk_seen_available),
+         {:ok, capability} <- SharedCapability.parse(conn),
+         {:ok, body, conn} <- json_body(conn),
+         {:ok, items} <- BulkSeen.snapshot(body) do
+      results =
+        Enum.map(items, fn %{"item_id" => item, "request_revision" => revision} = row ->
+          outcome = call(ctx.relay, {:bulk_seen, ctx.principal, item, revision, capability})
+          Map.put(row, "outcome", Atom.to_string(outcome))
+        end)
+
+      Errors.send_json(conn, 200, %{"results" => results})
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  defp handle_bulk_seen(:bulk_seen_available, state) do
+    {flags, _} = AttentionServer.FeatureFlags.read(state.feature_flags_path, true)
+    result = if BulkSeen.available?(flags), do: :ok, else: {:error, "not_found", nil}
+    {:reply, result, state}
+  end
+
+  defp handle_bulk_seen({:bulk_seen, who, item, revision, capability}, state) do
+    engine = state.store.engine
+
+    with {:ok, %{kind: :device, person: person} = actor} <- principal(engine, who),
+         false <- Engine.delivery_stopped?(engine, person) do
+      bulk_seen_item(state, actor, item, revision, capability)
+    else
+      _ -> {:reply, :ineligible, state}
+    end
+  end
+
+  defp bulk_seen_item(state, actor, "shared_" <> _ = item, revision, capability),
+    do: SharedChat.bulk_seen(state, actor, item, revision, capability)
+
+  defp bulk_seen_item(state, actor, item, revision, _capability) do
+    engine = state.store.engine
+
+    with {:ok, key, record} <- RecipientItems.fetch(engine, actor.person, item),
+         :eligible <- BulkSeen.eligible(record, revision),
+         false <- Resources.seen?(engine, key, record),
+         {:ok, command} <- frame(engine, actor, nil, bulk_seen_operation(record, item, revision)) do
+      {reply, next} = Relay.apply_bulk_seen_command(state, actor.engine_key, command)
+      {:reply, BulkSeen.outcome(reply), next}
+    else
+      true -> {:reply, :already_seen, state}
+      {:error, _} -> {:reply, :ineligible, state}
+      outcome when is_atom(outcome) -> {:reply, outcome, state}
+    end
+  end
+
+  defp bulk_seen_operation(record, item, revision) do
+    if record.message["answer_ui"] == Message.seen_descriptor() and
+         not Message.progress_message?(record.message),
+      do: {:answer, item, revision, {:choice, "seen"}},
+      else: {:seen, item}
   end
 
   @doc false
@@ -639,6 +705,11 @@ defmodule AttentionServer.ClientAPI.Writes do
     do: GenServer.call(relay, {:client_api, __MODULE__, request}, :infinity)
 
   ## Inside the relay
+
+  def handle_call(:bulk_seen_available, _from, state), do: handle_bulk_seen(:bulk_seen_available, state)
+
+  def handle_call({:bulk_seen, _, _, _, _} = request, _from, state),
+    do: handle_bulk_seen(request, state)
 
   @doc false
   def handle_call({:upload_target, who}, _from, state) do

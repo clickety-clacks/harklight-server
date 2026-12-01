@@ -39,6 +39,45 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp call(relay, request), do: GenServer.call(relay, {:client_api, __MODULE__, request}, :infinity)
 
   @doc false
+  def bulk_seen(state, %{person: person, engine_key: actor}, item, revision, capability) do
+    engine = state.store.engine
+
+    with true <- capability.shared? and SharedCapability.readable?(state, person, capability),
+         {:ok, record, recipient} <- SharedMessages.recipient_message(engine, person, item),
+         true <- SharedCapability.visible?(record, capability),
+         :ok <- room_authority(engine, %{person: person, direction: :person}, record, recipient),
+         false <- SharedReminders.bounced?(recipient),
+         :eligible <- AttentionServer.ClientAPI.BulkSeen.eligible(record, revision) do
+      if recipient.seen_revision == revision do
+        {:reply, :already_seen, state}
+      else
+        mark_bulk_seen(state, record, recipient, person, actor, revision)
+      end
+    else
+      :stale -> {:reply, :stale, state}
+      _ -> {:reply, :ineligible, state}
+    end
+  end
+
+  defp mark_bulk_seen(state, record, recipient, person, actor, revision) do
+    engine = state.store.engine
+
+    with {:ok, next, _event} <-
+           SharedMessages.seen(engine, record, person, recipient, revision, state.clock.()),
+         {:ok, store} <-
+           SharedAttachments.commit(
+             state.store,
+             next,
+             %{person: person, actor: actor, action: "shared_chat_seen"},
+             []
+           ) do
+      {:reply, :marked, %{state | store: store}}
+    else
+      _ -> {:reply, :retryable, state}
+    end
+  end
+
+  @doc false
   def handle_call({:prepare, request}, from, state), do: handle_call({:apply, request, :prepare}, from, state)
 
   def handle_call({:apply, {who, params, direction, operation, body, key, digest, capability}, staged}, _from, state) do
