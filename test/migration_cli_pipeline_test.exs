@@ -18,10 +18,20 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       {history, shared_profiles, group_views, device_views} = try do
         history = CompatibilityScenarios.run(relay, fixture)
         opts = Router.init(relay: relay, auth: :device)
+
+        item = add_dismissed_progress(fixture, opts)
+        assert %{status: 200, resp_body: snapshot} =
+                 Router.call(device_conn(fixture, :phone, "/v2/inbox?limit=200"), opts)
+        assert {:ok, baseline} = JSON.decode_line(snapshot <> "\n")
+        history = Map.merge(history, %{"baseline_final" => baseline, "progress_item" => item})
+        progress_path = "/v2/items/#{item}"
+        progress = Router.call(device_conn(fixture, :phone, progress_path), opts)
+        assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} = group_view(progress)
         device_views =
           source_inbox_views(fixture, opts, history)
           |> Map.merge(source_entry_views(fixture, opts, history))
           |> Map.merge(source_upload_views(fixture, opts, history["attachment"]))
+          |> Map.put({:phone, progress_path, nil}, read_view(progress))
 
         shared_profiles =
           for role <- [:phone, :other], into: %{} do
@@ -220,6 +230,41 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                ImportInboxRanks.verify(tx, identity, root, manifest)
     end
 
+    defp add_dismissed_progress(fixture, opts) do
+      send = %{
+        "sender" => "app:compatibility",
+        "message" => %{
+          "title" => "Progress",
+          "created_at" => 10,
+          "message_type" => "fyi",
+          "answer_ui" => AttentionServer.Message.seen_descriptor(),
+          "progress" => %{"percent" => 10}
+        }
+      }
+
+      assert %{status: 200, body: %{"message" => %{"item_id" => id}}} =
+               fixture
+               |> device_write(:agent, "/v2/agent/messages", send, "1")
+               |> Router.call(opts)
+               |> group_view()
+
+      assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} =
+               fixture
+               |> device_write(:phone, "/v2/items/#{id}/dismiss", %{"request_revision" => 1}, "2")
+               |> Router.call(opts)
+               |> group_view()
+
+      id
+    end
+
+    defp device_write(fixture, role, path, body, suffix) do
+      Plug.Test.conn(:post, path, JSON.encode!(body))
+      |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1,
+          ssl_cert: Map.fetch!(fixture.ders, role)})
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("idempotency-key", "644e413a-5bbb-4b98-8848-9e218d4d712" <> suffix)
+    end
+
     defp source_inbox_views(fixture, opts, history) do
       first_path = "/v2/inbox?limit=1"
       assert %{status: 200, resp_body: page} =
@@ -324,7 +369,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         group = Enum.find(history["observations"], &(&1["role"] == role_name and &1["path"] == "/v2/groups"))
         assert group["headers"] == [["harklight-features", "shared_messages,groups"]]
         assert %{status: 200, body: groups, etag: [etag]} = group_views[{role, "shared_messages,groups"}]
-        assert groups == group["body"]
+        assert Map.delete(groups, "rev") == Map.delete(group["body"], "rev")
 
         conditional =
           fixture
@@ -339,6 +384,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert group_view(Router.call(conn, opts)) == expected
       end
 
+      assert %{status: 404} =
+               fixture
+               |> device_write(:phone, "/v2/items/#{history["progress_item"]}/dismiss",
+                   %{"request_revision" => 1}, "3")
+               |> Router.call(opts)
+
       for {{role, path, features}, expected} <- device_views do
         conn = Router.call(device_conn(fixture, role, path, features), opts)
         assert read_view(conn) == expected
@@ -346,7 +397,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       [person, other] = history["people"]
       expected_counts = history["baseline_final"]["counts"]
-      assert %{"unresolved" => 3} = expected_counts
+      assert %{"unresolved" => 4} = expected_counts
       assert {:error, :transaction_required} = InboxCounts.read(person)
       assert {:ok, %{"unresolved" => 0}} =
                Transaction.snapshot(fn -> InboxCounts.read(other) end)
@@ -380,7 +431,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp assert_device_me_parity(expected, observed) do
       assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
+      assert {true, expected} = pop_in(expected["features"]["progress_dismissal"])
       refute Map.has_key?(observed["features"], "bulk_seen")
+      refute Map.has_key?(observed["features"], "progress_dismissal")
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
 
@@ -471,7 +524,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       item = history["item_id"]
       path = "/v2/items/#{item}/entries"
       source = Enum.find(history["observations"], &(&1["role"] == "phone" and &1["path"] == path))
-      assert %{"entries" => expected, "older" => false, "rev" => head} = source["body"]
+      assert %{"entries" => expected, "older" => false} = source["body"]
+      head = history["baseline_final"]["rev"]
       assert Enum.any?(expected, &match?(%{"delivery" => %{"outcome" => "handed"}}, &1))
       assert Enum.any?(expected, &match?(%{"files" => [_ | _]}, &1))
 

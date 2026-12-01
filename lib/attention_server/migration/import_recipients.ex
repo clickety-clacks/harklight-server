@@ -37,7 +37,8 @@ defmodule AttentionServer.Migration.ImportRecipients do
           "SELECT attributes FROM harklight.message_recipients WHERE message_id=$1 AND person_id=$2", [id, person]),
         {:ok, attributes} <- attributes(old),
         next = Map.merge(attributes, %{visible: BounceDecision.person_visible?(record),
-          substantive_revision: revision, origin_result: Map.get(projected, :origin_result)}),
+          substantive_revision: revision, origin_result: Map.get(projected, :origin_result)})
+          |> Map.merge(Map.take(record, [:progress_dismissed_revision])),
         {:ok, %{num_rows: 1}} <- ImportSession.query(db,
           "UPDATE harklight.message_recipients SET seen_revision=$3,attributes=$4::text::jsonb WHERE message_id=$1 AND person_id=$2",
           [id, person, if(opened == true, do: revision), JSON.encode!(Attributes.encode(next))]) do

@@ -1,8 +1,8 @@
 defmodule AttentionServer.SharedMessages do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Engine, SharedAnswers, SharedReminders}
-  alias AttentionServer.ClientAPI.{PeopleProfiles, SharedAttachments, SharedCapability}
+  alias AttentionServer.{BounceDecision, Engine, Message, SharedAnswers, SharedReminders}
+  alias AttentionServer.ClientAPI.{PeopleProfiles, Resources, SharedAttachments, SharedCapability}
 
   def organizations(%Engine{} = engine, person) do
     hosted =
@@ -171,8 +171,28 @@ defmodule AttentionServer.SharedMessages do
         |> Map.put(:files, files)
 
       next = Engine.put_row(engine, :shared_messages, record.id, updated)
-      {:ok, carry_seen(next, record, updated, progress?)}
+      next = carry_seen(next, record, updated, progress?)
+
+      next =
+        if Message.progress_message?(record.message) and
+             (not Message.progress_message?(message) or
+                BounceDecision.progress_changed?(record.message, message)),
+          do: clear_progress_dismissals(next, record.id),
+          else: next
+
+      {:ok, next}
     end
+  end
+
+  defp clear_progress_dismissals(engine, id) do
+    Enum.reduce(engine.shared_recipients, engine, fn
+      {{^id, _} = key, %{progress_dismissed_revision: _} = recipient}, next ->
+        row = Map.delete(recipient, :progress_dismissed_revision)
+        Engine.put_row(next, :shared_recipients, key, row)
+
+      _, next ->
+        next
+    end)
   end
 
   def substantive_accepted_at(record),
@@ -461,7 +481,10 @@ defmodule AttentionServer.SharedMessages do
           group: group_identity(snapshot, record)
         }
 
-        cutoff = Map.merge(cutoff, SharedAnswers.freeze_person(snapshot, record, recipient))
+        cutoff =
+          cutoff
+          |> Map.merge(Map.take(recipient, [:progress_dismissed_revision]))
+          |> Map.merge(SharedAnswers.freeze_person(snapshot, record, recipient))
         Engine.put_row(engine, :shared_recipients, key, Map.put(recipient, :frozen, cutoff))
 
       nil ->
@@ -574,6 +597,7 @@ defmodule AttentionServer.SharedMessages do
         "answers" => answers.answers
       }
     }
+    |> Resources.put_progress_dismissal(record.message, frozen || recipient)
     |> Map.merge(Map.take(record, ["created_at_ms"]))
     |> maybe_group(if(frozen, do: Map.get(frozen, :group) || group_identity(engine, record), else: group_identity(engine, record)))
   end

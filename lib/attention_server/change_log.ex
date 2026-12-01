@@ -136,6 +136,12 @@ defmodule AttentionServer.ChangeLog do
   end
 
   @doc false
+  def append_shared_item(log, person, id) do
+    row = {:item, shared_item_resource(id)}
+    update_in(log.pending, &Map.update(&1, person, [row], fn existing -> existing ++ [row] end))
+  end
+
+  @doc false
   def append_shared_freeze(log, person, id, group? \\ false) do
     counts = if group?, do: "group-counts", else: "shared-counts"
     rows = [{:item, shared_item_resource(id)}, {:counts, counts}]
