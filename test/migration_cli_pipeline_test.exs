@@ -19,20 +19,20 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         history = CompatibilityScenarios.run(relay, fixture)
         opts = Router.init(relay: relay, auth: :device)
 
+        # Keep the original Schema 2 account's compacted log intact.
+        {:ok, other_key} = AttentionServer.DeviceIdentity.from_certificate(fixture.ders.other)
+        assert :ok = AttentionServer.Relay.setup_sender(relay, other_key, "app:compatibility")
         item = add_dismissed_progress(fixture, opts)
-        assert %{status: 200, resp_body: snapshot} =
-                 Router.call(device_conn(fixture, :phone, "/v2/inbox?limit=200"), opts)
-        assert {:ok, baseline} = JSON.decode_line(snapshot <> "\n")
-        history = Map.merge(history, %{"baseline_final" => baseline, "progress_item" => item})
+        history = Map.put(history, "progress_item", item)
         progress_path = "/v2/items/#{item}"
-        progress = Router.call(device_conn(fixture, :phone, progress_path), opts)
+        progress = Router.call(device_conn(fixture, :other, progress_path), opts)
         assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} = group_view(progress)
         device_views =
           source_inbox_views(fixture, opts, history)
           |> Map.merge(source_entry_views(fixture, opts, history))
           |> Map.merge(source_upload_views(fixture, opts, history["attachment"]))
           |> Map.merge(source_agent_message_views(fixture, opts, history))
-          |> Map.put({:phone, progress_path, nil}, read_view(progress))
+          |> Map.put({:other, progress_path, nil}, read_view(progress))
 
         shared_profiles =
           for role <- [:phone, :other], into: %{} do
@@ -245,13 +245,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       assert %{status: 200, body: %{"message" => %{"item_id" => id}}} =
                fixture
-               |> device_write(:agent, "/v2/agent/messages", send, "1")
+               |> device_write(:other, "/v2/agent/messages", send, "1")
                |> Router.call(opts)
                |> group_view()
 
       assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} =
                fixture
-               |> device_write(:phone, "/v2/items/#{id}/dismiss", %{"request_revision" => 1}, "2")
+               |> device_write(:other, "/v2/items/#{id}/dismiss", %{"request_revision" => 1}, "2")
                |> Router.call(opts)
                |> group_view()
 
@@ -406,7 +406,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       assert %{status: 404} =
                fixture
-               |> device_write(:phone, "/v2/items/#{history["progress_item"]}/dismiss",
+               |> device_write(:other, "/v2/items/#{history["progress_item"]}/dismiss",
                    %{"request_revision" => 1}, "3")
                |> Router.call(opts)
 
@@ -423,9 +423,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       [person, other] = history["people"]
       expected_counts = history["baseline_final"]["counts"]
-      assert %{"unresolved" => 4} = expected_counts
+      assert %{"unresolved" => 3} = expected_counts
       assert {:error, :transaction_required} = InboxCounts.read(person)
-      assert {:ok, %{"unresolved" => 0}} =
+      assert {:ok, %{"unresolved" => 1}} =
                Transaction.snapshot(fn -> InboxCounts.read(other) end)
       assert {:error, :storage_unavailable} =
                Transaction.snapshot(fn -> InboxCounts.read("missing-account") end)
