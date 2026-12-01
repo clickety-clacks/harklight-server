@@ -958,7 +958,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     for {name, number, extra} <- [
           {"legacy", 91, %{}},
           {"overlap", 97, %{}},
+          {"single-flag", 102, %{}},
           {"partial", 99, %{}},
+          {"partial-typed", 101, %{"message_type" => "fyi", "answer_ui" => AttentionServer.Message.seen_descriptor()}},
           {"typed", 92, %{"message_type" => "fyi", "answer_ui" => AttentionServer.Message.seen_descriptor()}},
           {"request", 93, %{"answer_ui" => %{"schema" => "attention-client.actions/1",
              "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}}
@@ -982,7 +984,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     typed = Map.fetch!(ordinary, "typed")
     request = Map.fetch!(ordinary, "request")
     overlap = Map.fetch!(ordinary, "overlap")
+    single_flag = Map.fetch!(ordinary, "single-flag")
     partial = Map.fetch!(ordinary, "partial")
+    partial_typed = Map.fetch!(ordinary, "partial-typed")
     assert Enum.uniq([own, foreign, other, retracted, legacy, typed, request, overlap]) ==
              [own, foreign, other, retracted, legacy, typed, request, overlap]
     snapshot = [seen_row(own, 1), seen_row(foreign, 1), seen_row(other, 1), seen_row(own, 1),
@@ -1021,6 +1025,14 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert outcome in ["marked", "already_seen"]
     assert {200, %{"item" => %{"seen" => true}}, _} = Task.await(task)
 
+    assert {200, %{"item" => %{"seen" => true}}, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> single_flag <> "/seen",
+               op_key(103), %{}, [])
+    before = bulk_seen_effects(relay, first)
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+             bulk_seen(ctx, server, [seen_row(single_flag, 1)], [])
+    assert bulk_seen_effects(relay, first) == before
+
     before = bulk_seen_effects(relay, first)
     tasks = for _ <- 1..2, do: Task.async(fn -> bulk_seen(ctx, server, snapshot, headers) end)
     for task <- tasks do
@@ -1057,21 +1069,25 @@ defmodule AttentionServer.ClientAPISharedSendTest do
       state
     end)
 
-    retry = [seen_row(partial, 1), seen_row(other, 2)]
+    retry = [seen_row(partial, 1), seen_row(partial_typed, 1), seen_row(other, 2)]
     # Drop the response before decoding it. Only the committed projection is
     # visible to this client when it sends the original snapshot again.
     assert %{status: 200} = discard_bulk_seen_response(ctx, server, retry, headers)
     assert {200, %{"item" => %{"seen" => true}}, _} =
              get_request(ctx, server, "a2", "/v2/items/" <> partial, [])
-    assert {200, %{"results" => [%{"outcome" => "already_seen"}, %{"outcome" => "retryable"}]}} =
+    before_retry = bulk_seen_effects(relay, first)
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}, %{"outcome" => "already_seen"},
+                                %{"outcome" => "retryable"}]}} =
              bulk_seen(ctx, server, retry, headers)
+    assert bulk_seen_effects(relay, first) == before_retry
 
     :sys.replace_state(relay, fn state ->
       assert :ok = Exqlite.Sqlite3.execute(state.store.db, "DROP TRIGGER refuse_bulk_seen")
       state
     end)
 
-    assert {200, %{"results" => [%{"outcome" => "already_seen"}, %{"outcome" => "marked"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}, %{"outcome" => "already_seen"},
+                                %{"outcome" => "marked"}]}} =
              bulk_seen(ctx, server, retry, headers)
 
     assert {200, %{"item" => %{"seen" => false}}, _} =
@@ -1105,6 +1121,77 @@ defmodule AttentionServer.ClientAPISharedSendTest do
   defp discard_bulk_seen_response(ctx, server, items, headers) do
     raw_request(ctx, server, "a2", "POST", "/v2/items/seen",
       [{"content-type", "application/json"} | headers], JSON.encode!(%{"items" => items}))
+  end
+
+  test "bulk Seen distinguishes running and finished typed Progress and preserves substantive Seen", ctx do
+    server = start_supervised!({Server, ctx.server_opts})
+    relay = Server.relay(server)
+    {_, person, _} = people(ctx, relay)
+    {:ok, reader} =
+      AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+    assert :ok = Relay.setup_sender(relay, reader, "app:progress")
+
+    for {id, percent, op} <- [{"running", 40, 110}, {"finished", 100, 111}, {"single-first", 100, 114}] do
+      progress = %{"percent" => percent, "segments" => []}
+      message = %{
+        "sender_id" => "app:progress", "message_id" => id, "title" => id, "created_at" => 1,
+        "message_type" => "fyi", "answer_ui" => AttentionServer.Message.seen_descriptor(),
+        "progress" => progress
+      }
+      command = %{"type" => "forward", "op_id" => op_key(op), "message" => message,
+                  "session_handle" => op_key(op)}
+      ordinary_progress_command(relay, reader, command)
+    end
+
+    assert {200, %{"items" => items}, _} = get_request(ctx, server, "a2", "/v2/inbox", [])
+    ids = Map.new(items, &{&1["message"]["message_id"], &1["item_id"]})
+    running = Map.fetch!(ids, "running")
+    finished = Map.fetch!(ids, "finished")
+    single_first = Map.fetch!(ids, "single-first")
+    answer = %{"request_revision" => 1, "choice" => "seen"}
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> single_first <> "/answer",
+               op_key(115), answer, [])
+    before = bulk_seen_effects(relay, person)
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+             bulk_seen(ctx, server, [seen_row(single_first, 1)], [])
+    assert bulk_seen_effects(relay, person) == before
+
+    assert {200, %{"results" => [%{"outcome" => "marked"}, %{"outcome" => "marked"}]}} =
+             bulk_seen(ctx, server, [seen_row(running, 1), seen_row(finished, 1)], [])
+    assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+    assert {200, %{"item" => %{"seen" => false, "terminal" => %{"answer" => %{"kind" => "seen"}}}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> finished, [])
+    before = bulk_seen_effects(relay, person)
+    assert {409, %{"error" => "already_answered"}, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> finished <> "/answer",
+               op_key(116), answer, [])
+    assert bulk_seen_effects(relay, person) == before
+
+    message = :sys.get_state(relay).store.engine.messages[{person, "app:progress", "running"}].message
+    updated = Map.merge(message, %{"created_at" => 2, "progress" => %{"percent" => 100, "segments" => []}})
+    command = %{"type" => "conversation_revise", "op_id" => op_key(112), "sender_id" => "app:progress",
+                "message_id" => "running", "base_revision" => 1, "message" => updated}
+    ordinary_progress_command(relay, reader, command)
+    assert {200, %{"results" => [%{"outcome" => "stale"}, %{"outcome" => "already_seen"}]}} =
+             bulk_seen(ctx, server, [seen_row(running, 1), seen_row(running, 2)], [])
+    assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+
+    substantive = Map.put(updated, "title", "New work")
+    ordinary_progress_command(relay, reader,
+      Map.merge(command, %{"op_id" => op_key(113), "base_revision" => 2, "message" => substantive}))
+    assert {200, %{"results" => [%{"outcome" => "stale"}]}} =
+             bulk_seen(ctx, server, [seen_row(running, 2)], [])
+    assert {200, %{"item" => %{"request_revision" => 3, "seen" => false, "terminal" => nil}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+  end
+
+  defp ordinary_progress_command(relay, reader, command) do
+    body = command |> Map.put("v", 1) |> JSON.encode!()
+    assert {:ok, line} = Relay.request_line(relay, reader, body <> "\n")
+    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(line)
   end
 
   test "Seen is per person and revision, with one attributed Agent event", ctx do

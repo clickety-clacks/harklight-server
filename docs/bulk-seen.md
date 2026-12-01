@@ -23,7 +23,8 @@ Content-Type: application/json
 Use the same `Harklight-Features` header as the inbox when the snapshot
 contains shared or group items. The server chooses the existing typed Seen
 answer for an ordinary FYI with the Seen descriptor, or the existing flag
-for legacy FYIs, FYIs with progress, and shared FYIs. Running Progress
+for legacy FYIs, running Progress FYIs, and shared FYIs. Finished typed
+Progress uses the Seen answer if it is still unseen. Running Progress
 outside the displayed FYI snapshot keeps its existing single-item behavior.
 
 A valid request returns 200 with one result for each input row, in order:
