@@ -754,7 +754,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp route(
          %{method: "GET", request_path: "/api/connect-agent"} = conn,
          %{hosted: true} = opts,
-         _principal
+         principal
        ) do
     content =
       DashboardView.hosted_agent_setup(
@@ -763,6 +763,7 @@ defmodule AttentionServer.DashboardReadHTTP do
         skill_version(opts.skill_path_harklight),
         skill_version(opts.skill_path_saas)
       )
+      |> Map.put("agent_connected", agent_connected(opts.backend, principal))
 
     send_levels_json(conn, content, 200)
   end
@@ -787,6 +788,17 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp agent_connected({module, _} = backend, principal) do
+    with true <- function_exported?(module, :agent_connected, 2),
+         {:ok, value} when is_boolean(value) <- backend_call(backend, :agent_connected, principal) do
+      value
+    else
+      _ -> nil
+    end
+  end
+
+  defp agent_connected(_backend, _principal), do: nil
 
   defp new_invitation_request?(conn) do
     case Map.get(conn.req_cookies, @invite_cookie) do

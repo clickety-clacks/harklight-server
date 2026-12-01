@@ -386,6 +386,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
                 "invitation_label" => "Create Agent invitation",
                 "sender_prefix" => "app:agent/",
                 "enrollment_mode" => "agent_only",
+                "agent_connected" => nil,
                 "skills" => [
                   %{
                     "label" => "Harklight skill for coding agents",

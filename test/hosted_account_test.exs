@@ -306,6 +306,73 @@ defmodule AttentionServer.HostedAccountTest do
       assert {:error, :no_public_origin} = Relay.hosted_sign_in_create(relay, alice, "Alice")
     end
 
+    test "tracks typed enrollment on the approved account through restart and revocation", %{
+      certs: certs, dir: dir
+    } do
+      relay = start_relay(certs, dir, [])
+      assert {:ok, person} = Relay.hosted_account_create(relay, "acct-history")
+      assert {:ok, other} = Relay.hosted_account_create(relay, "acct-other")
+      owner = relay_engine(relay).owners[person].key
+      assert Relay.hosted_agent_connected(relay, person) == false
+
+      for {cert, kind, expected} <- [{"a1", "device", false}, {"a2", nil, nil}, {"b1", "agent", true}] do
+        assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
+        identity = TLSFixtures.certificate_der!(certs, cert)
+        secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+
+        assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
+                 Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, kind)
+
+        assert Relay.hosted_agent_connected(relay, other) == false
+
+        assert {:ok, ^device} =
+                 Relay.owner_pending_approve(relay, person, owner, code, device, deadline, ["app:agent/"])
+
+        assert Relay.hosted_agent_connected(relay, person) === expected
+        assert :ok = Relay.owner_revoke_device(relay, person, owner, device)
+      end
+
+      assert :ok = GenServer.stop(relay)
+      relay = start_relay(certs, dir, [])
+      assert Relay.hosted_agent_connected(relay, person) == true
+      assert Relay.hosted_agent_connected(relay, other) == false
+    end
+
+    test "an old account remains unknown until a registered Agent is recorded", %{certs: certs, dir: dir} do
+      path = Path.join(dir, "relay.sqlite3")
+      person = "10000000-0000-4000-8000-000000000001"
+      owner = String.duplicate("a", 64)
+      assert {:ok, store} = Store.open_relay(path)
+
+      {engine, :ok, touched} =
+        Engine.with_touches(store.engine, fn engine ->
+          {:ok, engine} = Engine.operator_bootstrap(engine, person, owner)
+          legacy = %{person: person, label: nil, test: false}
+          {Engine.put_row(engine, :hosted_accounts, "acct-legacy", legacy), :ok}
+        end)
+
+      assert {:ok, store} =
+               Store.commit(store, {engine, touched}, %{
+                 person: person,
+                 actor: "fixture",
+                 action: "legacy_account"
+               })
+
+      assert :ok = Store.close(store)
+      relay = start_relay(certs, dir, [])
+      assert {:ok, ^person} = Relay.hosted_account_create(relay, "acct-legacy")
+      assert Relay.hosted_agent_connected(relay, person) == nil
+
+      agent_id = "10000000-0000-4000-8000-000000000002"
+      agent_key = String.duplicate("b", 64)
+      assert :ok = Relay.owner_register_agent(relay, person, owner, agent_id, agent_key)
+      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent_key)
+      assert :ok = GenServer.stop(relay)
+      relay = start_relay(certs, dir, [])
+      assert Relay.hosted_agent_connected(relay, person) == true
+      assert Relay.hosted_agent_connected(:postgres, person) == nil
+    end
+
     test "hosted accounts survive a restart", %{certs: certs, dir: dir} do
       relay = start_relay(certs, dir, dashboard_origin: @origin)
       assert {:ok, alice} = Relay.hosted_account_create(relay, "acct-alice")

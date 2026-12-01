@@ -24,6 +24,9 @@ defmodule AttentionServer.DashboardBackend do
   def browser_context(%__MODULE__{sessions: sessions}, cookie),
     do: DashboardBrowserSession.context(sessions, cookie)
 
+  def agent_connected(%__MODULE__{relay: relay}, %{person_id: person}),
+    do: {:ok, Relay.hosted_agent_connected(relay, person)}
+
   def local_methods(%__MODULE__{relay: relay}, _context), do: Relay.native_sign_in_methods(relay)
 
   def issue_owner_code(%__MODULE__{relay: relay}, %{person_id: person, owner_key: key}),
