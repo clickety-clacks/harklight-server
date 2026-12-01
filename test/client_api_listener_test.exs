@@ -1071,6 +1071,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
     assert %{"server" => %{"id" => server}, "principal" => principal} = json(me)
     assert is_binary(server) and server != ""
     assert principal == %{"person_id" => ctx.person}
+    refute Map.has_key?(json(me)["features"], "bulk_seen")
     assert {:ok, _conn, %{status: 200} = settings} = request(conn, "GET", "/v2/settings", headers)
     refute Map.has_key?(json(settings)["settings"]["push"], "binding_id")
   end

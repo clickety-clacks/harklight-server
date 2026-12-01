@@ -75,7 +75,6 @@ defmodule AttentionServer.ClientAPI.Writes do
   @doc false
   def post_bulk_seen(conn, %Context{} = ctx) do
     with :ok <- device_only(ctx.principal),
-         :ok <- call(ctx.relay, :bulk_seen_available),
          {:ok, capability} <- SharedCapability.parse(conn),
          {:ok, body, conn} <- json_body(conn),
          {:ok, items} <- BulkSeen.snapshot(body) do
@@ -90,12 +89,6 @@ defmodule AttentionServer.ClientAPI.Writes do
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
     end
-  end
-
-  defp handle_bulk_seen(:bulk_seen_available, state) do
-    {flags, _} = AttentionServer.FeatureFlags.read(state.feature_flags_path, true)
-    result = if BulkSeen.available?(flags), do: :ok, else: {:error, "not_found", nil}
-    {:reply, result, state}
   end
 
   defp handle_bulk_seen({:bulk_seen, who, item, revision, capability}, state) do
@@ -705,8 +698,6 @@ defmodule AttentionServer.ClientAPI.Writes do
     do: GenServer.call(relay, {:client_api, __MODULE__, request}, :infinity)
 
   ## Inside the relay
-
-  def handle_call(:bulk_seen_available, _from, state), do: handle_bulk_seen(:bulk_seen_available, state)
 
   def handle_call({:bulk_seen, _, _, _, _} = request, _from, state),
     do: handle_bulk_seen(request, state)

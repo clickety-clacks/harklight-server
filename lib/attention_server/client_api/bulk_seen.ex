@@ -4,8 +4,6 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
   alias AttentionServer.Message
   alias AttentionServer.ClientAPI.Resources
 
-  def available?(flags), do: Map.get(flags, "bulk_seen") == true
-
   def snapshot(%{"items" => items} = body) when map_size(body) == 1 and is_list(items) do
     if Enum.all?(items, &snapshot_item?/1),
       do: {:ok, items},

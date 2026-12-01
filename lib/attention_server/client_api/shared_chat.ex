@@ -62,13 +62,14 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp mark_bulk_seen(state, record, recipient, person, actor, revision) do
     engine = state.store.engine
 
-    with {:ok, next, _event} <-
+    with {:ok, next, event} <-
            SharedMessages.seen(engine, record, person, recipient, revision, state.clock.()),
+         chat = %{operation: :seen, message_id: record.id, event_id: event},
          {:ok, store} <-
            SharedAttachments.commit(
              state.store,
              next,
-             %{person: person, actor: actor, action: "shared_chat_seen"},
+             %{person: person, actor: actor, action: "shared_chat_seen", shared_chat: chat},
              []
            ) do
       {:reply, :marked, %{state | store: store}}
