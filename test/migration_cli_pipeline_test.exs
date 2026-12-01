@@ -113,7 +113,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert imported["validation_sha256"] == nil
         assert {:ok, ^imported} = CLI.run(["import" | args])
         assert {:ok, %{"phase" => "loading"}} = CLI.run(["status", "--receipt", receipt])
-        stable_digest = verify_optional_extensions(bundle, receipt)
+        stable_digest = verify_optional_extensions(bundle, receipt, hd(history["people"]))
         assert Bitwise.band(File.stat!(receipt).mode, 0o777) == 0o600
         staged = Path.join([ImportPipeline.material_root(receipt), "files", "owner", "identity.key"])
         bytes = File.read!(staged)
@@ -145,9 +145,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, _} = CLI.run(["verify", bundle])
     end
 
-    defp verify_optional_extensions(bundle, receipt) do
+    defp verify_optional_extensions(bundle, receipt, person) do
       alias AttentionServer.Migration.{Bundle, Connection, ImportEntryViews, ImportInboxCounts, ImportInboxRanks, ImportReceipt, ImportSession, ValidationReport}
-      alias AttentionServer.Repository.Postgres.{EntryViews, InboxCounts, InboxRanks}
+      alias AttentionServer.Repository.Postgres.{Attributes, EntryViews, InboxCounts, InboxRanks}
 
       assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
       assert {:ok, options} = Connection.options(System.get_env())
@@ -192,9 +192,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end)
 
         assert {:error, :synthetic_count_corruption} = Postgrex.transaction(db, fn tx ->
-          assert {:ok, %{num_rows: 3}} = ImportSession.query(tx,
-            "UPDATE harklight.compatibility_facts SET body=$2 WHERE family=$1",
-            [InboxCounts.family(), AttentionServer.Repository.Postgres.Attributes.encode(999)])
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2",
+            [InboxCounts.family(), Attributes.key(person), Attributes.encode(999)])
           assert {:error, :inbox_count_fact_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_count_corruption)
