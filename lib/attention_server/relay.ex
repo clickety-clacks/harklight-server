@@ -351,7 +351,7 @@ defmodule AttentionServer.Relay do
     do: GenServer.call(server, {:delete_hosted_group, ref}, :infinity)
 
   # PostgreSQL does not yet project this history for browser reads.
-  def hosted_agent_connected(:postgres, _person), do: nil
+  def hosted_agent_connected(:postgres, _person), do: {:error, :storage_unavailable}
 
   def hosted_agent_connected(server, person),
     do: GenServer.call(server, {:hosted_agent_connected, person})

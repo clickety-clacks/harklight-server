@@ -954,8 +954,8 @@ defmodule AttentionServer.Engine do
 
   def hosted_agent_connected(%__MODULE__{} = engine, person) do
     case hosted_account(engine, person) do
-      %{agent_connected: value} -> value
-      _ -> nil
+      account when is_map(account) -> {:ok, Map.get(account, :agent_connected)}
+      nil -> {:error, :unknown_person}
     end
   end
 

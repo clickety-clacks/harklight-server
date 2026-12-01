@@ -313,7 +313,13 @@ defmodule AttentionServer.HostedAccountTest do
       assert {:ok, person} = Relay.hosted_account_create(relay, "acct-history")
       assert {:ok, other} = Relay.hosted_account_create(relay, "acct-other")
       owner = relay_engine(relay).owners[person].key
-      assert Relay.hosted_agent_connected(relay, person) == false
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, false}
+      path = "/persons/#{person}/agent-connected"
+      assert hosted_group_request(relay, :get, path, %{}) ==
+               {200, %{"agent_connected" => false}}
+
+      assert hosted_group_request(relay, :get, "/persons/missing/agent-connected", %{}) ==
+               {404, %{"error" => "unknown_person"}}
 
       for {cert, kind, expected} <- [{"a1", "device", false}, {"a2", nil, nil}, {"b1", "agent", true}] do
         assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
@@ -323,19 +329,22 @@ defmodule AttentionServer.HostedAccountTest do
         assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
                  Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, kind)
 
-        assert Relay.hosted_agent_connected(relay, other) == false
+        assert Relay.hosted_agent_connected(relay, other) == {:ok, false}
 
         assert {:ok, ^device} =
                  Relay.owner_pending_approve(relay, person, owner, code, device, deadline, ["app:agent/"])
 
-        assert Relay.hosted_agent_connected(relay, person) === expected
+        assert Relay.hosted_agent_connected(relay, person) == {:ok, expected}
+        assert hosted_group_request(relay, :get, path, %{}) ==
+                 {200, %{"agent_connected" => expected}}
+
         assert :ok = Relay.owner_revoke_device(relay, person, owner, device)
       end
 
       assert :ok = GenServer.stop(relay)
       relay = start_relay(certs, dir, [])
-      assert Relay.hosted_agent_connected(relay, person) == true
-      assert Relay.hosted_agent_connected(relay, other) == false
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, true}
+      assert Relay.hosted_agent_connected(relay, other) == {:ok, false}
     end
 
     test "an old account remains unknown until a registered Agent is recorded", %{certs: certs, dir: dir} do
@@ -361,7 +370,7 @@ defmodule AttentionServer.HostedAccountTest do
       assert :ok = Store.close(store)
       relay = start_relay(certs, dir, [])
       assert {:ok, ^person} = Relay.hosted_account_create(relay, "acct-legacy")
-      assert Relay.hosted_agent_connected(relay, person) == nil
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, nil}
 
       agent_id = "10000000-0000-4000-8000-000000000002"
       agent_key = String.duplicate("b", 64)
@@ -369,8 +378,8 @@ defmodule AttentionServer.HostedAccountTest do
       assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent_key)
       assert :ok = GenServer.stop(relay)
       relay = start_relay(certs, dir, [])
-      assert Relay.hosted_agent_connected(relay, person) == true
-      assert Relay.hosted_agent_connected(:postgres, person) == nil
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, true}
+      assert Relay.hosted_agent_connected(:postgres, person) == {:error, :storage_unavailable}
     end
 
     test "hosted accounts survive a restart", %{certs: certs, dir: dir} do
