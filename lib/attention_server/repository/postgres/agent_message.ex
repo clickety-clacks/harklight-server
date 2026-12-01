@@ -1,0 +1,195 @@
+defmodule AttentionServer.Repository.Postgres.AgentMessage do
+  @moduledoc false
+
+  alias AttentionServer.{ChangeLog, Conversation, Engine}
+  alias AttentionServer.ClientAPI.AgentResources
+  alias AttentionServer.Repository.AgentItems
+  alias AttentionServer.Repository.Postgres.{Attributes, Items, Transaction}
+  alias AttentionServer.Store.AuthSchema
+
+  def read({person, origin} = scope, item, mode) do
+    with {:ok, key, record} <- AgentItems.owned_item(:postgres, scope, item),
+         {:ok, head, revision, seen} <- position(scope, item, key),
+         {:ok, files} <- Items.file_metadata("ordinary_revision_files", person, item, record.revision),
+         {:ok, engine} <- facts(scope, key, record),
+         {:ok, reach} <- reach(person, origin, mode) do
+      current = %{"message" => Map.drop(record.message, ["sender_id", "message_id"]), "files" => files}
+      message = AgentResources.project_message(engine, scope, key, record, revision, current, seen)
+      message = if reach, do: Map.put(message, "recipient_reach", reach), else: message
+      {:ok, %{"rev" => head, "message" => message}}
+    else
+      {:error, reason} when reason in [:not_found, :unsupported] -> {:error, reason}
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp position({person, origin}, item, key) do
+    with {:ok, %{rows: [[head, revision, seen, attrs]]}} <-
+           Transaction.query(
+             """
+             SELECT stream.head, coalesce(resource.revision, nullif(stream.seed_revision, 0)),
+                    recipient.seen_revision, recipient.attributes
+             FROM harklight.message_recipients AS recipient
+             JOIN harklight.stream_heads AS stream ON stream.person_id = recipient.person_id
+               AND stream.origin_key = $2
+             LEFT JOIN harklight.stream_resource_revisions AS resource ON resource.person_id = stream.person_id
+               AND resource.origin_key = stream.origin_key AND resource.resource_kind = 'message'
+               AND resource.resource_id = $4
+             WHERE recipient.person_id = $1 AND recipient.item_id = $3
+             """,
+             [person, origin, item, ChangeLog.item_resource(key)]
+           ),
+         true <- is_integer(revision) and revision > 0 and revision <= head,
+         {:ok, %{substantive_revision: substantive}} when is_integer(substantive) and substantive > 0 <-
+           Attributes.decode(attrs),
+         true <- is_nil(seen) or seen == substantive do
+      {:ok, head, revision, seen == substantive}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp facts({person, origin} = scope, key, record) do
+    session = {person, origin, record.session_handle}
+
+    with :ok <- supported_advisories(session, record),
+         {:ok, availability} <- fact(:origin_sessions, session),
+         {:ok, terminal} <- terminal_delivery(scope, key, record) do
+      {:ok,
+       struct!(Engine, Map.merge(terminal, %{
+         messages: %{key => record},
+         origin_sessions: %{session => availability}
+       }))}
+    end
+  end
+
+  # Legacy advisories lack a relational per-message key. Keep that scope
+  # unavailable until it has an indexed projection, instead of scanning
+  # every advisory in the session on an item read.
+  # Live item advisories also depend on the derived person-discussed index.
+  # Terminal items make their current advisories moot without that index.
+  defp supported_advisories(_session, %{"item_advisories" => advisories, terminal: nil})
+       when map_size(advisories) > 0, do: {:error, :storage_unavailable}
+
+  defp supported_advisories({person, origin, handle}, _record) do
+    case Transaction.query(
+           """
+           SELECT EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
+             WHERE person_id = $1 AND origin_key = $2 AND session_handle = $3)
+           """,
+           [person, origin, handle]
+         ) do
+      {:ok, %{rows: [[false]]}} -> :ok
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp terminal_delivery({person, _} = scope, key, %{terminal: %{state: "answered", seq: position} = terminal} = record) do
+    if Conversation.terminal_author(record, terminal) == "person" do
+      with {:ok, event} <- fact(:events, {person, position}),
+           {:ok, feed} <- answer_feed(scope, key, event) do
+        {:ok, Map.put(feed, :events, %{{person, position} => event})}
+      end
+    else
+      {:ok, %{}}
+    end
+  end
+
+  defp terminal_delivery(_scope, _key, _record), do: {:ok, %{}}
+
+  defp answer_feed({person, origin} = scope, key, %{payload: %{"event_id" => event}}) when is_binary(event) do
+    case Integer.parse(event) do
+      {seq, ""} ->
+        address = {person, origin, seq}
+
+        with {:ok, entry} <- stored_fact("origin_feeds", {:origin_feed, scope, {:entry, seq}}),
+             {:ok, stages} <- stored_fact("origin_feeds", {:origin_feed, scope, {:delivery_ack, seq}}),
+             {:ok, acks} <- ack_events(person, key, stages || %{}),
+             {:ok, receipt} <- fact(:origin_receipts, address),
+             {:ok, action} <- fact(:origin_actions, address) do
+          {:ok,
+           %{
+             origin_feeds: %{scope => %{entries: %{seq => entry}, delivery_acks: %{seq => stages || %{}}}},
+             conversation_events: acks,
+             origin_receipts: %{address => receipt || %{}},
+             origin_actions: if(is_nil(action), do: %{}, else: %{address => action})
+           }}
+        end
+
+      _ ->
+        {:ok, %{}}
+    end
+  end
+
+  defp answer_feed(_scope, _key, _event), do: {:ok, %{}}
+
+  defp ack_events(person, key, stages) do
+    Enum.reduce_while(stages, {:ok, %{}}, fn {_stage, position}, {:ok, acc} ->
+      case fact(:conversation_events, {person, position}) do
+        {:ok, %{key: ^key, payload: %{}} = event} -> {:cont, {:ok, Map.put(acc, {person, position}, event)}}
+        _ -> {:halt, {:error, :storage_unavailable}}
+      end
+    end)
+  end
+
+  defp reach(person, origin, mode) do
+    generation = AuthSchema.supported_generation()
+
+    case stored_fact("harklight_auth_schema", 1) do
+      {:ok, nil} -> {:ok, nil}
+      {:ok, [1, ^generation, disabled]} when disabled in [0, 1] ->
+        with {:ok, reachable?} <- session_reach(person, origin),
+             :ok <- check_roster(mode, disabled, reachable?) do
+          {:ok, if(reachable?, do: "reachable", else: "none")}
+        end
+
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp session_reach(person, origin) do
+    case Transaction.query(
+           """
+           SELECT EXISTS (
+             SELECT 1 FROM harklight.auth_sessions AS session
+             JOIN harklight.principals AS principal ON principal.person_id = session.person_id
+               AND principal.key = session.principal_key AND NOT principal.revoked
+             WHERE session.person_id = $1 AND (
+               (session.kind = 'native' AND principal.kind = 'device' AND principal.key <> $2)
+               OR (session.kind = 'browser' AND principal.kind = 'owner'
+                   AND principal.revision = session.principal_revision)
+             )
+           )
+           """,
+           [person, origin]
+         ) do
+      {:ok, %{rows: [[reachable?]]}} -> {:ok, reachable?}
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  # Legacy certificate overlap also contributes to reach. Until the roster
+  # has a person index, only a conclusive session hit or an empty roster
+  # can answer this case without an unbounded scan.
+  defp check_roster(:self_hosted, 0, false) do
+    case Transaction.query("SELECT 1 FROM harklight.compatibility_facts WHERE family = 'harklight_migration_roster' LIMIT 1", []) do
+      {:ok, %{rows: []}} -> :ok
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp check_roster(_mode, _disabled, _reachable?), do: :ok
+
+  defp fact(family, key), do: stored_fact(Atom.to_string(family), {:row, family, key})
+
+  defp stored_fact(family, address) do
+    case Transaction.query(
+           "SELECT body FROM harklight.compatibility_facts WHERE family = $1 AND address = $2",
+           [family, Attributes.key(address)]
+         ) do
+      {:ok, %{rows: [[body]]}} -> Attributes.decode(body)
+      {:ok, %{rows: []}} -> {:ok, nil}
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+end
