@@ -23,7 +23,7 @@ defmodule AttentionServer.DashboardView do
 
     body =
       if devices == [] and waiting == [] do
-        ~s(<section class="empty"><h2>No devices yet</h2><p>Create a person-bound invitation, then approve the exact request when it appears here.</p></section>)
+        ~s(<section class="empty"><h2>No devices yet</h2></section>)
       else
         ~s(<section><h2>Waiting for approval</h2><ul class="waiting">#{pending}</ul></section>) <>
           ~s(<section><h2>Devices</h2><table><thead><tr><th>Device</th><th>Person</th><th>Status</th><th>Connection</th><th>Action</th></tr></thead><tbody>#{rows}</tbody></table><p class="note">Enrolled means the device's key was approved. It does not say whether the device is reachable. Connection is unknown until the server has a supported presence reading.</p></section>)
@@ -34,12 +34,15 @@ defmodule AttentionServer.DashboardView do
 
     invitation_action =
       if is_binary(new_request_id) do
-        ~s(<p>This browser cannot recover an earlier invitation because its request identity is missing. Another invitation could leave an earlier link active. Create a new invitation only if needed.</p>) <>
-          new_invitation_form(new_request_id, if(agent_only?, do: invitation_label, else: "Create a new invitation"))
+        new_invitation_form(
+          new_request_id,
+          if(agent_only?, do: invitation_label, else: "Create a new invitation")
+        )
       else
-        ~s(<p>If the last response was lost, #{invitation_label} retrieves that same link while it is unused and active.</p>) <>
-          invitation_form(invitation_label)
+        invitation_form(invitation_label)
       end
+
+    connection_steps = device_connection_steps(chrome, agent_only?, invitation_action)
 
     sign_in_action =
       if Keyword.get(chrome, :local_sign_in_code, false) do
@@ -51,10 +54,56 @@ defmodule AttentionServer.DashboardView do
     layout(
       person_name,
       "Devices",
-      ~s(<header class="page-head"><div><h1>Devices</h1><p>Devices approved to receive requests.</p></div>#{sign_in_action}#{invitation_action}</header>) <>
-        body,
+      ~s(<header class="page-head"><div><h1>Devices</h1><p>Your devices approved to receive Harklight messages.</p></div>#{sign_in_action}</header>) <>
+        connection_steps <> body,
       chrome
     )
+  end
+
+  defp device_connection_steps(_chrome, true, invitation_action) do
+    """
+    <section>
+      <h2>Connect an agent</h2>
+      <ol class="setup-steps">
+        <li>Follow <a href="/components">Agent Install</a> on the computer where your agent runs.</li>
+        <li>Create an invitation for the agent. On <strong>Invitation ready</strong>,
+          copy the setup command and run it on that computer.#{invitation_action}</li>
+        <li>Return to Devices and choose <strong>Review exact request</strong>.
+          Match the code shown by setup, set the sender IDs, then approve the agent.</li>
+        <li>Check that the agent appears here as <strong>Enrolled</strong>. Answer
+          <strong>Harklight is connected</strong> in your Harklight client and check
+          that setup prints <strong>Connected.</strong></li>
+      </ol>
+    </section>
+    """
+  end
+
+  defp device_connection_steps(chrome, false, invitation_action) do
+    install =
+      if Keyword.get(chrome, :hosted, false) do
+        ~s(Check <a href="/account/setup#phone">iPhone Setup</a> for supported ways to use your Hosted account.)
+      else
+        "Ask your server administrator where to get a compatible Harklight app."
+      end
+
+    """
+    <section>
+      <h2>Connect a device</h2>
+      <p>Use these steps to add a device to the account you’re using now.
+        For a coding agent, see <a href="/components">Agent Install</a>.</p>
+      <ol class="setup-steps">
+        <li>Install a compatible Harklight app on the device you want to add. #{install}</li>
+        <li>Create an invitation and open the original link on the device you’re adding.
+          Choose <strong>Open in Harklight</strong>, check the server and account shown
+          in the app, then join.#{invitation_action}</li>
+        <li>Return to Devices and choose <strong>Review exact request</strong>.
+          Match the code shown in the app before approving the connection request.</li>
+        <li>Check that the new device appears here as <strong>Enrolled</strong>.
+          Ask a connected agent to send your account a Harklight message and open it
+          on the new device to confirm it can receive messages.</li>
+      </ol>
+    </section>
+    """
   end
 
   def one_time_code(person_name, code, chrome) do
