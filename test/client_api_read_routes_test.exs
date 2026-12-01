@@ -472,6 +472,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
 
     assert body["features"] == %{
              "bulk_seen" => true,
+             "progress_dismissal" => true,
              "alarm" => true,
              "choice_notes" => true,
              "handoff_captions" => true,
@@ -498,6 +499,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert features == %{
              "alarm" => true,
              "bulk_seen" => true,
+             "progress_dismissal" => true,
              "choice_notes" => true,
              "handoff_captions" => true,
              "server_matched_push_routing" => false,
