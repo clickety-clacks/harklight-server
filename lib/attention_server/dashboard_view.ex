@@ -51,7 +51,7 @@ defmodule AttentionServer.DashboardView do
     layout(
       person_name,
       "Devices",
-      ~s(<header class="page-head"><div><h1>Devices</h1><p>Devices approved to receive requests.</p></div>#{sign_in_action}#{invitation_action}</header>) <>
+      ~s(<header class="page-head"><div><h1>Devices</h1><p>Your devices approved to receive Harklight messages.</p></div>#{sign_in_action}#{invitation_action}</header>) <>
         body,
       chrome
     )
