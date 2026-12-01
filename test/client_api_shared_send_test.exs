@@ -950,7 +950,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
 
     assert {200, %{"message" => %{"revision" => 2}}, _} =
              write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> fresh,
-               op_key(96), %{"message" => %{"title" => "Revised"}}, [{"if-match", "1"} | headers])
+               op_key(96), %{"message" => %{"title" => "Revised", "created_at" => 2}}, [{"if-match", "1"} | headers])
 
     assert {:ok, reader} =
              AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
