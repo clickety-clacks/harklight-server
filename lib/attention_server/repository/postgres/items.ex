@@ -112,7 +112,7 @@ defmodule AttentionServer.Repository.Postgres.Items do
     end
   end
 
-  defp file_metadata(family, person, item, revision) do
+  def file_metadata(family, person, item, revision) do
     address = Attributes.key({person, item, revision})
 
     with {:ok, %{rows: [[stored]]}} <-

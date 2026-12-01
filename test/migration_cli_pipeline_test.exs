@@ -31,6 +31,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           source_inbox_views(fixture, opts, history)
           |> Map.merge(source_entry_views(fixture, opts, history))
           |> Map.merge(source_upload_views(fixture, opts, history["attachment"]))
+          |> Map.merge(source_agent_message_views(fixture, opts, history))
           |> Map.put({:phone, progress_path, nil}, read_view(progress))
 
         shared_profiles =
@@ -325,6 +326,25 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
     end
 
+    defp source_agent_message_views(fixture, opts, history) do
+      path = "/v2/agent/messages/" <> history["item_id"]
+      requests = [{:agent, nil, 200}, {:agent, "shared_messages,groups", 200},
+                  {:agent, "groups", 400}, {:tablet, nil, 404}, {:other, nil, 404}, {nil, nil, 401}]
+
+      for {role, features, status} <- requests, into: %{} do
+        conn = Router.call(device_conn(fixture, role, path, features), opts)
+        assert conn.status == status
+
+        if status == 200 do
+          row = Enum.find(history["observations"], &(&1["path"] == path))
+          assert {:ok, body} = JSON.decode_line(conn.resp_body <> "\n")
+          assert body == row["body"]
+        end
+
+        {{role, path, features}, read_view(conn)}
+      end
+    end
+
     defp source_upload_views(fixture, opts, attachment) do
       path = "/v2/files/" <> attachment["file_id"]
       assert "fu" <> _ = attachment["file_id"]
@@ -394,6 +414,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         conn = Router.call(device_conn(fixture, role, path, features), opts)
         assert read_view(conn) == expected
       end
+
+      agent_path = "/v2/agent/messages/" <> history["item_id"]
+      %{etag: [agent_etag]} = Map.fetch!(device_views, {:agent, agent_path, nil})
+      request = device_conn(fixture, :agent, agent_path)
+      assert %{status: 304, resp_body: ""} =
+               request |> Plug.Conn.put_req_header("if-none-match", agent_etag) |> Router.call(opts)
 
       [person, other] = history["people"]
       expected_counts = history["baseline_final"]["counts"]
