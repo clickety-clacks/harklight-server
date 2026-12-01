@@ -720,69 +720,17 @@ defmodule AttentionServer.DashboardReadHTTP do
          principal
        )
        when action in ["approve", "decline"] do
-    if valid_code?(code) do
-      case form(conn, opts, {:one_of, [~w(key deadline), ~w(key deadline senders)]}, 32_768) do
-        {:ok, %{"key" => key, "deadline" => deadline} = fields, conn} ->
-          with true <- Regex.match?(~r/\A[0-9a-f]{64}\z/, key),
-               {:ok, deadline} <- parse_deadline(deadline),
-               {:ok, %{key: ^key, expires_at: ^deadline}} <-
-                 backend_call(opts.backend, :review_pending, {principal, code}),
-               true <- not Map.has_key?(fields, "senders") or action == "approve",
-               operation <- if(action == "approve", do: :approve_pending, else: :decline_pending),
-               senders <-
-                 fields
-                 |> Map.get("senders", "")
-                 |> String.split(",", trim: true)
-                 |> Enum.map(&String.trim/1)
-                 |> Enum.reject(&(&1 == "")),
-               arguments <-
-                 if(action == "approve",
-                   do: {principal, code, key, deadline, senders},
-                   else: {principal, code, key, deadline}
-                 ),
-               :ok <- approval_result(backend_call(opts.backend, operation, arguments)) do
-            conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
-          else
-            {:error, :invalid_senders} ->
-              approval_failure(
-                conn,
-                opts,
-                principal,
-                "Enter at least one valid sender ID for an Agent, such as app:agent/. Use commas to separate multiple IDs."
-              )
-
-            {:error, :storage_unavailable} ->
-              approval_failure(
-                conn,
-                opts,
-                principal,
-                "Harklight could not save your decision. Return to Devices and check the request before trying again."
-              )
-
-            _ ->
-              approval_failure(
-                conn,
-                opts,
-                principal,
-                "The request changed or is no longer available. Return to Devices and review it again."
-              )
-          end
-
-        {_, _, conn} ->
-          approval_failure(
-            conn,
-            opts,
-            principal,
-            "Harklight could not verify the form. Return to Devices and open the request again."
-          )
-      end
+    with :ok <- approval_origin(conn, opts),
+         {:ok, fields, conn} <-
+           form(conn, opts, {:one_of, [~w(key deadline), ~w(key deadline senders)]}, 32_768),
+         {:ok, request} <- approval_request(opts, principal, code, action, fields) do
+      save_approval(conn, opts, principal, code, action, request, fields)
     else
-      approval_failure(
-        conn,
-        opts,
-        principal,
-        "The request changed or is no longer available. Return to Devices and review it again."
-      )
+      {:error, reason, conn} ->
+        approval_failure(conn, opts, principal, reason)
+
+      {:error, reason} ->
+        approval_failure(conn, opts, principal, reason)
     end
   end
 
@@ -807,12 +755,99 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
 
-  defp approval_result(:ok), do: :ok
-  defp approval_result({:ok, _}), do: :ok
-  defp approval_result({:error, _} = error), do: error
-  defp approval_result(_), do: {:error, :unavailable}
+  defp approval_origin(conn, opts) do
+    if trusted_form_origin?(conn, expected_origin(conn, opts)),
+      do: :ok,
+      else: {:error, :approval_invalid_origin}
+  end
 
-  defp approval_failure(conn, opts, principal, message) do
+  defp approval_request(opts, principal, code, action, fields) do
+    key = fields["key"]
+
+    with true <- valid_code?(code) and Regex.match?(~r/\A[0-9a-f]{64}\z/, key),
+         {:ok, deadline} <- parse_deadline(fields["deadline"]),
+         true <- action == "approve" or not Map.has_key?(fields, "senders") do
+      case backend_call(opts.backend, :review_pending, {principal, code}) do
+        {:ok, %{key: ^key, expires_at: ^deadline} = request} -> {:ok, request}
+        {:error, :storage_unavailable} = error -> error
+        _ -> {:error, :approval_request_changed}
+      end
+    else
+      _ -> {:error, :approval_invalid_binding}
+    end
+  end
+
+  defp save_approval(conn, opts, principal, code, action, request, fields) do
+    raw = Map.get(fields, "senders", "")
+    senders = raw |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+    invalid = Enum.reject(senders, &Message.sender_id?/1)
+
+    result =
+      cond do
+        action == "decline" ->
+          backend_call(opts.backend, :decline_pending, {principal, code, request.key, request.expires_at})
+
+        invalid != [] or length(senders) > 32 ->
+          {:error, :invalid_senders}
+
+        true ->
+          backend_call(opts.backend, :approve_pending, {principal, code, request.key, request.expires_at, senders})
+      end
+
+    case result do
+      :ok ->
+        conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+
+      {:ok, _} ->
+        conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+
+      {:error, :invalid_senders} when action == "approve" ->
+        Diagnostics.failure(:dashboard_http, :request_dispatch, :invalid_senders, :rejected)
+
+        message =
+          cond do
+            invalid != [] ->
+              "Sender IDs must use namespace:name, such as app:name. Correct: " <>
+                Enum.map_join(invalid, ", ", &("“" <> &1 <> "”")) <> "."
+
+            length(senders) > 32 ->
+              "Enter at most 32 sender IDs."
+
+            true ->
+              "Enter at least one sender ID, such as app:name."
+          end
+
+        form_state = [sender_input: raw, sender_error: message]
+        chrome = Keyword.merge(chrome(opts), form_state)
+
+        conn
+        |> put_resp_content_type("text/html", "utf-8")
+        |> send_resp(409, DashboardView.review_pending(display_name(principal), code, request, chrome))
+
+      {:error, :storage_unavailable} ->
+        approval_failure(conn, opts, principal, :storage_unavailable)
+
+      {:error, reason} when reason in [:not_found, :expired, :revoked, :cancelled, :declined] ->
+        approval_failure(conn, opts, principal, :approval_request_changed)
+
+      _ ->
+        approval_failure(conn, opts, principal, :approval_refused)
+    end
+  end
+
+  defp approval_failure(conn, opts, principal, reason) do
+    Diagnostics.failure(:dashboard_http, :request_dispatch, reason, :rejected)
+
+    message =
+      case reason do
+        :approval_invalid_origin -> "Harklight could not verify where this form came from."
+        :invalid_form -> "Harklight could not read the submitted form."
+        :approval_invalid_binding -> "The approval details could not be verified."
+        :approval_request_changed -> "The request changed or is no longer available."
+        :storage_unavailable -> "Harklight could not save your decision."
+        :approval_refused -> "Harklight refused this decision."
+      end
+
     html = DashboardView.approval_failure(display_name(principal), message, chrome(opts))
 
     conn

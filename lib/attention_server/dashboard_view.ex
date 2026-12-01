@@ -310,7 +310,7 @@ defmodule AttentionServer.DashboardView do
           key,
           deadline,
           approval,
-          if(agent_only?, do: :required, else: :optional)
+          {agent_only?, Keyword.get(chrome, :sender_input, ""), Keyword.get(chrome, :sender_error)}
         ) <>
         action_form(code, "decline", key, deadline, "Decline") <>
         ~s(</section><p><a href="/devices">Back to devices</a></p>)
@@ -330,14 +330,23 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Remove device", body, chrome)
   end
 
-  defp action_form(code, action, key, deadline, label, sender_requirement \\ nil) do
+  @sender_id_pattern ~S([a-z][a-z0-9+.\-]*:[^\s,\p{Cc}]+)
+  @sender_list_pattern "\\s*(?:#{@sender_id_pattern})?\\s*(?:,\\s*(?:#{@sender_id_pattern})?\\s*)*"
+
+  defp action_form(code, action, key, deadline, label, sender_state \\ nil) do
     sender_field =
-      if sender_requirement do
-        required = if sender_requirement == :required, do: " required", else: ""
-        qualifier = if sender_requirement == :required, do: "required", else: "optional"
-        ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/"#{required}><p>The approved device may send as these IDs. An ID ending in / covers every ID that begins with it.</p>|
-      else
-        ""
+      case sender_state do
+        {required?, value, error} ->
+          required = if required?, do: " required", else: ""
+          qualifier = if required?, do: "required", else: "optional"
+          described_by = if error, do: "sender-hint sender-error", else: "sender-hint"
+          invalid = if error, do: ~s( aria-invalid="true"), else: ""
+          alert = if error, do: ~s(<p id="sender-error" class="fingerprint" role="alert">#{escape(error)}</p>), else: ""
+
+          ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/" pattern="#{@sender_list_pattern}" value="#{escape(value)}" aria-describedby="#{described_by}"#{required}#{invalid}><p id="sender-hint">Use namespace:name, such as <code>app:name</code>. Separate IDs with commas. An ID ending in / covers every ID that begins with it.</p>#{alert}|
+
+        nil ->
+          ""
       end
 
     ~s(<form action="/devices/waiting/#{escape(code)}/#{action}" method="post"><input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">#{sender_field}<button class="button" type="submit">#{escape(label)}</button></form>)

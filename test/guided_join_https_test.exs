@@ -164,13 +164,20 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     missing_senders = approve.(approval["approval_code"], fields)
     assert missing_senders.status == 409
     assert Plug.Conn.get_resp_header(missing_senders, "content-type") == ["text/html; charset=utf-8"]
-    assert missing_senders.resp_body =~ "Enter at least one valid sender ID"
-    assert missing_senders.resp_body =~ ~s(href="/devices">Back to Devices)
-    refute missing_senders.resp_body =~ approval["approval_code"]
+    assert missing_senders.resp_body =~ "Enter at least one sender ID"
+    assert missing_senders.resp_body =~ ~s(href="/devices">Back to devices)
+    assert missing_senders.resp_body =~ ~s(aria-invalid="true")
 
     invalid_senders = approve.(approval["approval_code"], %{fields | "senders" => "agent"})
     assert invalid_senders.status == 409
-    assert invalid_senders.resp_body =~ "app:agent/"
+    assert invalid_senders.resp_body =~ "Correct: “agent”"
+    assert invalid_senders.resp_body =~ ~s(value="agent")
+
+    mixed = approve.(approval["approval_code"], %{fields | "senders" => "app:example, agent-two"})
+    assert mixed.status == 409
+    assert mixed.resp_body =~ ~s(value="app:example, agent-two")
+    assert mixed.resp_body =~ "Correct: “agent-two”"
+    refute mixed.resp_body =~ "Correct: “app:example”"
     assert {:error, :unauthorized} =
              Relay.certificate_device_person(c.relay, approval["expected_device_id"])
 
