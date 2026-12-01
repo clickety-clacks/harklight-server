@@ -1016,19 +1016,29 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, %{"item" => %{"seen" => false, "terminal" => %{"answer" => %{"kind" => "seen"}}}}, _} =
              get_request(ctx, server, "a2", "/v2/items/" <> typed, [])
 
-    task = Task.async(fn ->
-      write_request(ctx, server, "a2", "POST", "/v2/items/" <> overlap <> "/seen",
-        op_key(98), %{}, [])
-    end)
-    assert {200, %{"results" => [%{"outcome" => outcome}]}} =
+    initial = bulk_seen_effects(relay, first)
+    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
              bulk_seen(ctx, server, [seen_row(overlap, 1)], [])
-    assert outcome in ["marked", "already_seen"]
-    assert {200, %{"item" => %{"seen" => true}}, _} = Task.await(task)
+    flagged = bulk_seen_effects(relay, first)
+    assert_bulk_seen_delta(relay, first, {first, "app:bulk", "overlap"}, initial, flagged, 1)
+    assert {200, %{"item" => %{"seen" => true}}, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> overlap <> "/seen",
+               op_key(98), %{}, [])
+    after_single = bulk_seen_effects(relay, first)
+    # The unchanged single route retains its own operation receipt even if
+    # the bulk call already wrote the marker. It emits no second item change.
+    assert_bulk_seen_delta(relay, first, {first, "app:bulk", "overlap"}, flagged, after_single, 0,
+      item_changes: 0)
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+             bulk_seen(ctx, server, [seen_row(overlap, 1)], [])
+    assert bulk_seen_effects(relay, first) == after_single
 
+    initial = bulk_seen_effects(relay, first)
     assert {200, %{"item" => %{"seen" => true}}, _} =
              write_request(ctx, server, "a2", "POST", "/v2/items/" <> single_flag <> "/seen",
                op_key(103), %{}, [])
     before = bulk_seen_effects(relay, first)
+    assert_bulk_seen_delta(relay, first, {first, "app:bulk", "single-flag"}, initial, before, 1)
     assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
              bulk_seen(ctx, server, [seen_row(single_flag, 1)], [])
     assert bulk_seen_effects(relay, first) == before
@@ -1110,6 +1120,18 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     {head, engine.opened_revisions, engine.shared_seen, engine.receipts, engine.messages}
   end
 
+  defp assert_bulk_seen_delta(relay, person, key, before, after_write, opened_delta, opts \\ []) do
+    {head, opened, _, receipts, _} = before
+    {_, next_opened, _, next_receipts, _} = after_write
+    assert MapSet.size(next_opened) - MapSet.size(opened) == opened_delta
+    assert map_size(next_receipts) - map_size(receipts) == Keyword.get(opts, :receipts, 1)
+    store = :sys.get_state(relay).store
+    {:ok, changes, _, _} = AttentionServer.ChangeLog.read(store, person, head, 100)
+    resource = AttentionServer.ChangeLog.item_resource(key)
+    assert Enum.count(changes, &(&1.kind == :item and &1.resource_id == resource)) ==
+             Keyword.get(opts, :item_changes, 1)
+  end
+
   defp seen_row(item, revision), do: %{"item_id" => item, "request_revision" => revision}
 
   defp bulk_seen(ctx, server, items, headers) do
@@ -1149,16 +1171,23 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     finished = Map.fetch!(ids, "finished")
     single_first = Map.fetch!(ids, "single-first")
     answer = %{"request_revision" => 1, "choice" => "seen"}
+    initial = bulk_seen_effects(relay, person)
     assert {200, _, _} =
              write_request(ctx, server, "a2", "POST", "/v2/items/" <> single_first <> "/answer",
                op_key(115), answer, [])
     before = bulk_seen_effects(relay, person)
+    assert_bulk_seen_delta(relay, person, {person, "app:progress", "single-first"}, initial, before, 0)
     assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
              bulk_seen(ctx, server, [seen_row(single_first, 1)], [])
     assert bulk_seen_effects(relay, person) == before
 
-    assert {200, %{"results" => [%{"outcome" => "marked"}, %{"outcome" => "marked"}]}} =
-             bulk_seen(ctx, server, [seen_row(running, 1), seen_row(finished, 1)], [])
+    initial = bulk_seen_effects(relay, person)
+    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
+             bulk_seen(ctx, server, [seen_row(finished, 1)], [])
+    typed = bulk_seen_effects(relay, person)
+    assert_bulk_seen_delta(relay, person, {person, "app:progress", "finished"}, initial, typed, 0)
+    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
+             bulk_seen(ctx, server, [seen_row(running, 1)], [])
     assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
              get_request(ctx, server, "a2", "/v2/items/" <> running, [])
     assert {200, %{"item" => %{"seen" => false, "terminal" => %{"answer" => %{"kind" => "seen"}}}}, _} =
@@ -1167,6 +1196,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {409, %{"error" => "already_answered"}, _} =
              write_request(ctx, server, "a2", "POST", "/v2/items/" <> finished <> "/answer",
                op_key(116), answer, [])
+    assert bulk_seen_effects(relay, person) == before
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+             bulk_seen(ctx, server, [seen_row(finished, 1)], [])
     assert bulk_seen_effects(relay, person) == before
 
     message = :sys.get_state(relay).store.engine.messages[{person, "app:progress", "running"}].message
