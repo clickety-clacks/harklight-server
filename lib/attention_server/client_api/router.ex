@@ -263,7 +263,7 @@ defmodule AttentionServer.ClientAPI.Router do
          request_id
        )
        when mode in [:self_hosted, :saas] do
-    ctx = %Context{params: params, request_id: request_id}
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
     run(on_device_refusal(conn), SharedReads, :get_postgres_revision, ctx, opts,
       [opts.shared_features, {:certificate, mode}])
   end
