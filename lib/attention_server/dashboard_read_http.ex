@@ -1339,7 +1339,9 @@ defmodule AttentionServer.DashboardReadHTTP do
     const senderPattern = new RegExp('^(?:' + senderIDs.dataset.senderPattern + ')$', 'u');
 
     function validateSenderIDs() {
-      const entries = senderIDs.value.split(',').map(value => value.trim()).filter(Boolean);
+      const entries = senderIDs.value.split(',')
+        .map(value => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
+        .filter(Boolean);
       const invalid = entries.filter(value => !senderPattern.test(value));
       let message = '';
 

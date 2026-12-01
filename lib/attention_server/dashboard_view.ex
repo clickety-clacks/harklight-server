@@ -331,8 +331,10 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Remove device", body, chrome)
   end
 
-  @sender_id_pattern ~S([a-z][a-z0-9+.\-]*:[^\s,\p{Cc}]+)
-  @sender_list_pattern "\\s*(?:#{@sender_id_pattern})?\\s*(?:,\\s*(?:#{@sender_id_pattern})?\\s*)*"
+  # OTP's sender regex includes U+180E in whitespace and accepts U+FEFF.
+  @sender_id_pattern ~S([a-z][a-z0-9+.\-]*:[^\p{White_Space}\u180E,\p{Cc}]+)
+  @sender_space ~S(\p{White_Space}*)
+  @sender_list_pattern "#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space}(?:,#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space})*"
 
   defp action_form(code, action, key, deadline, label, sender_state \\ nil) do
     sender_field =
