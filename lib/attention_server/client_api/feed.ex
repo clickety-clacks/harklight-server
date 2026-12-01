@@ -25,7 +25,7 @@ defmodule AttentionServer.ClientAPI.Feed do
 
   alias AttentionServer.JSON
   alias AttentionServer.ClientAPI.{Auth, Context, Errors, FeedStep, FeedStream, Projection, SharedCapability}
-  alias AttentionServer.Repository.Postgres.{Identities, Settings, SettingsFeed, Transaction}
+  alias AttentionServer.Repository.Postgres.{DeviceChanges, Identities, Settings, SettingsFeed, Transaction}
 
   @max_limit 500
 
@@ -63,19 +63,30 @@ defmodule AttentionServer.ClientAPI.Feed do
 
   @doc false
   def postgres_changes(conn, %Context{}) do
+    postgres_batch(conn, &Auth.web(&1, Identities, :postgres), :browser, fn principal, cursor, limit ->
+      SettingsFeed.read(principal.person, cursor, limit)
+    end)
+  end
+
+  @doc false
+  def postgres_device_changes(conn, %Context{}, mode) do
+    postgres_batch(conn, &Auth.device(&1, {:postgres, mode}), :device, &DeviceChanges.read/3)
+  end
+
+  defp postgres_batch(conn, authenticate, kind, read) do
     conn = fetch_query_params(conn)
 
     result = Transaction.snapshot(fn ->
-      with {:ok, %{kind: :browser, person: person}} <- Auth.web(conn, Identities, :postgres),
+      with {:ok, %{kind: ^kind, person: person} = principal} <- authenticate.(conn),
            :ok <- Settings.check_active(person),
            false <- event_stream?(conn),
            {:ok, capability} <- SharedCapability.parse(conn),
            {:ok, cursor} <- cursor(conn),
            {:ok, limit} <- limit(conn.query_params["limit"]),
            :ok <- postgres_capability(capability) do
-        SettingsFeed.read(person, cursor, limit)
+        read.(principal, cursor, limit)
       else
-        {:ok, _native} -> {:error, :disabled}
+        {:ok, _other} -> {:error, :disabled}
         true -> {:error, :disabled}
         {:error, "invalid_field", field} -> {:error, {:invalid_field, field}}
         {:error, field} when is_binary(field) -> {:error, {:invalid_field, field}}
@@ -84,7 +95,12 @@ defmodule AttentionServer.ClientAPI.Feed do
     end)
 
     case result do
-      {:ok, {changes, more, position}} -> send_batch(conn, changes, more, position)
+      {:ok, {changes, more, position}} ->
+        if kind == :device do
+          Errors.send_streamed_json(conn, 200, %{"changes" => changes, "more" => more, "rev" => position})
+        else
+          send_batch(conn, changes, more, position)
+        end
       {:error, {:invalid_field, field}} -> Errors.send_error(conn, "invalid_field", field: field)
       {:error, reason} when reason in [:unavailable, :retry_later] -> Errors.send_error(conn, "retry_later")
       {:error, reason} -> send_read_error(conn, reason)

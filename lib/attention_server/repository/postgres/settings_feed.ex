@@ -2,12 +2,12 @@ defmodule AttentionServer.Repository.Postgres.SettingsFeed do
   @moduledoc false
 
   alias AttentionServer.ClientAPI.Resources
-  alias AttentionServer.Repository.Postgres.{Attributes, Settings, Streams, Transaction}
+  alias AttentionServer.Repository.Postgres.{InboxRanks, Settings, Streams}
 
   @max_cursor 9_223_372_036_854_775_807
 
   def read(person, cursor, limit) do
-    with :ok <- ranks_available(person),
+    with :ok <- InboxRanks.source_ready(person),
          true <- cursor <= @max_cursor,
          {:ok, rows, more, position} <- Streams.person_page(person, cursor, limit),
          {:ok, changes} <- render(person, rows) do
@@ -15,16 +15,6 @@ defmodule AttentionServer.Repository.Postgres.SettingsFeed do
     else
       false -> {:error, :cursor_expired}
       {:error, _} = error -> error
-    end
-  end
-
-  defp ranks_available(person) do
-    case Transaction.query(
-           "SELECT 1 FROM harklight.compatibility_facts WHERE family = 'client_rank_state' AND address = $1",
-           [Attributes.key(person)]
-         ) do
-      {:ok, %{rows: [[1]]}} -> :ok
-      _ -> {:error, :storage_unavailable}
     end
   end
 
