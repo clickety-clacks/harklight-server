@@ -1235,7 +1235,12 @@ defmodule AttentionServer.HostedAccountTest do
 
       join = "/join" |> secure_get() |> DashboardReadHTTP.call(hosted)
       assert join.status == 200
-      assert join.resp_body =~ "If you already have a compatible Harklight app"
+      assert join.resp_body =~ "Install a supported Harklight iPhone app first"
+      assert join.resp_body =~ "reopen the original invitation"
+      assert join.resp_body =~ ~s(<a href="/account/setup#phone">Hosted iPhone setup steps</a>)
+      assert join.resp_body =~
+               "match the code shown in the app to the request in Devices. Then approve that request separately."
+      assert join.resp_body =~ "<h2>Agent CLI setup</h2>"
       assert join.resp_body =~ ~s(<a id="open-harklight" hidden>Open in Harklight</a>)
       assert join.resp_body =~ ~s(<a href="/account/sign-in">sign in to your Hosted account</a>)
       assert join.resp_body =~ ~s(full Agent invitation from <a href="/devices">Devices</a>)
@@ -1250,9 +1255,10 @@ defmodule AttentionServer.HostedAccountTest do
       self_hosted_join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
 
       assert self_hosted_join.resp_body =~
-               "The account owner must separately approve your exact device."
+               "approve that request separately."
 
       refute self_hosted_join.resp_body =~ "/account/sign-in"
+      refute self_hosted_join.resp_body =~ "/account/setup"
       refute self_hosted_join.resp_body =~ "Hosted Agent guide"
 
       script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
@@ -1339,7 +1345,7 @@ defmodule AttentionServer.HostedAccountTest do
       assert foreign.resp_body =~ "could not be verified"
 
       join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
-      assert join.resp_body =~ "The account owner must separately approve your exact device."
+      assert join.resp_body =~ "approve that request separately."
     end
   end
 

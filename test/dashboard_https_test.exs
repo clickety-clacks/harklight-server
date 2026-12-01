@@ -264,7 +264,9 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert invitation =~ "HTTP/1.1 200"
     assert invitation =~ "Invitation ready"
-    assert invitation =~ "Destination: <strong>relay.test</strong>"
+    assert invitation =~ "<h2>Destination</h2>"
+    assert invitation =~ "This invitation configures the Harklight server and account for you."
+    assert invitation =~ "Server: <strong>relay.test</strong>"
     assert invitation =~ "Account: <strong>#{person}</strong>"
     assert invitation =~ "Expires: <strong>"
 
