@@ -436,8 +436,12 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
       assert page.status == 200
       assert page.resp_body =~ "brew install"
-      assert page.resp_body =~ "harklight-agent setup 'harklight://join#…'"
-      assert page.resp_body =~ ~s(<a href="/devices">Devices</a>, choose Create invitation)
+      assert page.resp_body =~ "Copy setup command"
+      assert page.resp_body =~ "Connected."
+
+      assert page.resp_body =~
+               ~s(<a href="/devices">Devices</a>, choose <strong>Create invitation</strong>)
+
       refute page.resp_body =~ "--origin-port"
       refute page.resp_body =~ "Download the public CA certificate"
     end
@@ -446,7 +450,8 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
     assert page.status == 200
     assert page.resp_body =~ "brew install"
-    refute page.resp_body =~ "harklight-agent setup"
+    assert page.resp_body =~ "harklight-agent setup FILE"
+    refute page.resp_body =~ "Copy setup command"
   end
 
   test "hosted components show the account label and ordered guide links only after sign-in", %{
