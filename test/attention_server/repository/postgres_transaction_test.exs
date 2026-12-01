@@ -946,7 +946,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     @tag :tmp_dir
-    test "native bearer alerts keep FORMAT32 authority, retained bytes and rollback", %{tmp_dir: dir} do
+    test "native bearer settings keep FORMAT32 authority, retained bytes and rollback", %{tmp_dir: dir} do
       alias AttentionServer.{BrowserAuth, DeviceProof, JSON, Relay, Store.AuthSchema}
       alias AttentionServer.ClientAPI.{Auth, Idempotency, Router, Writes}
       alias AttentionServer.Repository.Command
@@ -1108,15 +1108,50 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert %{status: 200, resp_body: retried} = Router.call(failure, sqlite)
       assert %{status: 200, resp_body: ^retried} = Router.call(failure, postgres)
 
+      assert %{status: 200} = settings = Router.call(native, sqlite)
+      assert [level_tag] = Plug.Conn.get_resp_header(settings, "etag")
+      levels = [%{"name" => "Routine", "lower_bound" => 0, "bounce_after_days" => nil}]
+      put_levels = fn device, rows, match, key ->
+        native_settings_request(headers[device], "priority-levels", %{"levels" => rows}, match, key)
+        |> Plug.Conn.put_req_header("origin", "https://other.example.test")
+      end
+      level_key = "00000000-0000-4000-8000-000000000086"
+      level_request = put_levels.(active, levels, level_tag, level_key)
+
+      for router <- [sqlite, postgres] do
+        assert %{status: 403} = Router.call(put_levels.(pending, levels, "*", level_key), router)
+        assert %{status: 412} = Router.call(put_levels.(active, levels, ~s("stale"), level_key), router)
+        assert %{status: 400, assigns: %{client_api_error: "invalid_field"}} =
+                 Router.call(put_levels.(active, [], level_tag, nil), router)
+      end
+
+      assert %{status: 200, resp_body: leveled} = Router.call(level_request, sqlite)
+      assert %{status: 200, resp_body: ^leveled} = Router.call(level_request, postgres)
+      assert {:ok, %{"settings" => %{"priority_levels" => ^levels, "push" => %{"revision" => 1}}}} =
+               JSON.decode_line(leveled <> "\n")
+
+      for router <- [sqlite, postgres] do
+        assert %{status: 200} = Router.call(write.(active, "important", "*", nil), router)
+        assert %{status: 200, resp_body: ^leveled} = replay = Router.call(level_request, router)
+        assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+        assert %{status: 409} = Router.call(put_levels.(active, levels, "*", level_key), router)
+      end
+
       assert :ok = Relay.revoke_device(relay, active)
       assert {:ok, _} = Transaction.query("UPDATE harklight.principals SET revoked = true WHERE key = $1", [active])
-      for router <- [sqlite, postgres], do: assert(%{status: 401} = Router.call(request, router))
+      for router <- [sqlite, postgres], denied <- [request, level_request] do
+        assert %{status: 401} = Router.call(denied, router)
+      end
       assert {:error, :unauthorized} = Command.execute(:postgres, principal, {:alerts, "all", "*"}, key, 100)
     end
 
     defp native_alerts_request(header, value, if_match, key) do
+      native_settings_request(header, "alerts", %{"alerts" => value}, if_match, key)
+    end
+
+    defp native_settings_request(header, route, body, if_match, key) do
       conn =
-        Plug.Test.conn(:put, "/v2/settings/alerts", AttentionServer.JSON.encode!(%{"alerts" => value}))
+        Plug.Test.conn(:put, "/v2/settings/" <> route, AttentionServer.JSON.encode!(body))
         |> Plug.Conn.put_req_header("authorization", header)
         |> Plug.Conn.put_req_header("if-match", if_match)
 

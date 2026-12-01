@@ -23,12 +23,8 @@ defmodule AttentionServer.Repository.Command do
     end)
   end
 
-  def execute(:postgres, %{kind: :browser} = actor, {kind, _value, _if_match} = request, key, at)
-      when kind in [:alerts, :priority_levels] do
-    AttentionServer.Repository.Postgres.PersonSettings.execute(actor, request, key, at)
-  end
-
-  def execute(:postgres, %{kind: :device} = actor, {:alerts, _value, _if_match} = request, key, at) do
+  def execute(:postgres, %{kind: actor_kind} = actor, {kind, _value, _if_match} = request, key, at)
+      when actor_kind in [:browser, :device] and kind in [:alerts, :priority_levels] do
     AttentionServer.Repository.Postgres.PersonSettings.execute(actor, request, key, at)
   end
 
