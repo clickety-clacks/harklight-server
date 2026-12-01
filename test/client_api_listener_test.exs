@@ -1419,6 +1419,18 @@ defmodule AttentionServer.ClientAPIListenerTest do
         assert %{"item" => %{"request_revision" => 1, "progress_dismissed" => true}} =
                  json(still_dismissed)
 
+        assert %{status: 200} = reply =
+                 progress_write(ctx, "POST", "/v2/agent/messages/#{id}/replies",
+                   %{"text" => "Still working."}, [])
+        assert %{"entry" => %{"entry_id" => entry}} = json(reply)
+
+        assert %{status: 200} = positioned =
+                 progress_request(ctx, surface, "PUT", path <> "/read-position",
+                   [{"content-type", "application/json"}, {"origin", ctx.origin}],
+                   JSON.encode!(%{"entry_id" => entry}))
+        assert %{"item" => %{"chat" => %{"read_position" => ^entry},
+                            "request_revision" => 1, "progress_dismissed" => true}} = json(positioned)
+
         assert %{status: 200} = seen = mark_progress_seen(ctx, other_surface, id)
         assert %{"item" => %{"seen" => true, "progress_dismissed" => true}} = json(seen)
 
@@ -1464,6 +1476,65 @@ defmodule AttentionServer.ClientAPIListenerTest do
         assert %{status: 409} = conflict = dismiss_progress(ctx, surface, id, 3, key)
         assert json(conflict)["error"] == "idempotency_conflict"
       end
+    end
+
+    test "dismiss validates intent and ordinary account ownership", ctx do
+      message = %{progress_message() | "progress" => %{"percent" => 10}}
+      id = send_progress(ctx, message)
+      path = "/v2/items/#{id}/dismiss"
+      key = progress_op()
+
+      for {body, key_headers, field} <- [
+            {%{}, [{"idempotency-key", key}], "request_revision"},
+            {%{"request_revision" => "1"}, [{"idempotency-key", key}], "request_revision"},
+            {%{"request_revision" => 0}, [{"idempotency-key", key}], "request_revision"},
+            {%{"request_revision" => 1}, [], "Idempotency-Key"}
+          ] do
+        assert %{status: 400} = invalid =
+                 progress_request(ctx, :device, "POST", path,
+                   [{"content-type", "application/json"} | key_headers], JSON.encode!(body))
+
+        assert %{"error" => "invalid_field", "field" => ^field} = json(invalid)
+      end
+
+      assert :ok = Relay.setup_person(ctx.relay, "other")
+      assert {:ok, _} =
+               Relay.setup_device_certificate(ctx.relay, "other",
+                 TLSFixtures.certificate_der!(ctx.certs, "unknown"))
+
+      conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "unknown")
+      headers = [{"content-type", "application/json"}, {"idempotency-key", key}]
+      assert {:ok, conn, %{status: 404} = foreign} =
+               request(conn, "POST", path, headers, JSON.encode!(%{"request_revision" => 1}))
+      assert %{"error" => "not_found"} = json(foreign)
+      Mint.HTTP.close(conn)
+
+      assert %{status: 200} = visible = progress_request(ctx, :device, "GET", "/v2/items/#{id}")
+      refute json(visible)["item"]["progress_dismissed"]
+    end
+
+    test "unrelated edits preserve dismissal and leaving Progress clears it", ctx do
+      message = %{progress_message() | "progress" => %{"percent" => 10}}
+      id = send_progress(ctx, message)
+      path = "/v2/items/#{id}"
+      assert %{status: 200} = dismiss_progress(ctx, :device, id, 1, progress_op())
+
+      edited = Map.put(message, "title", "New title")
+      assert %{status: 200} = revise_progress(ctx, id, 1, edited)
+      assert %{status: 200} = detail = progress_request(ctx, :device, "GET", path)
+      assert %{"item" => %{"request_revision" => 2, "progress_dismissed" => true}} = json(detail)
+
+      assert %{status: 200} = revise_progress(ctx, id, 2, Map.delete(edited, "progress"))
+      assert %{status: 200} = ordinary = progress_request(ctx, :device, "GET", path)
+      assert %{"item" => %{"item_id" => ^id, "request_revision" => 3, "message" => content}} = json(ordinary)
+      refute Map.has_key?(content, "progress")
+      refute json(ordinary)["item"]["progress_dismissed"]
+
+      assert %{status: 200} = revise_progress(ctx, id, 3, edited)
+      assert %{status: 200} = progress = progress_request(ctx, :device, "GET", path)
+      assert %{"item" => %{"item_id" => ^id, "request_revision" => 4, "message" => %{"progress" => _}}} =
+               json(progress)
+      refute json(progress)["item"]["progress_dismissed"]
     end
 
     test "ordinary FYI cannot be dismissed as Progress", ctx do

@@ -972,10 +972,24 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, %{"item" => %{"seen" => true, "progress_dismissed" => true}}, _} =
              get_request(ctx, server, "a2", first_path, headers)
 
+    assert {200, %{"message" => %{"item_id" => ordinary}}, _} =
+             send_request(ctx, server, op_key(25), %{"sender" => "app:test", "message" => message}, false)
+    ordinary_path = "/v2/items/#{ordinary}"
+    ordinary_dismiss = ordinary_path <> "/dismiss"
+    ordinary_key = op_key(26)
+    assert {200, %{"item" => %{"progress_dismissed" => true}}, _} =
+             write_request(ctx, server, "a1", "POST", ordinary_dismiss, ordinary_key, body, [])
+
     assert :ok = stop_supervised(Server)
     server = start_supervised!({Server, opts})
     assert {200, %{"item" => %{"item_id" => ^first_id, "progress_dismissed" => true}}, replay_headers} =
              write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, headers)
+    assert {"idempotent-replayed", "true"} in replay_headers
+
+    assert {200, %{"item" => %{"progress_dismissed" => true, "seen" => false}}, _} =
+             get_request(ctx, server, "a1", ordinary_path, [])
+    assert {200, %{"item" => %{"item_id" => ^ordinary, "progress_dismissed" => true}}, replay_headers} =
+             write_request(ctx, server, "a1", "POST", ordinary_dismiss, ordinary_key, body, [])
     assert {"idempotent-replayed", "true"} in replay_headers
 
     for {revision, update, dismissed?} <- [
