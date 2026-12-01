@@ -315,6 +315,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       person = "synthetic-hidden-entry"
       assert {:ok, store} = Store.open_relay(path)
       try do
+        assert {:ok, store} = Store.enable_change_log(store)
         assert {:ok, key} = Resources.item_key(store.engine, person, item)
         context = %{engine: store.engine, store: store, view: nil, compact_entries?: true}
         assert {:ok, rows, false, _} = ChangeLog.read(store, person, 0, 200)
