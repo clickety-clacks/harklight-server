@@ -71,12 +71,15 @@ defmodule AttentionServer.DashboardViewTest do
     html = DashboardView.devices("Dana", [], [], request_id)
 
     assert html =~ "No devices yet"
-    assert html =~ "Create a person-bound invitation"
+    assert html =~ "open the original link on the device you’re adding"
+    assert html =~ "Match the code shown in the app before approving the connection request."
+    assert html =~ "on the new device to confirm it can receive messages."
     assert html =~ ~s(<form action="/devices/invitation/new" method="post">)
     assert html =~ ~s(name="request_id" value="#{request_id}")
     assert html =~ ~s(<button class="button" type="submit">Create a new invitation</button>)
     refute html =~ ~s(<form action="/devices/add" method="post">)
-    assert html =~ "Another invitation could leave an earlier link active"
+    refute html =~ "Another invitation could leave an earlier link active"
+    refute html =~ "Create a person-bound invitation"
     assert html =~ ~s(href="/components")
     assert html =~ ~s(<div class="account">Dana</div>)
   end
@@ -86,6 +89,7 @@ defmodule AttentionServer.DashboardViewTest do
 
     assert html =~ ~s(<form action="/devices/add" method="post">)
     refute html =~ ~s(<form action="/devices/invitation/new" method="post">)
+    refute html =~ "If the last response was lost"
   end
 
   test "the components page shows the packaged skill version and no invented app link" do

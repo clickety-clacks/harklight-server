@@ -25,6 +25,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   @cookie "__Host-harklight"
   @invite_cookie "__Host-harklight-invite"
   @invite_cookie_age 30 * 24 * 60 * 60
+  @invite_recovery "We could not reopen your invitation from this browser. Use the original link if you still have it. Create a new invitation only if you need another link."
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
   # Where a self-hosted browser lands after signing out or losing its session.
   # The sign-in page shows that it is signed out instead of an invalid link.
@@ -638,7 +639,7 @@ defmodule AttentionServer.DashboardReadHTTP do
                 opts,
                 principal,
                 409,
-                "This browser lost its invitation request identity.",
+                @invite_recovery,
                 :new
               )
             end
@@ -649,7 +650,7 @@ defmodule AttentionServer.DashboardReadHTTP do
               opts,
               principal,
               403,
-              "The invitation request was not accepted or its browser cookie is missing.",
+              @invite_recovery,
               :new
             )
         end
@@ -660,7 +661,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           403,
-          "The invitation request was not accepted or its browser cookie is missing.",
+          "This invitation form could not be verified.",
           :new
         )
     end
