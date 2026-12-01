@@ -299,6 +299,7 @@ defmodule AttentionServer.DashboardView do
     agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
     heading = if agent_only?, do: "Approve this Agent?", else: "Approve this device?"
     approval = if agent_only?, do: "Approve this exact Agent", else: "Approve this exact device"
+    sender_ids_required? = agent_only? or Keyword.get(chrome, :sender_ids_required, false)
 
     body =
       ~s(<h1>#{heading}</h1>) <>
@@ -310,10 +311,10 @@ defmodule AttentionServer.DashboardView do
           key,
           deadline,
           approval,
-          {agent_only?, Keyword.get(chrome, :sender_input, ""), Keyword.get(chrome, :sender_error)}
+          {sender_ids_required?, Keyword.get(chrome, :sender_input, ""), Keyword.get(chrome, :sender_error)}
         ) <>
         action_form(code, "decline", key, deadline, "Decline") <>
-        ~s(</section><p><a href="/devices">Back to devices</a></p>)
+        ~s(</section><p><a href="/devices">Back to devices</a></p><script src="/devices/approval.js" defer></script>)
 
     layout(person, "Review device", body, chrome)
   end
@@ -339,11 +340,10 @@ defmodule AttentionServer.DashboardView do
         {required?, value, error} ->
           required = if required?, do: " required", else: ""
           qualifier = if required?, do: "required", else: "optional"
-          described_by = if error, do: "sender-hint sender-error", else: "sender-hint"
           invalid = if error, do: ~s( aria-invalid="true"), else: ""
-          alert = if error, do: ~s(<p id="sender-error" class="fingerprint" role="alert">#{escape(error)}</p>), else: ""
+          hidden = if error, do: "", else: " hidden"
 
-          ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/" pattern="#{@sender_list_pattern}" value="#{escape(value)}" aria-describedby="#{described_by}"#{required}#{invalid}><p id="sender-hint">Use namespace:name, such as <code>app:name</code>. Separate IDs with commas. An ID ending in / covers every ID that begins with it.</p>#{alert}|
+          ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/" pattern="#{@sender_list_pattern}" data-sender-pattern="#{@sender_id_pattern}" value="#{escape(value)}" aria-describedby="sender-hint sender-error"#{required}#{invalid}><p id="sender-hint">A sender ID is the name this device sends Harklight messages as. Use namespace:name, for example <code>app:my-agent</code>. Separate multiple IDs with commas. An ID ending in / covers every ID that begins with it. For example, <code>app:agent/</code> covers <code>app:agent/build</code>.</p><p id="sender-error" class="fingerprint" role="alert"#{hidden}>#{escape(error || "")}</p>|
 
         nil ->
           ""
@@ -430,6 +430,7 @@ defmodule AttentionServer.DashboardView do
     base_css() <>
       ".notice{padding:12px;background:#fff3d8;border-radius:8px}" <>
       ".notice[role=alert]{color:#6b1717;background:#fff0ef}" <>
+      ".button:disabled{opacity:.6;cursor:not-allowed}" <>
       ".button.danger{background:#a12828}" <>
       ".fingerprint{overflow-wrap:anywhere;word-break:break-word}" <>
       "label{display:block;margin-top:18px;font-weight:600}" <>

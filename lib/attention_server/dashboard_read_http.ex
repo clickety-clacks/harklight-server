@@ -623,6 +623,12 @@ defmodule AttentionServer.DashboardReadHTTP do
     |> send_resp(200, invitation_share_script())
   end
 
+  defp route(%{method: "GET", request_path: "/devices/approval.js"} = conn, _opts, _principal) do
+    conn
+    |> put_resp_content_type("text/javascript", "utf-8")
+    |> send_resp(200, approval_script())
+  end
+
   defp route(%{method: "GET", request_path: "/components.js"} = conn, _opts, _principal) do
     conn
     |> put_resp_content_type("text/javascript", "utf-8")
@@ -817,7 +823,7 @@ defmodule AttentionServer.DashboardReadHTTP do
               "Enter at least one sender ID, such as app:name."
           end
 
-        form_state = [sender_input: raw, sender_error: message]
+        form_state = [sender_input: raw, sender_error: message, sender_ids_required: senders == []]
         chrome = Keyword.merge(chrome(opts), form_state)
 
         conn
@@ -1322,6 +1328,43 @@ defmodule AttentionServer.DashboardReadHTTP do
         }
       });
     }
+    """
+  end
+
+  defp approval_script do
+    ~S"""
+    const senderIDs = document.getElementById("senders");
+    const error = document.getElementById("sender-error");
+    const approve = senderIDs.form.querySelector('button[type="submit"]');
+    const senderPattern = new RegExp('^(?:' + senderIDs.dataset.senderPattern + ')$', 'u');
+
+    function validateSenderIDs() {
+      const entries = senderIDs.value.split(',').map(value => value.trim()).filter(Boolean);
+      const invalid = entries.filter(value => !senderPattern.test(value));
+      let message = '';
+
+      if (invalid.length) {
+        message = 'Use namespace:name, such as app:my-agent. Correct: ' +
+          invalid.map(value => '“' + value + '”').join(', ') + '.';
+      } else if (entries.length > 32) {
+        message = 'Enter at most 32 sender IDs.';
+      } else if (senderIDs.required && entries.length === 0) {
+        message = 'Enter at least one sender ID, such as app:my-agent.';
+      }
+
+      senderIDs.setCustomValidity(message);
+      approve.disabled = Boolean(message);
+      error.textContent = message;
+      error.hidden = !message;
+
+      if (message) senderIDs.setAttribute('aria-invalid', 'true');
+      else senderIDs.removeAttribute('aria-invalid');
+    }
+
+    senderIDs.addEventListener('input', validateSenderIDs);
+    senderIDs.addEventListener('change', validateSenderIDs);
+    window.addEventListener('pageshow', validateSenderIDs);
+    validateSenderIDs();
     """
   end
 
