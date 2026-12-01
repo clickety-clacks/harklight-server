@@ -16,11 +16,16 @@ can include an optional note that reaches the sender. Updated apps put
 earlier answers display as before, and agents can send choices without
 `--reply`.
 
+The dashboard now uses Devices as the account page label. The Server
+accepts marking multiple items Seen in one request and remembers which
+Progress messages a recipient has dismissed. Hosted onboarding records whether an Agent has connected when its
+enrollment kind is known. Older records may report the status as unknown.
+
 This release includes internal groundwork for a future PostgreSQL storage
 option that remains disabled and leaves existing installs on FORMAT32.
 
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web
-is 0.2.9.
+is 0.2.11.
 
 # Harklight Server v0.2.37
 
