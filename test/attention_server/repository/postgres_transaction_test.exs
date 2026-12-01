@@ -1352,7 +1352,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     @tag :tmp_dir
-    test "staged shared revision preserves group capability and frozen FORMAT32 bytes", %{tmp_dir: dir} do
+    test "shared revision reads preserve group capability and frozen FORMAT32 bytes", %{tmp_dir: dir} do
       alias AttentionServer.{ChangeLog, JSON, Relay, SharedMessages, TLSFixtures}
       alias AttentionServer.ClientAPI.{Auth, Context, Router, SharedReads}
       alias AttentionServer.Repository.Postgres.LargeText
@@ -1371,6 +1371,23 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       der = TLSFixtures.certificate_der!(certs, "a1")
       assert {:ok, origin} = Relay.setup_device_certificate(relay, sender, der)
       assert :ok = Relay.setup_sender(relay, origin, "app:shared-fixture")
+      viewer_der = TLSFixtures.certificate_der!(certs, "a2")
+      assert {:ok, viewer_device} = Relay.setup_device_certificate(relay, person, viewer_der)
+      assert :ok = Relay.setup_sender(relay, viewer_device, "app:shared-fixture")
+
+      for {key, account} <- [{viewer_device, person}, {origin, sender}] do
+        assert {:ok, _} =
+                 Transaction.query(
+                   "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'device', 1)",
+                   [key, account]
+                 )
+
+        assert {:ok, _} =
+                 Transaction.query(
+                   "INSERT INTO harklight.sender_grants (principal_key, pattern) VALUES ($1, 'app:shared-fixture')",
+                   [key]
+                 )
+      end
       org = "synthetic-revision-org"
       group_ref = {org, "synthetic-history-group"}
       assert :ok = Relay.replace_hosted_organization(relay, org, [sender, person, remaining])
@@ -1490,6 +1507,47 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert %{status: 400, assigns: %{client_api_error: "unsupported"}} =
                SharedReads.get_postgres_revision(conn, ctx, %{enabled | groups: false})
       assert Router.call(conn, Router.init(relay: nil, repository: :postgres, auth: {:browser, nil, nil})).status == 404
+
+      postgres_device =
+        Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :saas,
+          shared_messages: true, groups: true)
+
+      request = fn certificate, revision, capability ->
+        conn =
+          Plug.Test.conn(:get, "/v2/items/#{item}/revisions/#{revision}")
+          |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+
+        if capability, do: Plug.Conn.put_req_header(conn, "harklight-features", capability), else: conn
+      end
+
+      for {certificate, revision, capability, status} <- [
+            {viewer_der, "1", features, 200},
+            {viewer_der, "2", features, 404},
+            {viewer_der, "1", "shared_messages", 404},
+            {viewer_der, "1", nil, 404},
+            {viewer_der, "1", "groups", 400},
+            {viewer_der, "invalid", features, 404},
+            {der, "invalid", features, 404}
+          ] do
+        conn = request.(certificate, revision, capability)
+        source = Router.call(conn, device)
+        candidate = Router.call(conn, postgres_device)
+
+        assert source.status == status
+        assert candidate.status == status
+
+        if status == 200 do
+          assert_item_response_parity(source, candidate)
+          assert [etag] = Plug.Conn.get_resp_header(source, "etag")
+          conditional = Plug.Conn.put_req_header(conn, "if-none-match", etag)
+          assert %{status: 304, resp_body: ""} = Router.call(conditional, device)
+          assert %{status: 304, resp_body: ""} = Router.call(conditional, postgres_device)
+        else
+          assert source.assigns.client_api_error == candidate.assigns.client_api_error
+        end
+      end
+
+      assert %{status: 401} = Router.call(Plug.Test.conn(:get, "/v2/items/#{item}/revisions/1"), postgres_device)
     end
 
     defp browser_fixture(dir, extra \\ []) do
