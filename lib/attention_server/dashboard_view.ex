@@ -283,6 +283,13 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Invitation ready", body, chrome)
   end
 
+  def approval_failure(person, message, chrome) do
+    body =
+      ~s(<h1>Request not updated</h1><section><p role="alert">#{escape(message)}</p><p><a href="/devices">Back to Devices</a></p></section>)
+
+    layout(person, "Request not updated", body, chrome)
+  end
+
   def review_pending(person, code, request, chrome \\ []) do
     key = request[:key]
     deadline = request[:expires_at]

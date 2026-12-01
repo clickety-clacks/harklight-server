@@ -740,18 +740,49 @@ defmodule AttentionServer.DashboardReadHTTP do
                    do: {principal, code, key, deadline, senders},
                    else: {principal, code, key, deadline}
                  ),
-               result <- backend_call(opts.backend, operation, arguments),
-               true <- result == :ok or match?({:ok, _}, result) do
+               :ok <- approval_result(backend_call(opts.backend, operation, arguments)) do
             conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
           else
-            _ -> send_resp(conn, 409, "Request changed or unavailable; review it again")
+            {:error, :invalid_senders} ->
+              approval_failure(
+                conn,
+                opts,
+                principal,
+                "Enter at least one valid sender ID for an Agent, such as app:agent/. Use commas to separate multiple IDs."
+              )
+
+            {:error, :storage_unavailable} ->
+              approval_failure(
+                conn,
+                opts,
+                principal,
+                "Harklight could not save your decision. Return to Devices and check the request before trying again."
+              )
+
+            _ ->
+              approval_failure(
+                conn,
+                opts,
+                principal,
+                "The request changed or is no longer available. Return to Devices and review it again."
+              )
           end
 
         {_, _, conn} ->
-          send_resp(conn, 409, "Request changed or unavailable; review it again")
+          approval_failure(
+            conn,
+            opts,
+            principal,
+            "Harklight could not verify the form. Return to Devices and open the request again."
+          )
       end
     else
-      send_resp(conn, 409, "Request changed or unavailable; review it again")
+      approval_failure(
+        conn,
+        opts,
+        principal,
+        "The request changed or is no longer available. Return to Devices and review it again."
+      )
     end
   end
 
@@ -775,6 +806,19 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp approval_result(:ok), do: :ok
+  defp approval_result({:ok, _}), do: :ok
+  defp approval_result({:error, _} = error), do: error
+  defp approval_result(_), do: {:error, :unavailable}
+
+  defp approval_failure(conn, opts, principal, message) do
+    html = DashboardView.approval_failure(display_name(principal), message, chrome(opts))
+
+    conn
+    |> put_resp_content_type("text/html", "utf-8")
+    |> send_resp(409, html)
+  end
 
   defp serve_web_index(conn, opts) do
     conn
