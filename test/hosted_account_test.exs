@@ -1237,6 +1237,7 @@ defmodule AttentionServer.HostedAccountTest do
       assert join.status == 200
       assert join.resp_body =~ "Install a supported Harklight iPhone app first"
       assert join.resp_body =~ "reopen the original invitation"
+      assert join.resp_body =~ ~s(<a href="/account/setup#phone">Hosted iPhone setup steps</a>)
       assert join.resp_body =~
                "match the code shown in the app to the request in Devices. Then approve that request separately."
       assert join.resp_body =~ "<h2>Agent CLI setup</h2>"
@@ -1257,6 +1258,7 @@ defmodule AttentionServer.HostedAccountTest do
                "approve that request separately."
 
       refute self_hosted_join.resp_body =~ "/account/sign-in"
+      refute self_hosted_join.resp_body =~ "/account/setup"
       refute self_hosted_join.resp_body =~ "Hosted Agent guide"
 
       script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
