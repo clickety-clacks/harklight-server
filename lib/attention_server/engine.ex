@@ -4923,6 +4923,13 @@ defmodule AttentionServer.Engine do
                       Map.put(Map.get(record, :files_by_revision, %{}), revision, files)
                   })
 
+                updated =
+                  if Map.has_key?(updated, :progress_dismissed_revision) and
+                       (not Message.progress_message?(message) or
+                          BounceDecision.progress_changed?(record.message, message)),
+                    do: Map.delete(updated, :progress_dismissed_revision),
+                    else: updated
+
                 entry =
                   %{
                     "kind" => "revision",

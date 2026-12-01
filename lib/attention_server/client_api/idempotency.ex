@@ -221,6 +221,14 @@ defmodule AttentionServer.ClientAPI.Idempotency do
   def save(%AttentionServer.Store{change_log: true, db: db}, person, key, digest, status, body)
       when is_binary(person) and is_binary(key) and is_binary(digest) and is_integer(status) and
              is_map(body) do
+    save_in_transaction(db, person, key, digest, status, body)
+  end
+
+  def save(%AttentionServer.Store{}, _person, _key, _digest, _status, _body),
+    do: {:error, :disabled}
+
+  @doc false
+  def save_in_transaction(db, person, key, digest, status, body) do
     at = now()
 
     with :ok <- ensure(db),
@@ -236,9 +244,6 @@ defmodule AttentionServer.ClientAPI.Idempotency do
       :ok
     end
   end
-
-  def save(%AttentionServer.Store{}, _person, _key, _digest, _status, _body),
-    do: {:error, :disabled}
 
   defp now, do: System.system_time(:millisecond)
 

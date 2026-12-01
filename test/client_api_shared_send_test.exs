@@ -918,6 +918,119 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {"idempotent-replayed", "true"} in replay
   end
 
+  test "shared Progress dismissal survives reopen and stays local to each recipient", ctx do
+    opts = [shared_messages: true] ++ ctx.server_opts
+    server = start_supervised!({Server, opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+    message = %{"title" => "Working", "created_at" => 1, "message_type" => "fyi",
+                "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor()}
+    send = Map.merge(body([first, second]), %{"message" => message, "session" => op_key(10)})
+
+    assert {200, %{"message" => %{"item_id" => id} = origin_before}, _} =
+             send_request(ctx, server, @key, send, true)
+
+    {first_path, second_path} = recipient_paths(relay, id, first, second)
+    assert {200, %{"item" => %{"item_id" => first_id}, "rev" => first_head}, _} =
+             get_request(ctx, server, "a2", first_path, headers)
+    assert {200, %{"item" => %{"item_id" => second_id} = second_before, "rev" => second_head}, _} =
+             get_request(ctx, server, "b1", second_path, headers)
+    refute second_before["progress_dismissed"]
+
+    assert {200, %{"rev" => ^first_head, "continuation" => first_token}, _} =
+             get_request(ctx, server, "a2", "/v2/inbox", headers)
+    assert {200, %{"rev" => ^second_head, "continuation" => second_token}, _} =
+             get_request(ctx, server, "b1", "/v2/inbox", headers)
+
+    first_dismiss = first_path <> "/dismiss"
+    body = %{"request_revision" => 1}
+    assert {404, %{"error" => "not_found"}, _} =
+             write_request(ctx, server, "b1", "POST", first_dismiss, @another_key, body, headers)
+    assert {404, %{"error" => "not_found"}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, [])
+    assert {200, %{"item" => %{"item_id" => ^first_id, "seen" => false, "progress_dismissed" => true} = dismissed}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, headers)
+
+    for {device, prior, token, expected} <- [
+          {"a2", first_head, first_token, [%{"kind" => "item", "data" => dismissed}]},
+          {"b1", second_head, second_token, []}
+        ] do
+      assert {200, %{"changes" => changes}, _} =
+               get_request(ctx, server, device, "/v2/changes?after=#{prior}",
+                 [{"harklight-continuation", token} | headers])
+      assert Enum.map(changes, &Map.take(&1, ~w(kind data))) == expected
+    end
+
+    assert {200, %{"item" => ^second_before, "rev" => ^second_head}, _} =
+             get_request(ctx, server, "b1", second_path, headers)
+    assert {200, %{"message" => ^origin_before}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
+    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
+             bulk_seen(ctx, server, [seen_row(first_id, 1)], headers)
+    assert {200, %{"item" => %{"seen" => true, "progress_dismissed" => true}}, _} =
+             get_request(ctx, server, "a2", first_path, headers)
+
+    assert {200, %{"message" => %{"item_id" => ordinary}}, _} =
+             send_request(ctx, server, op_key(25), %{"sender" => "app:test", "message" => message}, false)
+    ordinary_path = "/v2/items/#{ordinary}"
+    ordinary_dismiss = ordinary_path <> "/dismiss"
+    ordinary_key = op_key(26)
+    assert {200, %{"item" => %{"progress_dismissed" => true}}, _} =
+             write_request(ctx, server, "a1", "POST", ordinary_dismiss, ordinary_key, body, [])
+
+    assert :ok = stop_supervised(Server)
+    server = start_supervised!({Server, opts})
+    assert {200, %{"item" => %{"item_id" => ^first_id, "progress_dismissed" => true}}, replay_headers} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, headers)
+    assert {"idempotent-replayed", "true"} in replay_headers
+
+    assert {200, %{"item" => %{"progress_dismissed" => true, "seen" => false}}, _} =
+             get_request(ctx, server, "a1", ordinary_path, [])
+    assert {200, %{"item" => %{"item_id" => ^ordinary, "progress_dismissed" => true}}, replay_headers} =
+             write_request(ctx, server, "a1", "POST", ordinary_dismiss, ordinary_key, body, [])
+    assert {"idempotent-replayed", "true"} in replay_headers
+
+    for {revision, update, dismissed?} <- [
+          {1, Map.put(message, "created_at", 2), true},
+          {2, Map.put(message, "progress", %{"percent" => 20}), false}
+        ] do
+      assert {200, _, _} =
+               write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(11 + revision),
+                 %{"message" => update}, [{"if-match", Integer.to_string(revision)} | headers])
+      assert {200, %{"item" => %{"item_id" => ^first_id, "request_revision" => current} = first_item}, _} =
+               get_request(ctx, server, "a2", first_path, headers)
+      assert current == revision + 1
+      assert Map.get(first_item, "progress_dismissed", false) == dismissed?
+      assert {200, %{"item" => %{"item_id" => ^second_id} = second_item}, _} =
+               get_request(ctx, server, "b1", second_path, headers)
+      refute second_item["progress_dismissed"]
+    end
+
+    assert {200, %{"item" => %{"item_id" => ^first_id, "request_revision" => 3} = replayed}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, headers)
+    refute replayed["progress_dismissed"]
+
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, op_key(20),
+               %{"request_revision" => 3}, headers)
+
+    assert :ok = Relay.replace_hosted_organization(Server.relay(server), "org", [sender, second])
+    assert {403, %{"error" => "forbidden"}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, op_key(21),
+               %{"request_revision" => 3}, headers)
+
+    assert {200, _, _} =
+             write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(22),
+               %{"message" => Map.put(message, "progress", %{"percent" => 30})}, [{"if-match", "3"} | headers])
+    assert {200, %{"item" => %{"request_revision" => 3, "progress_dismissed" => true}}, _} =
+             get_request(ctx, server, "a2", first_path, headers)
+    assert {200, %{"item" => %{"request_revision" => 4} = live}, _} =
+             get_request(ctx, server, "b1", second_path, headers)
+    refute live["progress_dismissed"]
+  end
+
   test "bulk Seen applies the displayed device snapshot over TLS and safely retries", ctx do
     opts = [shared_messages: true] ++ ctx.server_opts
     server = start_supervised!({Server, opts})

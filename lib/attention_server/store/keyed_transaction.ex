@@ -75,6 +75,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
          {:ok, heads, agent_heads} <- append_change_logs(db, transaction.log, generation),
          :ok <- write_shared_receipt(db, transaction.change_log?, transaction.shared_receipt),
          :ok <- write_shared_chat_receipt(store, engine, audit),
+         :ok <- write_progress_dismissal_receipt(db, audit),
          :ok <- write_group_receipt(store, engine, audit),
          :ok <- DerivedIndex.advance(db, generation),
          :ok <- write_app_receipt(audit, transaction.app_store, generation) do
@@ -123,6 +124,13 @@ defmodule AttentionServer.Store.KeyedTransaction do
   end
 
   defp write_shared_chat_receipt(_store, _engine, _audit), do: :ok
+
+  @doc false
+  def write_progress_dismissal_receipt(db, %{progress_dismissal: {person, key, digest, body, _}}) do
+    Idempotency.save_in_transaction(db, person, key, digest, 200, body)
+  end
+
+  def write_progress_dismissal_receipt(_db, _audit), do: :ok
 
   defp prepare_shared_receipt(engine, %{
          shared_send_receipt: {{_, _} = scope, key, digest, id, outcomes}
