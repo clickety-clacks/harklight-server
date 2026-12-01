@@ -6,9 +6,56 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
 
   @rows "ordinary_entry_views"
   @state "ordinary_entry_view_state"
+  @feed "ordinary_entry_feed_views"
   @max_position 9_223_372_036_854_775_807
 
   def families, do: [@rows, @state]
+  def feed_family, do: @feed
+
+  # Every retained conversation fact has either a public entry pointer or an
+  # explicit hidden marker. Receipt and delivery facts share the entry they
+  # annotate without duplicating its body.
+  def feed_facts(person, item, events, entries) do
+    pointers =
+      for {%{"position" => position}, sources} <- entries, source <- sources, into: %{} do
+        {source, {item, position}}
+      end
+
+    for {source, _} <- events do
+      {@feed, Attributes.key({person, source}), Attributes.encode(Map.get(pointers, source, :hidden))}
+    end
+  end
+
+  def feed_change(person, source, rev) do
+    with {:ok, pointer} <- view_fact(@feed, Attributes.key({person, source})) do
+      case pointer do
+        :hidden ->
+          :skip
+
+        {item, position} when is_binary(item) and position in 1..@max_position ->
+          with {:ok, %{"rev" => newest} = entry} when is_integer(newest) <-
+                 view_fact(@rows, address(person, item, position)) do
+            if newest > rev, do: :skip, else: {:ok, Resources.stamp(entry, rev)}
+          else
+            _ -> {:error, :storage_unavailable}
+          end
+
+        _ ->
+          {:error, :storage_unavailable}
+      end
+    end
+  end
+
+  defp view_fact(family, address) do
+    with {:ok, %{rows: [[body]]}} <- Transaction.query(
+           "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+           [family, address]),
+         {:ok, fact} <- Attributes.decode(body) do
+      {:ok, fact}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
 
   def facts(person, item, entries) do
     ready = {@state, Attributes.key({person, item}), Attributes.encode(true)}

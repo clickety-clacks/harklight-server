@@ -141,11 +141,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:error, :synthetic_legacy} = Postgrex.transaction(db, fn tx ->
           assert {:ok, %{num_rows: facts}} = ImportSession.query(tx,
             "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
-            [EntryViews.families() ++ [InboxCounts.family() | ImportInboxRanks.fact_families()]])
+            [EntryViews.families() ++ [EntryViews.feed_family(), InboxCounts.family() | ImportInboxRanks.fact_families()]])
           assert facts > 0
-          assert {:ok, %{num_rows: 4}} = ImportSession.query(tx,
+          assert {:ok, %{num_rows: 5}} = ImportSession.query(tx,
             "DELETE FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
-            [[ImportEntryViews.checkpoint_family(), ImportInboxCounts.checkpoint_family() |
+            [[ImportEntryViews.checkpoint_family(), ImportEntryViews.feed_checkpoint_family(), ImportInboxCounts.checkpoint_family() |
               ImportInboxRanks.checkpoint_families()]])
           assert {:ok, %{"report" => ^report, "sha256" => ^digest}} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
@@ -190,6 +190,16 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :entry_view_fact_mismatch} =
                    ImportEntryViews.verify(tx, identity, bundle, manifest)
           Postgrex.rollback(tx, :synthetic_entry_corruption)
+        end)
+
+        assert {:error, :synthetic_feed_corruption} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: count}} = ImportSession.query(tx,
+            "UPDATE harklight.compatibility_facts SET body='{}'::jsonb WHERE family=$1",
+            [EntryViews.feed_family()])
+          assert count > 0
+          assert {:error, :entry_view_fact_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_feed_corruption)
         end)
 
         digest
@@ -425,8 +435,36 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       verify_inbox_views(fixture, opts, device_views, person, first_rank)
       verify_entry_views(history, person, other, fixture, opts, device_views)
+      verify_entry_feed_views(history, person)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
+    end
+
+    defp verify_entry_feed_views(history, person) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.Repository.Postgres.{EntryViews, Streams, Transaction}
+
+      catchup = history["catchup"]
+      expected = Enum.filter(catchup["changes"], &(&1["kind"] == "entry"))
+      refute expected == []
+
+      assert {:ok, {actual, skipped, more, position}} = Transaction.snapshot(fn ->
+        with {:ok, rows, more, position} <- Streams.person_page(person, history["saved_cursor"], 500) do
+          entries = for %{kind: "entry", resource_id: id, rev: rev} <- rows,
+            {:entry, seq} <- [ChangeLog.decode_resource(id)] do
+            {rev, EntryViews.feed_change(person, seq, rev)}
+          end
+
+          assert Enum.all?(entries, fn {_, result} -> match?({:ok, %{}}, result) or result == :skip end)
+          visible = for {rev, {:ok, data}} <- entries, do: %{"rev" => rev, "kind" => "entry", "data" => data}
+          {:ok, {visible, Enum.count(entries, &match?({_, :skip}, &1)), more, position}}
+        end
+      end)
+
+      assert actual == expected
+      assert skipped > 0
+      assert more == catchup["more"]
+      assert position == catchup["rev"]
     end
 
     defp assert_device_me_parity(expected, observed) do
