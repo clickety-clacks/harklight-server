@@ -1235,7 +1235,14 @@ defmodule AttentionServer.HostedAccountTest do
 
       join = "/join" |> secure_get() |> DashboardReadHTTP.call(hosted)
       assert join.status == 200
-      assert join.resp_body =~ "Install a supported Harklight iPhone app first"
+      assert join.resp_body =~ "<title>Connect an iPhone</title>"
+      assert join.resp_body =~ "<h1>Connect an iPhone</h1>"
+
+      assert join.resp_body =~
+               "This invitation is for adding an iPhone to your existing Hosted account."
+
+      assert join.resp_body =~ "If you already have a compatible Harklight app"
+      refute join.resp_body =~ "Install a supported Harklight iPhone app first"
       assert join.resp_body =~ "reopen the original invitation"
       assert join.resp_body =~ ~s(<a href="/account/setup#phone">Hosted iPhone setup steps</a>)
       assert join.resp_body =~
@@ -1253,6 +1260,7 @@ defmodule AttentionServer.HostedAccountTest do
       refute join.resp_body =~ "Ask the"
 
       self_hosted_join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
+      assert self_hosted_join.resp_body =~ "<h1>Join Harklight</h1>"
 
       assert self_hosted_join.resp_body =~
                "approve that request separately."
