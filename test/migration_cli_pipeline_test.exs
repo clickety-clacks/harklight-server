@@ -535,7 +535,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                Transaction.snapshot(fn -> InboxRanks.page(person, first_key, 200) end)
 
       verify_inbox_views(fixture, opts, device_views, person, first_rank)
-      verify_agent_send_replay(fixture, opts, history)
+      verify_agent_replay(fixture, opts, history["send_retry"])
+      handoff = verify_agent_replay(fixture, opts, history["retry"])
+      assert %{"status" => "recorded", "stage_outcome" => "handed",
+               "entry" => %{"delivery" => %{"outcome" => "handed"}}} = handoff
       verify_entry_views(history, person, other, fixture, opts, device_views)
       verify_entry_feed_views(history, person)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
@@ -593,8 +596,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
 
-    defp verify_agent_send_replay(fixture, opts, history) do
-      retry = history["send_retry"]
+    defp verify_agent_replay(fixture, opts, retry) do
       request = fn role, key, body ->
         Plug.Test.conn(:post, retry["path"], JSON.encode!(body))
         |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1,
@@ -610,11 +612,15 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, actual} = JSON.decode_line(body <> "\n")
       assert Map.delete(actual, "rev") == expected
 
-      mismatched = put_in(retry["body"], ["message", "title"], "Different synthetic request")
+      mismatched =
+        if Map.has_key?(retry["body"], "message"),
+          do: put_in(retry["body"], ["message", "title"], "Different synthetic request"),
+          else: Map.put(retry["body"], "agent", "Different synthetic agent")
       assert %{status: 409} = request.(:agent, retry["key"], mismatched)
       assert %{status: 404} = request.(:tablet, retry["key"], retry["body"])
       assert %{status: 404} = request.(:other, retry["key"], retry["body"])
       assert %{status: 404} = request.(:agent, "6c4a9e59-c9f7-4dad-b57c-419aca6fec30", retry["body"])
+      actual
     end
 
     defp verify_upload_conditional(fixture, opts, path, tag) do

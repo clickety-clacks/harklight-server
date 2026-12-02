@@ -155,14 +155,18 @@ defmodule AttentionServer.ClientAPI.AgentResources do
         end
 
       Projection.run({:entry, Resources.entry_id(position)}, fn ->
-        {:ok,
-         raw
-         |> enrich_delivery(state.store.engine, scope)
-         |> Resources.put_at(at)
-         |> Resources.stamp(rev)
-         |> then(&Resources.render(:entry, &1, nil))}
+        {:ok, project_entry(raw, state.store.engine, scope, rev, at)}
       end)
     end
+  end
+
+  @doc false
+  def project_entry(raw, engine, scope, rev, at) do
+    raw
+    |> enrich_delivery(engine, scope)
+    |> Resources.put_at(at)
+    |> Resources.stamp(rev)
+    |> then(&Resources.render(:entry, &1, nil))
   end
 
   defp enrich_delivery(

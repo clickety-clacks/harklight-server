@@ -78,12 +78,17 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   def advisory_ack(conn, ctx), do: request(conn, ctx, :advisory_ack)
 
   @doc false
-  def postgres_send_replay(conn, _ctx, mode) do
+  def postgres_send_replay(conn, _ctx, mode), do: postgres_replay(conn, :send, %{}, mode)
+
+  @doc false
+  def postgres_handoff_replay(conn, ctx, mode), do: postgres_replay(conn, :chat_receipt, ctx.params, mode)
+
+  defp postgres_replay(conn, operation, params, mode) do
     with {:ok, principal} <- postgres_replay_principal(conn, mode),
          :ok <- Settings.check_active(principal.person),
          {:ok, key} <- request_key(conn),
          {:ok, body, conn} <- json_body(conn, []),
-         :ok <- Writes.only_members(body, Map.fetch!(@members, :send)) do
+         :ok <- Writes.only_members(body, Map.fetch!(@members, operation)) do
       digest = conn |> write_digest(get_req_header(conn, "if-match"), body) |> Base.decode16!(case: :lower)
 
       result = Transaction.snapshot(fn ->
@@ -92,7 +97,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
              scope = {principal.person, principal.key},
              {:ok, {status, receipt}} <-
                Operations.lookup_agent(Tuple.append(scope, key), digest, System.system_time(:millisecond)),
-             {:ok, response} <- postgres_send_response(scope, receipt, mode) do
+             {:ok, response} <- postgres_replay_response(operation, scope, params, receipt, mode) do
           {:ok, {status, response}}
         else
           {:ok, _changed} -> {:error, :unauthorized}
@@ -125,7 +130,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     end
   end
 
-  defp postgres_send_response(scope,
+  defp postgres_replay_response(:send, scope, _params,
          %{"agent_write" => 1, "item_id" => "i" <> _ = item,
            "include_message" => true, "entry_position" => nil, "outcome" => %{} = outcome}, mode) do
     with {:ok, projection} <- AgentMessage.read(scope, item, mode) do
@@ -133,11 +138,27 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     end
   end
 
-  defp postgres_send_response(_scope, %{"agent_write" => 1}, _mode),
+  defp postgres_replay_response(:chat_receipt, scope, %{item_id: item, entry_id: entry_id},
+         %{"agent_write" => 1, "item_id" => item, "include_message" => false,
+           "entry_position" => position, "outcome" => %{} = outcome}, _mode)
+       when is_integer(position) and position > 0 do
+    with true <- Resources.entry_id(position) == entry_id,
+         {:ok, projection} <- AgentMessage.handoff_entry(scope, item, position) do
+      {:ok, Map.merge(outcome, projection)}
+    else
+      false -> {:error, :not_found}
+      error -> error
+    end
+  end
+
+  defp postgres_replay_response(_operation, _scope, _params, %{"agent_write" => 1}, _mode),
     do: {:error, :receipt_unavailable}
 
-  defp postgres_send_response(_scope, %{} = legacy_response, _mode), do: {:ok, legacy_response}
-  defp postgres_send_response(_scope, _receipt, _mode), do: {:error, :receipt_unavailable}
+  defp postgres_replay_response(_operation, _scope, _params, %{} = legacy_response, _mode),
+    do: {:ok, legacy_response}
+
+  defp postgres_replay_response(_operation, _scope, _params, _receipt, _mode),
+    do: {:error, :receipt_unavailable}
 
   defp postgres_replay_error(conn, {:error, reason})
        when reason in [:unauthorized, :account_paused, :forbidden, :not_found, :idempotency_conflict, :retry_later],
