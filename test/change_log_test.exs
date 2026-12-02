@@ -873,6 +873,48 @@ defmodule AttentionServer.ChangeLogTest do
     GenServer.stop(relay)
   end
 
+  test "rank basis follows the stored rank projection without adding a stream change", ctx do
+    alias AttentionServer.Store.RecordTable
+
+    relay = start(ctx)
+    setup_people(relay)
+    forward(relay, "basis", 2)
+
+    paused(relay, fn ->
+      store = store(relay)
+      generation = store.version
+      basis_rows = fn ->
+        RecordTable.select(store.db, "SELECT basis, generation FROM client_rank_basis WHERE person_id = 'A'")
+      end
+
+      assert {:ok, [["baseline", ^generation]]} = basis_rows.()
+      assert {:ok, head} = ChangeLog.head(store, "A")
+      assert {:ok, ranked, false} = ChangeLog.rank_page(store, "A", nil, 10)
+      ranks = Map.new(ranked)
+
+      assert {:ok, ^head, cache} = ChangeLog.put_ranks(store, "A", ranks, nil, :jev_fallback)
+      assert {:ok, [["jev_fallback", ^generation]]} = basis_rows.()
+
+      assert :ok = Sqlite3.execute(store.db, """
+      CREATE TEMP TRIGGER refuse_rank_basis BEFORE UPDATE ON client_rank_basis
+      BEGIN SELECT RAISE(ABORT, 'synthetic rank basis refusal'); END;
+      """)
+
+      [{item, rank}] = ranked
+      changed = %{item => Map.put(rank, "key", "z")}
+      assert {:error, _} = ChangeLog.put_ranks(store, "A", changed, cache, :baseline)
+      assert {:ok, [["jev_fallback", ^generation]]} = basis_rows.()
+      assert {:ok, ^ranked, false} = ChangeLog.rank_page(store, "A", nil, 10)
+      assert {:ok, ^head} = ChangeLog.head(store, "A")
+
+      assert :ok = Sqlite3.execute(store.db, "DROP TRIGGER refuse_rank_basis")
+      assert {:ok, ^head, _} = ChangeLog.put_ranks(store, "A", ranks, cache)
+      assert {:ok, []} = basis_rows.()
+    end)
+
+    GenServer.stop(relay)
+  end
+
   test "the relay stores ranks once per change and keeps other items' keys stable", ctx do
     relay = start(ctx)
     setup_people(relay)

@@ -98,6 +98,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, %{"bundle_version" => 2}} = CLI.run(["export", "--source", source, "--output", bundle,
         "--supervisor", "synthetic fixture", "--stopped-evidence", "fixture Relay stopped", "--material-map", map])
       assert {:ok, _} = CLI.run(["verify", bundle])
+      assert {:ok, manifest, _} = AttentionServer.Migration.Bundle.verify(bundle)
+      assert %{columns: ["person_id", "basis", "generation"], summary: %{count: count}} =
+        manifest.data.tables["client_rank_basis"]
+      assert count > 0
       assert {:error, :receipt_missing} = CLI.run(["validate", "--bundle", bundle, "--receipt", receipt])
       assert {:error, :invalid_arguments} = CLI.run(["import", "--bundle", bundle, "--bundle", bundle])
       uri = URI.parse(System.fetch_env!("HARKLIGHT_MIGRATION_TEST_URL"))

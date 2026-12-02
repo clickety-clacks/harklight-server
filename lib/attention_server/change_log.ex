@@ -103,6 +103,13 @@ defmodule AttentionServer.ChangeLog do
     ) WITHOUT ROWID
     """,
     """
+    CREATE TABLE IF NOT EXISTS client_rank_basis (
+      person_id TEXT PRIMARY KEY,
+      basis TEXT NOT NULL CHECK (basis IN ('baseline', 'jev_fallback')),
+      generation INTEGER NOT NULL CHECK (generation >= 0)
+    ) WITHOUT ROWID
+    """,
+    """
     CREATE TABLE IF NOT EXISTS client_change_log_epoch (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       epoch INTEGER NOT NULL
@@ -850,6 +857,7 @@ defmodule AttentionServer.ChangeLog do
              :ok <- run(db, "DELETE FROM client_rank_keys", []),
              :ok <- run(db, "DELETE FROM client_ranks", []),
              :ok <- run(db, "DELETE FROM client_rank_state", []),
+             :ok <- run(db, "DELETE FROM client_rank_basis", []),
              # A person with no log yet reads as seeded at the epoch; raising
              # it moves them past any head they were shown before the reset.
              {:ok, epoch} <- epoch(db),
@@ -1192,6 +1200,7 @@ defmodule AttentionServer.ChangeLog do
                [person, head, floor, seed_rev]
              ),
            :ok <- store_rank_keys(db, person, keys, dropped),
+           :ok <- store_rank_basis(db, person, nil),
            :ok <- Sqlite3.execute(db, "COMMIT") do
         {:ok, head}
       end
@@ -1213,7 +1222,7 @@ defmodule AttentionServer.ChangeLog do
   transaction. Every item whose rank changed in any member (key, section,
   group, score, due date, reply row), and every item no longer ranked, gets
   one `:item` row. The rank-unit keys are kept for the next ranking's
-  `previous`. Unchanged ranks write nothing. Returns the person's head.
+  `previous`. Unchanged ranks add no stream row. Returns the person's head.
   Reads then page from the stored order (`rank_page/4`, `rank/3`) instead
   of ranking per read.
   """
@@ -1224,17 +1233,21 @@ defmodule AttentionServer.ChangeLog do
   @doc """
   `put_ranks/3` against the person's last ranking kept in memory (`cache`,
   as returned by the previous call, or `nil` after a restart). Rankings are
-  compared in memory, so an unchanged re-rank reads and writes nothing but
-  the head. With `nil`, the stored ranking is read once and compared by its
-  JSON. Returns `{:ok, head, cache}` for the next call.
+  compared in memory. With `nil`, the stored ranking is read once and
+  compared by its JSON. A known basis is stored with the rank rows and
+  source generation. A basis-only change adds no client stream row.
+  Returns `{:ok, head, cache}` for the next call.
   """
+  def put_ranks(store, person, ranks, cache, basis \\ nil)
+
   def put_ranks(
-        %AttentionServer.Store{change_log: true, db: db, engine: engine},
+        %AttentionServer.Store{change_log: true, db: db, engine: engine, version: generation},
         person,
         ranks,
-        cache
+        cache,
+        basis
       )
-      when is_map(ranks) do
+      when is_map(ranks) and basis in [nil, :baseline, :jev_fallback] do
     with {:ok, prior} <- prior_ranks(db, person, cache) do
       changed = for {id, rank} <- ranks, not same_rank?(Map.get(prior.ranks, id), rank), do: id
       dropped = for {id, _} <- prior.ranks, not Map.has_key?(ranks, id), do: id
@@ -1243,10 +1256,11 @@ defmodule AttentionServer.ChangeLog do
       {unit_keys, changed_units, dropped_units} =
         rank_unit_changes(prior, ranks, changed_ranks, changed ++ dropped, cache)
 
-      next_cache = %{ranks: ranks, units: unit_keys, ranked?: true}
+      provenance = if basis, do: [Atom.to_string(basis), generation]
+      next_cache = %{ranks: ranks, units: unit_keys, ranked?: true, provenance: provenance}
 
       if changed == [] and dropped == [] and map_size(changed_units) == 0 and
-           dropped_units == [] and prior.ranked? do
+           dropped_units == [] and prior.ranked? and Map.get(prior, :provenance) == provenance do
         with {:ok, head} <- head(db, engine, person), do: {:ok, head, next_cache}
       else
         # A person's first stored ranking is what reads computed until now, so
@@ -1261,14 +1275,15 @@ defmodule AttentionServer.ChangeLog do
                  encoded: Map.new(changed_ranks, fn {id, rank} -> {id, JSON.encode!(rank)} end),
                  dropped: dropped,
                  units: changed_units,
-                 dropped_units: dropped_units
+                 dropped_units: dropped_units,
+                 provenance: provenance
                }),
              do: {:ok, head, next_cache}
       end
     end
   end
 
-  def put_ranks(%AttentionServer.Store{}, _person, _ranks, _cache), do: {:error, :disabled}
+  def put_ranks(%AttentionServer.Store{}, _person, _ranks, _cache, _basis), do: {:error, :disabled}
 
   # The cache is the result of the last successful write, so only changed
   # items can add, remove or move its rank units. On a cold read, compare
@@ -1305,12 +1320,15 @@ defmodule AttentionServer.ChangeLog do
   defp prior_ranks(db, person, nil) do
     with {:ok, stored} <- stored_ranks(db, person),
          {:ok, units} <- rank_keys(%AttentionServer.Store{change_log: true, db: db}, person),
-         {:ok, ranked?} <- ranked?(db, person) do
+         {:ok, ranked?} <- ranked?(db, person),
+         {:ok, provenance} <-
+           one(db, "SELECT basis, generation FROM client_rank_basis WHERE person_id = ?", [person]) do
       {:ok,
        %{
          ranks: Map.new(stored, fn {id, json} -> {id, {:json, json}} end),
          units: units,
-         ranked?: ranked?
+         ranked?: ranked?,
+         provenance: provenance
        }}
     end
   end
@@ -1452,6 +1470,7 @@ defmodule AttentionServer.ChangeLog do
            :ok <- store_rank_keys(db, person, change.units, change.dropped_units),
            :ok <-
              run(db, "INSERT OR IGNORE INTO client_rank_state (person_id) VALUES (?)", [person]),
+           :ok <- store_rank_basis(db, person, change.provenance),
            :ok <- Sqlite3.execute(db, "COMMIT") do
         {:ok, head}
       end
@@ -1465,6 +1484,20 @@ defmodule AttentionServer.ChangeLog do
         _ = Sqlite3.execute(db, "ROLLBACK")
         error
     end
+  end
+
+  defp store_rank_basis(db, person, nil),
+    do: run(db, "DELETE FROM client_rank_basis WHERE person_id = ?", [person])
+
+  defp store_rank_basis(db, person, [basis, generation]) do
+    run(
+      db,
+      """
+      INSERT INTO client_rank_basis (person_id, basis, generation) VALUES (?, ?, ?)
+      ON CONFLICT (person_id) DO UPDATE SET basis = excluded.basis, generation = excluded.generation
+      """,
+      [person, basis, generation]
+    )
   end
 
   defp upsert_ranks(db, person, ranks, encoded) do

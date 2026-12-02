@@ -2734,15 +2734,23 @@ defmodule AttentionServer.Relay do
           end
 
         with {:ok, previous} <- previous do
+          view = Map.get(state.priority_views, person)
           ranks =
             AttentionServer.ClientAPI.Resources.ranks(
               store.engine,
               person,
-              Map.get(state.priority_views, person),
+              view,
               previous
             )
 
-          ChangeLog.put_ranks(store, person, ranks, cache)
+          basis =
+            case view do
+              %{algorithm: "baseline", basis: "selected"} -> :baseline
+              %{algorithm: "jev-set", basis: "fallback"} -> :jev_fallback
+              _ -> nil
+            end
+
+          ChangeLog.put_ranks(store, person, ranks, cache, basis)
         end
       else
         {:ok, nil, nil}

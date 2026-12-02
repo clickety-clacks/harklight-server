@@ -14,6 +14,7 @@ defmodule AttentionServer.Migration.SourceSchema do
     "client_changes" => ~w(person_id rev kind resource_id at_ms),
     "client_discarded_files" => ~w(file_id),
     "client_idempotency" => ~w(person_id idempotency_key digest status body at_ms),
+    "client_rank_basis" => ~w(person_id basis generation),
     "client_rank_keys" => ~w(person_id resource_id rank_key),
     "client_rank_state" => ~w(person_id),
     "client_ranks" => ~w(person_id item_id rank_key rank_json),
