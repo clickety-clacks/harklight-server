@@ -5,11 +5,19 @@ defmodule AttentionServer.ClientAPI.ProgressKind do
   alias AttentionServer.ClientAPI.SharedCapability
 
   # Transform resource envelopes, never arbitrary answer, UI, callback or body content.
+  # Item/AgentMessage, revision, Entry, WriteResult and Change feed envelopes.
+  # Message content stops traversal; arbitrary answer and callback JSON is opaque.
   @containers ~w(message messages item items entry entries changes data revisions revision history)
 
   def render(conn, payload) do
+    mode =
+      if String.ends_with?(conn.request_path, "/v2/changes") and
+           AttentionServer.ClientAPI.Feed.event_stream?(conn),
+        do: :person_sse,
+        else: :headers
+
     native? =
-      case SharedCapability.parse(conn, :person_sse) do
+      case SharedCapability.parse(conn, mode) do
         {:ok, %{progress_kind?: true}} -> true
         _ -> false
       end

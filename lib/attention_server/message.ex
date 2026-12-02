@@ -176,7 +176,7 @@ defmodule AttentionServer.Message do
         }
       } = message)
       when not is_nil(value),
-      do: message |> Map.put_new("message_type", "fyi") |> normalize_kind()
+      do: Map.put_new(message, "message_type", "fyi")
 
   def type_seen_only(message), do: message
 

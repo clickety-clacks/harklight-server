@@ -5068,9 +5068,15 @@ defmodule AttentionServer.Engine do
       Map.has_key?(stored, "message_type") and
         (stored["message_type"] != "fyi" or Message.validate_typed_message(stored) == :ok)
 
+    # Preserve legacy untyped revisions that intentionally remove Progress.
+    carried_type =
+      if stored["message_type"] == "progress" and not Map.has_key?(revised, "progress"),
+        do: "fyi",
+        else: stored["message_type"]
+
     revised =
       if not Map.has_key?(revised, "message_type") and carry_type?,
-        do: Map.put(revised, "message_type", stored["message_type"]),
+        do: Map.put(revised, "message_type", carried_type),
         else: revised
 
     if Map.has_key?(revised, "message_type") and not Map.has_key?(revised, "answer_ui") and

@@ -58,6 +58,9 @@ defmodule AttentionServer.ProgressKindTest do
     assert rendered["answer"] == payload["answer"]
     assert ProgressKind.render(conn, rendered) == payload
     sse = Plug.Test.conn(:get, "/v2/changes?features=progress_kind")
+      |> Plug.Conn.put_req_header("accept", "text/event-stream")
     assert ProgressKind.render(sse, payload) == rendered
+    ordinary_query = Plug.Test.conn(:get, "/v2/items/i1?features=progress_kind")
+    assert ProgressKind.render(ordinary_query, payload) == payload
   end
 end
