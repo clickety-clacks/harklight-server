@@ -239,6 +239,114 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                Streams.person_page(person, 4, 20)
     end
 
+    test "typed bulk Seen rolls back the terminal, origin event and all stamps if ranks cannot publish" do
+      alias AttentionServer.{ChangeLog, Message}
+      alias AttentionServer.Migration.ImportAnswers
+      alias AttentionServer.Repository.Postgres.{InboxCounts, OrdinarySeen, Streams}
+
+      person = "typed-seen-recipient"
+      device = "typed-seen-device"
+      origin = "typed-seen-origin"
+      item = "i4"
+      id = "typed-seen-answer"
+      key = {person, "app:synthetic", id}
+      handle = "typed-seen-session"
+      op = "a5a1a83b-52d1-4154-a3a8-9e08ccdbf4d4"
+      actor = %{person: person, kind: :device, key: device, id: "test-device"}
+      at = 5_000
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.principals (key, person_id, kind, revision)
+        VALUES ($1, $2, 'agent', 1), ($3, $2, 'device', 1)
+        """, [origin, person, device])
+
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.origin_sessions (person_id, origin_key, handle)
+        VALUES ($1, $2, $3)
+        """, [person, origin, handle])
+
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.allocation_highs (person_id, origin_key, session_handle, kind, high)
+        VALUES ($1, '', '', 'accepted', 6), ($1, $2, '', 'origin_feed', 8)
+        """, [person, origin])
+
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.messages
+          (id, person_id, origin_key, sender_id, message_id, session_handle,
+           revision, accepted_at_ms, accepted_position, attributes)
+        VALUES ($1, $2, $3, $4, $1, $5, 1, 10, 4, $6)
+        """, [id, person, origin, elem(key, 1), handle, Attributes.encode(%{})])
+
+      message = %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor()}
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_revisions VALUES ($1, 1, 10, $2)", [id, Attributes.encode(message)])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_recipients VALUES ($1, $2, $3, NULL, $4)",
+        [id, person, item, Attributes.encode(%{visible: true, substantive_revision: 1})])
+
+      put_certificate_fact(InboxCounts.family(), person, 1)
+      binding = %{active: true, pending_high: 0, pending_conversation_high: 0,
+                  next_at: nil, deadline_at: nil, state: "idle"}
+      push_key = {:row, :push_bindings, {person, device}}
+      put_certificate_fact("push_bindings", push_key, binding)
+
+      fact = fn family, address ->
+        assert {:ok, %{rows: rows}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family = $1 AND address = $2",
+          [family, Attributes.key(address)])
+
+        case rows do
+          [[body]] -> Attributes.decode(body)
+          [] -> :missing
+        end
+      end
+
+      assert {:error, :rank_projection_unavailable} =
+        Transaction.run([], fn _ ->
+          OrdinarySeen.answer(person, item, 1, actor, op, at, fn row, terminal, entry, ^at ->
+            assert row.key == key
+            assert %{state: "answered", seq: 7, answer_present: true, at: ^at,
+                     actor: ^device, op_id: ^op, answer_path: "choice",
+                     answer: %{"acknowledgment" => "seen"}} = terminal
+            assert %{"kind" => "terminal", "terminal_seq" => 7, "channel" => "reply",
+                     "event_id" => "9", "feed_seq" => 9, "request_revision" => 1} = entry
+
+            assert {:ok, %{rows: [[answer]]}} = Transaction.query(
+              "SELECT body FROM harklight.answers WHERE id = $1", [ImportAnswers.id(id, 1)])
+            assert {:ok, %{item_id: ^item, terminal: ^terminal}} = Attributes.decode(answer)
+            assert {:ok, %{kind: :lifecycle, key: ^key, payload: %{
+              "event_id" => "9", "request_revision" => 1}}} = fact.("events", {:row, :events, {person, 7}})
+            assert {:ok, ^entry} = fact.("origin_feeds", {:origin_feed, {person, origin}, {:entry, 9}})
+            assert {:ok, %{reply: %{"seq" => 7}}} = fact.("receipts", {:row, :receipts, {person, device, op}})
+            assert {:ok, %{pending_high: 7, deadline_at: ^at, next_at: ^at, state: "queued"}} =
+              fact.("push_bindings", push_key)
+            assert {:ok, %{"unresolved" => 0}} = InboxCounts.read(person)
+            resource = ChangeLog.item_resource(key)
+            assert {:ok, [%{kind: "item", resource_id: ^resource}, %{kind: "counts"},
+                         %{kind: "settings"}], false, 4} = Streams.person_page(person, 1, 20)
+            assert {:ok, [%{kind: "message", resource_id: ^resource, session: ^handle}],
+                    false, 1} = Streams.agent_page({person, origin}, 0, 20, nil, true)
+            {:error, :rank_projection_unavailable}
+          end)
+        end)
+
+      assert {:ok, %{rows: [[6], [8]]}} = Transaction.query(
+        "SELECT high FROM harklight.allocation_highs WHERE person_id = $1 ORDER BY high", [person])
+      assert {:ok, %{rows: [[nil]]}} = Transaction.query(
+        "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
+      assert {:ok, %{rows: []}} = Transaction.query(
+        "SELECT id FROM harklight.answers WHERE message_id = $1", [id])
+      assert :missing = fact.("events", {:row, :events, {person, 7}})
+      assert :missing = fact.("origin_feeds", {:origin_feed, {person, origin}, {:entry, 9}})
+      assert :missing = fact.("receipts", {:row, :receipts, {person, device, op}})
+      assert {:ok, ^binding} = fact.("push_bindings", push_key)
+      assert {:ok, 1} = fact.(InboxCounts.family(), person)
+      assert {:ok, %{rows: []}} = Transaction.query(
+        "SELECT head FROM harklight.stream_heads WHERE person_id = $1", [person])
+    end
+
     test "inbox rank pages require completed projection and seek within one person's bytewise order" do
       alias AttentionServer.JSON
       alias AttentionServer.Repository.Postgres.InboxRanks

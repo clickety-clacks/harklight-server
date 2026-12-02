@@ -5524,7 +5524,8 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp terminal_semantic(frame, true) do
+  @doc false
+  def terminal_semantic(frame, true) do
     %{
       "type" => "answer",
       "sender_id" => frame["sender_id"],
@@ -5534,7 +5535,7 @@ defmodule AttentionServer.Engine do
     |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note)))
   end
 
-  defp terminal_semantic(frame, false) do
+  def terminal_semantic(frame, false) do
     base = %{
       "type" => "lifecycle",
       "sender_id" => frame["sender_id"],
@@ -5678,41 +5679,7 @@ defmodule AttentionServer.Engine do
       Map.new(engine.push_bindings, fn
         {{^person, _device} = key, %{active: true} = binding} ->
           if high > Map.get(engine.cursors, key, 0) do
-            fresh =
-              binding.pending_high == 0 and binding.pending_conversation_high == 0
-
-            # The first unsent item is eligible at once. Items arriving within
-            # five minutes of the last push, or during an in-flight push, wait
-            # for the end of that window and go out as one push.
-            opens_window? =
-              immediate? or fresh or
-                (binding.state == "sending" and high > binding.pending_high and
-                   is_nil(binding.next_at))
-
-            deadline_at = if opens_window?, do: now_ms, else: binding.deadline_at
-
-            next_at =
-              cond do
-                immediate? -> min(binding.next_at || now_ms, now_ms)
-                opens_window? -> push_open_at(binding, now_ms)
-                true -> binding.next_at
-              end
-
-            state =
-              cond do
-                binding.state in ["sending", "blocked_configuration"] -> binding.state
-                fresh -> "queued"
-                true -> binding.state
-              end
-
-            {key,
-             %{
-               binding
-               | pending_high: max(binding.pending_high, high),
-                 deadline_at: deadline_at,
-                 next_at: next_at,
-                 state: state
-             }}
+            {key, queue_push_binding(binding, high, now_ms, immediate?)}
           else
             {key, binding}
           end
@@ -5722,6 +5689,36 @@ defmodule AttentionServer.Engine do
       end)
 
     replace_rows(engine, :push_bindings, bindings)
+  end
+
+  @doc false
+  def queue_push_binding(binding, high, now_ms, immediate?) do
+    fresh = binding.pending_high == 0 and binding.pending_conversation_high == 0
+
+    # The first unsent item is eligible at once. Items arriving within five
+    # minutes of the last push, or during an in-flight push, share a window.
+    opens_window? =
+      immediate? or fresh or
+        (binding.state == "sending" and high > binding.pending_high and is_nil(binding.next_at))
+
+    deadline_at = if opens_window?, do: now_ms, else: binding.deadline_at
+
+    next_at =
+      cond do
+        immediate? -> min(binding.next_at || now_ms, now_ms)
+        opens_window? -> push_open_at(binding, now_ms)
+        true -> binding.next_at
+      end
+
+    state =
+      cond do
+        binding.state in ["sending", "blocked_configuration"] -> binding.state
+        fresh -> "queued"
+        true -> binding.state
+      end
+
+    %{binding | pending_high: max(binding.pending_high, high), deadline_at: deadline_at,
+                next_at: next_at, state: state}
   end
 
   defp queue_conversation_hint(engine, person, high) do
