@@ -366,25 +366,25 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp source_shared_dismissal(relay, fixture) do
-      for {role, person} <- [{:dismiss, "synthetic-dismiss"}, {:dismiss_peer, "synthetic-dismiss-peer"}] do
-        assert :ok = Relay.setup_person(relay, person)
+      people = for role <- [:dismiss, :dismiss_peer], into: %{} do
+        assert {:ok, person} = Relay.hosted_account_create(relay, "synthetic-" <> Atom.to_string(role))
         assert {:ok, key} = Relay.setup_device_certificate(relay, person, fixture.ders[role])
         assert :ok = Relay.setup_sender(relay, key, "app:compatibility")
+        {role, person}
       end
-      assert :ok = Relay.replace_hosted_organization(relay, "synthetic-dismiss-org",
-        ["synthetic-dismiss", "synthetic-dismiss-peer"])
+      assert :ok = Relay.replace_hosted_organization(relay, "synthetic-dismiss-org", Map.values(people))
       opts = Router.init(relay: relay, auth: :device, shared_messages: true, groups: true)
       message = %{"title" => "Shared progress", "created_at" => 10, "message_type" => "fyi",
         "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor()}
       cases = for {changed?, send_key, dismiss_key, update_key} <-
           [{false, "a", "b", "e"}, {true, "c", "d", "f"}] do
         send = %{"sender" => "app:compatibility", "message" => message,
-          "recipients" => %{"kind" => "people", "people" => ["synthetic-dismiss-peer"]}}
+          "recipients" => %{"kind" => "people", "people" => [people.dismiss_peer]}}
         assert %{status: 200, body: %{"message" => %{"item_id" => id}}} = fixture
           |> device_write(:dismiss, "/v2/agent/messages", send, send_key)
           |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
           |> Router.call(opts) |> group_view()
-        recipient = :sys.get_state(relay).store.engine.shared_recipients[{id, "synthetic-dismiss-peer"}]
+        recipient = :sys.get_state(relay).store.engine.shared_recipients[{id, people.dismiss_peer}]
         path = "/v2/items/" <> recipient.item_id <> "/dismiss"
         assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} = fixture
           |> device_write(:dismiss_peer, path, %{"request_revision" => 1}, dismiss_key)
