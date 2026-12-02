@@ -337,7 +337,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         SELECT $1,person_id,key,'browser',revision FROM harklight.principals
         WHERE person_id=$2 AND key=$3 AND revision=$4 AND kind='owner'
         """, [principal.session_id, person, key, principal.owner_revision])
-      opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin})
+      opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin},
+        deployment_mode: :self_hosted)
       me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
         |> Router.call(opts) |> group_view()
       assert {true, expected_me} = pop_in(expected_me.body["features"]["progress_dismissal"])
