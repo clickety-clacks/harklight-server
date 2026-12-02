@@ -435,16 +435,20 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           device_conn(fixture, :dismiss_peer, path), {:postgres, :self_hosted})
         person = principal.person
         item = path |> String.split("/") |> Enum.at(3)
+        assert {:ok, %{rows: [[original_attrs]]}} = Transaction.query(
+          "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
+        assert {:ok, attrs} = Attributes.decode(original_attrs)
+        assert {:ok, %{rows: [[delivery]]}} = Transaction.query(
+          "SELECT delivery_state FROM harklight.people WHERE id=$1", [person])
+        assert {:ok, %{rows: [[organization]]}} = Transaction.query(
+          "SELECT organization_id FROM harklight.organization_members WHERE person_id=$1", [person])
         for drift <- [:paused, :frozen, :departed] do
-          assert {:error, :synthetic_drift} = Transaction.run([], fn _ ->
+          try do
             case drift do
               :paused ->
                 assert {:ok, %{num_rows: 1}} = Transaction.query(
                   "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
               :frozen ->
-                assert {:ok, %{rows: [[attrs]]}} = Transaction.query(
-                  "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
-                assert {:ok, attrs} = Attributes.decode(attrs)
                 assert {:ok, %{num_rows: 1}} = Transaction.query(
                   "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2",
                   [person, item, Attributes.encode(Map.put(attrs, :frozen, %{revision: 2}))])
@@ -455,8 +459,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             result = request.(:dismiss_peer, next_key, %{"request_revision" => 2}, "shared_messages") |> group_view()
             assert result.status == 403
             assert result.body["error"] == if(drift == :paused, do: "account_paused", else: "forbidden")
-            {:error, :synthetic_drift}
-          end)
+          after
+            assert {:ok, _} = Transaction.query(
+              "UPDATE harklight.people SET delivery_state=$2 WHERE id=$1", [person, delivery])
+            assert {:ok, _} = Transaction.query(
+              "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2", [person, item, original_attrs])
+            assert {:ok, _} = Transaction.query(
+              "INSERT INTO harklight.organization_members VALUES ($1,$2) ON CONFLICT DO NOTHING", [organization, person])
+          end
         end
         assert %{status: 404} = request.(:dismiss, next_key, %{"request_revision" => 2}, "shared_messages")
         assert %{status: 404} = request.(:dismiss_peer, next_key, %{"request_revision" => 2}, nil)
@@ -852,7 +862,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
         |> Router.call(opts)
       end
-      assert {:error, :synthetic_native} = Transaction.run([], fn _ ->
+      try do
         assert {:ok, %{num_rows: 1}} = Transaction.query("""
           INSERT INTO harklight.auth_sessions
             (token_hash,person_id,principal_key,kind,principal_revision,attributes)
@@ -868,8 +878,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, %{num_rows: 1}} = Transaction.query(
           "UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2", [person, principal.key])
         assert %{status: 401} = request.()
-        {:error, :synthetic_native}
-      end)
+      after
+        assert {:ok, _} = Transaction.query("DELETE FROM harklight.auth_sessions WHERE token_hash=$1", [hash])
+        assert {:ok, _} = Transaction.query(
+          "UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2", [person, principal.key])
+      end
     end
 
     defp verify_entry_feed_views(history, person) do
