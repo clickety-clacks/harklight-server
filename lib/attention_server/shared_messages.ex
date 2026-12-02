@@ -50,6 +50,7 @@ defmodule AttentionServer.SharedMessages do
   # supplies its stable operation-derived ID, and commits the receipt with these
   # rows. This transition never copies message content into recipient state.
   def create(%Engine{} = engine, attrs, recipients, selected) do
+    attrs = Map.update!(attrs, :message, &Message.normalize_kind/1)
     people = Enum.uniq(recipients)
 
     with {:ok, organization} <- select_organization(engine, attrs.sender_person, people, selected),
@@ -152,6 +153,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def revise(%Engine{} = engine, record, revision, message, files, now) do
+    message = Message.normalize_kind(message)
     with :ok <- writable_sender(record),
          true <- not Map.has_key?(record, :answer_id) and not Map.has_key?(record, :terminal) ||
                    {:error, :already_closed},
@@ -582,7 +584,7 @@ defmodule AttentionServer.SharedMessages do
       "rev" => rev,
       "sender" => record.sender_id,
       "request_revision" => record.revision,
-      "message" => record.message,
+      "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "seen" => recipient.seen_revision == record.revision,
       "chat" => chat_state(engine, record, recipient, person),
@@ -656,7 +658,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def revision(record) do
-    %{"request_revision" => record.revision, "message" => record.message,
+    %{"request_revision" => record.revision, "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, []))}
   end
 
@@ -671,7 +673,7 @@ defmodule AttentionServer.SharedMessages do
       "rev" => rev,
       "sender" => record.sender_id,
       "revision" => record.revision,
-      "message" => record.message,
+      "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "seen" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),
       "shared" => %{

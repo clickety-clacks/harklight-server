@@ -21,7 +21,7 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
     terminal = Map.get(record, :terminal)
 
     cond do
-      not fyi?(record.message) -> :ineligible
+      not Message.fyi?(record.message) -> :ineligible
       Map.has_key?(record, "full_bounced_at_ms") -> :ineligible
       match?(%{state: "retracted"}, terminal) -> :ineligible
       match?(%{"state" => "retracted"}, terminal) -> :ineligible
@@ -31,9 +31,6 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
       true -> :ineligible
     end
   end
-
-  defp fyi?(%{"message_type" => type}), do: type == "fyi"
-  defp fyi?(message), do: not Message.request_for_alert?(message)
 
   defp seen_answer?(%{terminal: %{state: "answered"} = terminal} = record),
     do: match?(%{"kind" => "seen"}, Resources.answer_outcome(record, terminal))

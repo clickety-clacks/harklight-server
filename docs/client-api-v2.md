@@ -1375,7 +1375,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
         "created_at": { "type": "integer" },
         "body": { "type": "string" },
         "alarm": { "type": "boolean" },
-        "message_type": { "enum": ["fyi", "request"] },
+        "message_type": { "enum": ["fyi", "request", "progress"] },
         "answer_ui": { "type": "object" },
         "callback": { "type": "object" },
         "open": {},
@@ -1590,10 +1590,10 @@ send replay. It leaves the acceptance of the write and the Agent reply
   answers `403 forbidden`. Revise requires `If-Match` with the current
   integer `revision`; a missing or mismatched precondition answers
   `412 precondition_failed`. A retracted message refuses revision with
-  `409 already_retracted`. Progress updates revise the same Progress message using
-  its `progress` member. The current wire representation uses
-  `message_type: "fyi"` for compatibility; Progress is a distinct message
-  kind in the product, not an FYI. A session-backed Progress message has the existing
+  `409 already_retracted`. Progress updates are revisions of a Progress message using
+  its `progress` member. See [Progress kind compatibility](progress-message-kind.md)
+  for native kind negotiation and legacy wire representations. A session-backed
+  Progress message has the existing
   recipient Chat route. An explicitly declared process sender has no writable
   Chat. A changed Progress payload can make a dismissed recipient item
   reappear with the same ID. Dismissal has no Agent write or feed event.

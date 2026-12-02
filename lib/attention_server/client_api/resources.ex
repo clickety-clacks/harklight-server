@@ -250,7 +250,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "item_id" => item_id(record),
       "sender" => sender,
       "request_revision" => Map.get(record, :revision, 1),
-      "message" => record.message,
+      "message" => Message.normalize_kind(record.message),
       "files" => facts.files,
       "seen" => facts.seen,
       "chat" => facts.chat,

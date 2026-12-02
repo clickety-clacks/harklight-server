@@ -119,6 +119,7 @@ defmodule AttentionServer.ClientAPI.Errors do
   @doc "Send a JSON body with `status`."
   @spec send_json(Plug.Conn.t(), pos_integer(), map()) :: Plug.Conn.t()
   def send_json(conn, status, body) when is_map(body) do
+    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
     encoded = Projection.run(Projection.response_key(body), fn -> JSON.encode!(body) end)
     send_encoded_json(conn, status, encoded)
   end
@@ -129,6 +130,7 @@ defmodule AttentionServer.ClientAPI.Errors do
   # chunk follows the normal projection error path.
   def send_streamed_json(conn, status, body, prepare \\ fn conn, _digest -> {:send, conn} end)
       when is_map(body) do
+    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
     key = Projection.response_key(body)
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
     directory = Path.join(System.tmp_dir!(), "harklight-json-response-" <> suffix)

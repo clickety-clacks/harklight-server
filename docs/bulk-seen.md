@@ -23,12 +23,10 @@ Content-Type: application/json
 Use the same `Harklight-Features` header as the inbox when the snapshot
 contains shared or group items. The server chooses the existing typed Seen
 answer for an ordinary FYI with the Seen descriptor, or the existing flag
-for legacy FYIs and shared FYIs. Current Servers also accept Progress
-in this snapshot because its compatibility wire representation uses the FYI
-type: running Progress uses the flag, and finished Progress uses the Seen
-answer if still unseen. This describes legacy compatibility behavior, not
-Progress as a product kind: Progress is separate from FYI. Progress outside
-the displayed snapshot keeps its existing single-item behavior.
+for legacy FYIs and shared FYIs. Progress is a separate message kind and is
+ineligible, whether running or finished, including legacy records or clients
+using the compatibility FYI wire representation. Explicit single-item Seen
+remains available on Progress.
 
 A valid request returns 200 with one result for each input row, in order:
 
@@ -41,7 +39,7 @@ A valid request returns 200 with one result for each input row, in order:
   Seen answer.
 - `stale` means the eligible item has a different current request revision.
   Reconcile through sync. A later explicit tap can capture a new snapshot.
-- `ineligible` covers requests, retracted or otherwise closed items, and
+- `ineligible` covers Progress, requests, retracted or otherwise closed items, and
   items the device cannot access. It also covers a shared item outside the
   requested shared capability.
 - `retryable` means the write could not be confirmed. Retry the original

@@ -3770,6 +3770,7 @@ defmodule AttentionServer.Engine do
               Message.admit_answer_ui(message, Enum.map(files, & &1["name"]))
 
             message = if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
+            message = Message.normalize_kind(message)
 
             commit_forward(
               engine,
@@ -4941,6 +4942,7 @@ defmodule AttentionServer.Engine do
                 message =
                   if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
 
+                message = Message.normalize_kind(message)
                 field_warnings = normalized_warnings ++ screen_warnings
 
                 updated =
@@ -5066,9 +5068,15 @@ defmodule AttentionServer.Engine do
       Map.has_key?(stored, "message_type") and
         (stored["message_type"] != "fyi" or Message.validate_typed_message(stored) == :ok)
 
+    # Preserve legacy untyped revisions that intentionally remove Progress.
+    carried_type =
+      if stored["message_type"] == "progress" and not Map.has_key?(revised, "progress"),
+        do: "fyi",
+        else: stored["message_type"]
+
     revised =
       if not Map.has_key?(revised, "message_type") and carry_type?,
-        do: Map.put(revised, "message_type", stored["message_type"]),
+        do: Map.put(revised, "message_type", carried_type),
         else: revised
 
     if Map.has_key?(revised, "message_type") and not Map.has_key?(revised, "answer_ui") and
