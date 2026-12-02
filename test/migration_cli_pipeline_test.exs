@@ -16,7 +16,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       schema_fixture = CompatibilityScenarios.fixture(Path.join(root, "source"))
       certs = Path.join(schema_fixture.root, "certs")
       extra_ders =
-        for role <- [:progress, :hidden], into: %{} do
+        for role <- [:progress, :hidden, :seen_sender, :seen_recipient], into: %{} do
           name = Atom.to_string(role)
           TLSFixtures.make_self_signed_client!(certs, name)
           {role, TLSFixtures.certificate_der!(certs, name)}
@@ -24,7 +24,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       fixture = update_in(schema_fixture.ders, &Map.merge(&1, extra_ders))
       {:ok, relay} = CompatibilityScenarios.start(schema_fixture)
-      {history, shared_profiles, group_views, device_views, hidden_item, hidden_key} = try do
+      {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture} = try do
         history = CompatibilityScenarios.run(relay, schema_fixture)
         opts = Router.init(relay: relay, auth: :device)
 
@@ -71,7 +71,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, hidden_key} =
                  Relay.setup_device_certificate(relay, "synthetic-hidden-entry", fixture.ders.hidden)
         assert :ok = Relay.setup_sender(relay, hidden_key, "app:compatibility")
-        {history, shared_profiles, group_views, device_views, add_hidden_entry(fixture, opts), hidden_key}
+        hidden_item = add_hidden_entry(fixture, opts)
+        seen_fixture = seed_mixed_seen(fixture, relay, opts)
+        {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture}
       after
         GenServer.stop(relay)
       end
@@ -137,6 +139,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:error, :invalid_arguments} = CLI.run(["activate", "--receipt", receipt])
         verify_device_reads(fixture, history, shared_profiles, group_views, device_views, uri.port, password)
         verify_hidden_entry(hidden_entry)
+        verify_mixed_seen(fixture, seen_fixture)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -144,6 +147,189 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       assert File.read!(source) == original
       assert {:ok, _} = CLI.run(["verify", bundle])
+    end
+
+    defp seed_mixed_seen(fixture, relay, opts) do
+      alias AttentionServer.{Message, SharedMessages}
+      alias AttentionServer.ClientAPI.Resources
+
+      assert {:ok, sender} = Relay.hosted_account_create(relay, "synthetic-seen-sender")
+      assert {:ok, recipient} = Relay.hosted_account_create(relay, "synthetic-seen-recipient")
+      assert :ok = Relay.replace_hosted_organization(relay, "synthetic-seen-org", [sender, recipient])
+
+      assert {:ok, origin} = Relay.setup_device_certificate(relay, sender, fixture.ders.seen_sender)
+      assert {:ok, device} = Relay.setup_device_certificate(relay, recipient, fixture.ders.seen_recipient)
+      assert :ok = Relay.setup_sender(relay, origin, "app:seen-fixture")
+      assert :ok = Relay.setup_sender(relay, device, "app:seen-fixture")
+
+      shared = for {name, suffix} <- [{"Retained shared", "6"}, {"Retryable shared", "7"}] do
+        send = %{"sender" => "app:seen-fixture", "message" => %{"title" => name, "created_at" => 1},
+                 "recipients" => %{"kind" => "people", "people" => [recipient]}}
+        request = device_write(fixture, :seen_sender, "/v2/agent/messages", send, suffix)
+          |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+        assert %{status: 200, body: %{"message" => %{"item_id" => id}}} =
+          request |> Router.call(opts) |> group_view()
+        engine = :sys.get_state(relay).store.engine
+        row = Map.fetch!(engine.shared_recipients, {id, recipient})
+        record = Map.fetch!(engine.shared_messages, id)
+        {_, event} = SharedMessages.seen_facts(record, recipient, row, 1, 1, %{})
+        %{id: id, item: row.item_id, event: event.id}
+      end
+
+      msg = %{"sender_id" => "app:seen-fixture", "message_id" => "typed-seen",
+              "title" => "Retained typed FYI", "created_at" => 1, "message_type" => "fyi",
+              "answer_ui" => Message.seen_descriptor()}
+      command = %{"v" => 1, "type" => "forward", "op_id" => "644e413a-5bbb-4b98-8848-9e218d4d7128",
+                  "session_handle" => "644e413a-5bbb-4b98-8848-9e218d4d7129", "message" => msg}
+      assert {:ok, reply} = Relay.request_line(relay, device, JSON.encode!(command) <> "\n")
+      assert {:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
+      key = {recipient, "app:seen-fixture", "typed-seen"}
+      assert {:ok, ordinary_item} = Resources.item_id(:sys.get_state(relay).store.engine, key)
+      %{recipient: recipient, device: device, ordinary_key: key,
+        ordinary_item: ordinary_item, shared: shared}
+    end
+
+    defp verify_mixed_seen(fixture, %{shared: [first, blocked]} = seen) do
+      alias AttentionServer.ClientAPI.{Context, Writes}
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      # Its history matches the verified export. Keep the source sealed
+      # while applying the oracle batch to a disposable copy.
+      copy = Path.join(Path.dirname(fixture.root), "bulk-seen-oracle")
+      File.cp_r!(fixture.root, copy)
+      {:ok, relay} = CompatibilityScenarios.start(%{fixture | root: copy})
+      old = Router.init(relay: relay, auth: :device)
+      ctx = %Context{relay: nil, principal: nil, request_id: "fixture",
+        shared_features: %{shared_messages: true, groups: true}}
+      mode = {:certificate, :self_hosted}
+      request = fn ->
+        items = for item <- [first.item, blocked.item, seen.ordinary_item, first.item, seen.ordinary_item],
+          do: %{"item_id" => item, "request_revision" => 1}
+        fixture
+        |> device_write(:seen_recipient, "/v2/items/seen", %{"items" => items}, "a")
+        |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+      end
+
+      try do
+        install_source_seen_failure(relay, blocked.event)
+        assert :ok = install_target_seen_failure(blocked.id)
+        try do
+          assert %{status: 200, resp_body: expected} = Router.call(request.(), old)
+          assert %{status: 200, resp_body: ^expected} = Writes.post_postgres_bulk_seen(request.(), ctx, mode)
+          assert {:ok, %{"results" => rows}} = JSON.decode_line(expected <> "\n")
+          assert Enum.map(rows, & &1["outcome"]) == ~w(marked retryable marked already_seen already_seen)
+          verify_mixed_seen_state(relay, seen, false)
+        after
+          remove_source_seen_failure(relay)
+          assert {:ok, _} = Transaction.query(
+            "DROP TRIGGER IF EXISTS fixture_seen_failure ON harklight.message_recipients", [])
+          assert {:ok, _} = Transaction.query("DROP FUNCTION IF EXISTS harklight.fixture_seen_failure()", [])
+        end
+
+        assert %{status: 200, resp_body: expected} = Router.call(request.(), old)
+        assert %{status: 200, resp_body: ^expected} = Writes.post_postgres_bulk_seen(request.(), ctx, mode)
+        assert {:ok, %{"results" => rows}} = JSON.decode_line(expected <> "\n")
+        assert Enum.map(rows, & &1["outcome"]) == ~w(already_seen marked already_seen already_seen already_seen)
+        verify_mixed_seen_state(relay, seen, true)
+        assert {:error, :postgres_not_active} = Transaction.verify_ready()
+      after
+        GenServer.stop(relay)
+      end
+    end
+
+    defp install_source_seen_failure(relay, event) do
+      address = {:row, :shared_seen, event} |> AttentionServer.Store.RecordCodec.encode_key() |> Base.encode16()
+      :sys.replace_state(relay, fn state ->
+        assert :ok = Exqlite.Sqlite3.execute(state.store.db, """
+          CREATE TRIGGER fixture_seen_failure BEFORE INSERT ON relay_records
+          WHEN NEW.key = X'#{address}'
+          BEGIN SELECT RAISE(ABORT, 'fixture refused Seen'); END;
+          """)
+        state
+      end)
+    end
+
+    defp remove_source_seen_failure(relay) do
+      :sys.replace_state(relay, fn state ->
+        assert :ok = Exqlite.Sqlite3.execute(state.store.db, "DROP TRIGGER fixture_seen_failure")
+        state
+      end)
+    end
+
+    defp install_target_seen_failure(id) do
+      alias AttentionServer.Repository.Postgres.Transaction
+      assert Regex.match?(~r/\Ashared_[A-Za-z0-9_-]+\z/, id)
+      assert {:ok, _} = Transaction.query("""
+        CREATE FUNCTION harklight.fixture_seen_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE EXCEPTION 'fixture refused Seen';
+        END;
+        $$
+        """, [])
+      assert {:ok, _} = Transaction.query("""
+        CREATE TRIGGER fixture_seen_failure BEFORE UPDATE ON harklight.message_recipients
+        FOR EACH ROW WHEN (NEW.message_id = '#{id}' AND NEW.seen_revision IS DISTINCT FROM OLD.seen_revision)
+        EXECUTE FUNCTION harklight.fixture_seen_failure()
+        """, [])
+      :ok
+    end
+
+    defp verify_mixed_seen_state(relay, %{shared: shared, recipient: person} = fixture, retried?) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.Postgres.{Attributes, InboxCounts, Transaction}
+      store = :sys.get_state(relay).store
+      source = store.engine
+
+      for {entry, i} <- Enum.with_index(shared) do
+        revision = if i == 0 or retried?, do: 1
+        assert source.shared_recipients[{entry.id, person}].seen_revision == revision
+        assert {:ok, %{rows: [[^revision]]}} = Transaction.query(
+          "SELECT seen_revision FROM harklight.message_recipients WHERE message_id=$1 AND person_id=$2",
+          [entry.id, person])
+        assert {:ok, %{rows: rows}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family='shared_seen' AND address=$1",
+          [Attributes.key({:row, :shared_seen, entry.event})])
+        if revision do
+          assert [[body]] = rows
+          assert {:ok, actual} = Attributes.decode(body)
+          expected = Map.fetch!(source.shared_seen, entry.event)
+          assert Map.delete(actual, :at_ms) == Map.delete(expected, :at_ms)
+        else
+          assert rows == []
+          refute Map.has_key?(source.shared_seen, entry.event)
+        end
+      end
+
+      {person, sender, id} = fixture.ordinary_key
+      terminal = source.messages[fixture.ordinary_key].terminal
+      assert terminal.state == "answered"
+      assert terminal.answer == %{"acknowledgment" => "seen"}
+      assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+        SELECT terminal FROM harklight.messages
+        WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
+        """, [person, sender, id])
+      assert {:ok, actual} = Attributes.decode(body)
+      assert Map.drop(actual, [:at, :op_id]) == Map.drop(terminal, [:at, :op_id])
+
+      item = fixture.ordinary_item
+      assert {:ok, rank} = ChangeLog.rank(store, person, item)
+      assert {:ok, %{rows: [[body]]}} = Transaction.query(
+        "SELECT body FROM harklight.compatibility_facts WHERE family='client_ranks' AND address=$1",
+        [Attributes.key({person, item})])
+      assert {:ok, [^person, ^item, _, json]} = Attributes.decode(body)
+      assert {:ok, ^rank} = JSON.decode_line(json <> "\n")
+
+      counts = Resources.counts(source, person)
+      assert {:ok, ^counts} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+      origin = fixture.device
+      %{high: high, entries: entries} = source.origin_feeds[{person, origin}]
+      entry = Map.fetch!(entries, high)
+      assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+        SELECT body FROM harklight.origin_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND position=$3
+        """, [person, origin, high])
+      assert {:ok, ^entry} = Attributes.decode(body)
     end
 
     defp verify_optional_extensions(bundle, receipt, person) do
