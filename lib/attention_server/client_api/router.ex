@@ -89,7 +89,7 @@ defmodule AttentionServer.ClientAPI.Router do
 
   require Logger
 
-  alias AttentionServer.ClientAPI.{AgentReads, AgentWrites, Auth, Context, Errors, GroupRoutes, Projection, Reads, SharedReads, Writes}
+  alias AttentionServer.ClientAPI.{AgentReads, AgentWrites, Auth, Context, Errors, Feed, GroupRoutes, Projection, Reads, SharedReads, Writes}
   alias AttentionServer.{Diagnostics, Relay}
   alias AttentionServer.Repository.Postgres.{Identities, Settings}
 
@@ -229,6 +229,18 @@ defmodule AttentionServer.ClientAPI.Router do
        when mode in [:self_hosted, :saas] do
     ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
     run(on_device_refusal(conn), GroupRoutes, :postgres_list, ctx, opts, [mode])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["changes"],
+         {:ok, Feed, :changes, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), Feed, :postgres_device_changes, ctx, opts, [mode])
   end
 
   defp authenticated(

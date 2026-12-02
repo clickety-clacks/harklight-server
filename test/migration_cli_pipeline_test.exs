@@ -43,6 +43,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           source_inbox_views(fixture, opts, history)
           |> Map.merge(source_entry_views(fixture, opts, history))
           |> Map.merge(source_upload_views(fixture, opts, history["attachment"]))
+          |> Map.merge(source_changes_views(fixture, opts, history))
           |> Map.merge(source_agent_message_views(fixture, opts, history))
           |> Map.put({:progress, progress_path, nil}, read_view(progress))
 
@@ -411,6 +412,27 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
     end
 
+    defp source_changes_views(fixture, opts, history) do
+      verify_manifest_catchup(fixture, opts, history)
+      cursor = history["saved_cursor"]
+      requests = [
+        {:tablet, "/v2/changes?after=#{cursor}&limit=1000", nil, 200},
+        {:tablet, "/v2/changes?after=#{cursor}&limit=1", nil, 200},
+        {:tablet, "/v2/changes?after=#{List.first(history["catchup"]["changes"])["rev"]}&limit=1", nil, 200},
+        {:tablet, "/v2/changes?after=9223372036854775808", nil, 410},
+        {:tablet, "/v2/changes?after=invalid", nil, 400},
+        {:tablet, "/v2/changes?limit=0", nil, 400},
+        {:tablet, "/v2/changes?after=#{cursor}", "groups", 400},
+        {nil, "/v2/changes", nil, 401}
+      ]
+
+      for {role, path, features, status} <- requests, into: %{} do
+        conn = Router.call(device_conn(fixture, role, path, features), opts)
+        assert conn.status == status
+        {{role, path, features}, read_view(conn)}
+      end
+    end
+
     defp source_agent_message_views(fixture, opts, history) do
       path = "/v2/agent/messages/" <> history["item_id"]
       requests = [{:agent, nil, 200}, {:agent, "shared_messages,groups", 200},
@@ -428,6 +450,17 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         {{role, path, features}, read_view(conn)}
       end
+    end
+
+    defp verify_manifest_catchup(fixture, opts, history) do
+      expected = history["catchup"]
+      conn =
+        device_conn(fixture, :phone, "/v2/changes?after=0&limit=1000")
+        |> Plug.Conn.put_req_header("last-event-id", to_string(history["saved_cursor"]))
+        |> Router.call(opts)
+
+      assert %{status: 200, resp_body: body} = conn
+      assert {:ok, ^expected} = JSON.decode_line(body <> "\n")
     end
 
     defp source_upload_views(fixture, opts, attachment) do
@@ -541,6 +574,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                "entry" => %{"delivery" => %{"outcome" => "handed"}}} = handoff
       verify_entry_views(history, person, other, fixture, opts, device_views)
       verify_entry_feed_views(history, person)
+      verify_manifest_catchup(fixture, opts, history)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
     end
