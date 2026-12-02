@@ -601,7 +601,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
     end
 
-    test "typed bulk Seen matches known baseline and fallback thread and chat ranks" do
+    test "typed bulk Seen matches baseline and verified fallback thread and chat ranks" do
       alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
       alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Migration.ImportAnswers
@@ -792,6 +792,24 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           BaselineRanks.refresh(row, terminal, entry, now, basis)
         end)
       end
+      verified_answer = fn ->
+        OrdinarySeen.answer(person, item, 1, actor, op, at, &BaselineRanks.refresh_verified/4)
+      end
+      assert {:error, :rank_projection_unavailable} = Transaction.run([], fn _ -> verified_answer.() end)
+
+      assert {:ok, %{rows: [[source_digest]]}} = Transaction.query(
+        "SELECT source_sha256 FROM harklight.import_state WHERE singleton", [])
+      for {source, basis} <- [
+            {:crypto.hash(:sha256, "foreign fixture"), "jev_fallback"},
+            {source_digest, "jev_selected"},
+            {source_digest, "jev_fallback"}
+          ] do
+        assert {:error, :rank_projection_unavailable} = Transaction.run([], fn _ ->
+          put_certificate_fact(InboxRanks.basis_family(), person, [source, 6, basis])
+          verified_answer.()
+        end)
+      end
+
       fallback = source_rank.(before, keys, "jev-set", "fallback")
       refute fallback == prior
       for basis <- [nil, :jev_selected, :jev_fallback] do
@@ -800,15 +818,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
       assert {:ok, %{rows: [[nil]]}} = Transaction.query(
         "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
+      assert :missing = fact.(InboxRanks.basis_family(), person)
+      assert :missing = fact.("receipts", {:row, :receipts, {person, device, op}})
       assert {:ok, 3} = fact.(InboxCounts.family(), person)
       assert {:ok, [], false, 0} = Streams.person_page(person, 0, 20)
+      assert {:ok, [], false, 0} = Streams.agent_page({person, origin}, 0, 20, nil, true)
 
       assert {:error, :fallback_fixture} = Transaction.run([], fn _ ->
         scope = {person, ""}
         assert {:ok, head} = Transaction.lock_stream(scope, 1)
         assert :ok = InboxRanks.replace(person, before, prior, fallback, head, at)
         assert {:ok, start_head} = Transaction.lock_stream(scope, 1)
-        assert {:ok, :marked} = fallback_answer.(:jev_fallback)
+        put_certificate_fact(InboxRanks.basis_family(), person, [source_digest, 6, "jev_fallback"])
+        assert {:ok, :marked} = verified_answer.()
         assert {:ok, %{rows: [[encoded]]}} = Transaction.query(
           "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
         assert {:ok, terminal} = Attributes.decode(encoded)

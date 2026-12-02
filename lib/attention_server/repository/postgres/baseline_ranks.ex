@@ -40,6 +40,11 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   def refresh(row, terminal, _entry, at, basis \\ :baseline),
     do: reproject(row, {:answered, terminal}, basis, at)
 
+  def refresh_verified(%{key: {person, _, _}} = row, terminal, entry, at) do
+    with {:ok, basis} <- InboxRanks.verified_basis(person),
+         do: refresh(row, terminal, entry, at, basis)
+  end
+
   def remove(row, at), do: reproject(row, :bounced, :baseline, at)
 
   defp reproject(%{key: {person, _, _} = key, epoch: epoch}, transition, basis, at) do
