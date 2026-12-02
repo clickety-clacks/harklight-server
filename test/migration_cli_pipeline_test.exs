@@ -576,7 +576,52 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       verify_entry_feed_views(history, person)
       verify_manifest_catchup(fixture, opts, history)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
+      verify_progress_dismissal_transaction(fixture, history["progress_item"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
+    end
+
+    defp verify_progress_dismissal_transaction(fixture, item) do
+      alias AttentionServer.ClientAPI.Auth
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{Attributes, ProgressDismissal, Transaction}
+
+      conn = device_conn(fixture, :progress, "/v2/items/" <> item)
+      authorize = fn -> Auth.device(conn, {:postgres, :self_hosted}) end
+      assert {:ok, principal} = authorize.()
+      person = principal.person
+      capability = %{shared?: false, groups?: false}
+      flags = %{shared_messages: true, groups: true}
+      project = fn who, %{"item_id" => id} -> RecipientItems.item(:postgres, who, id) end
+      execute = fn key, revision, digest, projection ->
+        ProgressDismissal.execute(authorize, item, revision, key, digest, capability, flags,
+          System.system_time(:millisecond), projection)
+      end
+      digest = :crypto.hash(:sha256, "synthetic-dismissal")
+      assert {:ok, {200, imported, false}} = execute.("dismiss-imported", 1, digest, project)
+      assert imported["item"]["progress_dismissed"] == true
+      assert {:ok, {200, ^imported, true}} = execute.("dismiss-imported", 1, digest, project)
+      assert {:error, :idempotency_conflict} =
+        execute.("dismiss-imported", 1, :crypto.hash(:sha256, "different"), project)
+      assert {:error, {:stale_request, "request_revision"}} = execute.("dismiss-stale", 2, digest, project)
+
+      # Remove the synthetic source dismissal to exercise a first committed
+      # transition, not just a receipt-only repeat of imported state.
+      assert {:ok, %{rows: [[attrs]]}} = Transaction.query(
+        "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
+      assert {:ok, decoded} = Attributes.decode(attrs)
+      clear = Attributes.encode(Map.delete(decoded, :progress_dismissed_revision))
+      assert {:ok, %{num_rows: 1}} = Transaction.query(
+        "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2", [person, item, clear])
+      assert {:error, :storage_unavailable} =
+        execute.("dismiss-rollback", 1, digest, fn _, _ -> {:error, :storage_unavailable} end)
+      assert {:ok, %{rows: [[^clear]]}} = Transaction.query(
+        "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
+      assert {:ok, {200, changed, false}} = execute.("dismiss-new", 1, digest, project)
+      assert changed["item"]["progress_dismissed"] == true
+      assert changed["rev"] == imported["rev"] + 1
+      assert changed["item"]["rev"] == changed["rev"]
+      assert {:ok, {200, ^changed, true}} = execute.("dismiss-new", 1, digest, project)
+      assert {:ok, {200, ^changed, false}} = execute.("dismiss-other-key", 1, digest, project)
     end
 
     defp verify_entry_feed_views(history, person) do
