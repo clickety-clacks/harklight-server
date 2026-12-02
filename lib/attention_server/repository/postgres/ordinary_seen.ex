@@ -68,7 +68,8 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
            """
            SELECT message.id, message.sender_id, message.message_id, message.revision, message.terminal,
                   message.attributes, revision.body, recipient.attributes, recipient.seen_revision,
-                  identity.cursor_epoch, message.origin_key, message.session_handle, message.accepted_at_ms
+                  identity.cursor_epoch, message.origin_key, message.session_handle,
+                  message.accepted_at_ms, message.accepted_position
            FROM harklight.message_recipients AS recipient
            JOIN harklight.messages AS message ON message.id = recipient.message_id
              AND message.person_id = recipient.person_id AND message.kind = 'ordinary'
@@ -96,7 +97,8 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
              epoch,
              origin,
              handle,
-             accepted_at
+             accepted_at,
+             accepted_seq
            ]
          ]
        }} ->
@@ -113,7 +115,8 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
               revision: raw,
               origin: origin,
               session_handle: handle,
-              accepted_at: accepted_at
+              accepted_at: accepted_at,
+              accepted_seq: accepted_seq
             })
 
           {:ok,
@@ -123,6 +126,7 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
              key: {person, sender, external},
              record: record,
              attrs: message_attrs,
+             recipient: attrs,
              sub: sub,
              seen: seen,
              epoch: epoch

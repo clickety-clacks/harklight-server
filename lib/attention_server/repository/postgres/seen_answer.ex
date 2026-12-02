@@ -37,7 +37,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
              semantic: JSON.canonical(Engine.terminal_semantic(frame, true)),
              reply: %{"seq" => seq}
            }),
-         :ok <- decrement_count(person),
+         :ok <- InboxCounts.decrement(person),
          {:ok, settings_changed?} <- queue_push_hints(person, seq, at),
          :ok <- append_changes(row, settings_changed?, at),
          :ok <- project.(row, terminal, entry, at) do
@@ -164,23 +164,6 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
 
   defp lifecycle(key, entry) do
     %{kind: :lifecycle, key: key, payload: Map.take(entry, ["event_id", "request_revision"])}
-  end
-
-  defp decrement_count(person) do
-    family = InboxCounts.family()
-    address = Attributes.key(person)
-
-    with {:ok, %{rows: [[body]]}} <-
-           Transaction.query(
-             "SELECT body FROM harklight.compatibility_facts WHERE family = $1 AND address = $2 FOR UPDATE",
-             [family, address]
-           ),
-         {:ok, count} when is_integer(count) and count > 0 <- Attributes.decode(body) do
-      update(family, address, count - 1)
-    else
-      {:error, _} = error -> error
-      _ -> {:error, :storage_unavailable}
-    end
   end
 
   defp queue_push_hints(person, seq, at) do

@@ -35,10 +35,12 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   ORDER BY entry.position LIMIT $3
   """
 
-  # A typed answer has already changed the terminal inside this transaction.
-  # Check the pre-answer view against the retained rank before publishing a
+  def refresh(row, terminal, _entry, at), do: reproject(row, {:answered, terminal}, at)
+  def remove(row, at), do: reproject(row, :bounced, at)
+
+  # Check the pre-transition view against the retained rank before publishing a
   # new order. The selected and fallback Jev views need more than these facts.
-  def refresh(%{key: {person, _, _} = key, epoch: epoch}, terminal, _entry, at) do
+  defp reproject(%{key: {person, _, _} = key, epoch: epoch}, transition, at) do
     scope = {person, ""}
 
     with true <- Repo.in_transaction?(),
@@ -50,9 +52,9 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          {:ok, items} <- pages(@item_page, person, "", &decode_item(person, &1)),
          {:ok, replies} <- pages(@reply_page, person, 0, &decode_reply(person, &1)),
          {:ok, next} <- engine(person, items, replies),
-         %{terminal: ^terminal} = record <- Map.get(next.messages, key),
+         {:ok, prior_record} <- before_record(next.messages[key], transition),
          {:ok, prior, keys} <- prior_ranks(person, items),
-         previous = Engine.put_message(next, key, %{record | terminal: nil}),
+         previous = Engine.put_message(next, key, prior_record),
          :ok <- check_prior(prior, rank(previous, person, keys)),
          ^keys <- Resources.rank_unit_keys(prior),
          ranks = rank(next, person, keys),
@@ -64,6 +66,14 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
       _ -> {:error, :rank_projection_unavailable}
     end
   end
+
+  defp before_record(%{terminal: terminal} = record, {:answered, terminal}),
+    do: {:ok, %{record | terminal: nil}}
+
+  defp before_record(%{"full_bounced_at_ms" => _} = record, :bounced),
+    do: {:ok, Map.delete(record, "full_bounced_at_ms")}
+
+  defp before_record(_, _), do: {:error, :rank_projection_unavailable}
 
   defp rank(engine, person, previous) do
     {items, replies} = Placement.ranking_projection(engine, person)

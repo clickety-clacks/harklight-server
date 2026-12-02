@@ -1,12 +1,19 @@
 defmodule AttentionServer.Repository.Postgres.SeenMarker do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, ChangeLog, Engine, JSON}
-  alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
+  alias AttentionServer.{AgentChangeLog, BounceDecision, ChangeLog, Engine, JSON}
+
+  alias AttentionServer.Repository.Postgres.{
+    Attributes,
+    BaselineRanks,
+    BounceContext,
+    InboxCounts,
+    Transaction
+  }
 
   # OrdinarySeen locks the message and recipient before calling this writer.
-  # Until advisory-producing bounces have complete projections, admit only
-  # due decisions that FORMAT32 can suppress from the message facts alone.
+  # Legacy advisory-feed decisions require an additional feed writer and are
+  # refused before the open marker is persisted.
   def persist(
         %{key: {person, sender, external} = key, record: record, sub: sub} = row,
         %{key: actor},
@@ -23,14 +30,17 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     route = {person, record.origin, record.session_handle}
 
     with {:ok, state} <- load_state(row),
-         :ok <- supported_decision(record, state, sub, at),
+         {:ok, context, due?} <- decision_context(row, state, route, at),
          {:ok, waiting} <- load_waiting(state, route),
-         engine = engine(key, record, state, route, waiting),
+         engine = engine(key, record, state, route, waiting, context),
          {:ok, next, ^sub} <- BounceDecision.open_at(engine, key, record, record.revision, at),
-         :ok <- persist_open(row, next),
+         :ok <- supported_result(next, key, due?),
+         {:ok, heads} <- lock_streams(row),
+         {:ok, removed?, advisory_ids} <- persist_open(row, next, heads.agent),
          :ok <- persist_decision(key, state, route, waiting, next),
          :ok <- insert_receipt(person, actor, op, frame),
-         :ok <- append_changes(row, at) do
+         :ok <- append_changes(row, heads, removed?, advisory_ids, at),
+         :ok <- refresh_removed_rank(row, removed?, at) do
       {:ok, :marked}
     else
       {:error, _} = error -> error
@@ -59,11 +69,11 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     end
   end
 
-  defp supported_decision(record, state, sub, at) do
+  defp decision_context(%{sub: sub, record: record} = row, state, route, at) do
     case get_in(state || %{}, [:revisions, sub]) do
       %{selection: %{"decision" => "pending", "due_at_ms" => due}}
       when is_integer(due) and due > at ->
-        :ok
+        {:ok, %{}, false}
 
       %{
         qualified: qualified,
@@ -71,16 +81,25 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
         selection: %{"decision" => "pending", "due_at_ms" => due}
       } = revision
       when is_boolean(qualified) and is_integer(accepted) and is_integer(due) ->
-        if BounceDecision.record_suppression_reason(record, revision, due),
-          do: :ok,
-          else: {:error, :bounce_evaluation_unavailable}
+        if BounceDecision.record_suppression_reason(record, revision, due) do
+          {:ok, %{}, true}
+        else
+          with {:ok, context} <- BounceContext.retained(row, route, state, sub),
+               do: {:ok, context, true}
+        end
 
       %{selection: %{"decision" => "pending"}} ->
         {:error, :storage_unavailable}
 
       _ ->
-        :ok
+        {:ok, %{}, false}
     end
+  end
+
+  defp supported_result(%{advisory_feeds: feeds, bounce_revisions: revisions}, key, due?) do
+    if map_size(feeds) == 0 and not (due? and BounceDecision.pending_selection?(revisions[key])),
+      do: :ok,
+      else: {:error, :bounce_evaluation_unavailable}
   end
 
   defp load_waiting(state, route) do
@@ -96,41 +115,71 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     end
   end
 
-  defp engine(key, record, state, route, waiting) do
-    %Engine{
-      messages: %{key => record},
-      bounce_revisions: if(state, do: %{key => state}, else: %{}),
-      bounce_waiting_routes: if(waiting, do: %{route => waiting}, else: %{})
-    }
+  defp engine(key, record, state, route, waiting, context) do
+    struct!(
+      Engine,
+      Map.merge(context, %{
+        messages: %{key => record},
+        bounce_revisions: if(state, do: %{key => state}, else: %{}),
+        bounce_waiting_routes: if(waiting, do: %{route => waiting}, else: %{})
+      })
+    )
   end
 
+  @record_effects ["bounce_opened_at", "full_bounced_at_ms", "item_advisories"]
+
   defp persist_open(
-         %{key: {person, _, _} = key, record: record, attrs: attrs, id: id, sub: sub},
-         next
+         %{
+           key: {person, _, _} = key,
+           record: record,
+           attrs: attrs,
+           recipient: recipient,
+           id: id,
+           sub: sub
+         },
+         next,
+         agent_head
        ) do
     updated = Map.fetch!(next.messages, key)
-    times = updated["bounce_opened_at"]
+    removed? = BounceDecision.fully_bounced?(updated)
     member = Tuple.append(key, sub)
+    {updated, ids} = stamp_advisories(record, updated, agent_head)
+    recipient = if removed?, do: Map.put(recipient, :visible, false), else: recipient
+    attrs = Map.merge(attrs, Map.take(updated, @record_effects))
 
     with true <- BounceDecision.opened?(next, key, sub),
-         true <- Map.delete(updated, "bounce_opened_at") == Map.delete(record, "bounce_opened_at"),
+         true <- Map.drop(updated, @record_effects) == Map.drop(record, @record_effects),
          :ok <-
            write_one(
-             "UPDATE harklight.message_recipients SET seen_revision = $3 WHERE person_id = $1 AND message_id = $2",
-             [person, id, sub]
+             "UPDATE harklight.message_recipients SET seen_revision=$3, attributes=$4 WHERE person_id=$1 AND message_id=$2",
+             [person, id, sub, Attributes.encode(recipient)]
            ),
          :ok <-
            write_one(
-             "UPDATE harklight.messages SET attributes = $2 WHERE id = $1",
-             [id, Attributes.encode(Map.put(attrs, "bounce_opened_at", times))]
+             "UPDATE harklight.messages SET attributes=$2 WHERE id=$1",
+             [id, Attributes.encode(attrs)]
            ),
          :ok <- insert_fact("opened_revisions", {:member, :opened_revisions, member}, true) do
-      :ok
+      {:ok, removed?, ids}
     else
       false -> {:error, :bounce_evaluation_unavailable}
       {:error, _} = error -> error
     end
   end
+
+  defp stamp_advisories(record, %{"item_advisories" => notices} = updated, head) do
+    prior = Map.get(record, "item_advisories", %{})
+    added = Map.keys(notices) -- Map.keys(prior)
+
+    stamped =
+      Enum.reduce(added, notices, fn id, acc ->
+        update_in(acc[id], &Map.put_new(&1, "decided_at_rev", head))
+      end)
+
+    {Map.put(updated, "item_advisories", stamped), Enum.sort(added)}
+  end
+
+  defp stamp_advisories(_record, updated, _head), do: {updated, []}
 
   defp persist_decision(key, prior, route, waiting, next) do
     with :ok <- store_fact(:bounce_revisions, key, prior, Map.fetch!(next.bounce_revisions, key)) do
@@ -152,28 +201,61 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     insert_fact("receipts", {:row, :receipts, {person, actor, op}}, receipt)
   end
 
-  defp append_changes(%{key: {person, _, _} = key, epoch: epoch, record: record}, at) do
-    resource = ChangeLog.item_resource(key)
-
-    item = %{
-      kind: "item",
-      resource_id: resource,
-      session_handle: nil,
-      created_at_ms: at,
-      first_seen_at_ms: nil
-    }
-
-    message = %{item | kind: "message", session_handle: record.session_handle}
-
-    with :ok <- append({person, ""}, epoch, item) do
-      append({person, record.origin}, 0, message)
+  defp lock_streams(%{key: {person, _, _}, epoch: epoch, record: record}) do
+    with {:ok, head} <- Transaction.lock_stream({person, ""}, epoch),
+         {:ok, agent} <- Transaction.lock_stream({person, record.origin}, 0) do
+      {:ok, %{person: head, agent: agent}}
     end
   end
 
-  defp append(scope, seed, change) do
-    with {:ok, head} <- Transaction.lock_stream(scope, seed),
-         {:ok, _} <- Transaction.append(%{scope => head}, scope, [change]),
-         do: :ok
+  defp append_changes(
+         %{key: {person, _, _} = key, record: record},
+         heads,
+         removed?,
+         advisory_ids,
+         at
+       ) do
+    item = ChangeLog.item_resource(key)
+    person_scope = {person, ""}
+    agent_scope = {person, record.origin}
+    message = change("message", item, record.session_handle, at)
+
+    notices =
+      Enum.map(advisory_ids, fn id ->
+        change(
+          "advisory",
+          AgentChangeLog.item_advisory_resource(key, id),
+          record.session_handle,
+          at
+        )
+      end)
+
+    with {:ok, changes} <- person_changes(person, item, removed?, at),
+         {:ok, _} <- Transaction.append(%{person_scope => heads.person}, person_scope, changes),
+         {:ok, _} <-
+           Transaction.append(%{agent_scope => heads.agent}, agent_scope, [message | notices]) do
+      :ok
+    end
+  end
+
+  defp person_changes(person, item, true, at) do
+    with :ok <- InboxCounts.decrement(person),
+         do: {:ok, [change("item_removed", item, nil, at), change("counts", "counts", nil, at)]}
+  end
+
+  defp person_changes(_person, item, false, at), do: {:ok, [change("item", item, nil, at)]}
+
+  defp refresh_removed_rank(row, true, at), do: BaselineRanks.remove(row, at)
+  defp refresh_removed_rank(_row, false, _at), do: :ok
+
+  defp change(kind, id, session, at) do
+    %{
+      kind: kind,
+      resource_id: id,
+      session_handle: session,
+      created_at_ms: at,
+      first_seen_at_ms: nil
+    }
   end
 
   defp load_fact(family, key) do

@@ -230,6 +230,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
       put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key}, state)
       put_certificate_fact("bounce_waiting_routes", {:row, :bounce_waiting_routes, route}, waiting)
+      put_certificate_fact("ordinary_entry_view_state", {person, item}, true)
       receipt_key = Attributes.key({:row, :receipts, {person, device, op}})
       assert {:ok, _} = Transaction.query(
         "UPDATE harklight.message_revisions SET body = $2 WHERE message_id = $1",
@@ -294,6 +295,168 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                Streams.person_page(person, 4, 20)
       assert {:ok, [%{kind: "message", resource_id: ^resource, rev: 1}], false, 1} =
                Streams.agent_page({person, origin}, 0, 20, nil, true)
+    end
+
+    test "due ordinary Seen preserves soft-bounce visibility and atomically removes a full bounce" do
+      alias AttentionServer.{AgentChangeLog, BounceDecision, ChangeLog, Engine, JSON, Placement}
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.Postgres.{AgentMessage, InboxCounts, InboxRanks, Items, OrdinarySeen, Streams}
+
+      accepted = 1_795_000_000_000
+      at = accepted + 86_400_000
+      op = "654bc9d5-d5f6-4429-b8b5-a3196aefbb33"
+      message = %{"message_type" => "fyi"}
+
+      for {label, earlier_open?} <- [{"soft", true}, {"full", false}] do
+        person = "seen-deadline-#{label}"
+        origin = "seen-deadline-origin-#{label}"
+        device = "seen-deadline-device-#{label}"
+        id = "seen-deadline-item-#{label}"
+        sender = "app:synthetic"
+        key = {person, sender, id}
+        item = "i1"
+        actor = %{kind: :device, person: person, key: device}
+        record = %{message: message, origin: origin, revision: 2, terminal: nil,
+                   accepted_seq: 1, accepted_at: accepted}
+        state = %{current_substantive_revision: 2, raw_to_substantive: %{1 => 1, 2 => 2},
+          revisions: %{
+            1 => %{qualified: false, accepted_at_ms: accepted, selection: nil},
+            2 => %{qualified: true, accepted_at_ms: accepted,
+                   selection: %{"decision" => "pending", "due_at_ms" => at,
+                                "level_name" => "normal", "bounce_after_days" => 1}}
+          }}
+        prior_open = Tuple.append(key, 1)
+        opened = if earlier_open?, do: MapSet.new([prior_open]), else: MapSet.new()
+        engine = Engine.rebuild_route_b_index(%Engine{
+          messages: %{key => record}, bounce_revisions: %{key => state}, opened_revisions: opened,
+          persons: %{person => 1}, events: %{{person, 1} => %{key: key}}
+        })
+        assert {:ok, decision, 2} = BounceDecision.open_at(engine, key, record, 2, at)
+        decided = decision.messages[key]
+        expected_notices = Map.values(decided["item_advisories"])
+        assert BounceDecision.fully_bounced?(decided) == not earlier_open?
+
+        assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.principals (key, person_id, kind, revision)
+          VALUES ($1, $2, 'agent', 1), ($3, $2, 'device', 1)
+          """, [origin, person, device])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.messages (id, person_id, origin_key, sender_id, message_id,
+                                         revision, accepted_at_ms, accepted_position, attributes)
+          VALUES ($1,$2,$3,$4,$1,2,$5,1,$6)
+          """, [id, person, origin, sender, accepted, Attributes.encode(%{})])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.message_revisions VALUES ($1,1,$2,$3),($1,2,$2,$3)
+          """, [id, accepted, Attributes.encode(message)])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.message_recipients VALUES ($1,$2,$3,$4,$5)",
+          [id, person, item, if(earlier_open?, do: 1),
+           Attributes.encode(%{visible: true, substantive_revision: 2})])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.stream_heads (person_id, origin_key, head)
+          VALUES ($1,'',8),($1,$2,12)
+          """, [person, origin])
+        put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key}, state)
+        put_certificate_fact("ordinary_entry_view_state", {person, item}, true)
+        put_certificate_fact("ordinary_revision_files", {person, item, 2}, [])
+        put_certificate_fact(InboxCounts.family(), person, 1)
+        if earlier_open?, do:
+          put_certificate_fact("opened_revisions", {:member, :opened_revisions, prior_open}, true)
+
+        {items, replies} = Placement.ranking_projection(engine, person)
+        entries = Placement.place("baseline", items, [], nil)
+        {view, _} = Placement.client_view(engine, person, %{algorithm: "baseline", basis: "selected"},
+          entries, replies)
+        rank = Resources.ranks(engine, person, view)[item]
+        rank_key = rank["key"]
+        rank_row = [person, item, rank_key, JSON.encode!(rank)]
+
+        run = fn -> Transaction.run([], fn _ -> OrdinarySeen.mark(person, item, 2, actor, op, at) end) end
+
+        unless earlier_open? do
+          assert {:error, :bounce_evaluation_unavailable} =
+            Transaction.run([], fn _ ->
+              handle = "4f9966fa-a087-4ff7-9f0b-0adbd8bddacf"
+              assert {:ok, _} = Transaction.query("""
+                INSERT INTO harklight.origin_sessions (person_id, origin_key, handle, attributes)
+                VALUES ($1,$2,$3,$4)
+                """, [person, origin, handle, Attributes.encode(%{gone: false})])
+              assert {:ok, _} = Transaction.query(
+                "UPDATE harklight.messages SET session_handle=$2 WHERE id=$1", [id, handle])
+              OrdinarySeen.mark(person, item, 2, actor, op, at)
+            end)
+
+          assert {:error, :discussion_fixture} =
+            Transaction.run([], fn _ ->
+              discussion = %{kind: :conversation, key: key,
+                payload: %{"kind" => "discussion", "author" => "person", "request_revision" => 2}}
+              assert {:ok, _} = Transaction.query(
+                "INSERT INTO harklight.conversations (id,message_id) VALUES ($1,$1)", [id])
+              assert {:ok, _} = Transaction.query("""
+                INSERT INTO harklight.conversation_entries (id,conversation_id,position,request_revision,kind,body)
+                VALUES ('1',$1,1,2,'discussion',$2)
+                """, [id, Attributes.encode(discussion)])
+              assert {:ok, :marked} = OrdinarySeen.mark(person, item, 2, actor, op, at)
+              assert {:ok, %{rows: [[encoded]]}} = Transaction.query("""
+                SELECT body FROM harklight.compatibility_facts WHERE family='bounce_revisions' AND address=$1
+                """, [Attributes.key({:row, :bounce_revisions, key})])
+              assert {:ok, context_state} = Attributes.decode(encoded)
+              assert get_in(context_state, [:revisions, 2, :selection, "reason"]) == "person_discussion"
+              assert {:ok, [%{kind: "item"}], false, 9} = Streams.person_page(person, 8, 20)
+              {:error, :discussion_fixture}
+            end)
+
+          put_certificate_fact("client_rank_state", person, [person])
+          assert {:error, :rank_projection_unavailable} = run.()
+          assert {:ok, %{rows: [[true]]}} = Transaction.query("""
+            SELECT NOT EXISTS (SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1)
+            """, [Attributes.key({:row, :receipts, {person, device, op}})])
+          assert {:ok, [], false, 8} = Streams.person_page(person, 8, 20)
+          assert {:ok, [], false, 12} = Streams.agent_page({person, origin}, 12, 20, nil, true)
+        end
+
+        put_certificate_fact("client_rank_state", person, [person])
+        put_certificate_fact(InboxRanks.state_family(), person, true)
+        put_certificate_fact("client_ranks", {person, item}, rank_row)
+        put_certificate_fact("client_rank_keys", {person, item}, [person, item, rank_key])
+        assert {:ok, {family, address, body}} = InboxRanks.ordered_fact(rank_row)
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
+          [family, address, body])
+
+        assert {:ok, :marked} = run.()
+        assert {:ok, %{rows: [[2, attrs, visibility]]}} = Transaction.query("""
+          SELECT recipient.seen_revision, message.attributes, recipient.attributes
+          FROM harklight.message_recipients AS recipient JOIN harklight.messages AS message
+            ON message.id=recipient.message_id WHERE recipient.person_id=$1 AND message.id=$2
+          """, [person, id])
+        assert {:ok, %{visible: ^earlier_open?}} = Attributes.decode(visibility)
+        assert {:ok, stored} = Attributes.decode(attrs)
+        assert stored["full_bounced_at_ms"] == decided["full_bounced_at_ms"]
+        assert stored["bounce_opened_at"] == %{2 => at}
+        assert [advisory] = Map.values(stored["item_advisories"])
+        assert advisory["decided_at_rev"] == 12
+        assert [Map.drop(advisory, ["advisory_id", "decided_at_rev"])] ==
+          Enum.map(expected_notices, &Map.delete(&1, "advisory_id"))
+
+        assert {:ok, client_changes, false, _} = Streams.person_page(person, 8, 20)
+        expected_kinds = if earlier_open?, do: ["item"], else: ["item_removed", "counts"]
+        assert Enum.map(client_changes, & &1.kind) == expected_kinds
+        assert {:ok, agent_changes, false, 14} = Streams.agent_page({person, origin}, 12, 20, nil, true)
+        assert Enum.map(agent_changes, & &1.resource_id) ==
+          [ChangeLog.item_resource(key), AgentChangeLog.item_advisory_resource(key, advisory["advisory_id"])]
+        expected_count = if earlier_open?, do: 1, else: 0
+        assert {:ok, %{"unresolved" => ^expected_count}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+        expected_page = if earlier_open?, do: [{item, rank_key}], else: []
+        assert {:ok, {^expected_page, false}} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+        assert {:ok, %{"message" => %{"advisories" => [%{"moot" => false, "decided_at_rev" => 12}]}}} =
+          Transaction.snapshot(fn -> AgentMessage.read({person, origin}, item, :self_hosted) end)
+
+        expected_retry = if earlier_open?, do: :already_seen, else: :ineligible
+        assert {:ok, ^expected_retry} = run.()
+        if not earlier_open?, do: assert({:error, :not_found} = Items.recipient_revision(person, item, 2))
+      end
     end
 
     test "typed bulk Seen atomically resolves a baseline thread anchor and preserves its chat rank" do

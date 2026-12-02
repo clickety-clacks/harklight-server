@@ -4,7 +4,7 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   alias AttentionServer.{ChangeLog, Conversation, Engine}
   alias AttentionServer.ClientAPI.{AgentResources, Resources}
   alias AttentionServer.Repository.AgentItems
-  alias AttentionServer.Repository.Postgres.{Attributes, Items, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, BounceContext, EntryViews, Items, Transaction}
   alias AttentionServer.Store.AuthSchema
 
   @max_position 9_223_372_036_854_775_807
@@ -110,11 +110,12 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   defp facts({person, origin} = scope, key, record) do
     session = {person, origin, record.session_handle}
 
-    with :ok <- supported_advisories(session, record),
+    with :ok <- supported_advisories(session),
+         {:ok, advisory_context} <- item_advisory_context(key, record),
          {:ok, availability} <- fact(:origin_sessions, session),
          {:ok, terminal} <- terminal_delivery(scope, key, record) do
       {:ok,
-       struct!(Engine, Map.merge(terminal, %{
+       struct!(Engine, Map.merge(Map.merge(terminal, advisory_context), %{
          messages: %{key => record},
          origin_sessions: %{session => availability}
        }))}
@@ -124,12 +125,7 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   # Legacy advisories lack a relational per-message key. Keep that scope
   # unavailable until it has an indexed projection, instead of scanning
   # every advisory in the session on an item read.
-  # Live item advisories also depend on the derived person-discussed index.
-  # Terminal items make their current advisories moot without that index.
-  defp supported_advisories(_session, %{"item_advisories" => advisories, terminal: nil})
-       when map_size(advisories) > 0, do: {:error, :storage_unavailable}
-
-  defp supported_advisories({person, origin, handle}, _record) do
+  defp supported_advisories({person, origin, handle}) do
     case Transaction.query(
            """
            SELECT EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
@@ -141,6 +137,24 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
       _ -> {:error, :storage_unavailable}
     end
   end
+
+  defp item_advisory_context({person, _, _} = key, %{"item_advisories" => advisories, terminal: nil} = record)
+       when map_size(advisories) > 0 do
+    with :ok <- EntryViews.ready(person, Resources.item_id(record)),
+         {:ok, %{current_substantive_revision: current} = state} when is_integer(current) <-
+           fact(:bounce_revisions, key),
+         {:ok, discussed?} <- BounceContext.discussed(key) do
+      {:ok, %{
+        bounce_revisions: %{key => state},
+        bounce_discussed_messages: if(discussed?, do: MapSet.new([key]), else: MapSet.new())
+      }}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp item_advisory_context(_key, _record), do: {:ok, %{}}
 
   defp terminal_delivery({person, _} = scope, key, %{terminal: %{state: "answered", seq: position} = terminal} = record) do
     if Conversation.terminal_author(record, terminal) == "person" do
