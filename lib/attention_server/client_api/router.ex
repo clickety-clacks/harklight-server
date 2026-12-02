@@ -364,6 +364,38 @@ defmodule AttentionServer.ClientAPI.Router do
     end
   end
 
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["items", _, "dismiss"],
+         {:ok, Writes, :post_dismiss_progress, params, _},
+         request_id
+       ) when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, request_id: request_id,
+      params: params, shared_features: opts.shared_features}
+    run(on_device_refusal(conn), Writes, :post_postgres_dismiss_progress, ctx, opts, [{:certificate, mode}])
+  end
+
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: {:browser, _, _}} = opts,
+         ["items", _, "dismiss"] = segments,
+         {:ok, Writes, :post_dismiss_progress, params, _},
+         request_id
+       ) do
+    with {:ok, principal} <- Auth.web(conn, Identities, :postgres),
+         :ok <- postgres_settings_scope(principal),
+         true <- pending_allowed?(conn.method, segments, principal) and origin_ok?(conn, opts.auth, principal) do
+      ctx = %Context{principal: principal, relay: nil, request_id: request_id,
+        params: params, shared_features: opts.shared_features}
+      run(conn, Writes, :post_postgres_dismiss_progress, ctx, opts, [:web])
+    else
+      false -> Errors.send_error(conn, "forbidden")
+      {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
+      {:error, reason} -> Errors.send_error(conn, to_string(reason))
+    end
+  end
+
   defp authenticated(conn, %{repository: :postgres}, _segments, _route, _request_id),
     do: Errors.send_error(conn, "not_found")
 

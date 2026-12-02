@@ -188,6 +188,45 @@ defmodule AttentionServer.ClientAPI.Writes do
     end
   end
 
+  @doc false
+  def post_postgres_dismiss_progress(conn, %Context{} = ctx, auth) do
+    alias AttentionServer.ClientAPI.Auth
+    alias AttentionServer.Repository.Postgres.{Identities, ProgressDismissal, SharedSummary}
+
+    with {:ok, key} <- required_key(conn),
+         {:ok, capability} <- SharedCapability.parse(conn),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision"]),
+         {:ok, revision} <- request_revision(body) do
+      authorize = fn ->
+        case auth do
+          {:certificate, mode} -> Auth.device(conn, {:postgres, mode})
+          :web -> Auth.web(conn, Identities, :postgres)
+        end
+      end
+      project = fn principal, receipt ->
+        case receipt do
+          %{"item_id" => item} -> RecipientItems.item(:postgres, principal, item)
+          %{"dismissed_shared_item_id" => item} -> SharedSummary.read(principal.person, item)
+          _ -> {:error, :receipt_unavailable}
+        end
+      end
+      digest = Idempotency.digest(conn.method, conn.path_info, body) |> Base.decode16!(case: :lower)
+      response = ProgressDismissal.execute(authorize, ctx.params.item_id, revision, key, digest,
+        capability, ctx.shared_features, System.system_time(:millisecond), project)
+      case response do
+        {:ok, {status, body, replayed?}} -> respond(conn, {:ok, status, body, replayed?})
+        {:error, {token, field}} -> respond(conn, result({:error, token, field}, false))
+        {:error, :unavailable} -> respond(conn, result({:error, :retry_later}, false))
+        {:error, reason} when is_atom(reason) -> respond(conn, result({:error, reason}, false))
+        _ -> respond(conn, result({:error, :storage_unavailable}, false))
+      end
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
   def put_read_position(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
     with {:ok, key} <- optional_key(conn),
          {:ok, body, conn} <- json_body(conn),

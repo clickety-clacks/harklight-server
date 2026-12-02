@@ -16,7 +16,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       schema_fixture = CompatibilityScenarios.fixture(Path.join(root, "source"))
       certs = Path.join(schema_fixture.root, "certs")
       extra_ders =
-        for role <- [:progress, :hidden], into: %{} do
+        for role <- [:progress, :hidden, :dismiss, :dismiss_peer], into: %{} do
           name = Atom.to_string(role)
           TLSFixtures.make_self_signed_client!(certs, name)
           {role, TLSFixtures.certificate_der!(certs, name)}
@@ -71,6 +71,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, hidden_key} =
                  Relay.setup_device_certificate(relay, "synthetic-hidden-entry", fixture.ders.hidden)
         assert :ok = Relay.setup_sender(relay, hidden_key, "app:compatibility")
+        history = Map.put(history, "shared_dismissal", source_shared_dismissal(relay, fixture))
         {history, shared_profiles, group_views, device_views, add_hidden_entry(fixture, opts), hidden_key}
       after
         GenServer.stop(relay)
@@ -258,6 +259,47 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         """, [identity.id])
       assert {:error, :inbox_rank_coverage_mismatch} =
                ImportInboxRanks.verify(tx, identity, root, manifest)
+    end
+
+    defp source_shared_dismissal(relay, fixture) do
+      for {role, person} <- [{:dismiss, "synthetic-dismiss"}, {:dismiss_peer, "synthetic-dismiss-peer"}] do
+        assert :ok = Relay.setup_person(relay, person)
+        assert {:ok, key} = Relay.setup_device_certificate(relay, person, fixture.ders[role])
+        assert :ok = Relay.setup_sender(relay, key, "app:compatibility")
+      end
+      assert :ok = Relay.replace_hosted_organization(relay, "synthetic-dismiss-org",
+        ["synthetic-dismiss", "synthetic-dismiss-peer"])
+      opts = Router.init(relay: relay, auth: :device, shared_messages: true, groups: true)
+      message = %{"title" => "Shared progress", "created_at" => 10, "message_type" => "fyi",
+        "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor()}
+      send = %{"sender" => "app:compatibility", "message" => message,
+        "recipients" => %{"kind" => "people", "people" => ["synthetic-dismiss-peer"]}}
+      assert %{status: 200, body: %{"message" => %{"item_id" => id}}} = fixture
+        |> device_write(:dismiss, "/v2/agent/messages", send, "a")
+        |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+        |> Router.call(opts) |> group_view()
+      recipient = :sys.get_state(relay).store.engine.shared_recipients[{id, "synthetic-dismiss-peer"}]
+      path = "/v2/items/" <> recipient.item_id <> "/dismiss"
+      assert %{status: 200, body: expected} = fixture
+        |> device_write(:dismiss_peer, path, %{"request_revision" => 1}, "b")
+        |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+        |> Router.call(opts) |> group_view()
+      %{path: path, expected: expected}
+    end
+
+    defp verify_shared_dismissal(fixture, opts, %{path: path, expected: expected}) do
+      request = fn role, suffix, body, features ->
+        conn = device_write(fixture, role, path, body, suffix)
+        conn = if features, do: Plug.Conn.put_req_header(conn, "harklight-features", features), else: conn
+        Router.call(conn, opts)
+      end
+      replay = request.(:dismiss_peer, "b", %{"request_revision" => 1}, "shared_messages")
+      assert %{status: 200, body: ^expected} = group_view(replay)
+      assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
+      assert %{status: 200, body: ^expected} = request.(:dismiss_peer, "c", %{"request_revision" => 1}, "shared_messages") |> group_view()
+      assert %{status: 404} = request.(:dismiss, "d", %{"request_revision" => 1}, "shared_messages")
+      assert %{status: 404} = request.(:dismiss_peer, "d", %{"request_revision" => 1}, nil)
+      assert %{body: %{"error" => "stale_request"}} = request.(:dismiss_peer, "d", %{"request_revision" => 2}, "shared_messages") |> group_view()
     end
 
     defp add_dismissed_progress(fixture, opts) do
@@ -522,7 +564,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert group_view(Router.call(conn, opts)) == expected
       end
 
-      assert %{status: 404} =
+      assert %{status: 200} =
                fixture
                |> device_write(:progress, "/v2/items/#{history["progress_item"]}/dismiss",
                    %{"request_revision" => 1}, "3")
@@ -577,6 +619,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       verify_manifest_catchup(fixture, opts, history)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
       verify_progress_dismissal_transaction(fixture, history["progress_item"])
+      verify_shared_dismissal(fixture, opts, history["shared_dismissal"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
     end
 
