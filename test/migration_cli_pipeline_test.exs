@@ -861,6 +861,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       request = fn ->
         browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
         |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+        |> Plug.Conn.put_req_header("harklight-features", "progress_kind")
         |> Router.call(opts)
       end
       try do
@@ -871,6 +872,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           WHERE person_id=$2 AND key=$3 AND kind='device'
           """, [hash, person, principal.key, Attributes.encode(%{pending: false})])
         assert %{status: 200, body: ^changed} = request.() |> group_view()
+        # The same receipt keeps its canonical message; old clients receive
+        # the legacy wire kind without changing any other response field.
+        legacy = browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
+          |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+          |> Router.call(opts)
+        assert group_view(legacy).body == put_in(changed, ["item", "message", "message_type"], "fyi")
+        assert Plug.Conn.get_resp_header(legacy, "idempotent-replayed") == ["true"]
         assert {:ok, %{num_rows: 1}} = Transaction.query(
           "UPDATE harklight.auth_sessions SET attributes=$2 WHERE token_hash=$1", [hash, Attributes.encode(%{pending: true})])
         assert %{status: 403} = request.()
