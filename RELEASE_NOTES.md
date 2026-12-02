@@ -1,3 +1,28 @@
+# Harklight Server v0.2.39
+
+Progress is now its own message type instead of a kind of FYI. Updated apps
+ask for it and show Progress separately; older apps keep receiving Progress in
+the form they already understand. Progress no longer counts toward FYIs and is
+not included when marking several items Seen at once. It keeps its in-place
+updates, Seen, dismissal and Chat. The Harklight skill and Agent guidance
+describe Progress as its own type.
+
+The Devices page now explains how to correct a sender ID that is not valid.
+
+Upgrades no longer refuse to convert a store because its uploads folder is
+larger than a fixed size. Uploaded files stay in place during conversion, and
+the memory, row and integrity checks still apply.
+
+Bundled Harklight Web 0.2.14 matches the iOS FYI digest, lets people dismiss
+Progress on Servers that support it, and shows the Chat sender and a friendly
+time on one line.
+
+This release continues internal groundwork for a future PostgreSQL storage
+option that remains disabled and leaves existing installs on FORMAT32.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web
+is 0.2.14.
+
 # Harklight Server v0.2.38
 
 Browser replies with attachments can now be posted to shared messages without
