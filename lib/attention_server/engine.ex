@@ -2459,22 +2459,8 @@ defmodule AttentionServer.Engine do
   def due_default?(_, _), do: false
 
   defp commit_default_answer(engine, {person, _sender, _id} = key, record, now_ms) do
-    accepted_at = Map.get(record, :revision_accepted_at, Map.get(record, :accepted_at))
-    default = Message.default_answer(record.message, accepted_at)
     {next, seq} = next_seq(engine, person)
-
-    terminal = %{
-      state: "answered",
-      by: "default",
-      answer_present: true,
-      answer: default.value,
-      actor: nil,
-      actor_id: nil,
-      actor_kind: :server,
-      op_id: nil,
-      seq: seq,
-      at: now_ms
-    }
+    terminal = default_terminal_record(record, seq, now_ms)
 
     next =
       next
@@ -2496,6 +2482,25 @@ defmodule AttentionServer.Engine do
     else
       next
     end
+  end
+
+  @doc false
+  def default_terminal_record(record, seq, now_ms) do
+    accepted_at = Map.get(record, :revision_accepted_at, Map.get(record, :accepted_at))
+    default = Message.default_answer(record.message, accepted_at)
+
+    %{
+      state: "answered",
+      by: "default",
+      answer_present: true,
+      answer: default.value,
+      actor: nil,
+      actor_id: nil,
+      actor_kind: :server,
+      op_id: nil,
+      seq: seq,
+      at: now_ms
+    }
   end
 
   @doc "Projects retained events to one current device, without advancing a cursor."

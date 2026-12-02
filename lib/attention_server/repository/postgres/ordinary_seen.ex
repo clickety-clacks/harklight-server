@@ -17,11 +17,11 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
   def apply(%{kind: :device, person: person, key: key} = actor, item, revision, op, at) do
     eligible_item(person, item, revision, fn row ->
       cond do
-        Engine.due_default?(row.record, at) ->
-          {:error, :default_answer_unavailable}
-
         not Message.uuid?(op) ->
           {:error, :invalid_operation}
+
+        Engine.due_default?(row.record, at) ->
+          SeenAnswer.settle_default(row, actor, op, at)
 
         true ->
           case BulkSeen.operation(row.record) do

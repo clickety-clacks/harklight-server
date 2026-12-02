@@ -2,14 +2,23 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   @moduledoc false
 
   alias AttentionServer.{ChangeLog, Conversation, Engine, JSON, Message}
+  alias AttentionServer.ClientAPI.BulkSeen
   alias AttentionServer.Migration.ImportAnswers
-  alias AttentionServer.Repository.Postgres.{Attributes, InboxCounts, Repo, Transaction}
+
+  alias AttentionServer.Repository.Postgres.{
+    Attributes,
+    BaselineRanks,
+    InboxCounts,
+    Repo,
+    SeenMarker,
+    Transaction
+  }
 
   # OrdinarySeen has locked the item and checked eligibility. The transaction
   # also owns the derived projections; propagate any projection error so that
   # allocation, terminal state, and receipts are rolled back with them.
   def persist(
-        %{key: {person, sender, message_id} = key, record: record} = row,
+        %{key: {person, sender, message_id}, record: record} = row,
         %{kind: :device, key: actor_key} = actor,
         op,
         at,
@@ -25,23 +34,54 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
       "answer_path" => "choice"
     }
 
+    build = &Engine.terminal_record(frame, true, actor, op, &1, at)
+
+    follow = fn _row, terminal ->
+      with :ok <-
+             insert_fact(:receipts, {person, actor_key, op}, %{
+               semantic: JSON.canonical(Engine.terminal_semantic(frame, true)),
+               reply: %{"seq" => terminal.seq}
+             }),
+           do: {:ok, :marked}
+    end
+
+    commit(row, build, follow, at, project)
+  end
+
+  # FORMAT32 sweeps the default after eligibility but before the admitted
+  # operation. A typed answer is then closed, while an open marker can
+  # proceed. Both use the terminal transaction's single resource update.
+  def settle_default(%{record: record} = row, actor, op, at) do
+    build = &Engine.default_terminal_record(record, &1, at)
+
+    follow =
+      case BulkSeen.operation(record) do
+        :answer ->
+          fn _row, _terminal -> {:ok, :ineligible} end
+
+        :seen ->
+          fn row, terminal ->
+            SeenMarker.persist_after_default(put_in(row.record.terminal, terminal), actor, op, at)
+          end
+      end
+
+    commit(row, build, follow, at, &BaselineRanks.refresh/4)
+  end
+
+  defp commit(%{key: {person, _, _} = key, record: record} = row, build, follow, at, project) do
     with true <- Repo.in_transaction?(),
          :ok <- supported_advisories(person, record),
          {:ok, seq} <- next_accepted(person),
-         terminal = Engine.terminal_record(frame, true, actor, op, seq, at),
+         terminal = build.(seq),
          {:ok, entry} <- origin_entry(person, record, key, terminal),
          :ok <- put_terminal(row, terminal),
          :ok <- insert_fact(:events, {person, seq}, lifecycle(key, entry)),
-         :ok <-
-           insert_fact(:receipts, {person, actor_key, op}, %{
-             semantic: JSON.canonical(Engine.terminal_semantic(frame, true)),
-             reply: %{"seq" => seq}
-           }),
+         {:ok, outcome} <- follow.(row, terminal),
          :ok <- InboxCounts.decrement(person),
          {:ok, settings_changed?} <- queue_push_hints(person, seq, at),
          :ok <- append_changes(row, settings_changed?, at),
          :ok <- project.(row, terminal, entry, at) do
-      {:ok, :marked}
+      {:ok, outcome}
     else
       false -> {:error, :transaction_required}
       {:error, _} = error -> error

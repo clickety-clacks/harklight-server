@@ -683,6 +683,141 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert head == 4 + length(stamped)
     end
 
+    test "due defaults match FORMAT32 when a Seen marker proceeds or a typed answer is refused" do
+      alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
+      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+      alias AttentionServer.Migration.ImportAnswers
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, OrdinarySeen, Streams}
+
+      at = 500
+      handle = "4f9966fa-a087-4ff7-9f0b-0adbd8bddacf"
+      op = "5ec69f15-ad3b-4e00-9dff-7c52f2920db1"
+      answer = %{"acknowledgment" => "seen"}
+
+      for {kind, outcome} <- [seen: :marked, answer: :ineligible] do
+        person = "seen-default-person-#{kind}"
+        origin = "seen-default-origin-#{kind}"
+        device = "seen-default-reader-#{kind}"
+        id = "seen-default-item-#{kind}"
+        sender = "app:synthetic"
+        key = {person, sender, id}
+        item = "i1"
+        message = %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor(),
+                    "default" => %{"at" => at, "value" => answer}}
+        message = if kind == :seen, do: Map.put(message, "progress", %{"percent" => 40}), else: message
+        actor = %{person: person, key: device, kind: :device}
+        record = %{message: message, origin: origin, accepted_seq: 1, accepted_at: 10,
+                   session_handle: handle, revision: 1, terminal: nil}
+        assert BulkSeen.operation(record) == kind
+        assert Engine.due_default?(record, at)
+        engine = Engine.rebuild_route_b_index(%Engine{
+          persons: %{person => 1}, devices: %{device => %{person: person, revoked: false}},
+          messages: %{key => record}, events: %{{person, 1} => %{key: key, kind: :delivery}}
+        })
+        frame = %{"sender_id" => sender, "message_id" => id, "request_revision" => 1, "op_id" => op}
+        command = case kind do
+          :seen -> Map.put(frame, "type", "message_open")
+          :answer -> Map.merge(frame, %{"type" => "answer", "answer" => answer, "answer_path" => "choice"})
+        end
+        {expected, reply} = Engine.request_command(engine, device, command, at)
+        assert BulkSeen.outcome(reply) == outcome
+        expected_terminal = expected.messages[key].terminal
+        assert %{actor_kind: :server, actor: nil, op_id: nil, by: "default", seq: 2} =
+          expected_terminal
+        expected_lifecycle = expected.events[{person, 2}]
+        expected_receipt = expected.receipts[{person, device, op}]
+        expected_seen = if kind == :seen, do: 1
+        %{high: 1, entries: %{1 => expected_entry}} = expected.origin_feeds[{person, origin}]
+
+        assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.principals (key, person_id, kind, revision)
+          VALUES ($1,$2,'agent',1),($3,$2,'device',1)
+          """, [origin, person, device])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.origin_sessions (person_id,origin_key,handle) VALUES ($1,$2,$3)",
+          [person, origin, handle])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.messages (id,person_id,origin_key,sender_id,message_id,session_handle,
+                                         revision,accepted_at_ms,accepted_position,attributes)
+          VALUES ($1,$2,$3,$4,$1,$5,1,10,1,$6)
+          """, [id, person, origin, sender, handle, Attributes.encode(%{})])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.message_revisions VALUES ($1,1,10,$2)", [id, Attributes.encode(message)])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.message_recipients VALUES ($1,$2,$3,NULL,$4)",
+          [id, person, item, Attributes.encode(%{visible: true, substantive_revision: 1})])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.allocation_highs (person_id,origin_key,session_handle,kind,high)
+          VALUES ($1,'','','accepted',1)
+          """, [person])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.stream_heads (person_id,origin_key,head) VALUES ($1,'',4)", [person])
+        put_certificate_fact(InboxCounts.family(), person, 1)
+        put_certificate_fact("client_rank_state", person, [person])
+
+        run = fn -> Transaction.run([], fn _ -> OrdinarySeen.apply(actor, item, 1, op, at) end) end
+        assert {:error, :rank_projection_unavailable} = run.()
+        assert {:ok, %{rows: [[nil, nil]]}} = Transaction.query("""
+          SELECT message.terminal, recipient.seen_revision
+          FROM harklight.messages AS message JOIN harklight.message_recipients AS recipient ON message.id=recipient.message_id
+          WHERE message.id=$1
+          """, [id])
+        assert {:ok, [], false, 4} = Streams.person_page(person, 4, 20)
+
+        {items, replies} = Placement.ranking_projection(engine, person)
+        entries = Placement.place("baseline", items, [], nil)
+        {view, _} = Placement.client_view(engine, person, %{algorithm: "baseline", basis: "selected"},
+          entries, replies)
+        rank = Resources.ranks(engine, person, view)[item]
+        rank_row = [person, item, rank["key"], JSON.encode!(rank)]
+        put_certificate_fact(InboxRanks.state_family(), person, true)
+        put_certificate_fact("client_ranks", {person, item}, rank_row)
+        put_certificate_fact("client_rank_keys", {person, item}, [person, item, rank["key"]])
+        assert {:ok, {family, address, body}} = InboxRanks.ordered_fact(rank_row)
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
+          [family, address, body])
+
+        assert {:ok, ^outcome} = run.()
+        assert {:ok, :ineligible} = run.()
+        assert {:ok, %{rows: [[body, ^expected_seen]]}} = Transaction.query("""
+          SELECT message.terminal, recipient.seen_revision
+          FROM harklight.messages AS message JOIN harklight.message_recipients AS recipient ON message.id=recipient.message_id
+          WHERE message.id=$1
+          """, [id])
+        assert {:ok, ^expected_terminal} = Attributes.decode(body)
+        assert {:ok, %{rows: [[answer_body]]}} = Transaction.query(
+          "SELECT body FROM harklight.answers WHERE id=$1", [ImportAnswers.id(id, 1)])
+        assert {:ok, %{item_id: ^item, terminal: ^expected_terminal}} = Attributes.decode(answer_body)
+        assert {:ok, %{rows: [[2]]}} = Transaction.query("""
+          SELECT high FROM harklight.allocation_highs
+          WHERE person_id=$1 AND origin_key='' AND session_handle='' AND kind='accepted'
+          """, [person])
+        for {family, address, expected_fact} <- [
+              {"events", {:row, :events, {person, 2}}, expected_lifecycle},
+              {"receipts", {:row, :receipts, {person, device, op}}, expected_receipt},
+              {"origin_feeds", {:origin_feed, {person, origin}, {:entry, 1}}, expected_entry}
+            ] do
+          assert {:ok, %{rows: rows}} = Transaction.query(
+            "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+            [family, Attributes.key(address)])
+          if is_nil(expected_fact) do
+            assert rows == []
+          else
+            assert [[body]] = rows
+            assert {:ok, ^expected_fact} = Attributes.decode(body)
+          end
+        end
+        assert {:ok, %{"unresolved" => 0}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+        resource = ChangeLog.item_resource(key)
+        assert {:ok, [%{kind: "counts", rev: 6}, %{kind: "item", rev: 7, resource_id: ^resource}],
+                false, 7} = Streams.person_page(person, 4, 20)
+        assert {:ok, [%{kind: "message", resource_id: ^resource, rev: 1}], false, 1} =
+          Streams.agent_page({person, origin}, 0, 20, nil, true)
+      end
+    end
+
     @tag :tmp_dir
     test "staged Bulk Seen matches mixed FORMAT32 batch results and rechecks each device row", %{tmp_dir: dir} do
       alias AttentionServer.{BrowserAuth, DeviceIdentity, DeviceProof, JSON, Relay, TLSFixtures}

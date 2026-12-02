@@ -14,12 +14,19 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
   # OrdinarySeen locks the message and recipient before calling this writer.
   # Legacy advisory-feed decisions require an additional feed writer and are
   # refused before the open marker is persisted.
-  def persist(
-        %{key: {person, sender, external} = key, record: record, sub: sub} = row,
-        %{key: actor},
-        op,
-        at
-      ) do
+  def persist(row, actor, op, at), do: write(row, actor, op, at, :publish)
+
+  # The default terminal transaction publishes the combined resource change.
+  def persist_after_default(%{record: %{terminal: %{by: "default"}}} = row, actor, op, at),
+    do: write(row, actor, op, at, :default)
+
+  defp write(
+         %{key: {person, sender, external} = key, record: record, sub: sub} = row,
+         %{key: actor},
+         op,
+         at,
+         mode
+       ) do
     frame = %{
       "op_id" => op,
       "sender_id" => sender,
@@ -35,18 +42,27 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
          engine = engine(key, record, state, route, waiting, context),
          {:ok, next, ^sub} <- BounceDecision.open_at(engine, key, record, record.revision, at),
          :ok <- supported_result(next, key, due?),
-         {:ok, heads} <- lock_streams(row),
+         {:ok, heads} <- lock_streams(row, mode),
          {:ok, removed?, advisory_ids} <- persist_open(row, next, heads.agent),
          :ok <- persist_decision(key, state, route, waiting, next),
          :ok <- insert_receipt(person, actor, op, frame),
-         :ok <- append_changes(row, heads, removed?, advisory_ids, at),
-         :ok <- refresh_removed_rank(row, removed?, at) do
+         :ok <- publish(row, heads, removed?, advisory_ids, at, mode) do
       {:ok, :marked}
     else
       {:error, _} = error -> error
       _ -> {:error, :storage_unavailable}
     end
   end
+
+  defp publish(row, heads, removed?, advisory_ids, at, :publish) do
+    with :ok <- append_changes(row, heads, removed?, advisory_ids, at),
+         do: refresh_removed_rank(row, removed?, at)
+  end
+
+  defp publish(_row, _heads, false, [], _at, :default), do: :ok
+
+  defp publish(_row, _heads, _removed?, _advisory_ids, _at, :default),
+    do: {:error, :bounce_evaluation_unavailable}
 
   defp load_state(%{key: key, sub: sub, record: %{revision: raw}}) do
     case load_fact(:bounce_revisions, key) do
@@ -201,7 +217,9 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     insert_fact("receipts", {:row, :receipts, {person, actor, op}}, receipt)
   end
 
-  defp lock_streams(%{key: {person, _, _}, epoch: epoch, record: record}) do
+  defp lock_streams(_row, :default), do: {:ok, %{agent: nil}}
+
+  defp lock_streams(%{key: {person, _, _}, epoch: epoch, record: record}, :publish) do
     with {:ok, head} <- Transaction.lock_stream({person, ""}, epoch),
          {:ok, agent} <- Transaction.lock_stream({person, record.origin}, 0) do
       {:ok, %{person: head, agent: agent}}
