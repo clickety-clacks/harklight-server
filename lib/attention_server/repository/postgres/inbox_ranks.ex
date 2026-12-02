@@ -7,9 +7,38 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
 
   @order_family "ordinary_inbox_rank_order"
   @state_family "ordinary_inbox_rank_state"
+  @basis_family "ordinary_inbox_rank_basis"
 
   def order_family, do: @order_family
   def state_family, do: @state_family
+  def basis_family, do: @basis_family
+
+  # Read only a projection covered by the final source comparisons.
+  def verified_basis(person) do
+    with true <- Repo.in_transaction?(),
+         :ok <- source_ready(person),
+         :ok <- require_order(person),
+         {:ok, %{rows: [[source, encoded]]}} <-
+           Transaction.query(
+             """
+             SELECT imported.source_sha256, marker.body
+             FROM harklight.import_state AS imported
+             JOIN harklight.compatibility_facts AS marker ON marker.family=$1 AND marker.address=$2
+             WHERE imported.singleton AND imported.phase IN ('validated', 'active')
+             """,
+             [@basis_family, Attributes.key(person)]
+           ),
+         {:ok, [^source, generation, basis]} when is_integer(generation) and generation >= 0 <-
+           Attributes.decode(encoded) do
+      case basis do
+        "baseline" -> {:ok, :baseline}
+        "jev_fallback" -> {:ok, :jev_fallback}
+        _ -> {:error, :rank_projection_unavailable}
+      end
+    else
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
 
   def source_ready(person) do
     case Transaction.query(

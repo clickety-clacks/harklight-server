@@ -142,6 +142,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, %{"migration_ready" => false}} = CLI.run(["capabilities"])
         assert {:error, :invalid_arguments} = CLI.run(["activate", "--receipt", receipt])
         verify_device_reads(fixture, history, shared_profiles, group_views, device_views, uri.port, password)
+        verify_rank_basis(hidden_entry, hd(history["people"]))
         verify_hidden_entry(hidden_entry)
         verify_mixed_seen(fixture, seen_fixture)
       after
@@ -353,7 +354,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
             [EntryViews.families() ++ [EntryViews.feed_family(), InboxCounts.family() | ImportInboxRanks.fact_families()]])
           assert facts > 0
-          assert {:ok, %{num_rows: 5}} = ImportSession.query(tx,
+          assert {:ok, %{num_rows: 6}} = ImportSession.query(tx,
             "DELETE FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
             [[ImportEntryViews.checkpoint_family(), ImportEntryViews.feed_checkpoint_family(), ImportInboxCounts.checkpoint_family() |
               ImportInboxRanks.checkpoint_families()]])
@@ -380,6 +381,25 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_rank_coverage_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_checkpoint_loss)
+        end)
+
+        assert {:error, :synthetic_basis_corruption} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: count}} = ImportSession.query(tx,
+            "UPDATE harklight.compatibility_facts SET body='{}'::jsonb WHERE family=$1",
+            [InboxRanks.basis_family()])
+          assert count > 0
+          assert {:error, :inbox_rank_fact_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_basis_corruption)
+        end)
+
+        assert {:error, :synthetic_basis_checkpoint_loss} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family=$2",
+            [identity.id, "ordinary-inbox/client_rank_basis/v1"])
+          assert {:error, :inbox_rank_coverage_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_basis_checkpoint_loss)
         end)
 
         assert {:error, :synthetic_count_corruption} = Postgrex.transaction(db, fn tx ->
@@ -500,7 +520,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp hide_retained_entry(path, item, device_key) do
-      alias AttentionServer.{ChangeLog, Engine, Store}
+      alias AttentionServer.{ChangeLog, Engine, Placement, Store}
       alias AttentionServer.ClientAPI.{FeedRenderer, Resources}
 
       person = "synthetic-hidden-entry"
@@ -528,10 +548,40 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, retained, false, _} = ChangeLog.read(hidden, person, 0, 200)
         assert row in retained
         assert :skip = FeedRenderer.render(%{context | engine: hidden.engine, store: hidden}, device_key, row)
+        {items, replies} = Placement.ranking_projection(hidden.engine, person)
+        baseline = Placement.baseline_view(items)
+        {view, _} = Placement.client_view(hidden.engine, person, baseline, baseline.entries, replies)
+        assert {:ok, keys} = ChangeLog.rank_keys(hidden, person)
+        ranks = Resources.ranks(hidden.engine, person, view, keys)
+        assert {:ok, _head, _cache} = ChangeLog.put_ranks(hidden, person, ranks, nil, :baseline)
         {person, item, seq, row.rev}
       after
         Store.close(store)
       end
+    end
+
+    defp verify_rank_basis({current, _, _, _}, stale) do
+      alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks, Transaction}
+
+      assert {:ok, :baseline} = Transaction.snapshot(fn -> InboxRanks.verified_basis(current) end)
+      assert {:error, :rank_projection_unavailable} =
+        Transaction.snapshot(fn -> InboxRanks.verified_basis(stale) end)
+      assert {:error, :rank_projection_unavailable} =
+        Transaction.snapshot(fn -> InboxRanks.verified_basis("absent-rank-basis") end)
+
+      assert {:error, :synthetic_selected_basis} = Transaction.run([], fn _ ->
+        family = InboxRanks.basis_family()
+        address = Attributes.key(current)
+        assert {:ok, %{rows: [[body]]}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [family, address])
+        assert {:ok, [source, generation, "baseline"]} = Attributes.decode(body)
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2",
+          [family, address, Attributes.encode([source, generation, "jev_selected"])])
+        assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(current)
+        {:error, :synthetic_selected_basis}
+      end)
     end
 
     defp device_write(fixture, role, path, body, suffix, method \\ :post) do
