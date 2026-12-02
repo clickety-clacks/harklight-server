@@ -170,7 +170,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     test "ordinary bulk Seen marks the substantive revision without answering running Progress" do
-      alias AttentionServer.{BounceDecision, ChangeLog, Engine, Message}
+      alias AttentionServer.{BounceDecision, ChangeLog, Engine, JSON, Message}
       alias AttentionServer.ClientAPI.BulkSeen
       alias AttentionServer.Repository.Postgres.{OrdinarySeen, Streams}
 
@@ -178,6 +178,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       item = "i1"
       id = "ordinary-bulk-seen"
       origin = "ordinary-bulk-seen-origin"
+      device = "ordinary-bulk-seen-device"
+      actor = %{kind: :device, person: person, key: device}
+      op = "1b56657d-418c-406b-a32b-e33ac9f026f8"
       sender = "app:synthetic"
       key = {person, sender, id}
       at = 500
@@ -185,15 +188,24 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         "message_type" => "fyi", "answer_ui" => Message.seen_descriptor(),
         "progress" => %{"percent" => 50}
       }
-      record = %{message: message, revision: 2, terminal: nil}
+      record = %{message: message, revision: 2, terminal: nil, origin: origin, accepted_at: 1}
       assert BulkSeen.operation(record) == :seen
       assert BulkSeen.operation(put_in(record.message["progress"]["percent"], 100)) == :answer
       state = %{current_substantive_revision: 1, raw_to_substantive: %{1 => 1, 2 => 1},
-                revisions: %{1 => %{selection: nil}}}
-      engine = %Engine{messages: %{key => record}, bounce_revisions: %{key => state}}
-      assert {:ok, opened, 1} = BounceDecision.record_open(engine, key, record, 2)
-      opened = BounceDecision.remember_open_time(opened, key, 1, at)
+                revisions: %{1 => %{qualified: true, accepted_at_ms: 1,
+                  selection: %{"decision" => "pending", "due_at_ms" => at}}}}
+      route = {person, origin, nil}
+      waiting_item = {key, 1}
+      sibling_item = {{person, sender, "another-item"}, 1}
+      waiting = MapSet.new([waiting_item, sibling_item])
+      engine = %Engine{messages: %{key => record}, bounce_revisions: %{key => state},
+                       bounce_waiting_routes: %{route => waiting}}
+      assert {:ok, opened, 1} = BounceDecision.open_at(engine, key, record, 2, at)
       expected_times = opened.messages[key]["bounce_opened_at"]
+      expected_state = opened.bounce_revisions[key]
+      expected_waiting = MapSet.new([sibling_item])
+      assert get_in(expected_state, [:revisions, 1, :selection, "reason"]) == "ineligible_message"
+      assert opened.bounce_waiting_routes[route] == expected_waiting
       opened_key = {person, sender, id, 1}
       assert MapSet.member?(opened.opened_revisions, opened_key)
 
@@ -213,13 +225,37 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:ok, _} = Transaction.query(
         "INSERT INTO harklight.stream_heads (person_id, origin_key, head) VALUES ($1, '', 4)", [person])
 
-      run = fn revision, now -> Transaction.run([], fn _ -> OrdinarySeen.mark(person, item, revision, now) end) end
-      put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key},
-        put_in(state.revisions[1].selection, %{"decision" => "pending", "due_at_ms" => at}))
+      run = fn revision, now ->
+        Transaction.run([], fn _ -> OrdinarySeen.mark(person, item, revision, actor, op, now) end)
+      end
+      put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key}, state)
+      put_certificate_fact("bounce_waiting_routes", {:row, :bounce_waiting_routes, route}, waiting)
+      receipt_key = Attributes.key({:row, :receipts, {person, device, op}})
+      assert {:ok, _} = Transaction.query(
+        "UPDATE harklight.message_revisions SET body = $2 WHERE message_id = $1",
+        [id, Attributes.encode(%{"message_type" => "fyi"})])
       assert {:ok, :stale} = run.(1, at)
       assert {:error, :bounce_evaluation_unavailable} = run.(2, at)
       assert {:ok, [], false, 4} = Streams.person_page(person, 4, 20)
-      put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key}, state)
+      assert {:ok, %{rows: []}} = Transaction.query(
+        "SELECT body FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1",
+        [receipt_key])
+      assert {:ok, _} = Transaction.query(
+        "UPDATE harklight.message_revisions SET body = $2 WHERE message_id = $1",
+        [id, Attributes.encode(message)])
+
+      assert {:error, :rollback_fixture} =
+        Transaction.run([], fn _ ->
+          assert {:ok, :marked} = OrdinarySeen.mark(person, item, 2, actor, op, at)
+          {:error, :rollback_fixture}
+        end)
+
+      assert {:ok, %{rows: [[nil]]}} = Transaction.query(
+        "SELECT seen_revision FROM harklight.message_recipients WHERE message_id = $1 AND person_id = $2",
+        [id, person])
+      assert {:ok, [], false, 4} = Streams.person_page(person, 4, 20)
+      assert {:ok, [], false, 0} = Streams.agent_page({person, origin}, 0, 20, nil, true)
+
       assert {:ok, :marked} = run.(2, at)
       assert {:ok, :already_seen} = run.(2, at + 1)
 
@@ -234,9 +270,30 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         "SELECT body FROM harklight.compatibility_facts WHERE family='opened_revisions' AND address=$1",
         [Attributes.key({:member, :opened_revisions, opened_key})])
       assert {:ok, true} = Attributes.decode(body)
+      for {family, scope, value} <- [
+            {:bounce_revisions, key, expected_state},
+            {:bounce_waiting_routes, route, expected_waiting}
+          ] do
+        assert {:ok, %{rows: [[body]]}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [Atom.to_string(family), Attributes.key({:row, family, scope})])
+        assert {:ok, ^value} = Attributes.decode(body)
+      end
+
+      assert {:ok, %{rows: [[receipt]]}} = Transaction.query(
+        "SELECT body FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1",
+        [receipt_key])
+      assert {:ok, %{semantic: semantic, reply: reply}} = Attributes.decode(receipt)
+      assert {:ok, %{"type" => "message_open", "sender_id" => ^sender,
+                     "message_id" => ^id, "request_revision" => 2}} =
+        JSON.decode_line(semantic <> "\n")
+      assert reply == %{"opened" => true, "op_id" => op, "sender_id" => sender,
+                        "message_id" => id, "request_revision" => 2}
       resource = ChangeLog.item_resource(key)
       assert {:ok, [%{kind: "item", resource_id: ^resource, rev: 5}], false, 5} =
                Streams.person_page(person, 4, 20)
+      assert {:ok, [%{kind: "message", resource_id: ^resource, rev: 1}], false, 1} =
+               Streams.agent_page({person, origin}, 0, 20, nil, true)
     end
 
     test "typed bulk Seen atomically resolves a baseline thread anchor and preserves its chat rank" do

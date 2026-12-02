@@ -4405,12 +4405,7 @@ defmodule AttentionServer.Engine do
          :ok <- valid_global_id(frame),
          :ok <- valid_no_selectors(frame),
          true <- is_integer(frame["request_revision"]) and frame["request_revision"] > 0 do
-      semantic = %{
-        "type" => "message_open",
-        "sender_id" => frame["sender_id"],
-        "message_id" => frame["message_id"],
-        "request_revision" => frame["request_revision"]
-      }
+      semantic = open_semantic(frame)
 
       case receipt(engine, person, device, frame["op_id"], semantic) do
         {:duplicate, reply} ->
@@ -4431,41 +4426,15 @@ defmodule AttentionServer.Engine do
                    Map.get(record, :revisions, %{1 => record.message}),
                    frame["request_revision"]
                  ) do
-                sub =
-                  get_in(engine.bounce_revisions, [
-                    key,
-                    :raw_to_substantive,
-                    frame["request_revision"]
-                  ])
-
-                engine =
-                  BounceDecision.evaluate_before_open(engine, key, sub, principal.request_at)
-
-                case AttentionServer.BounceDecision.record_open(
+                case BounceDecision.open_at(
                        engine,
                        key,
                        record,
-                       frame["request_revision"]
+                       frame["request_revision"],
+                       principal.request_at
                      ) do
-                  {:ok, next, substantive_revision} ->
-                    next =
-                      if BounceDecision.opened?(engine, key, substantive_revision),
-                        do: next,
-                        else:
-                          BounceDecision.remember_open_time(
-                            next,
-                            key,
-                            substantive_revision,
-                            principal.request_at
-                          )
-
-                    reply = %{
-                      "op_id" => frame["op_id"],
-                      "sender_id" => frame["sender_id"],
-                      "message_id" => frame["message_id"],
-                      "request_revision" => frame["request_revision"],
-                      "opened" => true
-                    }
+                  {:ok, next, _substantive_revision} ->
+                    reply = open_reply(frame)
 
                     {:ok, save_receipt(next, person, device, frame["op_id"], semantic, reply),
                      reply}
@@ -4485,6 +4454,14 @@ defmodule AttentionServer.Engine do
   end
 
   defp message_open(_engine, _principal, _frame), do: failure("forbidden")
+
+  @doc false
+  def open_semantic(frame),
+    do: frame |> Map.take(~w(sender_id message_id request_revision)) |> Map.put("type", "message_open")
+
+  @doc false
+  def open_reply(frame),
+    do: frame |> Map.take(~w(op_id sender_id message_id request_revision)) |> Map.put("opened", true)
 
   defp conversation_read(engine, %{person: person, key: actor}, frame) do
     with :ok <- valid_op(frame),
