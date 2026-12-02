@@ -340,7 +340,25 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin},
         deployment_mode: :self_hosted, shared_messages: true, groups: true)
       for %{path: path, key: suffix, expected: expected, changed?: changed?} <- cases do
+        # Verify the authorized, imported current Item before receipt rendering.
+        # Keep these stages explicit so a failed read names its boundary rather
+        # than dumping the multi-megabyte expected HTTP body.
+        item_id = path |> String.split("/") |> Enum.at(3)
+        assert {:ok, projected} = Transaction.snapshot(fn ->
+          assert {:ok, viewer} = AttentionServer.ClientAPI.Auth.web(
+            browser_dismiss_request(path, cookie, origin, suffix), Identities, :postgres)
+          assert {:ok, facts} = AttentionServer.Repository.Postgres.ItemSummaryFacts.read(person, item_id)
+          assert is_map(facts.chat)
+          assert is_map(facts.availability)
+          assert {:ok, _, _, _} = AttentionServer.Repository.Postgres.Items.current_recipient(
+            person, item_id, facts.request_revision)
+          AttentionServer.Repository.RecipientItems.item(:postgres, viewer, item_id)
+        end)
+        assert projected["item"]["request_revision"] == 2
+        encoded_size = projected |> JSON.encode_stream() |> Enum.reduce(0, &(byte_size(&1) + &2))
+        assert encoded_size > AttentionServer.LargeData.inline_limit()
         replay = browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts)
+        assert replay.status == 200
         assert group_view(replay) == expected
         assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
         assert %{status: 403} = browser_dismiss_request(path, cookie, nil, "9") |> Router.call(opts)
