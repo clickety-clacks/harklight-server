@@ -13,9 +13,13 @@ Upgrades no longer refuse to convert a store because its uploads folder is
 larger than a fixed size. Uploaded files stay in place during conversion, and
 the memory, row and integrity checks still apply.
 
-Bundled Harklight Web 0.2.14 matches the iOS FYI digest, lets people dismiss
-Progress on Servers that support it, and shows the Chat sender and a friendly
-time on one line.
+Bundled Harklight Web moves from 0.2.11 to 0.2.14. Web now offers explicit
+Seen and keeps running Progress in view after it is marked Seen, keeps
+automated notices out of Chat, and marks unread Chat replies with a bubble.
+Requests with choices show **Other** for a typed answer, and choices can
+carry an optional note. Web also matches the iOS FYI digest, lets people
+dismiss Progress on Servers that support it, and shows the Chat sender and a
+friendly time on one line.
 
 This release continues internal groundwork for a future PostgreSQL storage
 option that remains disabled and leaves existing installs on FORMAT32.
