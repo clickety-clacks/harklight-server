@@ -7,16 +7,17 @@ defmodule AttentionServer.Migration.ImportEntryViews do
   alias AttentionServer.Repository.Postgres.{Attributes, EntryViews}
 
   @checkpoint "ordinary/entry-views/v1"
+  @feed_checkpoint "ordinary/entry-feed-views/v1"
   @max_position 9_223_372_036_854_775_807
 
   def checkpoint_family, do: @checkpoint
+  def feed_checkpoint_family, do: @feed_checkpoint
 
   def run(db, identity, bundle) do
     with {:ok, manifest, seal} <- Bundle.verify(bundle),
          true <- identity.source == Base.decode16!(seal.sha256, case: :lower),
-         {:ok, _} <-
-           ImportRows.run(db, identity, @checkpoint, Path.join(bundle, "records.frames"),
-             manifest.data.records, &message?/1, &write/2) do
+         :ok <- stage(db, identity, bundle, manifest, @checkpoint, :page),
+         :ok <- stage(db, identity, bundle, manifest, @feed_checkpoint, :feed) do
       :ok
     else
       false -> {:error, :import_source_mismatch}
@@ -24,12 +25,20 @@ defmodule AttentionServer.Migration.ImportEntryViews do
     end
   end
 
+  defp stage(db, identity, bundle, manifest, checkpoint, projection) do
+    case ImportRows.run(db, identity, checkpoint, Path.join(bundle, "records.frames"),
+           manifest.data.records, &message?/1, &write(&1, &2, projection)) do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
   defp message?({{:row, :messages, _}, _}), do: true
   defp message?(_), do: false
 
-  defp write(db, rows) do
+  defp write(db, rows, projection) do
     each(rows, fn row ->
-      with {:ok, facts} <- facts(db, row), do: each(facts, &insert(db, &1))
+      with {:ok, facts} <- facts(db, row, projection), do: each(facts, &insert(db, &1))
     end)
   end
 
@@ -46,7 +55,7 @@ defmodule AttentionServer.Migration.ImportEntryViews do
 
   # Render one complete conversation at a time during import. A later receipt
   # may annotate an earlier public entry. Runtime reads only the finished page.
-  defp facts(db, {{:row, :messages, {person, _, _} = key}, record}) do
+  defp facts(db, {{:row, :messages, {person, _, _} = key}, record}, projection) do
     item = Resources.item_id(record)
 
     with {:ok, events, stamps} <- events(db, ImportMessages.id(key, record), person),
@@ -57,7 +66,10 @@ defmodule AttentionServer.Migration.ImportEntryViews do
            origin_feeds: %{{person, record.origin} => %{entries: origin}},
            reply_group_history: groups},
          {:ok, public} <- render(engine, key, events, stamps) do
-      {:ok, EntryViews.facts(person, item, public)}
+      case projection do
+        :page -> {:ok, EntryViews.facts(person, item, Enum.map(public, &elem(&1, 0)))}
+        :feed -> {:ok, EntryViews.feed_facts(person, item, events, public)}
+      end
     end
   end
 
@@ -148,13 +160,13 @@ defmodule AttentionServer.Migration.ImportEntryViews do
     Projection.capture(fn ->
       public =
         for %{"position" => position} = entry <- Resources.entries_from_facts(engine, key, events) do
-          revision = entry |> Resources.entry_sources() |> Enum.map(&elem(Map.fetch!(stamps, &1), 0)) |> Enum.max()
+          sources = Resources.entry_sources(entry)
+          revision = sources |> Enum.map(&elem(Map.fetch!(stamps, &1), 0)) |> Enum.max()
           {_, at} = Map.fetch!(stamps, position)
 
-          entry
-          |> Resources.stamp(revision)
-          |> Resources.put_at(at)
-          |> then(&Resources.render(:entry, &1, nil))
+          public = entry |> Resources.stamp(revision) |> Resources.put_at(at)
+            |> then(&Resources.render(:entry, &1, nil))
+          {public, sources}
         end
 
       {:ok, public}
@@ -166,28 +178,36 @@ defmodule AttentionServer.Migration.ImportEntryViews do
   end
 
   def verify(db, identity, bundle, manifest) do
+    with :ok <- verify_projection(db, identity, bundle, manifest, @checkpoint, EntryViews.families(), :page) do
+      verify_projection(db, identity, bundle, manifest, @feed_checkpoint, [EntryViews.feed_family()], :feed)
+    end
+  end
+
+  defp verify_projection(db, identity, bundle, manifest, family, facts, projection) do
     case ImportSession.query(db, """
            SELECT (SELECT count(*) FROM harklight.compatibility_facts WHERE family=ANY($1::text[])),
-                  checkpoint.last_ordinal,checkpoint.cumulative_sha256
+                  checkpoint.last_ordinal,checkpoint.cumulative_sha256,
+                  EXISTS (SELECT 1 FROM harklight.import_checkpoints AS page
+                          WHERE page.import_id=$2 AND page.family=$4)
            FROM (SELECT 1) AS seed
            LEFT JOIN harklight.import_checkpoints AS checkpoint
              ON checkpoint.import_id=$2 AND checkpoint.family=$3
-           """, [EntryViews.families(), identity.id, @checkpoint]) do
-      {:ok, %{rows: [[0, nil, nil]]}} -> :ok
-      {:ok, %{rows: [[count, ordinal, digest]]}} when count >= ordinal and ordinal > 0 ->
-        verify_facts(db, bundle, manifest.data.records, count, ordinal, digest)
+           """, [facts, identity.id, family, @checkpoint]) do
+      {:ok, %{rows: [[0, nil, nil, _]]}} -> :ok
+      {:ok, %{rows: [[count, ordinal, digest, true]]}} when is_integer(ordinal) and ordinal > 0 ->
+        verify_facts(db, bundle, manifest.data.records, count, ordinal, digest, projection)
       {:error, _} = error -> error
       _ -> {:error, :entry_view_coverage_mismatch}
     end
   end
 
-  defp verify_facts(db, bundle, summary, count, ordinal, digest) do
+  defp verify_facts(db, bundle, summary, count, ordinal, digest, projection) do
     initial = {%{ordinal: 0, digest: :crypto.hash(:sha256, <<>>)}, 0}
 
     with {:ok, {%{ordinal: ^ordinal, digest: ^digest}, ^count}} <-
            Frames.fold(Path.join(bundle, "records.frames"), summary, initial, fn
              {{:row, :messages, _}, _} = row, {checkpoint, total} ->
-               with {:ok, facts} <- facts(db, row),
+               with {:ok, facts} <- facts(db, row, projection),
                     :ok <- each(facts, &compare(db, &1)) do
                  {:ok, {ImportSession.advance(checkpoint, [row]), total + length(facts)}}
                end
