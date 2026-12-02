@@ -26,6 +26,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       {:ok, relay} = CompatibilityScenarios.start(schema_fixture)
       {history, shared_profiles, group_views, device_views, hidden_item, hidden_key} = try do
         history = CompatibilityScenarios.run(relay, schema_fixture)
+        Process.put(:m4_original_manifest, history)
         opts = Router.init(relay: relay, auth: :device)
 
         # Keep both original Schema 2 accounts intact, including the empty
@@ -491,6 +492,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
       opts = Router.init(relay: nil, repository: :postgres, auth: :device,
         deployment_mode: :self_hosted, shared_messages: true, groups: true)
+      Code.require_file(System.fetch_env!("M4_FULL_SCHEMA2_OBSERVER"))
+      M4FullSchema2Observer.run(fixture, Process.get(:m4_original_manifest), opts)
 
       for {role, role_name} <- [{:phone, "phone"}, {:other, "other"}] do
         row = Enum.find(history["observations"], &(&1["role"] == role_name and &1["path"] == "/v2/me"))
