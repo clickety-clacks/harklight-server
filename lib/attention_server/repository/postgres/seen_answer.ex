@@ -26,6 +26,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     }
 
     with true <- Repo.in_transaction?(),
+         :ok <- supported_advisories(person, record),
          {:ok, seq} <- next_accepted(person),
          terminal = Engine.terminal_record(frame, true, actor, op, seq, at),
          {:ok, entry} <- origin_entry(person, record, key, terminal),
@@ -44,6 +45,26 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     else
       false -> {:error, :transaction_required}
       {:error, _} = error -> error
+    end
+  end
+
+  defp supported_advisories(person, record) do
+    case Map.get(record, "item_advisories", %{}) do
+      advisories when is_map(advisories) and map_size(advisories) == 0 ->
+        case Transaction.query(
+               """
+               SELECT EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
+                 WHERE person_id = $1 AND origin_key = $2 AND session_handle = $3)
+               """,
+               [person, record.origin, record.session_handle]
+             ) do
+          {:ok, %{rows: [[false]]}} -> :ok
+          {:ok, %{rows: [[true]]}} -> {:error, :advisory_projection_unavailable}
+          {:error, _} = error -> error
+        end
+
+      _ ->
+        {:error, :advisory_projection_unavailable}
     end
   end
 

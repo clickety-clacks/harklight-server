@@ -239,10 +239,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                Streams.person_page(person, 4, 20)
     end
 
-    test "typed bulk Seen rolls back the terminal, origin event and all stamps if ranks cannot publish" do
-      alias AttentionServer.{ChangeLog, Message}
+    test "typed bulk Seen atomically resolves a baseline thread anchor and preserves its chat rank" do
+      alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
+      alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Migration.ImportAnswers
-      alias AttentionServer.Repository.Postgres.{InboxCounts, OrdinarySeen, Streams}
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, OrdinarySeen, Streams}
 
       person = "typed-seen-recipient"
       device = "typed-seen-device"
@@ -279,7 +280,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         VALUES ($1, $2, $3, $4, $1, $5, 1, 10, 4, $6)
         """, [id, person, origin, elem(key, 1), handle, Attributes.encode(%{})])
 
-      message = %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor()}
+      message = %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor(),
+                  "thread" => "synthetic-thread"}
       assert {:ok, _} = Transaction.query(
         "INSERT INTO harklight.message_revisions VALUES ($1, 1, 10, $2)", [id, Attributes.encode(message)])
       assert {:ok, _} = Transaction.query(
@@ -345,6 +347,120 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:ok, 1} = fact.(InboxCounts.family(), person)
       assert {:ok, %{rows: []}} = Transaction.query(
         "SELECT head FROM harklight.stream_heads WHERE person_id = $1", [person])
+
+      assert {:ok, _} = Transaction.query(
+        "UPDATE harklight.messages SET free_order = 4 WHERE id = $1", [id])
+
+      records = for {position, thread} <- [{2, "synthetic-thread"}, {3, "other-thread"}], into: %{} do
+        sibling = "typed-seen-#{position}"
+        sibling_message = Map.put(message, "thread", thread)
+        sibling_key = {person, elem(key, 1), sibling}
+        sibling_record = %{accepted_seq: position, free_order: position, revision: 1,
+                           terminal: nil, message: sibling_message}
+
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.messages
+            (id, person_id, origin_key, sender_id, message_id, revision,
+             accepted_at_ms, accepted_position, free_order, attributes)
+          VALUES ($1, $2, $3, $4, $1, 1, 10, $5, $5, $6)
+          """, [sibling, person, origin, elem(key, 1), position, Attributes.encode(%{})])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.message_revisions VALUES ($1, 1, 10, $2)",
+          [sibling, Attributes.encode(sibling_message)])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.message_recipients VALUES ($1, $2, $3, NULL, $4)",
+          [sibling, person, Resources.item_id(sibling_record),
+           Attributes.encode(%{visible: true, substantive_revision: 1})])
+        {sibling_key, sibling_record}
+      end
+
+      reply = %{kind: :conversation, key: key, free_order: 9,
+                payload: %{"kind" => "reply", "author" => "origin", "text" => "test reply",
+                           "request_revision" => 1}}
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.conversations (id, message_id) VALUES ($1, $1)", [id])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.conversation_entries (id, conversation_id, position, request_revision, kind, body)
+        VALUES ('11', $1, 11, 1, 'reply', $2)
+        """, [id, Attributes.encode(reply)])
+
+      messages = Map.put(records, key, %{accepted_seq: 4, free_order: 4, revision: 1,
+                                       terminal: nil, message: message})
+      events = Map.new(messages, fn {key, record} -> {{person, record.accepted_seq}, %{key: key}} end)
+      before = Engine.rebuild_route_b_index(%Engine{
+        messages: messages, persons: %{person => 6}, events: events,
+        conversation_events: %{{person, 11} => reply}
+      })
+      source_rank = fn engine, prior ->
+        {items, replies} = Placement.ranking_projection(engine, person)
+        entries = Placement.place("baseline", items, [], nil)
+        {view, _} = Placement.client_view(engine, person, %{algorithm: "baseline", basis: "selected"}, entries, replies)
+        Resources.ranks(engine, person, view, prior)
+      end
+
+      prior = source_rank.(before, %{})
+      keys = Resources.rank_unit_keys(prior)
+      assert Enum.sort_by(Map.keys(keys), &keys[&1]) == ~w(ri4 i4 i2 i3)
+
+      put_certificate_fact(InboxCounts.family(), person, 3)
+      put_certificate_fact("client_rank_state", person, [person])
+      put_certificate_fact(InboxRanks.state_family(), person, true)
+
+      for {item_id, rank} <- prior do
+        source = [person, item_id, rank["key"], JSON.encode!(rank)]
+        put_certificate_fact("client_ranks", {person, item_id}, source)
+        assert {:ok, {family, address, encoded}} = InboxRanks.ordered_fact(source)
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.compatibility_facts (family, address, body) VALUES ($1, $2, $3)",
+          [family, address, encoded])
+      end
+
+      for {unit, rank_key} <- keys do
+        put_certificate_fact("client_rank_keys", {person, unit}, [person, unit, rank_key])
+      end
+
+      answer = fn -> Transaction.run([], fn _ -> OrdinarySeen.answer(person, item, 1, actor, op, at) end) end
+      assert {:ok, _} = Transaction.query(
+        "UPDATE harklight.people SET settings = $2 WHERE id = $1",
+        [person, Attributes.encode(%{algorithm_choices: "jev-set"})])
+      assert {:error, :rank_projection_unavailable} = answer.()
+      assert {:ok, %{rows: [[nil]]}} = Transaction.query(
+        "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
+      assert {:ok, _} = Transaction.query(
+        "UPDATE harklight.people SET settings = $2 WHERE id = $1",
+        [person, Attributes.encode(%{algorithm_choices: "baseline"})])
+
+      assert {:ok, :marked} = answer.()
+      assert {:ok, :already_seen} = answer.()
+      assert {:ok, %{rows: [[encoded_terminal]]}} = Transaction.query(
+        "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
+      assert {:ok, terminal} = Attributes.decode(encoded_terminal)
+      resolved = Engine.put_message(before, key, %{before.messages[key] | terminal: terminal})
+      expected = source_rank.(resolved, keys)
+      expected_units = Resources.rank_unit_keys(expected)
+      assert Enum.sort_by(Map.keys(expected_units), &expected_units[&1]) == ~w(ri4 i3 i2 i4)
+      assert expected["i4"]["section"] == "resolved"
+      assert expected["i4"]["_reply"] == prior["i4"]["_reply"]
+
+      for {item_id, rank} <- expected do
+        stored = [person, item_id, rank["key"], JSON.encode!(rank)]
+        assert {:ok, ^stored} = fact.("client_ranks", {person, item_id})
+      end
+      for {unit, rank_key} <- expected_units do
+        stored = [person, unit, rank_key]
+        assert {:ok, ^stored} = fact.("client_rank_keys", {person, unit})
+      end
+
+      ordered = for item_id <- ~w(i3 i2 i4), do: {item_id, expected_units[item_id]}
+      assert {:ok, {^ordered, false}} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+
+      stamped = for {item_id, rank} <- expected, rank != prior[item_id] do
+        {:ok, changed_key} = Resources.person_item_key(resolved, person, item_id)
+        ChangeLog.item_resource(changed_key)
+      end
+      assert {:ok, changes, false, head} = Streams.person_page(person, 1, 20)
+      assert Enum.map(changes, & &1.resource_id) == ["counts", "settings"] ++ Enum.sort(stamped)
+      assert head == 4 + length(stamped)
     end
 
     test "inbox rank pages require completed projection and seek within one person's bytewise order" do

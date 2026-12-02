@@ -383,6 +383,88 @@ defmodule AttentionServer.Placement do
     end
   end
 
+  # Display metadata is added only to public baseline/fallback entries. Internal
+  # engine_entries and every score/bounce path remain unscored.
+  defp urgency_display_priority(entry, engine, person) do
+    message =
+      case Map.get(engine.messages, {person, entry["sender_id"], entry["message_id"]}) do
+        %{message: message} -> message
+        _ -> nil
+      end
+
+    Map.put(entry, "priority", Message.effective_urgency(message))
+  end
+
+  @doc false
+  def client_view(engine, person, view, engine_entries, reply_summary) do
+    engine_entries =
+      Enum.reject(engine_entries, fn entry ->
+        key = {person, entry["sender_id"], entry["message_id"]}
+        BounceDecision.fully_bounced?(engine.messages[key])
+      end)
+
+    reply_summary =
+      Map.reject(reply_summary, fn {{sender, id}, _} ->
+        BounceDecision.fully_bounced?(engine.messages[{person, sender, id}])
+      end)
+
+    {replies, messages} = Enum.split_with(engine_entries, &Map.has_key?(&1, "conversation_seq"))
+
+    shown =
+      view
+      |> Map.take([:algorithm, :basis, :reason])
+      |> Map.put(:entries, grouped(messages))
+      |> Map.put(:replies, Enum.sort_by(replies, & &1["conversation_seq"]))
+      |> Map.put(
+        :list_items,
+        list_items(
+          engine,
+          person,
+          engine_entries,
+          reply_summary,
+          view.algorithm
+        )
+      )
+
+    # Baseline entries follow the list order. Ranks read the entries through
+    # message_entries_by_identity, where the first entry for an identity wins.
+    shown =
+      if view.algorithm == "baseline" do
+        entries_by_id = Map.new(messages, &{identity(&1), &1})
+
+        ordered_messages =
+          shown.list_items
+          |> Enum.filter(&(&1["kind"] == "message"))
+          |> Enum.flat_map(fn row ->
+            case Map.get(entries_by_id, identity(row)) do
+              nil -> []
+              entry -> [entry]
+            end
+          end)
+
+        Map.put(shown, :entries, ordered_messages)
+      else
+        shown
+      end
+
+    shown =
+      if view.algorithm == "baseline" or view.basis == "fallback" do
+        decorate = fn entries ->
+          Enum.map(entries, &urgency_display_priority(&1, engine, person))
+        end
+
+        shown |> Map.update!(:entries, decorate) |> Map.update!(:replies, decorate)
+      else
+        shown
+      end
+
+    # The first entry for an identity wins.
+    message_entries_by_identity =
+      shown.entries |> Enum.reverse() |> Map.new(&{identity(&1), &1})
+
+    {Map.put(shown, :message_entries_by_identity, message_entries_by_identity), engine_entries}
+  end
+
   def identity(%{"sender_id" => sender, "message_id" => id, "conversation_seq" => seq}),
     do: {sender, id, seq}
 

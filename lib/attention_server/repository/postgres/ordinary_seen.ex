@@ -3,7 +3,7 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
 
   alias AttentionServer.ChangeLog
   alias AttentionServer.ClientAPI.BulkSeen
-  alias AttentionServer.Repository.Postgres.{Attributes, Items, Repo, SeenAnswer, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, Items, Repo, SeenAnswer, Transaction}
 
   # The batch caller authenticates the device and owns this row's transaction.
   def mark(person, item, revision, at) do
@@ -16,8 +16,10 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
     end)
   end
 
-  # The projection callback owns the remaining effects of the same terminal
-  # transition, in the same transaction. Until it is wired there is no route.
+  # The account's baseline rank projection is part of the terminal transaction.
+  # The batch route still needs due-bounce and mixed-batch parity.
+  def answer(person, item, revision, actor, op, at, project \\ &BaselineRanks.refresh/4)
+
   def answer(person, item, revision, %{kind: :device, person: person} = actor, op, at, project)
       when is_function(project, 4) do
     eligible_item(person, item, revision, fn row ->
