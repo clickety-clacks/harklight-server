@@ -215,7 +215,10 @@ defmodule AttentionServer.ClientAPI.Writes do
       response = ProgressDismissal.execute(authorize, ctx.params.item_id, revision, key, digest,
         capability, ctx.shared_features, System.system_time(:millisecond), project)
       case response do
-        {:ok, {status, body, replayed?}} -> respond(conn, {:ok, status, body, replayed?})
+        {:ok, {status, {:encoded_json, _} = body, true}} ->
+          respond(conn, {:ok, status, body, true})
+        {:ok, {status, body, replayed?}} ->
+          conn |> replayed(replayed?) |> Errors.send_streamed_json(status, body)
         {:error, {token, field}} -> respond(conn, result({:error, token, field}, false))
         {:error, :unavailable} -> respond(conn, result({:error, :retry_later}, false))
         {:error, reason} when is_atom(reason) -> respond(conn, result({:error, reason}, false))
