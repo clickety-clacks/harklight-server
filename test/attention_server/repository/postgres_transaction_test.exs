@@ -169,6 +169,76 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert agent_head == initial_agent + 1
     end
 
+    test "ordinary bulk Seen marks the substantive revision without answering running Progress" do
+      alias AttentionServer.{BounceDecision, ChangeLog, Engine, Message}
+      alias AttentionServer.ClientAPI.BulkSeen
+      alias AttentionServer.Repository.Postgres.{OrdinarySeen, Streams}
+
+      person = "ordinary-bulk-seen-recipient"
+      item = "i1"
+      id = "ordinary-bulk-seen"
+      origin = "ordinary-bulk-seen-origin"
+      sender = "app:synthetic"
+      key = {person, sender, id}
+      at = 500
+      message = %{
+        "message_type" => "fyi", "answer_ui" => Message.seen_descriptor(),
+        "progress" => %{"percent" => 50}
+      }
+      record = %{message: message, revision: 2, terminal: nil}
+      assert BulkSeen.operation(record) == :seen
+      assert BulkSeen.operation(put_in(record.message["progress"]["percent"], 100)) == :answer
+      state = %{current_substantive_revision: 1, raw_to_substantive: %{1 => 1, 2 => 1},
+                revisions: %{1 => %{selection: nil}}}
+      engine = %Engine{messages: %{key => record}, bounce_revisions: %{key => state}}
+      assert {:ok, opened, 1} = BounceDecision.record_open(engine, key, record, 2)
+      opened = BounceDecision.remember_open_time(opened, key, 1, at)
+      expected_times = opened.messages[key]["bounce_opened_at"]
+      opened_key = {person, sender, id, 1}
+      assert MapSet.member?(opened.opened_revisions, opened_key)
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'device', 1)",
+        [origin, person])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.messages (id, person_id, origin_key, sender_id, message_id, revision, accepted_at_ms, attributes)
+        VALUES ($1, $2, $3, $4, $1, 2, 1, $5)
+        """, [id, person, origin, sender, Attributes.encode(%{})])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_revisions VALUES ($1, 2, 1, $2)", [id, Attributes.encode(message)])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_recipients VALUES ($1, $2, $3, NULL, $4)",
+        [id, person, item, Attributes.encode(%{visible: true, substantive_revision: 1})])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.stream_heads (person_id, origin_key, head) VALUES ($1, '', 4)", [person])
+
+      run = fn revision, now -> Transaction.run([], fn _ -> OrdinarySeen.mark(person, item, revision, now) end) end
+      put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key},
+        put_in(state.revisions[1].selection, %{"decision" => "pending", "due_at_ms" => at}))
+      assert {:ok, :stale} = run.(1, at)
+      assert {:error, :bounce_evaluation_unavailable} = run.(2, at)
+      assert {:ok, [], false, 4} = Streams.person_page(person, 4, 20)
+      put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key}, state)
+      assert {:ok, :marked} = run.(2, at)
+      assert {:ok, :already_seen} = run.(2, at + 1)
+
+      assert {:ok, %{rows: [[nil, attrs, 1]]}} = Transaction.query("""
+        SELECT message.terminal, message.attributes, recipient.seen_revision
+        FROM harklight.messages AS message JOIN harklight.message_recipients AS recipient
+          ON message.id = recipient.message_id
+        WHERE message.id = $1 AND recipient.person_id = $2
+        """, [id, person])
+      assert {:ok, %{"bounce_opened_at" => ^expected_times}} = Attributes.decode(attrs)
+      assert {:ok, %{rows: [[body]]}} = Transaction.query(
+        "SELECT body FROM harklight.compatibility_facts WHERE family='opened_revisions' AND address=$1",
+        [Attributes.key({:member, :opened_revisions, opened_key})])
+      assert {:ok, true} = Attributes.decode(body)
+      resource = ChangeLog.item_resource(key)
+      assert {:ok, [%{kind: "item", resource_id: ^resource, rev: 5}], false, 5} =
+               Streams.person_page(person, 4, 20)
+    end
+
     test "inbox rank pages require completed projection and seek within one person's bytewise order" do
       alias AttentionServer.JSON
       alias AttentionServer.Repository.Postgres.InboxRanks

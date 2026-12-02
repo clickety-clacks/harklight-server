@@ -32,6 +32,17 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
     end
   end
 
+  def operation(%{message: message}) do
+    if message["answer_ui"] == Message.seen_descriptor() and not running_progress?(message),
+      do: :answer,
+      else: :seen
+  end
+
+  defp running_progress?(%{"progress" => %{"percent" => percent}})
+       when is_number(percent) and percent >= 100, do: false
+
+  defp running_progress?(message), do: Message.progress_message?(message)
+
   defp fyi?(%{"message_type" => type}), do: type == "fyi"
   defp fyi?(message), do: not Message.request_for_alert?(message)
 
