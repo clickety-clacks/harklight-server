@@ -193,17 +193,20 @@ defmodule AttentionServer.ClientAPI.Writes do
     alias AttentionServer.ClientAPI.Auth
     alias AttentionServer.Repository.Postgres.{Identities, ProgressDismissal, SharedSummary}
 
-    with {:ok, key} <- required_key(conn),
+    authorize = fn ->
+      case auth do
+        {:certificate, mode} -> Auth.device(conn, {:postgres, mode})
+        :web -> Auth.web(conn, Identities, :postgres)
+      end
+    end
+    with {:ok, principal} <- authorize.(),
+         :ok <- AttentionServer.Repository.Postgres.Settings.check_active(principal.person),
+         :ok <- if(principal.kind in [:device, :browser], do: :ok, else: {:error, :forbidden}),
+         {:ok, key} <- required_key(conn),
          {:ok, capability} <- SharedCapability.parse(conn),
          {:ok, body, conn} <- json_body(conn),
          :ok <- only_members(body, ["request_revision"]),
          {:ok, revision} <- request_revision(body) do
-      authorize = fn ->
-        case auth do
-          {:certificate, mode} -> Auth.device(conn, {:postgres, mode})
-          :web -> Auth.web(conn, Identities, :postgres)
-        end
-      end
       project = fn principal, receipt ->
         case receipt do
           %{"item_id" => item} -> RecipientItems.item(:postgres, principal, item)
@@ -227,6 +230,8 @@ defmodule AttentionServer.ClientAPI.Writes do
     else
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
+      {:error, token} -> Errors.send_error(conn, to_string(token))
     end
   end
 

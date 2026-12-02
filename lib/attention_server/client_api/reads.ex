@@ -290,11 +290,18 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   @doc false
-  def get_postgres_me(conn, %Context{} = ctx, mode, flags_path, upload_cap) do
+  def get_postgres_me(conn, %Context{} = ctx, mode, flags_path, upload_cap),
+    do: postgres_me(conn, ctx, {:certificate, mode}, mode, flags_path, upload_cap)
+
+  @doc false
+  def get_postgres_web_me(conn, %Context{} = ctx, mode, flags_path, upload_cap),
+    do: postgres_me(conn, ctx, :web, mode, flags_path, upload_cap)
+
+  defp postgres_me(conn, ctx, auth, mode, flags_path, upload_cap) do
     result =
       Transaction.snapshot(fn ->
-        with {:ok, %{kind: :device, person: person, key: key} = principal} <-
-               Auth.device(conn, {:postgres, mode}),
+        with {:ok, %{kind: kind, person: person, key: key} = principal} when kind in [:device, :browser] <-
+               postgres_authority(conn, auth),
              {:ok, capability} <- SharedCapability.parse(conn),
              :ok <- SharedAccess.check(person, capability, ctx.shared_features),
              {:ok, view} <- DeviceMe.read(person, key, mode, capability.shared?) do
@@ -305,10 +312,10 @@ defmodule AttentionServer.ClientAPI.Reads do
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
             |> me_organization_features(organizations, ctx.shared_features.groups)
-            |> Map.put("sender_names", view.sender_names)
 
+          response = if kind == :device, do: Map.put(response, "sender_names", view.sender_names), else: response
           response =
-            if view.migration?,
+            if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),
               else: response
 

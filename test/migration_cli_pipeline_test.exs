@@ -309,7 +309,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert (expected.body["item"]["progress_dismissed"] == true) == (not changed?)
           %{path: path, key: suffix, expected: expected, changed?: changed?}
         end
-        %{cases: cases, cookie: cookie, origin: origin, person: person, key: key, principal: principal}
+        me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
+          |> Router.call(opts) |> group_view()
+        %{cases: cases, cookie: cookie, origin: origin, person: person, key: key, principal: principal, me: me}
       after
         GenServer.stop(sessions)
       end
@@ -324,7 +326,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_browser_dismissal(%{cases: cases, cookie: cookie, origin: origin,
-                                  person: person, key: key, principal: principal}) do
+                                  person: person, key: key, principal: principal, me: expected_me}) do
       alias AttentionServer.Repository.Postgres.{Identities, Transaction}
       # This FORMAT32 fixture predates durable browser sessions. Keep its real
       # cookie and owner revision for the authority comparison; stage only that
@@ -336,6 +338,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         WHERE person_id=$2 AND key=$3 AND revision=$4 AND kind='owner'
         """, [principal.session_id, person, key, principal.owner_revision])
       opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin})
+      me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
+        |> Router.call(opts) |> group_view()
+      assert {true, expected_me} = pop_in(expected_me.body["features"]["progress_dismissal"])
+      assert me == expected_me
       for %{path: path, key: suffix, expected: expected, changed?: changed?} <- cases do
         replay = browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts)
         assert group_view(replay) == expected
@@ -423,6 +429,35 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert %{status: 200, body: ^expected} = group_view(replay)
         assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
         next_key = if changed?, do: "6", else: "5"
+        assert %{status: 401} = Plug.Test.conn(:post, path, "not JSON") |> Router.call(opts)
+        alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
+        assert {:ok, principal} = AttentionServer.ClientAPI.Auth.device(
+          device_conn(fixture, :dismiss_peer, path), {:postgres, :self_hosted})
+        person = principal.person
+        item = path |> String.split("/") |> Enum.at(3)
+        for drift <- [:paused, :frozen, :departed] do
+          assert {:error, :synthetic_drift} = Transaction.run([], fn _ ->
+            case drift do
+              :paused ->
+                assert {:ok, %{num_rows: 1}} = Transaction.query(
+                  "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
+              :frozen ->
+                assert {:ok, %{rows: [[attrs]]}} = Transaction.query(
+                  "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
+                assert {:ok, attrs} = Attributes.decode(attrs)
+                assert {:ok, %{num_rows: 1}} = Transaction.query(
+                  "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2",
+                  [person, item, Attributes.encode(Map.put(attrs, :frozen, %{revision: 2}))])
+              :departed ->
+                assert {:ok, %{num_rows: 1}} = Transaction.query(
+                  "DELETE FROM harklight.organization_members WHERE person_id=$1", [person])
+            end
+            result = request.(:dismiss_peer, next_key, %{"request_revision" => 2}, "shared_messages") |> group_view()
+            assert result.status == 403
+            assert result.body["error"] == if(drift == :paused, do: "account_paused", else: "forbidden")
+            {:error, :synthetic_drift}
+          end)
+        end
         assert %{status: 404} = request.(:dismiss, next_key, %{"request_revision" => 2}, "shared_messages")
         assert %{status: 404} = request.(:dismiss_peer, next_key, %{"request_revision" => 2}, nil)
         assert %{body: %{"error" => "stale_request"}} = request.(:dismiss_peer, next_key,
@@ -806,6 +841,35 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert changed["item"]["rev"] == changed["rev"]
       assert {:ok, {200, ^changed, true}} = execute.("dismiss-new", 1, digest, project)
       assert {:ok, {200, ^changed, false}} = execute.("dismiss-other-key", 1, digest, project)
+
+      # Native bearer authority uses the same imported enrollment, with pending
+      # and revoked status checked by the actual web Router path.
+      secret = Base.url_encode64(:binary.copy(<<7>>, 32), padding: false)
+      hash = AttentionServer.DeviceProof.digest(secret) |> Base.decode16!(case: :lower)
+      opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, nil, nil})
+      request = fn ->
+        browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
+        |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+        |> Router.call(opts)
+      end
+      assert {:error, :synthetic_native} = Transaction.run([], fn _ ->
+        assert {:ok, %{num_rows: 1}} = Transaction.query("""
+          INSERT INTO harklight.auth_sessions
+            (token_hash,person_id,principal_key,kind,principal_revision,attributes)
+          SELECT $1,person_id,key,'native',revision,$4 FROM harklight.principals
+          WHERE person_id=$2 AND key=$3 AND kind='device'
+          """, [hash, person, principal.key, Attributes.encode(%{pending: false})])
+        assert %{status: 200, body: ^changed} = request.() |> group_view()
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.auth_sessions SET attributes=$2 WHERE token_hash=$1", [hash, Attributes.encode(%{pending: true})])
+        assert %{status: 403} = request.()
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.auth_sessions SET attributes=$2 WHERE token_hash=$1", [hash, Attributes.encode(%{pending: false})])
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2", [person, principal.key])
+        assert %{status: 401} = request.()
+        {:error, :synthetic_native}
+      end)
     end
 
     defp verify_entry_feed_views(history, person) do
