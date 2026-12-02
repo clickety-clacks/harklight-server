@@ -30,7 +30,7 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
     terminal = Map.get(record, :terminal)
 
     cond do
-      not fyi?(record.message) -> :ineligible
+      not (fyi?(record.message) or Message.progress_message?(record.message)) -> :ineligible
       Map.has_key?(record, "full_bounced_at_ms") -> :ineligible
       match?(%{state: "retracted"}, terminal) -> :ineligible
       match?(%{"state" => "retracted"}, terminal) -> :ineligible
