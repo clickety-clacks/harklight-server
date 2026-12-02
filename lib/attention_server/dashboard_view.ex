@@ -368,6 +368,13 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Invitation ready", body, chrome)
   end
 
+  def approval_failure(person, message, chrome) do
+    body =
+      ~s(<h1>Request not updated</h1><section><p role="alert">#{escape(message)}</p><p><a href="/devices">Back to Devices</a></p></section>)
+
+    layout(person, "Request not updated", body, chrome)
+  end
+
   def review_pending(person, code, request, chrome \\ []) do
     key = request[:key]
     deadline = request[:expires_at]
@@ -377,6 +384,7 @@ defmodule AttentionServer.DashboardView do
     agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
     heading = if agent_only?, do: "Approve this Agent?", else: "Approve this device?"
     approval = if agent_only?, do: "Approve this exact Agent", else: "Approve this exact device"
+    sender_ids_required? = agent_only? or Keyword.get(chrome, :sender_ids_required, false)
 
     body =
       ~s(<h1>#{heading}</h1>) <>
@@ -388,10 +396,10 @@ defmodule AttentionServer.DashboardView do
           key,
           deadline,
           approval,
-          if(agent_only?, do: :required, else: :optional)
+          {sender_ids_required?, Keyword.get(chrome, :sender_input, ""), Keyword.get(chrome, :sender_error)}
         ) <>
         action_form(code, "decline", key, deadline, "Decline") <>
-        ~s(</section><p><a href="/devices">Back to devices</a></p>)
+        ~s(</section><p><a href="/devices">Back to devices</a></p><script src="/devices/approval.js" defer></script>)
 
     layout(person, "Review device", body, chrome)
   end
@@ -408,14 +416,24 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Remove device", body, chrome)
   end
 
-  defp action_form(code, action, key, deadline, label, sender_requirement \\ nil) do
+  # OTP's sender regex includes U+180E in whitespace and accepts U+FEFF.
+  @sender_id_pattern ~S([a-z][a-z0-9+.\-]*:[^\p{White_Space}\u180E,\p{Cc}]+)
+  @sender_space ~S(\p{White_Space}*)
+  @sender_list_pattern "#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space}(?:,#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space})*"
+
+  defp action_form(code, action, key, deadline, label, sender_state \\ nil) do
     sender_field =
-      if sender_requirement do
-        required = if sender_requirement == :required, do: " required", else: ""
-        qualifier = if sender_requirement == :required, do: "required", else: "optional"
-        ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/"#{required}><p>The approved device may send as these IDs. An ID ending in / covers every ID that begins with it.</p>|
-      else
-        ""
+      case sender_state do
+        {required?, value, error} ->
+          required = if required?, do: " required", else: ""
+          qualifier = if required?, do: "required", else: "optional"
+          invalid = if error, do: ~s( aria-invalid="true"), else: ""
+          hidden = if error, do: "", else: " hidden"
+
+          ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/" pattern="#{@sender_list_pattern}" data-sender-pattern="#{@sender_id_pattern}" value="#{escape(value)}" aria-describedby="sender-hint sender-error"#{required}#{invalid}><p id="sender-hint">A sender ID is the name this device sends Harklight messages as. Use namespace:name, for example <code>app:my-agent</code>. Separate multiple IDs with commas. An ID ending in / covers every ID that begins with it. For example, <code>app:agent/</code> covers <code>app:agent/build</code>.</p><p id="sender-error" class="fingerprint" role="alert"#{hidden}>#{escape(error || "")}</p>|
+
+        nil ->
+          ""
       end
 
     ~s(<form action="/devices/waiting/#{escape(code)}/#{action}" method="post"><input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">#{sender_field}<button class="button" type="submit">#{escape(label)}</button></form>)
@@ -499,6 +517,7 @@ defmodule AttentionServer.DashboardView do
     base_css() <>
       ".notice{padding:12px;background:#fff3d8;border-radius:8px}" <>
       ".notice[role=alert]{color:#6b1717;background:#fff0ef}" <>
+      ".button:disabled{opacity:.6;cursor:not-allowed}" <>
       ".button.danger{background:#a12828}" <>
       ".fingerprint{overflow-wrap:anywhere;word-break:break-word}" <>
       "label{display:block;margin-top:18px;font-weight:600}" <>
