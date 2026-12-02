@@ -25,6 +25,12 @@ defmodule AttentionServer.Placement do
     end
   end
 
+  def baseline_view(items),
+    do: %{algorithm: "baseline", basis: "selected", entries: place("baseline", items, [], nil)}
+
+  def fallback_view(items),
+    do: %{algorithm: "jev-set", basis: "fallback", entries: place("baseline", items, [], nil)}
+
   def reassess(%Engine{} = engine, person, previous, selected \\ nil) do
     case algorithm(selected || choice(engine, person)) do
       nil ->

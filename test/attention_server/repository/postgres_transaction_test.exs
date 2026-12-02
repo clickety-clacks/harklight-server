@@ -601,11 +601,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
     end
 
-    test "typed bulk Seen atomically resolves a baseline thread anchor and preserves its chat rank" do
+    test "typed bulk Seen matches known baseline and fallback thread and chat ranks" do
       alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
       alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Migration.ImportAnswers
-      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, OrdinarySeen, Streams}
+      alias AttentionServer.Repository.Postgres.{BaselineRanks, InboxCounts, InboxRanks, OrdinarySeen, Streams}
 
       person = "typed-seen-recipient"
       device = "typed-seen-device"
@@ -716,6 +716,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       records = for {position, thread} <- [{2, "synthetic-thread"}, {3, "other-thread"}], into: %{} do
         sibling = "typed-seen-#{position}"
         sibling_message = Map.put(message, "thread", thread)
+        sibling_message = if position == 3, do: Map.put(sibling_message, "urgency", "high"), else: sibling_message
         sibling_key = {person, elem(key, 1), sibling}
         sibling_record = %{accepted_seq: position, free_order: position, revision: 1,
                            terminal: nil, message: sibling_message}
@@ -753,14 +754,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         messages: messages, persons: %{person => 6}, events: events,
         conversation_events: %{{person, 11} => reply}
       })
-      source_rank = fn engine, prior ->
+      source_rank = fn engine, prior, algorithm, basis ->
         {items, replies} = Placement.ranking_projection(engine, person)
         entries = Placement.place("baseline", items, [], nil)
-        {view, _} = Placement.client_view(engine, person, %{algorithm: "baseline", basis: "selected"}, entries, replies)
+        {view, _} = Placement.client_view(engine, person, %{algorithm: algorithm, basis: basis}, entries, replies)
         Resources.ranks(engine, person, view, prior)
       end
 
-      prior = source_rank.(before, %{})
+      prior = source_rank.(before, %{}, "baseline", "selected")
       keys = Resources.rank_unit_keys(prior)
       assert Enum.sort_by(Map.keys(keys), &keys[&1]) == ~w(ri4 i4 i2 i3)
 
@@ -786,8 +787,58 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         "UPDATE harklight.people SET settings = $2 WHERE id = $1",
         [person, Attributes.encode(%{algorithm_choices: "jev-set"})])
       assert {:error, :rank_projection_unavailable} = answer.()
+      fallback_answer = fn basis ->
+        OrdinarySeen.answer(person, item, 1, actor, op, at, fn row, terminal, entry, now ->
+          BaselineRanks.refresh(row, terminal, entry, now, basis)
+        end)
+      end
+      fallback = source_rank.(before, keys, "jev-set", "fallback")
+      refute fallback == prior
+      for basis <- [nil, :jev_selected, :jev_fallback] do
+        assert {:error, :rank_projection_unavailable} =
+          Transaction.run([], fn _ -> fallback_answer.(basis) end)
+      end
       assert {:ok, %{rows: [[nil]]}} = Transaction.query(
         "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
+      assert {:ok, 3} = fact.(InboxCounts.family(), person)
+      assert {:ok, [], false, 0} = Streams.person_page(person, 0, 20)
+
+      assert {:error, :fallback_fixture} = Transaction.run([], fn _ ->
+        scope = {person, ""}
+        assert {:ok, head} = Transaction.lock_stream(scope, 1)
+        assert :ok = InboxRanks.replace(person, before, prior, fallback, head, at)
+        assert {:ok, start_head} = Transaction.lock_stream(scope, 1)
+        assert {:ok, :marked} = fallback_answer.(:jev_fallback)
+        assert {:ok, %{rows: [[encoded]]}} = Transaction.query(
+          "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
+        assert {:ok, terminal} = Attributes.decode(encoded)
+        resolved = Engine.put_message(before, key, %{before.messages[key] | terminal: terminal})
+        fallback_keys = Resources.rank_unit_keys(fallback)
+        expected = source_rank.(resolved, fallback_keys, "jev-set", "fallback")
+        expected_keys = Resources.rank_unit_keys(expected)
+        assert expected["i4"]["section"] == "resolved"
+        assert is_map(expected["i4"]["_reply"])
+
+        for {item_id, rank} <- expected do
+          stored = [person, item_id, rank["key"], JSON.encode!(rank)]
+          assert {:ok, ^stored} = fact.("client_ranks", {person, item_id})
+        end
+        for {unit, rank_key} <- expected_keys do
+          assert {:ok, [^person, ^unit, ^rank_key]} = fact.("client_rank_keys", {person, unit})
+        end
+
+        order = expected |> Enum.map(fn {item_id, rank} -> {item_id, rank["key"]} end) |> Enum.sort_by(&elem(&1, 1))
+        assert {:ok, {^order, false}} = InboxRanks.page(person, nil, 10)
+        stamped = for {item_id, rank} <- expected, rank != fallback[item_id] do
+          {:ok, changed_key} = Resources.person_item_key(resolved, person, item_id)
+          ChangeLog.item_resource(changed_key)
+        end
+        assert {:ok, changes, false, final_head} = Streams.person_page(person, start_head, 20)
+        assert Enum.map(changes, & &1.resource_id) == ["counts", "settings"] ++ Enum.sort(stamped)
+        assert final_head == start_head + 3 + length(stamped)
+        {:error, :fallback_fixture}
+      end)
+
       assert {:ok, _} = Transaction.query(
         "UPDATE harklight.people SET settings = $2 WHERE id = $1",
         [person, Attributes.encode(%{algorithm_choices: "baseline"})])
@@ -798,7 +849,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
       assert {:ok, terminal} = Attributes.decode(encoded_terminal)
       resolved = Engine.put_message(before, key, %{before.messages[key] | terminal: terminal})
-      expected = source_rank.(resolved, keys)
+      expected = source_rank.(resolved, keys, "baseline", "selected")
       expected_units = Resources.rank_unit_keys(expected)
       assert Enum.sort_by(Map.keys(expected_units), &expected_units[&1]) == ~w(ri4 i3 i2 i4)
       assert expected["i4"]["section"] == "resolved"

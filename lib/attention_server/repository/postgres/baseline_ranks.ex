@@ -35,17 +35,19 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   ORDER BY entry.position LIMIT $3
   """
 
-  def refresh(row, terminal, _entry, at), do: reproject(row, {:answered, terminal}, at)
-  def remove(row, at), do: reproject(row, :bounced, at)
+  # The explicit basis is supplied by a caller that knows the source view.
+  # Stored rank order alone cannot establish a fallback or a selected Jev view.
+  def refresh(row, terminal, _entry, at, basis \\ :baseline),
+    do: reproject(row, {:answered, terminal}, basis, at)
 
-  # Check the pre-transition view against the retained rank before publishing a
-  # new order. The selected and fallback Jev views need more than these facts.
-  defp reproject(%{key: {person, _, _} = key, epoch: epoch}, transition, at) do
+  def remove(row, at), do: reproject(row, :bounced, :baseline, at)
+
+  defp reproject(%{key: {person, _, _} = key, epoch: epoch}, transition, basis, at) do
     scope = {person, ""}
 
     with true <- Repo.in_transaction?(),
          {:ok, %{attributes: settings}} <- Settings.for_person(person),
-         "baseline" <- Map.get(settings, :algorithm_choices, "baseline"),
+         {:ok, view} <- known_view(basis, Map.get(settings, :algorithm_choices, "baseline")),
          {:ok, head} <- Transaction.lock_stream(scope, epoch),
          :ok <- InboxRanks.source_ready(person),
          :ok <- InboxRanks.require_order(person),
@@ -55,9 +57,9 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          {:ok, prior_record} <- before_record(next.messages[key], transition),
          {:ok, prior, keys} <- prior_ranks(person, items),
          previous = Engine.put_message(next, key, prior_record),
-         :ok <- check_prior(prior, rank(previous, person, keys)),
+         :ok <- check_prior(prior, rank(previous, person, keys, view)),
          ^keys <- Resources.rank_unit_keys(prior),
-         ranks = rank(next, person, keys),
+         ranks = rank(next, person, keys, view),
          :ok <- InboxRanks.replace(person, next, prior, ranks, head, at) do
       :ok
     else
@@ -67,6 +69,10 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     end
   end
 
+  defp known_view(:baseline, "baseline"), do: {:ok, &Placement.baseline_view/1}
+  defp known_view(:jev_fallback, "jev-set"), do: {:ok, &Placement.fallback_view/1}
+  defp known_view(_basis, _choice), do: {:error, :rank_projection_unavailable}
+
   defp before_record(%{terminal: terminal} = record, {:answered, terminal}),
     do: {:ok, %{record | terminal: nil}}
 
@@ -75,11 +81,10 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
   defp before_record(_, _), do: {:error, :rank_projection_unavailable}
 
-  defp rank(engine, person, previous) do
+  defp rank(engine, person, previous, build_view) do
     {items, replies} = Placement.ranking_projection(engine, person)
-    entries = Placement.place("baseline", items, [], nil)
-    view = %{algorithm: "baseline", basis: "selected"}
-    {shown, _} = Placement.client_view(engine, person, view, entries, replies)
+    view = build_view.(items)
+    {shown, _} = Placement.client_view(engine, person, view, view.entries, replies)
     Resources.ranks(engine, person, shown, previous)
   end
 

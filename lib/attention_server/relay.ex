@@ -3392,14 +3392,10 @@ defmodule AttentionServer.Relay do
     view =
       cond do
         choice == "baseline" ->
-          %{
-            algorithm: "baseline",
-            basis: "selected",
-            entries: Placement.place(choice, items, [], nil)
-          }
+          Placement.baseline_view(items)
 
         not jev_ready?(state) ->
-          fallback_view(items)
+          Placement.fallback_view(items)
 
         match?(%{algorithm: "jev-set", basis: "selected"}, previous) ->
           %{
@@ -3415,7 +3411,7 @@ defmodule AttentionServer.Relay do
           }
 
         true ->
-          fallback_view(items)
+          Placement.fallback_view(items)
       end
 
     put_priority_view(state, person, view, reply_summary)
@@ -3426,13 +3422,6 @@ defmodule AttentionServer.Relay do
       do: state,
       else: ensure_priority_view(state, person)
   end
-
-  defp fallback_view(items),
-    do: %{
-      algorithm: "jev-set",
-      basis: "fallback",
-      entries: Placement.place("baseline", items, [], nil)
-    }
 
   defp put_priority_view(state, person, view, reply_summary) do
     previous = Map.get(state.priority_views, person)
@@ -3678,7 +3667,7 @@ defmodule AttentionServer.Relay do
 
                 put_scored_priority_view(state, person, items, entries, reply_summary)
               else
-                {put_priority_view(state, person, fallback_view(items), reply_summary), false}
+                {put_priority_view(state, person, Placement.fallback_view(items), reply_summary), false}
               end
 
             state =
@@ -3711,7 +3700,7 @@ defmodule AttentionServer.Relay do
 
           _ ->
             state
-            |> put_priority_view(person, fallback_view(items), reply_summary)
+            |> put_priority_view(person, Placement.fallback_view(items), reply_summary)
             |> schedule_priority_retry(person, 1)
         end
       else
@@ -3772,7 +3761,7 @@ defmodule AttentionServer.Relay do
       {:error, reason} ->
         Diagnostics.failure(:bounce_schedule, :score_selection_commit, reason, :unavailable)
 
-        {put_priority_view(state, person, fallback_view(items), reply_summary), true}
+        {put_priority_view(state, person, Placement.fallback_view(items), reply_summary), true}
     end
   end
 
@@ -3859,7 +3848,7 @@ defmodule AttentionServer.Relay do
 
   defp set_fallback_priority_view(state, person) do
     {items, reply_summary} = Placement.ranking_projection(state.store.engine, person)
-    put_priority_view(state, person, fallback_view(items), reply_summary)
+    put_priority_view(state, person, Placement.fallback_view(items), reply_summary)
   end
 
   defp clear_priority_cache(state, person) do
