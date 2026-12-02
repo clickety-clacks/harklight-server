@@ -4150,32 +4150,7 @@ defmodule AttentionServer.Engine do
       record ->
         {next, seq} = next_seq(engine, person)
 
-        terminal = %{
-          state: if(answer?, do: "answered", else: frame["state"]),
-          at: if(answer?, do: committed_at, else: frame["at"]),
-          by: if(answer?, do: "answer", else: Map.get(frame, "by")),
-          answer_present: answer?,
-          answer: if(answer?, do: frame["answer"], else: nil),
-          actor: actor,
-          actor_id: actor_id,
-          actor_kind: kind,
-          op_id: op,
-          seq: seq
-        }
-
-        # Client API v2 records which answer path was taken (contract rulings
-        # round 16); today's frames carry none, so their terminals keep their shape.
-        terminal =
-          if answer? and is_binary(frame["answer_path"]),
-            do: Map.put(terminal, :answer_path, frame["answer_path"]),
-            else: terminal
-
-        # A choice's optional note (features.choice_notes) is kept beside the
-        # stored answer, which stays the choice's raw value.
-        terminal =
-          if answer? and is_binary(frame["answer_note"]),
-            do: Map.put(terminal, :answer_note, frame["answer_note"]),
-            else: terminal
+        terminal = terminal_record(frame, answer?, %{key: actor, id: actor_id, kind: kind}, op, seq, committed_at)
 
         reply =
           %{"seq" => seq}
@@ -4233,6 +4208,33 @@ defmodule AttentionServer.Engine do
           end
 
         {:ok, next, reply}
+    end
+  end
+
+  @doc false
+  def terminal_record(frame, answer?, actor, op, seq, committed_at) do
+    terminal = %{
+      state: if(answer?, do: "answered", else: frame["state"]),
+      at: if(answer?, do: committed_at, else: frame["at"]),
+      by: if(answer?, do: "answer", else: Map.get(frame, "by")),
+      answer_present: answer?,
+      answer: if(answer?, do: frame["answer"], else: nil),
+      actor: actor.key,
+      actor_id: actor.id,
+      actor_kind: actor.kind,
+      op_id: op,
+      seq: seq
+    }
+
+    # Preserve the choice value independently of its optional path and note.
+    if answer? do
+      Enum.reduce([{:answer_path, frame["answer_path"]}, {:answer_note, frame["answer_note"]}],
+        terminal, fn
+          {key, value}, acc when is_binary(value) -> Map.put(acc, key, value)
+          _, acc -> acc
+        end)
+    else
+      terminal
     end
   end
 
