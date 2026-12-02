@@ -134,19 +134,11 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   defp bulk_seen_operation(record, item, revision) do
-    if record.message["answer_ui"] == Message.seen_descriptor() and
-         not running_bulk_seen_progress?(record.message),
+    if record.message["answer_ui"] == Message.seen_descriptor(),
       do: {:answer, item, revision, {:choice, "seen"}},
       else: {:seen, item}
   end
 
-  defp running_bulk_seen_progress?(%{"progress" => %{"percent" => percent}})
-       when is_number(percent) and percent >= 100,
-       do: false
-
-  defp running_bulk_seen_progress?(message), do: Message.progress_message?(message)
-
-  @doc false
   def post_seen(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),

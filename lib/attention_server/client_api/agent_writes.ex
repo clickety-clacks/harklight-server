@@ -802,7 +802,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          :ok <- files(body),
          :ok <- if_match(match, record.revision),
          {:ok, message} <- content(body),
-         true <- (is_nil(record.answer_policy) == (message["message_type"] == "fyi")) ||
+         true <- (is_nil(record.answer_policy) == (message["message_type"] in ["fyi", "progress"])) ||
                    {:error, "invalid_field", "message_type"},
          message <- Map.merge(message, %{"sender_id" => record.sender_id, "message_id" => record.id}),
          :ok <- shared_content_valid(message),
@@ -885,7 +885,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp opaque_id?(value), do: is_binary(value) and byte_size(value) in 1..128
 
-  defp shared_answer_policy(%{"message_type" => "fyi"}, body) do
+  defp shared_answer_policy(%{"message_type" => type}, body) when type in ["fyi", "progress"] do
     if Map.has_key?(body, "answer_policy"),
       do: {:error, "invalid_field", "answer_policy"},
       else: {:ok, nil}
