@@ -317,6 +317,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
     test "due ordinary Seen preserves soft-bounce visibility and atomically removes a full bounce" do
       alias AttentionServer.{AgentChangeLog, BounceDecision, ChangeLog, Engine, JSON, Placement}
+      alias AttentionServer.AgentAPI.Advisories
       alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Repository.Postgres.{AgentMessage, InboxCounts, InboxRanks, Items, OrdinarySeen, Streams}
 
@@ -370,6 +371,24 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         decided = decision.messages[key]
         expected_notice =
           if legacy?, do: decision.advisory_feeds[route].entries[4], else: hd(Map.values(decided["item_advisories"]))
+        prior_legacy =
+          if legacy? do
+            first = Map.merge(expected_notice, %{
+              "advisory_id" => "aef10a0b-a575-46b9-a7fd-177793372690",
+              "advisory_seq" => 1,
+              "request_revision" => 1
+            })
+
+            %{
+              1 => first,
+              2 => Map.merge(first, %{"advisory_seq" => 2, "message_id" => "other-item",
+                                      "advisory_id" => "a29a8a49-e3d0-4cee-92be-e4f20ac0a4f1"}),
+              3 => Map.merge(first, %{"advisory_seq" => 3, "sender_id" => "app:other",
+                                      "advisory_id" => "4e367d03-caeb-44aa-83dd-95126cdfe2d4"})
+            }
+          else
+            %{}
+          end
         assert BounceDecision.fully_bounced?(decided) == not earlier_open?
 
         assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
@@ -389,6 +408,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             INSERT INTO harklight.origin_feed_entries VALUES ($1,$2,$3,7,$4)
             """, [person, origin, handle, Attributes.encode(origin_revision)])
           put_certificate_fact("advisory_feeds", {:advisory, route, :high}, 3)
+          for {position, entry} <- prior_legacy do
+            assert {:ok, _} = Transaction.query("""
+              INSERT INTO harklight.advisory_feed_entries VALUES ($1,$2,$3,$4,$5)
+              """, [person, origin, handle, position, Attributes.encode(entry)])
+          end
+          assert {:ok, _} = Transaction.query("""
+            INSERT INTO harklight.advisory_feed_receipts VALUES ($1,$2,$3,$4)
+            """, [person, origin, handle, prior_legacy[1]["advisory_id"]])
         end
         assert {:ok, _} = Transaction.query("""
           INSERT INTO harklight.messages (id, person_id, origin_key, sender_id, message_id,
@@ -453,7 +480,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           assert {:ok, [], false, 12} = Streams.agent_page({person, origin}, 12, 20, nil, true)
           if legacy? do
             assert {:ok, %{rows: [[3, false]]}} = Transaction.query("""
-              SELECT high, EXISTS (SELECT 1 FROM harklight.advisory_feed_entries WHERE person_id=$1)
+              SELECT high, EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
+                WHERE person_id=$1 AND position>3)
               FROM harklight.allocation_highs WHERE person_id=$1 AND kind='advisory_feed'
               """, [person])
 
@@ -496,7 +524,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           if legacy? do
             assert {:ok, %{rows: [[4, encoded]]}} = Transaction.query("""
               SELECT position, body FROM harklight.advisory_feed_entries
-              WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3
+              WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=4
               """, [person, origin, handle])
             assert {:ok, notice} = Attributes.decode(encoded)
             for {part, value} <- [{:high, 4}, {{:entry, 4}, notice}] do
@@ -528,7 +556,31 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert {:ok, {^expected_page, false}} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
         agent_read = Transaction.snapshot(fn -> AgentMessage.read({person, origin}, item, :self_hosted) end)
         if legacy? do
-          assert {:error, :storage_unavailable} = agent_read
+          assert {:ok, %{"message" => %{"advisories" => [first, current] = advisories}}} = agent_read
+          assert first["delivered"] and first["moot"]
+          refute current["delivered"] or current["moot"]
+          source = %{
+            decision
+            | advisory_feeds: %{route => %{
+                high: 4,
+                entries: Map.put(prior_legacy, 4, advisory),
+                receipts: MapSet.new([prior_legacy[1]["advisory_id"]])
+              }},
+              route_b_index: %{decision.route_b_index | agent_feed?: true}
+          }
+          assert advisories == Advisories.for_message(Engine.rebuild_route_b_index(source), {person, origin}, key)
+          assert {:error, :not_found} =
+            Transaction.snapshot(fn -> AgentMessage.read({person, device}, item, :self_hosted) end)
+
+          assert {:error, :large_advisory_fixture} =
+            Transaction.run([], fn _ ->
+              assert {:ok, _} = Transaction.query("""
+                UPDATE harklight.allocation_highs SET high=257
+                WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+                """, [person, origin, handle])
+              assert {:error, :storage_unavailable} = AgentMessage.read({person, origin}, item, :self_hosted)
+              {:error, :large_advisory_fixture}
+            end)
         else
           assert {:ok, %{"message" => %{"advisories" => [%{"moot" => false, "decided_at_rev" => 12}]}}} = agent_read
         end

@@ -4,7 +4,14 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   alias AttentionServer.{ChangeLog, Conversation, Engine}
   alias AttentionServer.ClientAPI.{AgentResources, Resources}
   alias AttentionServer.Repository.AgentItems
-  alias AttentionServer.Repository.Postgres.{Attributes, BounceContext, EntryViews, Items, Transaction}
+  alias AttentionServer.Repository.Postgres.{
+    Attributes,
+    BounceContext,
+    EntryViews,
+    Items,
+    LegacyAdvisories,
+    Transaction
+  }
   alias AttentionServer.Store.AuthSchema
 
   @max_position 9_223_372_036_854_775_807
@@ -110,36 +117,34 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   defp facts({person, origin} = scope, key, record) do
     session = {person, origin, record.session_handle}
 
-    with :ok <- supported_advisories(session),
-         {:ok, advisory_context} <- item_advisory_context(key, record),
+    with {:ok, legacy} <- LegacyAdvisories.facts(session, key),
+         {:ok, advisory_context} <- advisory_context(key, record, legacy),
          {:ok, availability} <- fact(:origin_sessions, session),
          {:ok, terminal} <- terminal_delivery(scope, key, record) do
-      {:ok,
-       struct!(Engine, Map.merge(Map.merge(terminal, advisory_context), %{
-         messages: %{key => record},
-         origin_sessions: %{session => availability}
-       }))}
+      facts =
+        legacy
+        |> Map.merge(terminal)
+        |> Map.merge(advisory_context)
+        |> Map.merge(%{
+          messages: %{key => record},
+          origin_sessions: %{session => availability}
+        })
+
+      {:ok, struct!(Engine, facts)}
     end
   end
 
-  # Legacy advisories lack a relational per-message key. Keep that scope
-  # unavailable until it has an indexed projection, instead of scanning
-  # every advisory in the session on an item read.
-  defp supported_advisories({person, origin, handle}) do
-    case Transaction.query(
-           """
-           SELECT EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
-             WHERE person_id = $1 AND origin_key = $2 AND session_handle = $3)
-           """,
-           [person, origin, handle]
-         ) do
-      {:ok, %{rows: [[false]]}} -> :ok
-      _ -> {:error, :storage_unavailable}
-    end
+  defp advisory_context(key, %{terminal: nil} = record, legacy) do
+    item_notices = Map.get(record, "item_advisories", %{})
+
+    if map_size(legacy) > 0 or map_size(item_notices) > 0,
+      do: pending_advisory_context(key, record),
+      else: {:ok, %{}}
   end
 
-  defp item_advisory_context({person, _, _} = key, %{"item_advisories" => advisories, terminal: nil} = record)
-       when map_size(advisories) > 0 do
+  defp advisory_context(_key, _record, _legacy), do: {:ok, %{}}
+
+  defp pending_advisory_context({person, _, _} = key, record) do
     with :ok <- EntryViews.ready(person, Resources.item_id(record)),
          {:ok, %{current_substantive_revision: current} = state} when is_integer(current) <-
            fact(:bounce_revisions, key),
@@ -153,8 +158,6 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
       _ -> {:error, :storage_unavailable}
     end
   end
-
-  defp item_advisory_context(_key, _record), do: {:ok, %{}}
 
   defp terminal_delivery({person, _} = scope, key, %{terminal: %{state: "answered", seq: position} = terminal} = record) do
     if Conversation.terminal_author(record, terminal) == "person" do
