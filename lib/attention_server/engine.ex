@@ -2445,7 +2445,8 @@ defmodule AttentionServer.Engine do
     end)
   end
 
-  defp due_default?(%{terminal: nil} = record, now_ms)
+  @doc false
+  def due_default?(%{terminal: nil} = record, now_ms)
        when not is_map_key(record, "full_bounced_at_ms") do
     accepted_at = Map.get(record, :revision_accepted_at, Map.get(record, :accepted_at))
 
@@ -2455,7 +2456,7 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp due_default?(_, _), do: false
+  def due_default?(_, _), do: false
 
   defp commit_default_answer(engine, {person, _sender, _id} = key, record, now_ms) do
     accepted_at = Map.get(record, :revision_accepted_at, Map.get(record, :accepted_at))

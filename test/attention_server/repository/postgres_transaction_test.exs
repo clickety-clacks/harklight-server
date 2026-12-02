@@ -683,6 +683,144 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert head == 4 + length(stamped)
     end
 
+    @tag :tmp_dir
+    test "staged Bulk Seen matches mixed FORMAT32 batch results and rechecks each device row", %{tmp_dir: dir} do
+      alias AttentionServer.{BrowserAuth, DeviceIdentity, DeviceProof, JSON, Relay, TLSFixtures}
+      alias AttentionServer.ClientAPI.{Auth, Context, Resources, Router, Writes}
+      alias AttentionServer.Repository.Postgres.{BulkSeen, Identities}
+      alias AttentionServer.Store.AuthSchema
+
+      certificates = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certificates) end)
+      der = TLSFixtures.certificate_der!(certificates, "a1")
+      assert {:ok, device} = DeviceIdentity.from_certificate(der)
+      person = "seen-http-account"
+      origin = "seen-http-origin"
+      native = "seen-http-native"
+      sender = "app:synthetic"
+      relay = start_supervised!({Relay, [store_path: Path.join(dir, "seen.sqlite3")]})
+      assert :ok = Relay.setup_person(relay, person)
+      for key <- [device, origin], do: assert(:ok = Relay.setup_device(relay, person, key))
+      assert :ok = Relay.setup_sender(relay, origin, sender)
+      assert :ok = Relay.setup_sender(relay, device, sender)
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      for key <- [device, origin, native] do
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'device', 1)",
+          [key, person])
+      end
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.sender_grants VALUES ($1,$2)", [device, sender])
+
+      for index <- 1..2 do
+        id = "seen-http-#{index}"
+        key = {person, sender, id}
+        send = %{"v" => 1, "type" => "forward",
+                 "op_id" => "a27778ae-25bb-4c79-a39a-f05d1516fbd#{index}",
+                 "message" => %{"sender_id" => sender, "message_id" => id, "created_at" => 1,
+                                "title" => "Synthetic Seen fixture"}}
+        assert {:ok, wire} = Relay.request_line(relay, origin, JSON.encode!(send) <> "\n")
+        assert {:ok, %{"type" => "ok"}} = JSON.decode_line(wire)
+
+        engine = :sys.get_state(relay).store.engine
+        record = Map.fetch!(engine.messages, key)
+        attributes = Map.take(record, [:revision_accepted_at, :revisions, :files_by_revision])
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.messages (id, person_id, origin_key, sender_id, message_id,
+                                          revision, accepted_at_ms, accepted_position, attributes)
+          VALUES ($1,$2,$3,$4,$1,1,$5,$6,$7)
+          """, [id, person, origin, sender, record.accepted_at, record.accepted_seq,
+                 Attributes.encode(attributes)])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.message_revisions VALUES ($1,1,$2,$3)",
+          [id, record.accepted_at, Attributes.encode(record.message)])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.message_recipients VALUES ($1,$2,$3,NULL,$4)",
+          [id, person, Resources.item_id(record), Attributes.encode(%{visible: true, substantive_revision: 1})])
+
+        if bounce = engine.bounce_revisions[key] do
+          put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key}, bounce)
+        end
+      end
+
+      bearer = BrowserAuth.new_secret()
+      hash = bearer |> DeviceProof.digest() |> Base.decode16!(case: :lower)
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.auth_sessions
+          (token_hash, person_id, principal_key, kind, principal_revision, attributes)
+        VALUES ($1,$2,$3,'native',1,$4)
+        """, [hash, person, native, Attributes.encode(%{pending: true})])
+
+      row = fn item, revision -> %{"item_id" => item, "request_revision" => revision} end
+      request = fn items ->
+        Plug.Test.conn(:post, "/v2/items/seen", JSON.encode!(%{"items" => items}))
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+      end
+      certificate = fn items ->
+        request.(items)
+        |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: der})
+        |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+      end
+      bearer_request = fn items ->
+        request.(items) |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
+      end
+      flags = %{shared_messages: false, groups: false}
+      ctx = %Context{relay: nil, principal: nil, request_id: "fixture", shared_features: flags}
+      certificate_auth = {:certificate, :self_hosted}
+      pg = fn conn, auth -> Writes.post_postgres_bulk_seen(conn, ctx, auth) end
+      old = Router.init(relay: relay, auth: :device)
+      inactive = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      capability = %{shared?: false, groups?: false}
+      op = "11d1330f-d551-4e38-b0c1-8169df661da3"
+
+      with_pg_auth_generation(AuthSchema.supported_generation(), fn ->
+        assert %{status: 404} = Router.call(certificate.([row.("i1", 1)]), inactive)
+        malformed = [row.("i1", 1), row.("i2", 0)]
+        for response <- [Router.call(certificate.(malformed), old), pg.(certificate.(malformed), certificate_auth)] do
+          assert %{status: 400, resp_body: validation} = response
+          assert {:ok, %{"error" => "invalid_field", "field" => "items", "retryable" => false}} =
+            JSON.decode_line(validation <> "\n")
+        end
+        assert %{status: 401} = pg.(request.([]), certificate_auth)
+        assert %{status: 403, assigns: %{client_api_error: "forbidden"}} =
+          pg.(bearer_request.([row.("i2", 1)]), :web)
+
+        mixed = [row.("i1", 2), row.("shared_missing", 1), row.("i1", 1), row.("i1", 1)]
+        assert %{status: 200, resp_body: outcomes} = Router.call(certificate.(mixed), old)
+        assert %{status: 200, resp_body: ^outcomes} = pg.(certificate.(mixed), certificate_auth)
+        assert {:ok, %{"results" => results}} = JSON.decode_line(outcomes <> "\n")
+        assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible marked already_seen)
+
+        assert {:ok, admitted} = Auth.device(certificate.([]), {:postgres, :self_hosted})
+        assert {:ok, _} = Transaction.query(
+          "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
+        assert %{status: 403, assigns: %{client_api_error: "account_paused"}} =
+          pg.(certificate.([row.("i2", 1)]), certificate_auth)
+        assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
+
+        assert {:ok, _} = Transaction.query(
+          "UPDATE harklight.people SET delivery_state='RESTORED' WHERE id=$1", [person])
+        assert {:ok, _} = Transaction.query(
+          "UPDATE harklight.principals SET revoked=true WHERE key=$1", [device])
+        assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
+        assert %{status: 401} = pg.(certificate.([row.("i2", 1)]), certificate_auth)
+
+        update_session = fn pending ->
+          assert {:ok, _} = Transaction.query(
+            "UPDATE harklight.auth_sessions SET attributes=$2 WHERE token_hash=$1",
+            [hash, Attributes.encode(%{pending: pending})])
+        end
+        update_session.(false)
+        assert {:ok, admitted_native} = Auth.web(bearer_request.([]), Identities, :postgres)
+        update_session.(true)
+        assert :ineligible = BulkSeen.run_row(admitted_native, :web, "i2", 1, capability, flags, op, 5)
+        update_session.(false)
+        assert %{status: 200, resp_body: response} = pg.(bearer_request.([row.("i2", 1)]), :web)
+        assert {:ok, %{"results" => [%{"outcome" => "marked"}]}} = JSON.decode_line(response <> "\n")
+      end)
+    end
+
     test "inbox rank pages require completed projection and seek within one person's bytewise order" do
       alias AttentionServer.JSON
       alias AttentionServer.Repository.Postgres.InboxRanks

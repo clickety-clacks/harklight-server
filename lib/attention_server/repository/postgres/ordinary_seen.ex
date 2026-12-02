@@ -1,7 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
   @moduledoc false
 
-  alias AttentionServer.Message
+  alias AttentionServer.{Engine, Message}
   alias AttentionServer.ClientAPI.BulkSeen
 
   alias AttentionServer.Repository.Postgres.{
@@ -13,6 +13,33 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
     SeenMarker,
     Transaction
   }
+
+  def apply(%{kind: :device, person: person, key: key} = actor, item, revision, op, at) do
+    eligible_item(person, item, revision, fn row ->
+      cond do
+        Engine.due_default?(row.record, at) ->
+          {:error, :default_answer_unavailable}
+
+        not Message.uuid?(op) ->
+          {:error, :invalid_operation}
+
+        true ->
+          case BulkSeen.operation(row.record) do
+            :answer ->
+              SeenAnswer.persist(
+                row,
+                Map.put_new(actor, :id, key),
+                op,
+                at,
+                &BaselineRanks.refresh/4
+              )
+
+            :seen ->
+              SeenMarker.persist(row, actor, op, at)
+          end
+      end
+    end)
+  end
 
   # The batch caller authenticates the device and owns this row's transaction.
   def mark(person, item, revision, %{kind: :device, person: person} = actor, op, at) do

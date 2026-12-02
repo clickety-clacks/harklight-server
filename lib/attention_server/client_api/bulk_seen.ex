@@ -17,6 +17,15 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
 
   defp snapshot_item?(_row), do: false
 
+  def results(items, mark) do
+    Enum.map(items, fn %{"item_id" => item, "request_revision" => revision} = row ->
+      Map.put(row, "outcome", Atom.to_string(mark.(item, revision)))
+    end)
+  end
+
+  def target("shared_" <> _), do: :shared
+  def target(_), do: :ordinary
+
   def eligible(record, revision) do
     terminal = Map.get(record, :terminal)
 
