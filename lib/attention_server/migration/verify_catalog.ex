@@ -96,11 +96,11 @@ defmodule AttentionServer.Migration.VerifyCatalog do
   defp table_count(db, "import_checkpoints"),
     do: ImportSession.query(db,
       "SELECT count(*) FROM harklight.import_checkpoints WHERE NOT (family=ANY($1::text[]))",
-      [[ImportEntryViews.checkpoint_family(), ImportInboxCounts.checkpoint_family() |
+      [[ImportEntryViews.checkpoint_family(), ImportEntryViews.feed_checkpoint_family(), ImportInboxCounts.checkpoint_family() |
         ImportInboxRanks.checkpoint_families()]])
 
   defp table_count(db, table), do: ImportSession.query(db, "SELECT count(*) FROM harklight." <> table, [])
 
   defp extension_fact_families,
-    do: EntryViews.families() ++ [InboxCounts.family() | ImportInboxRanks.fact_families()]
+    do: EntryViews.families() ++ [EntryViews.feed_family(), InboxCounts.family() | ImportInboxRanks.fact_families()]
 end
