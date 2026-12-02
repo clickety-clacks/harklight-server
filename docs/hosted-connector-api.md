@@ -35,8 +35,9 @@ a nonempty string `title` and integer `created_at` in milliseconds. It accepts
 the ordinary optional fields `body`, `alarm`, `message_type`, `answer_ui`,
 `callback`, `open`, `progress`, `urgency`, `kind`, `thread`, `default`,
 `expires_at` and `display_name`. The Server applies ordinary message
-validation and optional-field normalization. Caller routing fields, file
-staging and supersession are outside this interface. The same operation ID
+validation and optional-field normalization. Native `message_type: "progress"`
+is accepted; legacy FYI messages with progress normalize to the native kind.
+Caller routing fields, file staging and supersession are outside this interface. The same operation ID
 and content replay the original references.
 
 Updates read the exact grant-owned conversation in ascending event order.
@@ -85,3 +86,8 @@ This pilot uses the current FORMAT32 Relay store. PostgreSQL conversion
 preflight refuses sources containing a connector grant with
 `unsupported_source_record_address`. Both active and revoked grants are
 unsupported source rows.
+
+Once connector grants or connector-origin history have been stored, executables
+from before this feature cannot open the store. Rolling back past this change
+requires restoring a pre-change backup; switching executables alone is not a
+downgrade. Restore loses later writes and cannot undo external deliveries.

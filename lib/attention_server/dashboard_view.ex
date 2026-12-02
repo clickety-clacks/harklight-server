@@ -8,6 +8,40 @@ defmodule AttentionServer.DashboardView do
   does not decide account access or infer presence from enrollment.
   """
 
+  @agent_namespace "clickety-clacks"
+  @agent_install_command "brew install #{@agent_namespace}/tap/harklight-agent"
+  @agent_releases_url "https://github.com/clickety-clacks/harklight-agent/releases/latest"
+  @agent_sender_prefix "app:agent/"
+  @coding_skill_url "/agent-skills/harklight/SKILL.md"
+  @hosted_guide_url "/agent-skills/harklight-agent-saas/SKILL.md"
+  @shared_core_url "/agent-skills/core.md"
+
+  def hosted_agent_setup(agent_only?, new_request?, coding_version, hosted_version) do
+    %{
+      "install_command" => @agent_install_command,
+      "releases_url" => @agent_releases_url,
+      "devices_url" => "/devices",
+      "invitation_label" => invitation_label(agent_only?, new_request?),
+      "sender_prefix" => @agent_sender_prefix,
+      "enrollment_mode" => if(agent_only?, do: "agent_only", else: "device_and_agent"),
+      "skills" => [
+        skill_link("Harklight skill for coding agents", @coding_skill_url, coding_version),
+        skill_link("Hosted Agent guide", @hosted_guide_url, hosted_version)
+      ],
+      "setup_links" => [%{"label" => "Shared conversation core", "url" => @shared_core_url}]
+    }
+  end
+
+  defp skill_link(label, url, {:ok, version}),
+    do: %{"label" => label, "url" => url, "version" => version}
+
+  defp skill_link(label, url, :error),
+    do: %{"label" => label, "url" => url, "version" => nil}
+
+  defp invitation_label(true, _new_request?), do: "Create Agent invitation"
+  defp invitation_label(false, true), do: "Create a new invitation"
+  defp invitation_label(false, false), do: "Create invitation"
+
   @spec devices(String.t(), list(map()), list(map()), String.t() | nil, keyword()) :: String.t()
   def devices(person_name, devices, waiting, new_request_id \\ nil, chrome \\ [])
       when is_list(devices) and is_list(waiting) do
@@ -23,23 +57,23 @@ defmodule AttentionServer.DashboardView do
 
     body =
       if devices == [] and waiting == [] do
-        ~s(<section class="empty"><h2>No devices yet</h2><p>Create a person-bound invitation, then approve the exact request when it appears here.</p></section>)
+        ~s(<section class="empty"><h2>No devices yet</h2></section>)
       else
         ~s(<section><h2>Waiting for approval</h2><ul class="waiting">#{pending}</ul></section>) <>
           ~s(<section><h2>Devices</h2><table><thead><tr><th>Device</th><th>Person</th><th>Status</th><th>Connection</th><th>Action</th></tr></thead><tbody>#{rows}</tbody></table><p class="note">Enrolled means the device's key was approved. It does not say whether the device is reachable. Connection is unknown until the server has a supported presence reading.</p></section>)
       end
 
     agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
-    invitation_label = if agent_only?, do: "Create Agent invitation", else: "Create invitation"
+    invitation_label = invitation_label(agent_only?, false)
 
     invitation_action =
       if is_binary(new_request_id) do
-        ~s(<p>This browser cannot recover an earlier invitation because its request identity is missing. Another invitation could leave an earlier link active. Create a new invitation only if needed.</p>) <>
-          new_invitation_form(new_request_id, if(agent_only?, do: invitation_label, else: "Create a new invitation"))
+        new_invitation_form(new_request_id, invitation_label(agent_only?, true))
       else
-        ~s(<p>If the last response was lost, #{invitation_label} retrieves that same link while it is unused and active.</p>) <>
-          invitation_form(invitation_label)
+        invitation_form(invitation_label)
       end
+
+    connection_steps = device_connection_steps(chrome, agent_only?, invitation_action)
 
     sign_in_action =
       if Keyword.get(chrome, :local_sign_in_code, false) do
@@ -51,10 +85,56 @@ defmodule AttentionServer.DashboardView do
     layout(
       person_name,
       "Devices",
-      ~s(<header class="page-head"><div><h1>Devices</h1><p>Devices approved to receive requests.</p></div>#{sign_in_action}#{invitation_action}</header>) <>
-        body,
+      ~s(<header class="page-head"><div><h1>Devices</h1><p>Your devices approved to receive Harklight messages.</p></div>#{sign_in_action}</header>) <>
+        connection_steps <> body,
       chrome
     )
+  end
+
+  defp device_connection_steps(_chrome, true, invitation_action) do
+    """
+    <section>
+      <h2>Connect an agent</h2>
+      <ol class="setup-steps">
+        <li>Follow <a href="/components">Agent Install</a> on the computer where your agent runs.</li>
+        <li>Create an invitation for the agent. On <strong>Invitation ready</strong>,
+          copy the setup command and run it on that computer.#{invitation_action}</li>
+        <li>Return to Devices and choose <strong>Review exact request</strong>.
+          Match the code shown by setup, set the sender IDs, then approve the agent.</li>
+        <li>Check that the agent appears here as <strong>Enrolled</strong>. Answer
+          <strong>Harklight is connected</strong> in your Harklight client and check
+          that setup prints <strong>Connected.</strong></li>
+      </ol>
+    </section>
+    """
+  end
+
+  defp device_connection_steps(chrome, false, invitation_action) do
+    install =
+      if Keyword.get(chrome, :hosted, false) do
+        ~s(Check <a href="/account/setup#phone">iPhone Setup</a> for supported ways to use your Hosted account.)
+      else
+        "Ask your server administrator where to get a compatible Harklight app."
+      end
+
+    """
+    <section>
+      <h2>Connect a device</h2>
+      <p>Use these steps to add a device to the account you’re using now.
+        For a coding agent, see <a href="/components">Agent Install</a>.</p>
+      <ol class="setup-steps">
+        <li>Install a compatible Harklight app on the device you want to add. #{install}</li>
+        <li>Create an invitation and open the original link on the device you’re adding.
+          Choose <strong>Open in Harklight</strong>, check the server and account shown
+          in the app, then join.#{invitation_action}</li>
+        <li>Return to Devices and choose <strong>Review exact request</strong>.
+          Match the code shown in the app before approving the connection request.</li>
+        <li>Check that the new device appears here as <strong>Enrolled</strong>.
+          Ask a connected agent to send your account a Harklight message and open it
+          on the new device to confirm it can receive messages.</li>
+      </ol>
+    </section>
+    """
   end
 
   def one_time_code(person_name, code, chrome) do
@@ -73,18 +153,80 @@ defmodule AttentionServer.DashboardView do
           {:ok, String.t()} | :error,
           keyword()
         ) :: String.t()
-  def components(person_name, skill_version, skill_version_saas, skill_version_harklight, chrome \\ []) do
+  def components(
+        person_name,
+        skill_version,
+        skill_version_saas,
+        skill_version_harklight,
+        chrome \\ []
+      ) do
     app_section = app_section(Keyword.get(chrome, :testflight_url))
 
-    setup_instructions =
-      if Keyword.get(chrome, :hosted, false) or Keyword.get(chrome, :invitations_configured) do
-        ~s(<p>After installing, open <a href="/devices">Devices</a>, choose Create invitation, and copy the full link. Run the setup command with that link.</p><pre><code>harklight-agent setup 'harklight://join#…'</code></pre>)
+    hosted? = Keyword.get(chrome, :hosted, false)
+
+    starting_point =
+      if hosted? do
+        ~s(Your Hosted account already includes the Server. Open <a href="/app/">Harklight Web</a> in the same account to answer the setup question.)
       else
-        ""
+        "You already have a self-hosted Server. Open your usual Harklight client for this Server to answer the setup question."
       end
 
-    cli_section =
-      ~s(<section><h2>Command-line agent</h2><div class="install-command"><pre id="install-command"><code>brew install <span class="brew-namespace">clickety-clacks</span>/<wbr>tap/<wbr>harklight-agent</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>#{setup_instructions}<p><a href="https://github.com/clickety-clacks/harklight-agent/releases/latest">Prebuilt releases</a></p></section>)
+    enrollment_steps =
+      if hosted? or Keyword.get(chrome, :invitations_configured) do
+        invitation_action =
+          if Keyword.get(chrome, :agent_enrollment_only, false),
+            do: "<strong>Create Agent invitation</strong>",
+            else: "<strong>Create invitation</strong> or <strong>Create a new invitation</strong>"
+
+        """
+        <li>In <a href="/devices">Devices</a>, choose #{invitation_action}.
+          On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
+          Run the command on the computer running the agent.</li>
+        <li>Return to <a href="/devices">Devices</a> and open <strong>Review exact request</strong>.
+          Match the code in the browser to the one printed by setup, enter <code>#{@agent_sender_prefix}</code>
+          in <strong>Sender IDs</strong> and approve the request.</li>
+        <li>Keep setup running and answer <strong>Harklight is connected</strong> in your
+          Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
+        """
+      else
+        """
+        <li>Ask your Server owner for a private invitation file. The
+          <a href="https://github.com/clickety-clacks/harklight-server/blob/main/SELF_HOST.md#connect-claude-code-or-codex">self-hosted guide</a>
+          explains how the owner can create and approve an invitation with the owner CLI.
+          Run <code>harklight-agent setup FILE</code> with the invitation file on the agent’s computer.</li>
+        <li>Give the approval code printed by setup to the Server owner. Once they approve
+          it with sender access, answer <strong>Harklight is connected</strong> in your
+          Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
+        """
+      end
+
+    install_command_markup =
+      @agent_install_command
+      |> String.replace("/", "/<wbr>")
+      |> String.replace(@agent_namespace, ~s(<span class="brew-namespace">#{@agent_namespace}</span>))
+
+    install_command =
+      ~s(<div class="install-command"><pre id="install-command"><code>#{install_command_markup}</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>)
+
+    setup_section = """
+    <section>
+      <h2>Agent Install</h2>
+      <p>#{starting_point} If you only use the Harklight client, you can skip Agent Install.</p>
+      <ol class="setup-steps">
+        <li>Install the Harklight Agent CLI on the computer that runs the coding agent or script.
+          It lets that agent send messages and receive answers through Harklight.
+          Use Homebrew or download a <a href="#{@agent_releases_url}">prebuilt release</a>.
+          #{install_command}</li>
+        #{enrollment_steps}
+      </ol>
+      <p>An agent authorized to install and run software on its host can install the CLI
+        and run setup with an invitation you give it privately. The account owner creates
+        the invitation and approves the matching request.</p>
+      <p>Setup installs the Harklight skill for supported coding tools it finds on that computer.
+        Ask Claude Code or Codex to send a question through Harklight, then answer it in the client.
+        Scripts can use the CLI directly.</p>
+    </section>
+    """
 
     skill_section =
       skill_section(
@@ -101,7 +243,7 @@ defmodule AttentionServer.DashboardView do
         "Connect an agent to your Hosted account and send a test question.",
         "harklight-agent-saas",
         skill_version_saas,
-        "/agent-skills/harklight-agent-saas/SKILL.md"
+        @hosted_guide_url
       )
 
     coding_agent_skill_section =
@@ -110,27 +252,28 @@ defmodule AttentionServer.DashboardView do
         "Ask people questions, offer choices, and read their replies.",
         "harklight",
         skill_version_harklight,
-        "/agent-skills/harklight/SKILL.md"
+        @coding_skill_url
       )
 
     body =
-      ~s(<header class="page-head"><div><h1>Components</h1><p>Harklight is an attention-based UI for messages and requests from your agents.</p></div></header>) <>
+      ~s(<header class="page-head"><div><h1>Setup</h1><p>Harklight is an attention-based UI for messages and requests from your agents.</p></div></header>) <>
+        setup_section <>
+        ~s(<h2 class="reference-heading">Component reference</h2>) <>
         app_section <>
-        cli_section <>
         coding_agent_skill_section <>
         skill_section <>
         skill_section_saas <>
-        ~s(<section><h2>For developers integrating with Harklight</h2><p>Look up how identities, sender grants, messages, replies, and Chat work.</p><p><a href="/agent-skills/core.md">Read shared core</a></p></section>) <>
+        ~s(<section><h2>For developers integrating with Harklight</h2><p>Look up how identities, sender grants, messages, replies, and Chat work.</p><p><a href="#{@shared_core_url}">Read shared core</a></p></section>) <>
         ~s(<script src="/components.js" defer></script>)
 
-    layout(person_name, "Components", body, chrome)
+    layout(person_name, "Setup", body, chrome)
   end
 
   defp app_section(nil),
-    do: ~s(<section><h2>App</h2><p class="status">Not available yet</p></section>)
+    do: ~s(<section><h2>iPhone Setup</h2><p class="status">Not available yet</p></section>)
 
   defp app_section(url) when is_binary(url) do
-    ~s(<section><h2>App</h2><p><a href="#{escape(url)}">Install Harklight for iPhone with TestFlight</a></p></section>)
+    ~s(<section><h2>iPhone Setup</h2><p><a href="#{escape(url)}">Install Harklight for iPhone with TestFlight</a></p></section>)
   end
 
   def prioritization(person_name, settings, message \\ nil, chrome \\ []) do
@@ -209,12 +352,27 @@ defmodule AttentionServer.DashboardView do
     server = escape(invitation["server_name"] || "unknown server")
     enrollment = escape(invitation["enrollment_url"] || "unknown enrollment endpoint")
 
+    instructions =
+      if Keyword.get(chrome, :agent_enrollment_only, false) do
+        ~s(<p>This invitation connects an Agent. Share or copy the invitation, then use the setup command below.</p>)
+      else
+        ~s(<h2>Connect on iPhone</h2><p>Install a supported Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Devices. The account owner must approve that request separately.</p>)
+      end
+
     body =
       ~s(<h1>Invitation ready</h1>) <>
-        ~s(<section><p>Destination: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" readonly value="#{tappable}" style="width:100%"><p><button class="button" id="share-invitation" type="button">Share invitation</button> <button class="button" id="copy-invitation" type="button">Copy tappable link</button></p><label for="join-link">Full invitation for Paste</label><input id="join-link" readonly value="#{link}" style="width:100%"><p><button class="button" id="copy-full-invitation" type="button">Copy full link</button></p><label for="agent-setup-command">On a computer</label><input id="agent-setup-command" readonly value="#{setup_command}" style="width:100%"><p><button class="button" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></p><p id="share-status" role="status" aria-live="polite"></p></section>) <>
+        ~s(<section><h2>Destination</h2><p>This invitation configures the Harklight server and account for you. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>#{instructions}<label for="tappable-link">Tappable invitation link</label><input id="tappable-link" readonly value="#{tappable}" style="width:100%"><p><button class="button" id="share-invitation" type="button">Share invitation</button> <button class="button" id="copy-invitation" type="button">Copy tappable link</button></p><label for="join-link">Full invitation for Paste</label><input id="join-link" readonly value="#{link}" style="width:100%"><p><button class="button" id="copy-full-invitation" type="button">Copy full link</button></p><p id="share-status" role="status" aria-live="polite"></p></section>) <>
+        ~s(<section><h2>Agent CLI setup</h2><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><p><button class="button" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></p></section>) <>
         ~s(#{new_invitation_form(new_request_id)}<p><a href="/devices">Back to devices</a></p><script src="/invitation-share.js" defer></script>)
 
     layout(person, "Invitation ready", body, chrome)
+  end
+
+  def approval_failure(person, message, chrome) do
+    body =
+      ~s(<h1>Request not updated</h1><section><p role="alert">#{escape(message)}</p><p><a href="/devices">Back to Devices</a></p></section>)
+
+    layout(person, "Request not updated", body, chrome)
   end
 
   def review_pending(person, code, request, chrome \\ []) do
@@ -226,6 +384,7 @@ defmodule AttentionServer.DashboardView do
     agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
     heading = if agent_only?, do: "Approve this Agent?", else: "Approve this device?"
     approval = if agent_only?, do: "Approve this exact Agent", else: "Approve this exact device"
+    sender_ids_required? = agent_only? or Keyword.get(chrome, :sender_ids_required, false)
 
     body =
       ~s(<h1>#{heading}</h1>) <>
@@ -237,10 +396,10 @@ defmodule AttentionServer.DashboardView do
           key,
           deadline,
           approval,
-          if(agent_only?, do: :required, else: :optional)
+          {sender_ids_required?, Keyword.get(chrome, :sender_input, ""), Keyword.get(chrome, :sender_error)}
         ) <>
         action_form(code, "decline", key, deadline, "Decline") <>
-        ~s(</section><p><a href="/devices">Back to devices</a></p>)
+        ~s(</section><p><a href="/devices">Back to devices</a></p><script src="/devices/approval.js" defer></script>)
 
     layout(person, "Review device", body, chrome)
   end
@@ -257,14 +416,24 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Remove device", body, chrome)
   end
 
-  defp action_form(code, action, key, deadline, label, sender_requirement \\ nil) do
+  # OTP's sender regex includes U+180E in whitespace and accepts U+FEFF.
+  @sender_id_pattern ~S([a-z][a-z0-9+.\-]*:[^\p{White_Space}\u180E,\p{Cc}]+)
+  @sender_space ~S(\p{White_Space}*)
+  @sender_list_pattern "#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space}(?:,#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space})*"
+
+  defp action_form(code, action, key, deadline, label, sender_state \\ nil) do
     sender_field =
-      if sender_requirement do
-        required = if sender_requirement == :required, do: " required", else: ""
-        qualifier = if sender_requirement == :required, do: "required", else: "optional"
-        ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/"#{required}><p>The approved device may send as these IDs. An ID ending in / covers every ID that begins with it.</p>|
-      else
-        ""
+      case sender_state do
+        {required?, value, error} ->
+          required = if required?, do: " required", else: ""
+          qualifier = if required?, do: "required", else: "optional"
+          invalid = if error, do: ~s( aria-invalid="true"), else: ""
+          hidden = if error, do: "", else: " hidden"
+
+          ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/" pattern="#{@sender_list_pattern}" data-sender-pattern="#{@sender_id_pattern}" value="#{escape(value)}" aria-describedby="sender-hint sender-error"#{required}#{invalid}><p id="sender-hint">A sender ID is the name this device sends Harklight messages as. Use namespace:name, for example <code>app:my-agent</code>. Separate multiple IDs with commas. An ID ending in / covers every ID that begins with it. For example, <code>app:agent/</code> covers <code>app:agent/build</code>.</p><p id="sender-error" class="fingerprint" role="alert"#{hidden}>#{escape(error || "")}</p>|
+
+        nil ->
+          ""
       end
 
     ~s(<form action="/devices/waiting/#{escape(code)}/#{action}" method="post"><input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">#{sender_field}<button class="button" type="submit">#{escape(label)}</button></form>)
@@ -341,13 +510,14 @@ defmodule AttentionServer.DashboardView do
         do: ~s(<a href="/prioritization">Prioritization</a>),
         else: ""
 
-    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}<style>#{css()}</style></head><body><div class="shell"><aside>#{DashboardBrand.lockup()}<nav><a href="/devices">Devices</a><a href="/components">Components</a>#{prioritization_link}#{account_link}</nav><div class="account">#{escape(person_name)}#{sign_out}</div></aside><main>#{content}</main></div></body></html>)
+    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}<style>#{css()}</style></head><body><div class="shell"><aside>#{DashboardBrand.lockup()}<nav><a href="/devices">Devices</a><a href="/components">Setup</a>#{prioritization_link}#{account_link}</nav><div class="account">#{escape(person_name)}#{sign_out}</div></aside><main>#{content}</main></div></body></html>)
   end
 
   defp css do
     base_css() <>
       ".notice{padding:12px;background:#fff3d8;border-radius:8px}" <>
       ".notice[role=alert]{color:#6b1717;background:#fff0ef}" <>
+      ".button:disabled{opacity:.6;cursor:not-allowed}" <>
       ".button.danger{background:#a12828}" <>
       ".fingerprint{overflow-wrap:anywhere;word-break:break-word}" <>
       "label{display:block;margin-top:18px;font-weight:600}" <>
@@ -355,9 +525,11 @@ defmodule AttentionServer.DashboardView do
       "main{box-sizing:border-box;max-width:100%;min-width:0}" <>
       ".status.version{text-transform:none;letter-spacing:normal}" <>
       ".install-command{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}" <>
-      ".install-command pre{box-sizing:border-box;width:100%;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f6f8;border:1px solid #dce1e7;border-radius:8px;padding:14px;margin:0}" <>
-      ".install-command code{font:14px ui-monospace,SFMono-Regular,monospace}" <>
+      ".install-command pre,.wrapped-command{box-sizing:border-box;width:100%;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f6f8;border:1px solid #dce1e7;border-radius:8px;padding:14px;margin:0}" <>
+      ".install-command code,.wrapped-command code{font:14px ui-monospace,SFMono-Regular,monospace}" <>
       ".install-command code .brew-namespace{white-space:nowrap}" <>
+      ".invitation-destination{overflow-wrap:anywhere}@media(max-width:680px){nav{flex-wrap:wrap}}" <>
+      ".reference-heading{margin:32px 0 0}.setup-steps{padding-left:24px}.setup-steps>li+li{margin-top:12px}.install-command{margin-top:8px}" <>
       ".install-command .button{justify-self:start;margin:0}" <>
       ".copy-status{min-height:1.25em;color:#5f6874;font-size:14px;margin:0}"
   end

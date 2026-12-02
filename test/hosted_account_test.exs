@@ -306,6 +306,82 @@ defmodule AttentionServer.HostedAccountTest do
       assert {:error, :no_public_origin} = Relay.hosted_sign_in_create(relay, alice, "Alice")
     end
 
+    test "tracks typed enrollment on the approved account through restart and revocation", %{
+      certs: certs, dir: dir
+    } do
+      relay = start_relay(certs, dir, [])
+      assert {:ok, person} = Relay.hosted_account_create(relay, "acct-history")
+      assert {:ok, other} = Relay.hosted_account_create(relay, "acct-other")
+      owner = relay_engine(relay).owners[person].key
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, false}
+      path = "/persons/#{person}/agent-connected"
+      assert hosted_group_request(relay, :get, path, %{}) ==
+               {200, %{"agent_connected" => false}}
+
+      assert hosted_group_request(relay, :get, "/persons/missing/agent-connected", %{}) ==
+               {404, %{"error" => "unknown_person"}}
+
+      for {cert, kind, expected} <- [{"a1", "device", false}, {"a2", nil, nil}, {"b1", "agent", true}] do
+        assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
+        identity = TLSFixtures.certificate_der!(certs, cert)
+        secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+
+        assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
+                 Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, kind)
+
+        assert Relay.hosted_agent_connected(relay, other) == {:ok, false}
+
+        assert {:ok, ^device} =
+                 Relay.owner_pending_approve(relay, person, owner, code, device, deadline, ["app:agent/"])
+
+        assert Relay.hosted_agent_connected(relay, person) == {:ok, expected}
+        assert hosted_group_request(relay, :get, path, %{}) ==
+                 {200, %{"agent_connected" => expected}}
+
+        assert :ok = Relay.owner_revoke_device(relay, person, owner, device)
+      end
+
+      assert :ok = GenServer.stop(relay)
+      relay = start_relay(certs, dir, [])
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, true}
+      assert Relay.hosted_agent_connected(relay, other) == {:ok, false}
+    end
+
+    test "an old account remains unknown until a registered Agent is recorded", %{certs: certs, dir: dir} do
+      path = Path.join(dir, "relay.sqlite3")
+      person = "10000000-0000-4000-8000-000000000001"
+      owner = String.duplicate("a", 64)
+      assert {:ok, store} = Store.open_relay(path)
+
+      {engine, :ok, touched} =
+        Engine.with_touches(store.engine, fn engine ->
+          {:ok, engine} = Engine.operator_bootstrap(engine, person, owner)
+          legacy = %{person: person, label: nil, test: false}
+          {Engine.put_row(engine, :hosted_accounts, "acct-legacy", legacy), :ok}
+        end)
+
+      assert {:ok, store} =
+               Store.commit(store, {engine, touched}, %{
+                 person: person,
+                 actor: "fixture",
+                 action: "legacy_account"
+               })
+
+      assert :ok = Store.close(store)
+      relay = start_relay(certs, dir, [])
+      assert {:ok, ^person} = Relay.hosted_account_create(relay, "acct-legacy")
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, nil}
+
+      agent_id = "10000000-0000-4000-8000-000000000002"
+      agent_key = String.duplicate("b", 64)
+      assert :ok = Relay.owner_register_agent(relay, person, owner, agent_id, agent_key)
+      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent_key)
+      assert :ok = GenServer.stop(relay)
+      relay = start_relay(certs, dir, [])
+      assert Relay.hosted_agent_connected(relay, person) == {:ok, true}
+      assert Relay.hosted_agent_connected(:postgres, person) == {:error, :storage_unavailable}
+    end
+
     test "hosted accounts survive a restart", %{certs: certs, dir: dir} do
       relay = start_relay(certs, dir, dashboard_origin: @origin)
       assert {:ok, alice} = Relay.hosted_account_create(relay, "acct-alice")
@@ -751,6 +827,82 @@ defmodule AttentionServer.HostedAccountTest do
                )
 
       assert {404, _} = post(port, "/other", %{})
+    end
+
+    test "connector Request refreshes the jev-set priority view and cache epoch", %{
+      port: port,
+      server: server
+    } do
+      relay = Server.relay(server)
+      # Exercise Hosted's jev-set fallback without making a provider request.
+      :sys.replace_state(relay, &%{&1 | hosted_jev_connection: {"https://example.test", nil}})
+
+      assert {200, %{"person_id" => person}} =
+               post(port, "/accounts", %{"account_ref" => "priority-account"})
+
+      grant = connector_id(1)
+
+      assert {200, _} =
+               post(port, "/connector-grants", %{
+                 "account_ref" => "priority-account",
+                 "grant_id" => grant
+               })
+
+      before = :sys.get_state(relay)
+      assert before.priority_views[person].algorithm == "jev-set"
+      epoch = Map.get(before.priority_cache_epochs, person, 0)
+
+      send_body = %{
+        "op_id" => connector_id(10),
+        "message" => %{
+          "title" => "Question",
+          "created_at" => 1
+        }
+      }
+
+      assert {200, sent} = post(port, "/connector-grants/#{grant}/send", send_body)
+      after_send = :sys.get_state(relay)
+      assert after_send.priority_cache_epochs[person] > epoch
+      assert after_send.priority_views[person].entries != []
+      assert after_send.priority_views[person].algorithm == "jev-set"
+      # Idempotent replay does not invalidate a second time.
+      assert {200, ^sent} = post(port, "/connector-grants/#{grant}/send", send_body)
+      assert :sys.get_state(relay).priority_cache_epochs == after_send.priority_cache_epochs
+    end
+
+    test "connector send accepts native and legacy Progress through ordinary validation", %{
+      port: port
+    } do
+      assert {200, _} = post(port, "/accounts", %{"account_ref" => "progress-account"})
+      grant = connector_id(1)
+
+      assert {200, _} =
+               post(port, "/connector-grants", %{
+                 "account_ref" => "progress-account",
+                 "grant_id" => grant
+               })
+
+      for {type, op} <- [{"progress", 10}, {"fyi", 11}] do
+        message = %{
+          "title" => "Working",
+          "created_at" => 1,
+          "message_type" => type,
+          "progress" => %{"percent" => 10},
+          "answer_ui" => AttentionServer.Message.seen_descriptor()
+        }
+
+        assert {200, _} =
+                 post(port, "/connector-grants/#{grant}/send", %{
+                   "op_id" => connector_id(op),
+                   "message" => message
+                 })
+
+        assert {400, %{"error" => "invalid_message"}} =
+                 post(port, "/connector-grants/#{grant}/send", %{
+                   "op_id" => connector_id(op + 10),
+                   "message" => Map.delete(message, "answer_ui")
+                 })
+      end
     end
 
     test "connector grants bind to one Hosted account and scope send replay", %{port: port} do
@@ -1454,7 +1606,19 @@ defmodule AttentionServer.HostedAccountTest do
 
       join = "/join" |> secure_get() |> DashboardReadHTTP.call(hosted)
       assert join.status == 200
+      assert join.resp_body =~ "<title>Connect an iPhone</title>"
+      assert join.resp_body =~ "<h1>Connect an iPhone</h1>"
+
+      assert join.resp_body =~
+               "This invitation is for adding an iPhone to your existing Hosted account."
+
       assert join.resp_body =~ "If you already have a compatible Harklight app"
+      refute join.resp_body =~ "Install a supported Harklight iPhone app first"
+      assert join.resp_body =~ "reopen the original invitation"
+      assert join.resp_body =~ ~s(<a href="/account/setup#phone">Hosted iPhone setup steps</a>)
+      assert join.resp_body =~
+               "match the code shown in the app to the request in Devices. Then approve that request separately."
+      assert join.resp_body =~ "<h2>Agent CLI setup</h2>"
       assert join.resp_body =~ ~s(<a id="open-harklight" hidden>Open in Harklight</a>)
       assert join.resp_body =~ ~s(<a href="/account/sign-in">sign in to your Hosted account</a>)
       assert join.resp_body =~ ~s(full Agent invitation from <a href="/devices">Devices</a>)
@@ -1467,11 +1631,13 @@ defmodule AttentionServer.HostedAccountTest do
       refute join.resp_body =~ "Ask the"
 
       self_hosted_join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
+      assert self_hosted_join.resp_body =~ "<h1>Join Harklight</h1>"
 
       assert self_hosted_join.resp_body =~
-               "The account owner must separately approve your exact device."
+               "approve that request separately."
 
       refute self_hosted_join.resp_body =~ "/account/sign-in"
+      refute self_hosted_join.resp_body =~ "/account/setup"
       refute self_hosted_join.resp_body =~ "Hosted Agent guide"
 
       script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
@@ -1558,7 +1724,7 @@ defmodule AttentionServer.HostedAccountTest do
       assert foreign.resp_body =~ "could not be verified"
 
       join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
-      assert join.resp_body =~ "The account owner must separately approve your exact device."
+      assert join.resp_body =~ "approve that request separately."
     end
   end
 

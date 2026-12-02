@@ -946,7 +946,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     @tag :tmp_dir
-    test "native bearer alerts keep FORMAT32 authority, retained bytes and rollback", %{tmp_dir: dir} do
+    test "native bearer settings keep FORMAT32 authority, retained bytes and rollback", %{tmp_dir: dir} do
       alias AttentionServer.{BrowserAuth, DeviceProof, JSON, Relay, Store.AuthSchema}
       alias AttentionServer.ClientAPI.{Auth, Idempotency, Router, Writes}
       alias AttentionServer.Repository.Command
@@ -1108,15 +1108,50 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert %{status: 200, resp_body: retried} = Router.call(failure, sqlite)
       assert %{status: 200, resp_body: ^retried} = Router.call(failure, postgres)
 
+      assert %{status: 200} = settings = Router.call(native, sqlite)
+      assert [level_tag] = Plug.Conn.get_resp_header(settings, "etag")
+      levels = [%{"name" => "Routine", "lower_bound" => 0, "bounce_after_days" => nil}]
+      put_levels = fn device, rows, match, key ->
+        native_settings_request(headers[device], "priority-levels", %{"levels" => rows}, match, key)
+        |> Plug.Conn.put_req_header("origin", "https://other.example.test")
+      end
+      level_key = "00000000-0000-4000-8000-000000000086"
+      level_request = put_levels.(active, levels, level_tag, level_key)
+
+      for router <- [sqlite, postgres] do
+        assert %{status: 403} = Router.call(put_levels.(pending, levels, "*", level_key), router)
+        assert %{status: 412} = Router.call(put_levels.(active, levels, ~s("stale"), level_key), router)
+        assert %{status: 400, assigns: %{client_api_error: "invalid_field"}} =
+                 Router.call(put_levels.(active, [], level_tag, nil), router)
+      end
+
+      assert %{status: 200, resp_body: leveled} = Router.call(level_request, sqlite)
+      assert %{status: 200, resp_body: ^leveled} = Router.call(level_request, postgres)
+      assert {:ok, %{"settings" => %{"priority_levels" => ^levels, "push" => %{"revision" => 1}}}} =
+               JSON.decode_line(leveled <> "\n")
+
+      for router <- [sqlite, postgres] do
+        assert %{status: 200} = Router.call(write.(active, "important", "*", nil), router)
+        assert %{status: 200, resp_body: ^leveled} = replay = Router.call(level_request, router)
+        assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+        assert %{status: 409} = Router.call(put_levels.(active, levels, "*", level_key), router)
+      end
+
       assert :ok = Relay.revoke_device(relay, active)
       assert {:ok, _} = Transaction.query("UPDATE harklight.principals SET revoked = true WHERE key = $1", [active])
-      for router <- [sqlite, postgres], do: assert(%{status: 401} = Router.call(request, router))
+      for router <- [sqlite, postgres], denied <- [request, level_request] do
+        assert %{status: 401} = Router.call(denied, router)
+      end
       assert {:error, :unauthorized} = Command.execute(:postgres, principal, {:alerts, "all", "*"}, key, 100)
     end
 
     defp native_alerts_request(header, value, if_match, key) do
+      native_settings_request(header, "alerts", %{"alerts" => value}, if_match, key)
+    end
+
+    defp native_settings_request(header, route, body, if_match, key) do
       conn =
-        Plug.Test.conn(:put, "/v2/settings/alerts", AttentionServer.JSON.encode!(%{"alerts" => value}))
+        Plug.Test.conn(:put, "/v2/settings/" <> route, AttentionServer.JSON.encode!(body))
         |> Plug.Conn.put_req_header("authorization", header)
         |> Plug.Conn.put_req_header("if-match", if_match)
 
@@ -1352,7 +1387,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     @tag :tmp_dir
-    test "staged shared revision preserves group capability and frozen FORMAT32 bytes", %{tmp_dir: dir} do
+    test "shared revision reads preserve group capability and frozen FORMAT32 bytes", %{tmp_dir: dir} do
       alias AttentionServer.{ChangeLog, JSON, Relay, SharedMessages, TLSFixtures}
       alias AttentionServer.ClientAPI.{Auth, Context, Router, SharedReads}
       alias AttentionServer.Repository.Postgres.LargeText
@@ -1371,6 +1406,23 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       der = TLSFixtures.certificate_der!(certs, "a1")
       assert {:ok, origin} = Relay.setup_device_certificate(relay, sender, der)
       assert :ok = Relay.setup_sender(relay, origin, "app:shared-fixture")
+      viewer_der = TLSFixtures.certificate_der!(certs, "a2")
+      assert {:ok, viewer_device} = Relay.setup_device_certificate(relay, person, viewer_der)
+      assert :ok = Relay.setup_sender(relay, viewer_device, "app:shared-fixture")
+
+      for {key, account} <- [{viewer_device, person}, {origin, sender}] do
+        assert {:ok, _} =
+                 Transaction.query(
+                   "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'device', 1)",
+                   [key, account]
+                 )
+
+        assert {:ok, _} =
+                 Transaction.query(
+                   "INSERT INTO harklight.sender_grants (principal_key, pattern) VALUES ($1, 'app:shared-fixture')",
+                   [key]
+                 )
+      end
       org = "synthetic-revision-org"
       group_ref = {org, "synthetic-history-group"}
       assert :ok = Relay.replace_hosted_organization(relay, org, [sender, person, remaining])
@@ -1490,6 +1542,47 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert %{status: 400, assigns: %{client_api_error: "unsupported"}} =
                SharedReads.get_postgres_revision(conn, ctx, %{enabled | groups: false})
       assert Router.call(conn, Router.init(relay: nil, repository: :postgres, auth: {:browser, nil, nil})).status == 404
+
+      postgres_device =
+        Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :saas,
+          shared_messages: true, groups: true)
+
+      request = fn certificate, revision, capability ->
+        conn =
+          Plug.Test.conn(:get, "/v2/items/#{item}/revisions/#{revision}")
+          |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+
+        if capability, do: Plug.Conn.put_req_header(conn, "harklight-features", capability), else: conn
+      end
+
+      for {certificate, revision, capability, status} <- [
+            {viewer_der, "1", features, 200},
+            {viewer_der, "2", features, 404},
+            {viewer_der, "1", "shared_messages", 404},
+            {viewer_der, "1", nil, 404},
+            {viewer_der, "1", "groups", 400},
+            {viewer_der, "invalid", features, 404},
+            {der, "invalid", features, 404}
+          ] do
+        conn = request.(certificate, revision, capability)
+        source = Router.call(conn, device)
+        candidate = Router.call(conn, postgres_device)
+
+        assert source.status == status
+        assert candidate.status == status
+
+        if status == 200 do
+          assert_item_response_parity(source, candidate)
+          assert [etag] = Plug.Conn.get_resp_header(source, "etag")
+          conditional = Plug.Conn.put_req_header(conn, "if-none-match", etag)
+          assert %{status: 304, resp_body: ""} = Router.call(conditional, device)
+          assert %{status: 304, resp_body: ""} = Router.call(conditional, postgres_device)
+        else
+          assert source.assigns.client_api_error == candidate.assigns.client_api_error
+        end
+      end
+
+      assert %{status: 401} = Router.call(Plug.Test.conn(:get, "/v2/items/#{item}/revisions/1"), postgres_device)
     end
 
     defp browser_fixture(dir, extra \\ []) do
@@ -1754,6 +1847,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           if new.status == 200 do
             assert {:ok, expected} = JSON.decode_line(old.resp_body <> "\n")
             assert {:ok, observed} = JSON.decode_line(new.resp_body <> "\n")
+            assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
+            assert {true, expected} = pop_in(expected["features"]["progress_dismissal"])
+            refute Map.has_key?(observed["features"], "bulk_seen")
+            refute Map.has_key?(observed["features"], "progress_dismissal")
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
             assert observed["server"] == %{"id" => "fixture"}

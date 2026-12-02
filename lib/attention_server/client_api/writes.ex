@@ -31,9 +31,20 @@ defmodule AttentionServer.ClientAPI.Writes do
   import Plug.Conn
 
   alias AttentionServer.Repository.{Command, RecipientItems}
-  alias AttentionServer.{BrowserRecipient, ChangeLog, ConversationFiles, Engine, JSON, Message, Relay}
+  alias AttentionServer.{
+    BrowserRecipient,
+    ChangeLog,
+    ConversationFiles,
+    Engine,
+    JSON,
+    Message,
+    Relay,
+    SharedMessages,
+    Store
+  }
 
   alias AttentionServer.ClientAPI.{
+    BulkSeen,
     Context,
     Errors,
     FeedRenderer,
@@ -42,7 +53,9 @@ defmodule AttentionServer.ClientAPI.Writes do
     Projection,
     Reads,
     Resources,
+    SharedCapability,
     SharedChat,
+    SharedReads,
     Uploads
   }
 
@@ -56,6 +69,8 @@ defmodule AttentionServer.ClientAPI.Writes do
   def routes do
     [
       {"POST", ["items", :item_id, "seen"], :post_seen},
+      {"POST", ["items", "seen"], :post_bulk_seen},
+      {"POST", ["items", :item_id, "dismiss"], :post_dismiss_progress},
       {"PUT", ["items", :item_id, "read-position"], :put_read_position},
       {"POST", ["items", :item_id, "replies"], :post_replies},
       {"POST", ["items", :item_id, "answer"], :post_answer, granted_agent: true},
@@ -70,6 +85,60 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   @doc false
+  def post_bulk_seen(conn, %Context{} = ctx) do
+    with :ok <- device_only(ctx.principal),
+         {:ok, capability} <- SharedCapability.parse(conn),
+         {:ok, body, conn} <- json_body(conn),
+         {:ok, items} <- BulkSeen.snapshot(body) do
+      results =
+        Enum.map(items, fn %{"item_id" => item, "request_revision" => revision} = row ->
+          outcome = call(ctx.relay, {:bulk_seen, ctx.principal, item, revision, capability})
+          Map.put(row, "outcome", Atom.to_string(outcome))
+        end)
+
+      Errors.send_json(conn, 200, %{"results" => results})
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  defp handle_bulk_seen({:bulk_seen, who, item, revision, capability}, state) do
+    engine = state.store.engine
+
+    with {:ok, %{kind: :device, person: person} = actor} <- principal(engine, who),
+         false <- Engine.delivery_stopped?(engine, person) do
+      bulk_seen_item(state, actor, item, revision, capability)
+    else
+      _ -> {:reply, :ineligible, state}
+    end
+  end
+
+  defp bulk_seen_item(state, actor, "shared_" <> _ = item, revision, capability),
+    do: SharedChat.bulk_seen(state, actor, item, revision, capability)
+
+  defp bulk_seen_item(state, actor, item, revision, _capability) do
+    engine = state.store.engine
+
+    with {:ok, key, record} <- RecipientItems.fetch(engine, actor.person, item),
+         :eligible <- BulkSeen.eligible(record, revision),
+         false <- Resources.seen?(engine, key, record),
+         {:ok, command} <- frame(engine, actor, nil, bulk_seen_operation(record, item, revision)) do
+      {reply, next} = Relay.apply_bulk_seen_command(state, actor.engine_key, command)
+      {:reply, BulkSeen.outcome(reply), next}
+    else
+      true -> {:reply, :already_seen, state}
+      {:error, _} -> {:reply, :ineligible, state}
+      outcome when is_atom(outcome) -> {:reply, outcome, state}
+    end
+  end
+
+  defp bulk_seen_operation(record, item, revision) do
+    if record.message["answer_ui"] == Message.seen_descriptor(),
+      do: {:answer, item, revision, {:choice, "seen"}},
+      else: {:seen, item}
+  end
+
   def post_seen(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
@@ -89,6 +158,24 @@ defmodule AttentionServer.ClientAPI.Writes do
       respond(conn, seen(ctx.relay, ctx.principal, ctx.params.item_id, key))
     else
       {:error, token, field, conn} -> Errors.send_error(conn, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  @doc false
+  def post_dismiss_progress(conn, %Context{} = ctx) do
+    with {:ok, key} <- required_key(conn),
+         {:ok, capability} <- SharedCapability.parse(conn),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision"]),
+         {:ok, revision} <- request_revision(body) do
+      item = ctx.params.item_id
+      digest = Idempotency.digest(conn.method, conn.path_info, body)
+
+      response = call(ctx.relay, {:dismiss_progress, ctx.principal, item, revision, key, digest, capability})
+      respond(conn, result(response, false))
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
     end
   end
@@ -640,6 +727,50 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   ## Inside the relay
 
+  def handle_call({:bulk_seen, _, _, _, _} = request, _from, state),
+    do: handle_bulk_seen(request, state)
+
+  def handle_call({:dismiss_progress, who, item, revision, key, digest, capability}, from, state) do
+    engine = state.store.engine
+
+    with true <- state.store.change_log || {:error, :not_found},
+         {:ok, %{person: person, engine_key: actor}} <- principal(engine, who),
+         true <- not Engine.delivery_stopped?(engine, person) || {:error, :account_paused},
+         {:ok, resource, record, recipient} <- dismiss_target(state, person, item, capability),
+         {:ok, nil} <- stored(state, person, key, digest, who, from),
+         :ok <- dismiss_eligible(record, revision) do
+      receipt =
+        case resource do
+          {:shared, _} -> %{"dismissed_shared_item_id" => item}
+          {:ordinary, _} -> %{"item_id" => item}
+        end
+
+      audit = %{
+        person: person,
+        actor: actor,
+        action: "dismiss_progress",
+        progress_dismissal: {person, key, digest, receipt, resource}
+      }
+
+      case commit_dismissal(state.store, recipient, revision, audit) do
+        {:ok, store} ->
+          next = %{state | store: store}
+          result =
+            Projection.capture(fn ->
+              with {:ok, body} <- replay(receipt, who, person, from, next), do: {:ok, 200, body}
+            end)
+
+          {:reply, result, next}
+
+        {:error, _} = error ->
+          {:reply, error, state}
+      end
+    else
+      {:replay, status, body} -> {:reply, {:retained_replay, status, body}, state}
+      error -> {:reply, error, state}
+    end
+  end
+
   @doc false
   def handle_call({:upload_target, who}, _from, state) do
     reply =
@@ -857,6 +988,62 @@ defmodule AttentionServer.ClientAPI.Writes do
     end
   end
 
+  defp dismiss_target(state, person, "shared_" <> _ = item, capability) do
+    engine = state.store.engine
+
+    with true <- capability.shared? || {:error, :not_found},
+         true <- SharedCapability.readable?(state, person, capability) || {:error, :unsupported},
+         {:ok, record, recipient} <- SharedMessages.recipient_message(engine, person, item),
+         true <- SharedCapability.visible?(record, capability) || {:error, :not_found},
+         true <- (not Map.has_key?(recipient, :frozen) and
+                   MapSet.member?(SharedMessages.organizations(engine, person), record.organization_id)) ||
+                   {:error, :forbidden} do
+      {:ok, {:shared, record.id}, record, recipient}
+    end
+  end
+
+  defp dismiss_target(state, person, item, _capability) do
+    with {:ok, key, record} <- RecipientItems.fetch(state.store.engine, person, item) do
+      {:ok, {:ordinary, key}, record, record}
+    end
+  end
+
+  defp dismiss_eligible(record, revision) do
+    cond do
+      record.revision != revision -> {:error, :stale_request, "request_revision"}
+      not Message.progress_message?(record.message) -> {:error, :unsupported}
+      true -> :ok
+    end
+  end
+
+  defp commit_dismissal(store, %{progress_dismissed_revision: _}, _revision, %{
+         progress_dismissal: {person, key, digest, receipt, _}
+       }) do
+    case Idempotency.save(store, person, key, digest, 200, receipt) do
+      :ok -> {:ok, store}
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp commit_dismissal(store, recipient, revision, audit) do
+    {person, _, _, _, resource} = audit.progress_dismissal
+
+    next =
+      case resource do
+        {:ordinary, key} ->
+          Engine.put_message(store.engine, key, Map.put(recipient, :progress_dismissed_revision, revision))
+
+        {:shared, id} ->
+          Engine.put_row(store.engine, :shared_recipients, {id, person},
+            Map.put(recipient, :progress_dismissed_revision, revision))
+      end
+
+    case Store.commit(store, next, audit) do
+      {:ok, _} = committed -> committed
+      {:error, reason, _} -> {:error, reason}
+    end
+  end
+
   defp stored(_state, _person, nil, _digest, _who, _from), do: {:ok, nil}
 
   defp stored(%{store: %{auth_schema: %{}, db: db}} = state, person, key, digest, who, from)
@@ -989,6 +1176,14 @@ defmodule AttentionServer.ClientAPI.Writes do
     case Reads.handle_call({:settings, who}, from, state) do
       {:reply, {:ok, body}, _state} -> {:ok, body}
       {:reply, error, _state} -> error
+    end
+  end
+
+  defp replay(%{"dismissed_shared_item_id" => item}, who, _person, from, state) do
+    capability = %{shared?: true, groups?: Map.get(state, :groups, false)}
+
+    case SharedReads.handle_call({who, :person, :summary, item, capability}, from, state) do
+      {:reply, result, _state} -> result
     end
   end
 

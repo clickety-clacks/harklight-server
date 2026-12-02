@@ -471,6 +471,9 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert body["account"] == %{"state" => "active"}
 
     assert body["features"] == %{
+             "bulk_seen" => true,
+             "progress_dismissal" => true,
+             "progress_kind" => true,
              "alarm" => true,
              "choice_notes" => true,
              "handoff_captions" => true,
@@ -496,6 +499,9 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert %{"features" => features} = body(Reads.get_me(get("/v2/me"), ctx(ctx)))
     assert features == %{
              "alarm" => true,
+             "bulk_seen" => true,
+             "progress_dismissal" => true,
+             "progress_kind" => true,
              "choice_notes" => true,
              "handoff_captions" => true,
              "server_matched_push_routing" => false,

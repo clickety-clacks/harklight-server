@@ -15,6 +15,9 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
     def resolve_session(_), do: {:error, :invalid_session}
 
+    def resolve_session(:agent_only, session), do: resolve_session(session)
+    def local_methods(:agent_only, nil), do: {:ok, ["email_code"]}
+
     def resolve_invitation("a" <> _ = token) when byte_size(token) == 64,
       do: {:error, :reissue_required}
 
@@ -355,6 +358,96 @@ defmodule AttentionServer.DashboardReadHTTPTest do
            ]
   end
 
+  test "Hosted Connect an agent serves only setup content to a signed-in account", %{opts: opts} do
+    hosted =
+      DashboardReadHTTP.init(
+        backend: {Backend, :agent_only},
+        skill_path: opts.skill_path,
+        skill_path_saas: opts.skill_path_saas,
+        hosted: true,
+        hosted_addresses: %{sign_in: "https://account.example/sign-in"}
+      )
+
+    hosted = %{hosted | skill_path_harklight: opts.skill_path <> ".missing"}
+    path = "/api/connect-agent"
+    response = path |> secure_get("member-session") |> DashboardReadHTTP.call(hosted)
+
+    assert response.status == 200
+    assert Plug.Conn.get_resp_header(response, "content-type") == ["application/json; charset=utf-8"]
+    assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store"]
+    assert Plug.Conn.get_resp_header(response, "set-cookie") == []
+
+    assert JSON.decode_line(response.resp_body <> "\n") ==
+             {:ok,
+              %{
+                "install_command" => "brew install clickety-clacks/tap/harklight-agent",
+                "releases_url" => "https://github.com/clickety-clacks/harklight-agent/releases/latest",
+                "devices_url" => "/devices",
+                "invitation_label" => "Create Agent invitation",
+                "sender_prefix" => "app:agent/",
+                "enrollment_mode" => "agent_only",
+                "agent_connected" => nil,
+                "skills" => [
+                  %{
+                    "label" => "Harklight skill for coding agents",
+                    "url" => "/agent-skills/harklight/SKILL.md",
+                    "version" => nil
+                  },
+                  %{
+                    "label" => "Hosted Agent guide",
+                    "url" => "/agent-skills/harklight-agent-saas/SKILL.md",
+                    "version" => "0.2.0"
+                  }
+                ],
+                "setup_links" => [
+                  %{"label" => "Shared conversation core", "url" => "/agent-skills/core.md"}
+                ]
+              }}
+
+    for session <- [nil, "invalid"] do
+      signed_out = path |> secure_get(session) |> DashboardReadHTTP.call(hosted)
+      assert signed_out.status == 401
+      assert JSON.decode_line(signed_out.resp_body <> "\n") == {:ok, %{"error" => "unauthorized"}}
+      assert Plug.Conn.get_resp_header(signed_out, "cache-control") == ["no-store"]
+      assert Plug.Conn.get_resp_header(signed_out, "location") == []
+    end
+
+    assert DashboardReadHTTP.call(secure_get(path, "member-session"), opts).status == 404
+  end
+
+  test "Hosted Connect an agent reports the same device-mode invitation action as Devices", %{
+    opts: opts
+  } do
+    hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
+
+    for {invite_cookie, expected_label} <- [
+          {"invalid", "Create a new invitation"},
+          {"123e4567-e89b-42d3-a456-426614174000", "Create invitation"}
+        ] do
+      cookie = "__Host-harklight=member-session; __Host-harklight-invite=#{invite_cookie}"
+
+      response =
+        "/api/connect-agent"
+        |> secure_get()
+        |> Plug.Conn.put_req_header("cookie", cookie)
+        |> DashboardReadHTTP.call(hosted)
+
+      devices =
+        "/devices"
+        |> secure_get()
+        |> Plug.Conn.put_req_header("cookie", cookie)
+        |> DashboardReadHTTP.call(hosted)
+
+      assert response.status == 200
+      assert devices.status == 200
+
+      assert {:ok, %{"enrollment_mode" => "device_and_agent", "invitation_label" => ^expected_label}} =
+               JSON.decode_line(response.resp_body <> "\n")
+
+      assert devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+    end
+  end
+
   test "hosted sign-in lands on the web client inbox", %{opts: opts} do
     hosted =
       DashboardReadHTTP.init(
@@ -436,8 +529,12 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
       assert page.status == 200
       assert page.resp_body =~ "brew install"
-      assert page.resp_body =~ "harklight-agent setup 'harklight://join#…'"
-      assert page.resp_body =~ ~s(<a href="/devices">Devices</a>, choose Create invitation)
+      assert page.resp_body =~ "Copy setup command"
+      assert page.resp_body =~ "Connected."
+
+      assert page.resp_body =~
+               ~s(<a href="/devices">Devices</a>, choose <strong>Create invitation</strong>)
+
       refute page.resp_body =~ "--origin-port"
       refute page.resp_body =~ "Download the public CA certificate"
     end
@@ -446,7 +543,8 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
     assert page.status == 200
     assert page.resp_body =~ "brew install"
-    refute page.resp_body =~ "harklight-agent setup"
+    assert page.resp_body =~ "harklight-agent setup FILE"
+    refute page.resp_body =~ "Copy setup command"
   end
 
   test "hosted components show the account label and ordered guide links only after sign-in", %{

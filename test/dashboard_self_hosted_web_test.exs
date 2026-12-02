@@ -4,9 +4,9 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   alias AttentionServer.{DashboardReadHTTP, JSON}
 
   @origin "https://server.example.test:9443"
-  @web_commit "09b2773fbe5d2209a3fe4c0a7fd0b65ba0e06c5c"
-  @web_archive "harklight-web-09b2773fbe5d2209a3fe4c0a7fd0b65ba0e06c5c.tar.gz"
-  @web_archive_sha256 "f77eb4300f6146b24b857ab2f24f6bfe55e625aac8474c49b50d11e8c6002e69"
+  @web_commit "d23d7626a73cc2a2d890f7a9a4406ae191eaa81b"
+  @web_archive "harklight-web-d23d7626a73cc2a2d890f7a9a4406ae191eaa81b.tar.gz"
+  @web_archive_sha256 "b94c4ce796904e5246c1ea591d9290dd4745539b0ee31190e53d9a2c87043183"
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
 
   @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; base-uri 'none'; frame-ancestors 'none'"
@@ -155,6 +155,21 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
                 "sessionEndedPath" => "/sign-in?signed_out=1",
                 "flags" => %{"webClient" => true, "attachments" => true, "answerForms" => true}
               }}
+  end
+
+  test "self-hosted setup keeps the direct routes and leaves Hosted onboarding unserved", %{
+    opts: opts
+  } do
+    components = get("/components", "active", opts)
+    assert components.status == 200
+    assert components.resp_body =~ "Agent Install"
+
+    alias_response = get("/agent-skills", "active", opts)
+    assert alias_response.status == 303
+    assert Plug.Conn.get_resp_header(alias_response, "location") == ["/components"]
+
+    assert get("/connect-agent", "active", opts).status == 404
+    assert get("/api/connect-agent", "active", opts).status == 404
   end
 
   test "signed-out pages explain how to get a new link", %{opts: opts} do

@@ -5,6 +5,7 @@ defmodule AttentionServer.Repository.Postgres.Uploads do
   alias Ecto.Adapters.SQL
 
   @chunk_bytes 1_048_576
+  @max_chunk_number 2_147_483_647
   @cleanup_batch 32
 
   def chunk_bytes, do: @chunk_bytes
@@ -235,6 +236,90 @@ defmodule AttentionServer.Repository.Postgres.Uploads do
       {:ok, %{rows: [[bytes]]}} -> {:ok, bytes}
       {:ok, %{rows: []}} -> {:error, :not_found}
       error -> error
+    end
+  end
+
+  # The FORMAT32 fu download requires a published upload referenced by
+  # retained history. Here the two link tables cover ordinary revisions and
+  # ordinary conversation entries. Their upload_id indexes keep the lookup
+  # scoped to this upload.
+  def ordinary_download(person, id) do
+    case Transaction.query(
+           """
+           SELECT upload.size_bytes, upload.sha256, upload.attributes
+           FROM harklight.uploads AS upload
+           WHERE upload.person_id = $1 AND upload.id = $2
+             AND upload.completed_at_ms IS NOT NULL
+             AND (
+               EXISTS (
+                 SELECT 1 FROM harklight.message_uploads AS link
+                 JOIN harklight.messages AS message ON message.id = link.message_id
+                 WHERE link.upload_id = upload.id AND message.person_id = $1
+                   AND message.kind = 'ordinary'
+               ) OR EXISTS (
+                 SELECT 1 FROM harklight.conversation_entry_uploads AS link
+                 JOIN harklight.conversations AS conversation ON conversation.id = link.conversation_id
+                 JOIN harklight.messages AS message ON message.id = conversation.message_id
+                 WHERE link.upload_id = upload.id AND message.person_id = $1
+                   AND message.kind = 'ordinary'
+               )
+             )
+           """,
+           [person, id]
+         ) do
+      {:ok, %{rows: [[size, digest, attrs]]}} ->
+        download_metadata(person, id, size, digest, attrs)
+
+      {:ok, %{rows: []}} ->
+        {:error, :not_found}
+
+      error ->
+        error
+    end
+  end
+
+  defp download_metadata(person, id, size, digest, attrs)
+       when size >= 0 and size <= (@max_chunk_number + 1) * @chunk_bytes and
+              byte_size(digest) == 32 do
+    sha256 = Base.encode16(digest, case: :lower)
+
+    with {:ok, %{person: ^person, id: ^id, size: ^size, sha256: ^sha256} = upload} <-
+           Attributes.decode(attrs) do
+      {:ok,
+       %{
+         person: person,
+         id: id,
+         size: size,
+         sha256: sha256,
+         content_type: Map.get(upload, :content_type) || "application/octet-stream"
+       }}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp download_metadata(_, _, _, _, _), do: {:error, :storage_unavailable}
+
+  # Completed uploads are immutable through the repository. Verify each
+  # chunk and the manifest digest before the caller publishes the response.
+  def copy_download(file, output) do
+    copy_chunks(file, output, 0, file.size, :crypto.hash_init(:sha256))
+  end
+
+  defp copy_chunks(file, _output, _ordinal, 0, hash) do
+    if Base.encode16(:crypto.hash_final(hash), case: :lower) == file.sha256,
+      do: :ok,
+      else: {:error, :storage_unavailable}
+  end
+
+  defp copy_chunks(file, output, ordinal, remaining, hash) do
+    expected = min(remaining, @chunk_bytes)
+
+    with {:ok, bytes} when byte_size(bytes) == expected <- read_chunk(file.person, file.id, ordinal),
+         :ok <- IO.binwrite(output, bytes) do
+      copy_chunks(file, output, ordinal + 1, remaining - expected, :crypto.hash_update(hash, bytes))
+    else
+      _ -> {:error, :storage_unavailable}
     end
   end
 

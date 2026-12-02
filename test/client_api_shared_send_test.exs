@@ -918,6 +918,446 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {"idempotent-replayed", "true"} in replay
   end
 
+  test "shared Progress dismissal survives reopen and stays local to each recipient", ctx do
+    opts = [shared_messages: true] ++ ctx.server_opts
+    server = start_supervised!({Server, opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+    message = %{"title" => "Working", "created_at" => 1, "message_type" => "fyi",
+                "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor()}
+    send = Map.merge(body([first, second]), %{"message" => message, "session" => op_key(10)})
+
+    assert {200, %{"message" => %{"item_id" => id} = origin_before}, _} =
+             send_request(ctx, server, @key, send, true)
+
+    {first_path, second_path} = recipient_paths(relay, id, first, second)
+    assert {200, %{"item" => %{"item_id" => first_id}, "rev" => first_head}, _} =
+             get_request(ctx, server, "a2", first_path, headers)
+    assert {200, %{"item" => %{"item_id" => second_id} = second_before, "rev" => second_head}, _} =
+             get_request(ctx, server, "b1", second_path, headers)
+    refute second_before["progress_dismissed"]
+
+    assert {200, %{"rev" => ^first_head, "continuation" => first_token}, _} =
+             get_request(ctx, server, "a2", "/v2/inbox", headers)
+    assert {200, %{"rev" => ^second_head, "continuation" => second_token}, _} =
+             get_request(ctx, server, "b1", "/v2/inbox", headers)
+
+    first_dismiss = first_path <> "/dismiss"
+    body = %{"request_revision" => 1}
+    assert {404, %{"error" => "not_found"}, _} =
+             write_request(ctx, server, "b1", "POST", first_dismiss, @another_key, body, headers)
+    assert {404, %{"error" => "not_found"}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, [])
+    assert {200, %{"item" => %{"item_id" => ^first_id, "seen" => false, "progress_dismissed" => true} = dismissed}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, headers)
+
+    for {device, prior, token, expected} <- [
+          {"a2", first_head, first_token, [%{"kind" => "item", "data" => dismissed}]},
+          {"b1", second_head, second_token, []}
+        ] do
+      assert {200, %{"changes" => changes}, _} =
+               get_request(ctx, server, device, "/v2/changes?after=#{prior}",
+                 [{"harklight-continuation", token} | headers])
+      assert Enum.map(changes, &Map.take(&1, ~w(kind data))) == expected
+    end
+
+    assert {200, %{"item" => ^second_before, "rev" => ^second_head}, _} =
+             get_request(ctx, server, "b1", second_path, headers)
+    assert {200, %{"message" => ^origin_before}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
+             bulk_seen(ctx, server, [seen_row(first_id, 1)], headers)
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", first_path <> "/seen", op_key(190), %{"request_revision" => 1}, headers)
+    assert {200, %{"item" => %{"seen" => true, "progress_dismissed" => true}}, _} =
+             get_request(ctx, server, "a2", first_path, headers)
+
+    assert {200, %{"message" => %{"item_id" => ordinary}}, _} =
+             send_request(ctx, server, op_key(25), %{"sender" => "app:test", "message" => message}, false)
+    ordinary_path = "/v2/items/#{ordinary}"
+    ordinary_dismiss = ordinary_path <> "/dismiss"
+    ordinary_key = op_key(26)
+    assert {200, %{"item" => %{"progress_dismissed" => true}}, _} =
+             write_request(ctx, server, "a1", "POST", ordinary_dismiss, ordinary_key, body, [])
+
+    assert :ok = stop_supervised(Server)
+    server = start_supervised!({Server, opts})
+    assert {200, %{"item" => %{"item_id" => ^first_id, "progress_dismissed" => true}}, replay_headers} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, headers)
+    assert {"idempotent-replayed", "true"} in replay_headers
+
+    assert {200, %{"item" => %{"progress_dismissed" => true, "seen" => false}}, _} =
+             get_request(ctx, server, "a1", ordinary_path, [])
+    assert {200, %{"item" => %{"item_id" => ^ordinary, "progress_dismissed" => true}}, replay_headers} =
+             write_request(ctx, server, "a1", "POST", ordinary_dismiss, ordinary_key, body, [])
+    assert {"idempotent-replayed", "true"} in replay_headers
+
+    for {revision, update, dismissed?} <- [
+          {1, Map.put(message, "created_at", 2), true},
+          {2, Map.put(message, "progress", %{"percent" => 20}), false}
+        ] do
+      assert {200, _, _} =
+               write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(11 + revision),
+                 %{"message" => update}, [{"if-match", Integer.to_string(revision)} | headers])
+      assert {200, %{"item" => %{"item_id" => ^first_id, "request_revision" => current} = first_item}, _} =
+               get_request(ctx, server, "a2", first_path, headers)
+      assert current == revision + 1
+      assert Map.get(first_item, "progress_dismissed", false) == dismissed?
+      assert {200, %{"item" => %{"item_id" => ^second_id} = second_item}, _} =
+               get_request(ctx, server, "b1", second_path, headers)
+      refute second_item["progress_dismissed"]
+    end
+
+    assert {200, %{"item" => %{"item_id" => ^first_id, "request_revision" => 3} = replayed}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, @another_key, body, headers)
+    refute replayed["progress_dismissed"]
+
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, op_key(20),
+               %{"request_revision" => 3}, headers)
+
+    assert :ok = Relay.replace_hosted_organization(Server.relay(server), "org", [sender, second])
+    assert {403, %{"error" => "forbidden"}, _} =
+             write_request(ctx, server, "a2", "POST", first_dismiss, op_key(21),
+               %{"request_revision" => 3}, headers)
+
+    assert {200, _, _} =
+             write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(22),
+               %{"message" => Map.put(message, "progress", %{"percent" => 30})}, [{"if-match", "3"} | headers])
+    assert {200, %{"item" => %{"request_revision" => 3, "progress_dismissed" => true}}, _} =
+             get_request(ctx, server, "a2", first_path, headers)
+    assert {200, %{"item" => %{"request_revision" => 4} = live}, _} =
+             get_request(ctx, server, "b1", second_path, headers)
+    refute live["progress_dismissed"]
+  end
+
+  test "bulk Seen applies the displayed device snapshot over TLS and safely retries", ctx do
+    opts = [shared_messages: true] ++ ctx.server_opts
+    server = start_supervised!({Server, opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+    assert {200, %{"features" => %{"bulk_seen" => true}}, _} =
+             get_request(ctx, server, "a2", "/v2/me", [])
+    assert {200, %{"features" => %{"bulk_seen" => true}}, _} =
+             get_request(ctx, server, "a2", "/v2/me", headers)
+
+    assert {200, %{"rev" => feed_before, "continuation" => continuation}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
+
+    assert {200, %{"message" => %{"item_id" => id}}, _} =
+             send_request(ctx, server, @key, body([first, second]), true)
+
+    assert {200, %{"message" => %{"item_id" => fresh}}, _} =
+             send_request(ctx, server, op_key(90), body([first]), true)
+
+    assert {200, %{"message" => %{"item_id" => removed}}, _} =
+             send_request(ctx, server, op_key(94), body([first]), true)
+
+    assert {200, %{"message" => %{"terminal" => %{"state" => "retracted"}}}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> removed <> "/retract",
+               op_key(95), %{}, headers)
+
+    assert {200, %{"message" => %{"revision" => 2}}, _} =
+             write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> fresh,
+               op_key(96), %{"message" => %{"title" => "Revised", "created_at" => 2}}, [{"if-match", "1"} | headers])
+
+    assert {:ok, reader} =
+             AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+
+    assert :ok = Relay.setup_sender(relay, reader, "app:bulk")
+
+    for {name, number, extra} <- [
+          {"legacy", 91, %{}},
+          {"overlap", 97, %{}},
+          {"single-flag", 102, %{}},
+          {"partial", 99, %{}},
+          {"partial-typed", 101, %{"message_type" => "fyi", "answer_ui" => AttentionServer.Message.seen_descriptor()}},
+          {"typed", 92, %{"message_type" => "fyi", "answer_ui" => AttentionServer.Message.seen_descriptor()}},
+          {"request", 93, %{"answer_ui" => %{"schema" => "attention-client.actions/1",
+             "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}}
+        ] do
+      message = Map.merge(%{"sender_id" => "app:bulk", "message_id" => name, "title" => name,
+                            "created_at" => 1}, extra)
+      command = %{"v" => 1, "type" => "forward", "op_id" => op_key(number), "message" => message,
+                  "session_handle" => op_key(number)}
+      assert {:ok, line} = Relay.request_line(relay, reader, JSON.encode!(command) <> "\n")
+      assert {:ok, %{"type" => "ok"}} = JSON.decode_line(line)
+    end
+
+    engine = :sys.get_state(relay).store.engine
+    own = engine.shared_recipients[{id, first}].item_id
+    foreign = engine.shared_recipients[{id, second}].item_id
+    other = engine.shared_recipients[{fresh, first}].item_id
+    retracted = engine.shared_recipients[{removed, first}].item_id
+    assert {200, %{"items" => displayed}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
+    ordinary = Map.new(displayed, &{&1["message"]["message_id"], &1["item_id"]})
+    legacy = Map.fetch!(ordinary, "legacy")
+    typed = Map.fetch!(ordinary, "typed")
+    request = Map.fetch!(ordinary, "request")
+    overlap = Map.fetch!(ordinary, "overlap")
+    single_flag = Map.fetch!(ordinary, "single-flag")
+    partial = Map.fetch!(ordinary, "partial")
+    partial_typed = Map.fetch!(ordinary, "partial-typed")
+    assert Enum.uniq([own, foreign, other, retracted, legacy, typed, request, overlap]) ==
+             [own, foreign, other, retracted, legacy, typed, request, overlap]
+    snapshot = [seen_row(own, 1), seen_row(foreign, 1), seen_row(other, 1), seen_row(own, 1),
+                seen_row(legacy, 1), seen_row(typed, 1), seen_row(request, 1), seen_row(retracted, 1)]
+
+    assert {400, _} = bulk_seen(ctx, server, [seen_row(own, 1), seen_row(other, 0)], headers)
+    tasks = for _ <- 1..2, do: Task.async(fn -> bulk_seen(ctx, server, snapshot, headers) end)
+
+    [first_outcomes, second_outcomes] =
+      Enum.map(tasks, fn task ->
+        assert {200, %{"results" => results}} = Task.await(task)
+        assert Enum.map(results, &Map.delete(&1, "outcome")) == snapshot
+        Enum.map(results, & &1["outcome"])
+      end)
+
+    for {left, right, index} <-
+          Enum.zip(first_outcomes, second_outcomes) |> Enum.with_index(fn {a, b}, i -> {a, b, i} end) do
+      if index in [0, 4, 5] do
+        assert Enum.sort([left, right]) == ~w(already_seen marked)
+      else
+        assert left == right
+        assert left == Enum.at(~w(marked ineligible stale already_seen marked marked ineligible ineligible), index)
+      end
+    end
+    assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> legacy, [])
+    assert {200, %{"item" => %{"seen" => false, "terminal" => %{"answer" => %{"kind" => "seen"}}}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> typed, [])
+
+    initial = bulk_seen_effects(relay, first)
+    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
+             bulk_seen(ctx, server, [seen_row(overlap, 1)], [])
+    flagged = bulk_seen_effects(relay, first)
+    assert_bulk_seen_delta(relay, first, {first, "app:bulk", "overlap"}, initial, flagged, 1)
+    assert {200, %{"item" => %{"seen" => true}}, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> overlap <> "/seen",
+               op_key(98), %{}, [])
+    after_single = bulk_seen_effects(relay, first)
+    # The unchanged single route retains its own operation receipt even if
+    # the bulk call already wrote the marker. It emits no second item change.
+    assert_bulk_seen_delta(relay, first, {first, "app:bulk", "overlap"}, flagged, after_single, 0,
+      item_changes: 0)
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+             bulk_seen(ctx, server, [seen_row(overlap, 1)], [])
+    assert bulk_seen_effects(relay, first) == after_single
+
+    initial = bulk_seen_effects(relay, first)
+    assert {200, %{"item" => %{"seen" => true}}, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> single_flag <> "/seen",
+               op_key(103), %{}, [])
+    before = bulk_seen_effects(relay, first)
+    assert_bulk_seen_delta(relay, first, {first, "app:bulk", "single-flag"}, initial, before, 1)
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+             bulk_seen(ctx, server, [seen_row(single_flag, 1)], [])
+    assert bulk_seen_effects(relay, first) == before
+
+    before = bulk_seen_effects(relay, first)
+    tasks = for _ <- 1..2, do: Task.async(fn -> bulk_seen(ctx, server, snapshot, headers) end)
+    for task <- tasks do
+      assert {200, %{"results" => replayed}} = Task.await(task)
+      assert Enum.map(replayed, & &1["outcome"]) ==
+               ~w(already_seen ineligible stale already_seen already_seen already_seen ineligible ineligible)
+    end
+    assert bulk_seen_effects(relay, first) == before
+
+    message = :sys.get_state(relay).store.engine.messages[{first, "app:bulk", "legacy"}].message
+    revise = %{"v" => 1, "type" => "conversation_revise", "op_id" => op_key(100),
+               "sender_id" => "app:bulk", "message_id" => "legacy", "base_revision" => 1,
+               "message" => Map.put(message, "title", "Substantively revised")}
+    assert {:ok, line} = Relay.request_line(relay, reader, JSON.encode!(revise) <> "\n")
+    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(line)
+    assert {200, %{"results" => [%{"outcome" => "stale"}]}} =
+             bulk_seen(ctx, server, [seen_row(legacy, 1)], [])
+    assert {200, %{"item" => %{"request_revision" => 2, "seen" => false}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> legacy, [])
+
+    digest = :crypto.hash(:sha256, :erlang.term_to_binary({fresh, first, 2}))
+    event_id = "seen_" <> Base.url_encode64(digest, padding: false)
+    blocked_key =
+      {:row, :shared_seen, event_id}
+      |> AttentionServer.Store.RecordCodec.encode_key()
+      |> Base.encode16()
+
+    :sys.replace_state(relay, fn state ->
+      assert :ok = Exqlite.Sqlite3.execute(state.store.db, """
+      CREATE TRIGGER refuse_bulk_seen BEFORE INSERT ON relay_records
+      WHEN NEW.key = X'#{blocked_key}'
+      BEGIN SELECT RAISE(ABORT, 'fixture refused record'); END;
+      """)
+      state
+    end)
+
+    retry = [seen_row(partial, 1), seen_row(partial_typed, 1), seen_row(other, 2)]
+    # Drop the response before decoding it. Only the committed projection is
+    # visible to this client when it sends the original snapshot again.
+    assert %{status: 200} = discard_bulk_seen_response(ctx, server, retry, headers)
+    assert {200, %{"item" => %{"seen" => true}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> partial, [])
+    before_retry = bulk_seen_effects(relay, first)
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}, %{"outcome" => "already_seen"},
+                                %{"outcome" => "retryable"}]}} =
+             bulk_seen(ctx, server, retry, headers)
+    assert bulk_seen_effects(relay, first) == before_retry
+
+    :sys.replace_state(relay, fn state ->
+      assert :ok = Exqlite.Sqlite3.execute(state.store.db, "DROP TRIGGER refuse_bulk_seen")
+      state
+    end)
+
+    assert {200, %{"results" => [%{"outcome" => "already_seen"}, %{"outcome" => "already_seen"},
+                                %{"outcome" => "marked"}]}} =
+             bulk_seen(ctx, server, retry, headers)
+
+    assert {200, %{"item" => %{"seen" => false}}, _} =
+             get_request(ctx, server, "b1", "/v2/items/" <> foreign, headers)
+
+    assert Enum.count(:sys.get_state(relay).store.engine.shared_seen) == 2
+
+    assert {200, %{"changes" => changes}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/changes?after=#{feed_before}",
+               [{"harklight-continuation", continuation} | headers])
+
+    assert Enum.sort(for %{"kind" => "seen", "data" => data} <- changes, do: data["request_revision"]) ==
+             [1, 2]
+  end
+
+  defp bulk_seen_effects(relay, person) do
+    store = :sys.get_state(relay).store
+    {:ok, head} = AttentionServer.ChangeLog.head(store, person)
+    engine = store.engine
+    {head, engine.opened_revisions, engine.shared_seen, engine.receipts, engine.messages}
+  end
+
+  defp assert_bulk_seen_delta(relay, person, key, before, after_write, opened_delta, opts \\ []) do
+    {head, opened, _, receipts, _} = before
+    {_, next_opened, _, next_receipts, _} = after_write
+    assert MapSet.size(next_opened) - MapSet.size(opened) == opened_delta
+    assert map_size(next_receipts) - map_size(receipts) == Keyword.get(opts, :receipts, 1)
+    store = :sys.get_state(relay).store
+    {:ok, changes, _, _} = AttentionServer.ChangeLog.read(store, person, head, 100)
+    resource = AttentionServer.ChangeLog.item_resource(key)
+    assert Enum.count(changes, &(&1.kind == :item and &1.resource_id == resource)) ==
+             Keyword.get(opts, :item_changes, 1)
+  end
+
+  defp seen_row(item, revision), do: %{"item_id" => item, "request_revision" => revision}
+
+  defp bulk_seen(ctx, server, items, headers) do
+    response = discard_bulk_seen_response(ctx, server, items, headers)
+    assert {:ok, body} = JSON.decode_line(response.body <> "\n")
+    {response.status, body}
+  end
+
+  defp discard_bulk_seen_response(ctx, server, items, headers) do
+    raw_request(ctx, server, "a2", "POST", "/v2/items/seen",
+      [{"content-type", "application/json"} | headers], JSON.encode!(%{"items" => items}))
+  end
+
+  test "Progress never enters bulk Seen; explicit Seen and revisions retain their lifecycle", ctx do
+    server = start_supervised!({Server, ctx.server_opts})
+    relay = Server.relay(server)
+    {_, person, _} = people(ctx, relay)
+    {:ok, reader} =
+      AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+    assert :ok = Relay.setup_sender(relay, reader, "app:progress")
+
+    for {id, percent, op} <- [{"running", 40, 110}, {"finished", 100, 111}, {"single-first", 100, 114}] do
+      progress = %{"percent" => percent, "segments" => []}
+      message = %{
+        "sender_id" => "app:progress", "message_id" => id, "title" => id, "created_at" => 1,
+        "message_type" => if(id == "finished", do: "progress", else: "fyi"),
+        "answer_ui" => AttentionServer.Message.seen_descriptor(),
+        "progress" => progress
+      }
+      command = %{"type" => "forward", "op_id" => op_key(op), "message" => message,
+                  "session_handle" => op_key(op)}
+      ordinary_progress_command(relay, reader, command)
+    end
+
+    assert {200, %{"items" => items}, _} = get_request(ctx, server, "a2", "/v2/inbox", [])
+    ids = Map.new(items, &{&1["message"]["message_id"], &1["item_id"]})
+    running = Map.fetch!(ids, "running")
+    finished = Map.fetch!(ids, "finished")
+    single_first = Map.fetch!(ids, "single-first")
+    assert {200, %{"item" => %{"message" => %{"message_type" => "fyi"}}}, legacy_headers} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+    native_headers = [{"harklight-features", "progress_kind"}]
+    assert {200, %{"item" => %{"message" => %{"message_type" => "progress"}}}, progress_headers} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, native_headers)
+    refute List.keyfind(legacy_headers, "etag", 0) == List.keyfind(progress_headers, "etag", 0)
+    assert {200, %{"features" => %{"progress_kind" => true}}, _} =
+             get_request(ctx, server, "a2", "/v2/me", [])
+    assert :sys.get_state(relay).store.engine.messages[{person, "app:progress", "running"}].message["message_type"] == "progress"
+    answer = %{"request_revision" => 1, "choice" => "seen"}
+    initial = bulk_seen_effects(relay, person)
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> single_first <> "/answer",
+               op_key(115), answer, [])
+    before = bulk_seen_effects(relay, person)
+    assert_bulk_seen_delta(relay, person, {person, "app:progress", "single-first"}, initial, before, 0)
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
+             bulk_seen(ctx, server, [seen_row(single_first, 1)], [])
+    assert bulk_seen_effects(relay, person) == before
+
+    initial = bulk_seen_effects(relay, person)
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
+             bulk_seen(ctx, server, [seen_row(finished, 1)], [])
+    assert bulk_seen_effects(relay, person) == initial
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> finished <> "/answer",
+               op_key(191), answer, [])
+    typed = bulk_seen_effects(relay, person)
+    assert_bulk_seen_delta(relay, person, {person, "app:progress", "finished"}, initial, typed, 0)
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
+             bulk_seen(ctx, server, [seen_row(running, 1)], [])
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> running <> "/seen",
+               op_key(192), %{}, [])
+    assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+    assert {200, %{"item" => %{"seen" => false, "terminal" => %{"answer" => %{"kind" => "seen"}}}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> finished, [])
+    before = bulk_seen_effects(relay, person)
+    assert {409, %{"error" => "already_answered"}, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> finished <> "/answer",
+               op_key(116), answer, [])
+    assert bulk_seen_effects(relay, person) == before
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
+             bulk_seen(ctx, server, [seen_row(finished, 1)], [])
+    assert bulk_seen_effects(relay, person) == before
+
+    message = :sys.get_state(relay).store.engine.messages[{person, "app:progress", "running"}].message
+    updated = Map.merge(message, %{"created_at" => 2, "progress" => %{"percent" => 100, "segments" => []}})
+    command = %{"type" => "conversation_revise", "op_id" => op_key(112), "sender_id" => "app:progress",
+                "message_id" => "running", "base_revision" => 1, "message" => updated}
+    ordinary_progress_command(relay, reader, command)
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}, %{"outcome" => "ineligible"}]}} =
+             bulk_seen(ctx, server, [seen_row(running, 1), seen_row(running, 2)], [])
+    assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+
+    substantive = Map.put(updated, "title", "New work")
+    ordinary_progress_command(relay, reader,
+      Map.merge(command, %{"op_id" => op_key(113), "base_revision" => 2, "message" => substantive}))
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
+             bulk_seen(ctx, server, [seen_row(running, 2)], [])
+    assert {200, %{"item" => %{"request_revision" => 3, "seen" => false, "terminal" => nil}}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+  end
+
+  defp ordinary_progress_command(relay, reader, command) do
+    body = command |> Map.put("v", 1) |> JSON.encode!()
+    assert {:ok, line} = Relay.request_line(relay, reader, body <> "\n")
+    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(line)
+  end
+
   test "Seen is per person and revision, with one attributed Agent event", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)

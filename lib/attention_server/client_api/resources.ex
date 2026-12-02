@@ -250,7 +250,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "item_id" => item_id(record),
       "sender" => sender,
       "request_revision" => Map.get(record, :revision, 1),
-      "message" => record.message,
+      "message" => Message.normalize_kind(record.message),
       "files" => facts.files,
       "seen" => facts.seen,
       "chat" => facts.chat,
@@ -267,7 +267,16 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_present("thread", thread)
     |> put_present("availability", facts.availability)
     |> put_present("result", origin_result(record))
+    |> put_progress_dismissal(record.message, record)
   end
+
+  @doc false
+  def put_progress_dismissal(item, message, %{progress_dismissed_revision: revision})
+      when is_integer(revision) and revision > 0 do
+    if Message.progress_message?(message), do: Map.put(item, "progress_dismissed", true), else: item
+  end
+
+  def put_progress_dismissal(item, _message, _recipient), do: item
 
   @doc """
   One request revision of an item, 1 to current (contract rulings round 4,

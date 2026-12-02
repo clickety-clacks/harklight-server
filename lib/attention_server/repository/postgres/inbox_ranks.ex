@@ -10,6 +10,16 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
   def order_family, do: @order_family
   def state_family, do: @state_family
 
+  def source_ready(person) do
+    case Transaction.query(
+           "SELECT 1 FROM harklight.compatibility_facts WHERE family = 'client_rank_state' AND address = $1",
+           [Attributes.key(person)]
+         ) do
+      {:ok, %{rows: [[1]]}} -> :ok
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
   def ordered_fact([person, "i" <> _ = item, key, json])
       when is_binary(person) and person != "" and is_binary(key) and key != "" and is_binary(json) do
     with {:ok, %{"key" => ^key}} <- JSON.decode_line(json <> "\n") do

@@ -126,10 +126,19 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
         skill_path: __ENV__.file
       )
 
+    signed_in_history = fn ->
+      %{Plug.Test.conn(:get, "/api/connect-agent") | scheme: :https, port: 443}
+      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
+      |> DashboardReadHTTP.call(dashboard)
+    end
+
+    assert {:ok, %{"agent_connected" => false}} =
+             JSON.decode_line(signed_in_history.().resp_body <> "\n")
+
     {:ok, browser_owner} = DashboardBackend.resolve_session(backend, cookie)
     request_id = "00000000-0000-4000-8000-000000000001"
     {:ok, invitation} = DashboardBackend.create_invitation(backend, {browser_owner, request_id})
-    {request, approval} = request_agent_enrollment(c, invitation, "a2")
+    {request, approval} = request_agent_enrollment(c, invitation, "a2", %{"enrollment_kind" => "agent"})
     fields = %{
       "key" => approval["expected_device_id"],
       "deadline" => "",
@@ -151,6 +160,8 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     }
 
     assert {404, %{"error" => "not_found"}} = post(c, "/enroll", anonymous_request)
+    assert {404, %{"error" => "not_found"}} =
+             post(c, "/enroll", Map.put(anonymous_request, "enrollment_kind", "agent"))
 
     old_fields = %{
       "key" => c.legacy_pending.key,
@@ -161,20 +172,41 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     assert approve.(c.legacy_pending.approval_code, old_fields).status == 409
     assert {:error, :unauthorized} = Relay.certificate_device_person(c.relay, c.legacy_pending.key)
 
-    assert approve.(approval["approval_code"], fields).status == 409
+    missing_senders = approve.(approval["approval_code"], fields)
+    assert missing_senders.status == 409
+    assert Plug.Conn.get_resp_header(missing_senders, "content-type") == ["text/html; charset=utf-8"]
+    assert missing_senders.resp_body =~ "Enter at least one sender ID"
+    assert missing_senders.resp_body =~ ~s(href="/devices">Back to devices)
+    assert missing_senders.resp_body =~ ~s(aria-invalid="true")
+    assert missing_senders.resp_body =~ ~s(src="/devices/approval.js")
+    assert missing_senders.resp_body =~ "app:my-agent"
+
+    invalid_senders = approve.(approval["approval_code"], %{fields | "senders" => "agent"})
+    assert invalid_senders.status == 409
+    assert invalid_senders.resp_body =~ "Correct: “agent”"
+    assert invalid_senders.resp_body =~ ~s(value="agent")
+
+    mixed = approve.(approval["approval_code"], %{fields | "senders" => "app:example, agent-two"})
+    assert mixed.status == 409
+    assert mixed.resp_body =~ ~s(value="app:example, agent-two")
+    assert mixed.resp_body =~ "Correct: “agent-two”"
+    refute mixed.resp_body =~ "Correct: “app:example”"
     assert {:error, :unauthorized} =
              Relay.certificate_device_person(c.relay, approval["expected_device_id"])
 
     assert approve.(approval["approval_code"], %{fields | "senders" => "app:fixture"}).status == 303
     assert_agent_enrollment(c, request, person, approval["expected_device_id"])
+    assert {:ok, %{"agent_connected" => true}} =
+             JSON.decode_line(signed_in_history.().resp_body <> "\n")
   end
 
-  defp request_agent_enrollment(c, invitation, identity) do
+  defp request_agent_enrollment(c, invitation, identity, fields \\ %{}) do
     request = %{
       "invite_token" => invitation["invite_token"],
       "status_secret" => String.duplicate("b", 64),
       "public_certificate" => File.read!(Path.join(c.certs, identity <> ".pem"))
     }
+    |> Map.merge(fields)
 
     assert {200, %{"state" => "pending", "approval_code" => code, "device_id" => key,
                    "expires_at" => deadline}} = post(c, "/enroll", request)

@@ -9,7 +9,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
   def own_item_key(state, scope, item_id),
     do: AgentItems.item_key(state.store.engine, scope, :owned, item_id)
 
-  def message(state, {person, agent} = scope, {person, sender, id} = key) do
+  def message(state, {person, _agent} = scope, {person, _, _} = key) do
     engine = state.store.engine
 
     with {:ok, record} <- AgentItems.owned_record(engine, scope, key),
@@ -17,25 +17,29 @@ defmodule AttentionServer.ClientAPI.AgentResources do
          request_revision = Map.get(record, :revision, 1),
          {:ok, current} <- revision(state, key, request_revision) do
       Projection.run({:item, Resources.item_id(record)}, fn ->
-        {:ok,
-         %{
-           "item_id" => Resources.item_id(record),
-           "rev" => rev,
-           "sender" => sender,
-           "revision" => request_revision,
-           "message" => current["message"],
-           "files" => current["files"],
-           "seen" => Resources.seen?(engine, key, record)
-         }
-         |> put("session", Map.get(record, :session_handle))
-         |> put("created_at_ms", Map.get(record, :accepted_at))
-         |> put("legacy_message_id", if(!Map.get(record, :agent_api_v2, false), do: id))
-         |> put("terminal", terminal(engine, scope, record))
-         |> put("availability", availability(engine, person, agent, record))
-         |> put("advisories", advisories(engine, scope, key))
-         |> put("result", Resources.origin_result(record))}
+        {:ok, project_message(engine, scope, key, record, rev, current, Resources.seen?(engine, key, record))}
       end)
     end
+  end
+
+  @doc false
+  def project_message(engine, {person, agent} = scope, {person, sender, id} = key, record, rev, current, seen) do
+    %{
+      "item_id" => Resources.item_id(record),
+      "rev" => rev,
+      "sender" => sender,
+      "revision" => Map.get(record, :revision, 1),
+      "message" => current["message"],
+      "files" => current["files"],
+      "seen" => seen
+    }
+    |> put("session", Map.get(record, :session_handle))
+    |> put("created_at_ms", Map.get(record, :accepted_at))
+    |> put("legacy_message_id", if(!Map.get(record, :agent_api_v2, false), do: id))
+    |> put("terminal", terminal(engine, scope, record))
+    |> put("availability", availability(engine, person, agent, record))
+    |> put("advisories", advisories(engine, scope, key))
+    |> put("result", Resources.origin_result(record))
   end
 
   def revision(state, key, n) do
@@ -151,14 +155,18 @@ defmodule AttentionServer.ClientAPI.AgentResources do
         end
 
       Projection.run({:entry, Resources.entry_id(position)}, fn ->
-        {:ok,
-         raw
-         |> enrich_delivery(state.store.engine, scope)
-         |> Resources.put_at(at)
-         |> Resources.stamp(rev)
-         |> then(&Resources.render(:entry, &1, nil))}
+        {:ok, project_entry(raw, state.store.engine, scope, rev, at)}
       end)
     end
+  end
+
+  @doc false
+  def project_entry(raw, engine, scope, rev, at) do
+    raw
+    |> enrich_delivery(engine, scope)
+    |> Resources.put_at(at)
+    |> Resources.stamp(rev)
+    |> then(&Resources.render(:entry, &1, nil))
   end
 
   defp enrich_delivery(

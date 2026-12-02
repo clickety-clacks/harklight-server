@@ -157,18 +157,22 @@ defmodule AttentionServer.BounceDecision do
     # still clears Seen.
     progress_fields = ~w(progress created_at)
 
+    progress_changed?(old_message, message) and old_files === files and
+      BouncePolicy.same_substance?(
+        Map.drop(Message.normalize_kind(old_message), progress_fields),
+        [],
+        Map.drop(Message.normalize_kind(message), progress_fields),
+        []
+      )
+  end
+
+  @doc false
+  def progress_changed?(old_message, message) do
     Message.progress_message?(old_message) and Message.progress_message?(message) and
-      old_files === files and
       not BouncePolicy.same_substance?(
         Map.take(old_message, ["progress"]),
         [],
         Map.take(message, ["progress"]),
-        []
-      ) and
-      BouncePolicy.same_substance?(
-        Map.drop(old_message, progress_fields),
-        [],
-        Map.drop(message, progress_fields),
         []
       )
   end

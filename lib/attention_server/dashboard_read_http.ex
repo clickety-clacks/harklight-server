@@ -25,6 +25,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   @cookie "__Host-harklight"
   @invite_cookie "__Host-harklight-invite"
   @invite_cookie_age 30 * 24 * 60 * 60
+  @invite_recovery "We could not reopen your invitation from this browser. Use the original link if you still have it. Create a new invitation only if you need another link."
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
   # Where a self-hosted browser lands after signing out or losing its session.
   # The sign-in page shows that it is signed out instead of an invalid link.
@@ -256,6 +257,9 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   # A hosted deployment sends a browser with no usable dashboard session to its
   # sign-in page for other requests.
+  defp no_session(%{method: "GET", request_path: "/api/connect-agent"} = conn, %{hosted: true}),
+    do: send_levels_json(conn, %{"error" => "unauthorized"}, 401)
+
   defp no_session(conn, %{hosted: true, hosted_addresses: %{sign_in: url}}) when is_binary(url) do
     conn
     |> delete_resp_cookie(@cookie, secure: true, http_only: true, same_site: "Lax", path: "/")
@@ -446,14 +450,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     case backend_call(opts.backend, :list_devices, principal) do
       {:ok, %{person_name: name, devices: devices, waiting: waiting}}
       when is_list(devices) and is_list(waiting) ->
-        new_form_request_id =
-          case Map.get(conn.req_cookies, @invite_cookie) do
-            request_id when is_binary(request_id) ->
-              if Message.uuid_v4?(request_id), do: nil, else: new_request_id()
-
-            _ ->
-              new_request_id()
-          end
+        new_form_request_id = if new_invitation_request?(conn), do: new_request_id()
 
         conn
         |> put_resp_content_type("text/html", "utf-8")
@@ -623,6 +620,12 @@ defmodule AttentionServer.DashboardReadHTTP do
     |> send_resp(200, invitation_share_script())
   end
 
+  defp route(%{method: "GET", request_path: "/devices/approval.js"} = conn, _opts, _principal) do
+    conn
+    |> put_resp_content_type("text/javascript", "utf-8")
+    |> send_resp(200, approval_script())
+  end
+
   defp route(%{method: "GET", request_path: "/components.js"} = conn, _opts, _principal) do
     conn
     |> put_resp_content_type("text/javascript", "utf-8")
@@ -642,7 +645,7 @@ defmodule AttentionServer.DashboardReadHTTP do
                 opts,
                 principal,
                 409,
-                "This browser lost its invitation request identity.",
+                @invite_recovery,
                 :new
               )
             end
@@ -653,7 +656,7 @@ defmodule AttentionServer.DashboardReadHTTP do
               opts,
               principal,
               403,
-              "The invitation request was not accepted or its browser cookie is missing.",
+              @invite_recovery,
               :new
             )
         end
@@ -664,7 +667,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           403,
-          "The invitation request was not accepted or its browser cookie is missing.",
+          "This invitation form could not be verified.",
           :new
         )
     end
@@ -720,39 +723,35 @@ defmodule AttentionServer.DashboardReadHTTP do
          principal
        )
        when action in ["approve", "decline"] do
-    if valid_code?(code) do
-      case form(conn, opts, {:one_of, [~w(key deadline), ~w(key deadline senders)]}, 32_768) do
-        {:ok, %{"key" => key, "deadline" => deadline} = fields, conn} ->
-          with true <- Regex.match?(~r/\A[0-9a-f]{64}\z/, key),
-               {:ok, deadline} <- parse_deadline(deadline),
-               {:ok, %{key: ^key, expires_at: ^deadline}} <-
-                 backend_call(opts.backend, :review_pending, {principal, code}),
-               true <- not Map.has_key?(fields, "senders") or action == "approve",
-               operation <- if(action == "approve", do: :approve_pending, else: :decline_pending),
-               senders <-
-                 fields
-                 |> Map.get("senders", "")
-                 |> String.split(",", trim: true)
-                 |> Enum.map(&String.trim/1)
-                 |> Enum.reject(&(&1 == "")),
-               arguments <-
-                 if(action == "approve",
-                   do: {principal, code, key, deadline, senders},
-                   else: {principal, code, key, deadline}
-                 ),
-               result <- backend_call(opts.backend, operation, arguments),
-               true <- result == :ok or match?({:ok, _}, result) do
-            conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
-          else
-            _ -> send_resp(conn, 409, "Request changed or unavailable; review it again")
-          end
-
-        {_, _, conn} ->
-          send_resp(conn, 409, "Request changed or unavailable; review it again")
-      end
+    with :ok <- approval_origin(conn, opts),
+         {:ok, fields, conn} <-
+           form(conn, opts, {:one_of, [~w(key deadline), ~w(key deadline senders)]}, 32_768),
+         {:ok, request} <- approval_request(opts, principal, code, action, fields) do
+      save_approval(conn, opts, principal, code, action, request, fields)
     else
-      send_resp(conn, 409, "Request changed or unavailable; review it again")
+      {:error, reason, conn} ->
+        approval_failure(conn, opts, principal, reason)
+
+      {:error, reason} ->
+        approval_failure(conn, opts, principal, reason)
     end
+  end
+
+  defp route(
+         %{method: "GET", request_path: "/api/connect-agent"} = conn,
+         %{hosted: true} = opts,
+         principal
+       ) do
+    content =
+      DashboardView.hosted_agent_setup(
+        "email_code" in sign_in_methods(opts),
+        new_invitation_request?(conn),
+        skill_version(opts.skill_path_harklight),
+        skill_version(opts.skill_path_saas)
+      )
+      |> Map.put("agent_connected", agent_connected(opts.backend, principal))
+
+    send_levels_json(conn, content, 200)
   end
 
   defp route(%{method: "GET", request_path: "/agent-skills"} = conn, _opts, _principal) do
@@ -775,6 +774,124 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp approval_origin(conn, opts) do
+    if trusted_form_origin?(conn, expected_origin(conn, opts)),
+      do: :ok,
+      else: {:error, :approval_invalid_origin}
+  end
+
+  defp approval_request(opts, principal, code, action, fields) do
+    key = fields["key"]
+
+    with true <- valid_code?(code) and Regex.match?(~r/\A[0-9a-f]{64}\z/, key),
+         {:ok, deadline} <- parse_deadline(fields["deadline"]),
+         true <- action == "approve" or not Map.has_key?(fields, "senders") do
+      case backend_call(opts.backend, :review_pending, {principal, code}) do
+        {:ok, %{key: ^key, expires_at: ^deadline} = request} -> {:ok, request}
+        {:error, :storage_unavailable} = error -> error
+        _ -> {:error, :approval_request_changed}
+      end
+    else
+      _ -> {:error, :approval_invalid_binding}
+    end
+  end
+
+  defp save_approval(conn, opts, principal, code, action, request, fields) do
+    raw = Map.get(fields, "senders", "")
+    senders = raw |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+    invalid = Enum.reject(senders, &Message.sender_id?/1)
+
+    result =
+      cond do
+        action == "decline" ->
+          backend_call(opts.backend, :decline_pending, {principal, code, request.key, request.expires_at})
+
+        invalid != [] or length(senders) > 32 ->
+          {:error, :invalid_senders}
+
+        true ->
+          backend_call(opts.backend, :approve_pending, {principal, code, request.key, request.expires_at, senders})
+      end
+
+    case result do
+      :ok ->
+        conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+
+      {:ok, _} ->
+        conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+
+      {:error, :invalid_senders} when action == "approve" ->
+        Diagnostics.failure(:dashboard_http, :request_dispatch, :invalid_senders, :rejected)
+
+        message =
+          cond do
+            invalid != [] ->
+              "Sender IDs must use namespace:name, such as app:name. Correct: " <>
+                Enum.map_join(invalid, ", ", &("“" <> &1 <> "”")) <> "."
+
+            length(senders) > 32 ->
+              "Enter at most 32 sender IDs."
+
+            true ->
+              "Enter at least one sender ID, such as app:name."
+          end
+
+        form_state = [sender_input: raw, sender_error: message, sender_ids_required: senders == []]
+        chrome = Keyword.merge(chrome(opts), form_state)
+
+        conn
+        |> put_resp_content_type("text/html", "utf-8")
+        |> send_resp(409, DashboardView.review_pending(display_name(principal), code, request, chrome))
+
+      {:error, :storage_unavailable} ->
+        approval_failure(conn, opts, principal, :storage_unavailable)
+
+      {:error, reason} when reason in [:not_found, :expired, :revoked, :cancelled, :declined] ->
+        approval_failure(conn, opts, principal, :approval_request_changed)
+
+      _ ->
+        approval_failure(conn, opts, principal, :approval_refused)
+    end
+  end
+
+  defp approval_failure(conn, opts, principal, reason) do
+    Diagnostics.failure(:dashboard_http, :request_dispatch, reason, :rejected)
+
+    message =
+      case reason do
+        :approval_invalid_origin -> "Harklight could not verify where this form came from."
+        :invalid_form -> "Harklight could not read the submitted form."
+        :approval_invalid_binding -> "The approval details could not be verified."
+        :approval_request_changed -> "The request changed or is no longer available."
+        :storage_unavailable -> "Harklight could not save your decision."
+        :approval_refused -> "Harklight refused this decision."
+      end
+
+    html = DashboardView.approval_failure(display_name(principal), message, chrome(opts))
+
+    conn
+    |> put_resp_content_type("text/html", "utf-8")
+    |> send_resp(409, html)
+  end
+
+  defp agent_connected({module, _} = backend, principal) do
+    with true <- function_exported?(module, :agent_connected, 2),
+         {:ok, value} when is_boolean(value) <- backend_call(backend, :agent_connected, principal) do
+      value
+    else
+      _ -> nil
+    end
+  end
+
+  defp agent_connected(_backend, _principal), do: nil
+
+  defp new_invitation_request?(conn) do
+    case Map.get(conn.req_cookies, @invite_cookie) do
+      request_id when is_binary(request_id) -> not Message.uuid_v4?(request_id)
+      _ -> true
+    end
+  end
 
   defp serve_web_index(conn, opts) do
     conn
@@ -1226,15 +1343,62 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       button.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(field.value);
+          await navigator.clipboard.writeText(field.value ?? field.textContent);
           status.textContent = copied;
         } catch (_error) {
-          field.focus();
-          field.select();
+          if (field instanceof HTMLInputElement) {
+            field.focus();
+            field.select();
+          } else {
+            const range = document.createRange();
+            range.selectNodeContents(field);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
           status.textContent = `Automatic copy is unavailable. The ${label} is selected.`;
         }
       });
     }
+    """
+  end
+
+  defp approval_script do
+    ~S"""
+    const senderIDs = document.getElementById("senders");
+    const error = document.getElementById("sender-error");
+    const approve = senderIDs.form.querySelector('button[type="submit"]');
+    const senderPattern = new RegExp('^(?:' + senderIDs.dataset.senderPattern + ')$', 'u');
+
+    function validateSenderIDs() {
+      const entries = senderIDs.value.split(',')
+        .map(value => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
+        .filter(Boolean);
+      const invalid = entries.filter(value => !senderPattern.test(value));
+      let message = '';
+
+      if (invalid.length) {
+        message = 'Use namespace:name, such as app:my-agent. Correct: ' +
+          invalid.map(value => '“' + value + '”').join(', ') + '.';
+      } else if (entries.length > 32) {
+        message = 'Enter at most 32 sender IDs.';
+      } else if (senderIDs.required && entries.length === 0) {
+        message = 'Enter at least one sender ID, such as app:my-agent.';
+      }
+
+      senderIDs.setCustomValidity(message);
+      approve.disabled = Boolean(message);
+      error.textContent = message;
+      error.hidden = !message;
+
+      if (message) senderIDs.setAttribute('aria-invalid', 'true');
+      else senderIDs.removeAttribute('aria-invalid');
+    }
+
+    senderIDs.addEventListener('input', validateSenderIDs);
+    senderIDs.addEventListener('change', validateSenderIDs);
+    window.addEventListener('pageshow', validateSenderIDs);
+    validateSenderIDs();
     """
   end
 
@@ -1266,14 +1430,14 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp join_page(conn, %{hosted: true}) do
     html =
-      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Join Harklight</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Join Harklight</h1><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript.</noscript><p id="join-details"></p><p>If you already have a compatible Harklight app, open this invitation in the app once it is ready.</p><a id="open-harklight" hidden>Open in Harklight</a><p>To use Harklight on the Web, <a href="/account/sign-in">sign in to your Hosted account</a>.</p><p>To connect an agent with the CLI, get the full Agent invitation from <a href="/devices">Devices</a> and follow the <a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>.</p></main><script src="/join.js" defer></script></body></html>|
+      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect an iPhone</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Connect an iPhone</h1><p>This invitation is for adding an iPhone to your existing Hosted account.</p><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript.</noscript><p id="join-details"></p><p>If you already have a compatible Harklight app, reopen the original invitation on your iPhone and tap Open in Harklight when the invitation is ready. See the <a href="/account/setup#phone">Hosted iPhone setup steps</a>.</p><a id="open-harklight" hidden>Open in Harklight</a><p>After joining, match the code shown in the app to the request in Devices. Then approve that request separately.</p><p>To use Harklight on the Web, <a href="/account/sign-in">sign in to your Hosted account</a>.</p><h2>Agent CLI setup</h2><p>To connect an agent with the CLI, get the full Agent invitation from <a href="/devices">Devices</a> and follow the <a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>.</p></main><script src="/join.js" defer></script></body></html>|
 
     conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(200, html)
   end
 
   defp join_page(conn, _opts) do
     html =
-      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Join Harklight</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Join Harklight</h1><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript. Ask the account owner for the full invitation link.</noscript><p id="join-details"></p><a id="open-harklight" hidden>Open in Harklight</a><p>Opening Harklight shows the account and trust details before you choose Join. The account owner must separately approve your exact device.</p></main><script src="/join.js" defer></script></body></html>|
+      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Join Harklight</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Join Harklight</h1><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript. Ask the account owner for the full invitation link.</noscript><p id="join-details"></p><p>Install a supported Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap Open in Harklight when the invitation is ready. Check the account and trust details before choosing Join.</p><a id="open-harklight" hidden>Open in Harklight</a><p>After joining, ask the account owner to match the code shown in the app to the request in Devices and approve that request separately.</p></main><script src="/join.js" defer></script></body></html>|
 
     conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(200, html)
   end

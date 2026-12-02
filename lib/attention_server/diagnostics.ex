@@ -10,6 +10,12 @@ defmodule AttentionServer.Diagnostics do
   @outcomes ~w(failed retry retry_100ms closed rejected response_unknown outcome_unknown unavailable canceled)a
 
   @causes %{
+    invalid_senders: "invalid_senders",
+    approval_refused: "approval_refused",
+    approval_request_changed: "approval_request_changed",
+    approval_invalid_binding: "approval_invalid_binding",
+    invalid_form: "invalid_form",
+    approval_invalid_origin: "approval_invalid_origin",
     timeout: "timeout",
     etimedout: "network_timeout",
     closed: "closed",

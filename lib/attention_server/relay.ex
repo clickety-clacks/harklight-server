@@ -245,8 +245,8 @@ defmodule AttentionServer.Relay do
       )
 
   @doc "Pending-certificate submission seam for the separate narrow HTTPS listener."
-  def pending_enroll(server, certificate_der, label),
-    do: GenServer.call(server, {:pending_enroll, certificate_der, label}, :infinity)
+  def pending_enroll(server, certificate_der, label, kind \\ nil),
+    do: GenServer.call(server, {:pending_enroll, certificate_der, label, kind}, :infinity)
 
   def pending_status(server, status_secret),
     do: GenServer.call(server, {:pending_status, status_secret}, :infinity)
@@ -351,6 +351,12 @@ defmodule AttentionServer.Relay do
   def delete_hosted_group(server, ref),
     do: GenServer.call(server, {:delete_hosted_group, ref}, :infinity)
 
+  # PostgreSQL does not yet project this history for browser reads.
+  def hosted_agent_connected(:postgres, _person), do: {:error, :storage_unavailable}
+
+  def hosted_agent_connected(server, person),
+    do: GenServer.call(server, {:hosted_agent_connected, person})
+
   def hosted_account_create(server, account_ref),
     do: GenServer.call(server, {:hosted_account_create, account_ref}, :infinity)
 
@@ -385,11 +391,11 @@ defmodule AttentionServer.Relay do
   def invitation_resolve(server, token),
     do: GenServer.call(server, {:invitation_resolve, token}, :infinity)
 
-  def invited_enroll(server, invite_token, certificate_der, label, status_secret),
+  def invited_enroll(server, invite_token, certificate_der, label, status_secret, kind \\ nil),
     do:
       GenServer.call(
         server,
-        {:invited_enroll, invite_token, certificate_der, label, status_secret},
+        {:invited_enroll, invite_token, certificate_der, label, status_secret, kind},
         :infinity
       )
 
@@ -899,6 +905,7 @@ defmodule AttentionServer.Relay do
              @hosted_test_device,
              status_hash,
              config,
+             "device",
              8
            ) do
       case target do
@@ -934,14 +941,14 @@ defmodule AttentionServer.Relay do
     )
   end
 
-  defp guided_pending(_, _, _, _, _, _, 0), do: {:error, :refused}
+  defp guided_pending(_, _, _, _, _, _, _, 0), do: {:error, :refused}
 
-  defp guided_pending(engine, hash, cert, label, secret, config, attempts) do
+  defp guided_pending(engine, hash, cert, label, secret, config, kind, attempts) do
     code = :crypto.strong_rand_bytes(7) |> Base.encode32(padding: false) |> binary_part(0, 10)
 
-    case AttentionServer.GuidedJoin.redeem(engine, hash, cert, label, secret, code, config) do
+    case AttentionServer.GuidedJoin.redeem(engine, hash, cert, label, secret, code, config, kind) do
       {:error, :collision} ->
-        guided_pending(engine, hash, cert, label, secret, config, attempts - 1)
+        guided_pending(engine, hash, cert, label, secret, config, kind, attempts - 1)
 
       result ->
         result
@@ -957,10 +964,10 @@ defmodule AttentionServer.Relay do
 
   defp secret_hash(_), do: {:error, :invalid_secret}
 
-  defp generate_pending(_engine, _certificate, _label, 0),
+  defp generate_pending(_engine, _certificate, _label, _kind, 0),
     do: {:error, :storage_unavailable}
 
-  defp generate_pending(engine, certificate, label, attempts) do
+  defp generate_pending(engine, certificate, label, kind, attempts) do
     secret = :crypto.strong_rand_bytes(32)
     secret_hash = :crypto.hash(:sha256, secret)
 
@@ -973,9 +980,9 @@ defmodule AttentionServer.Relay do
       :none ->
         code = :crypto.strong_rand_bytes(7) |> Base.encode32(padding: false) |> binary_part(0, 10)
 
-        case Engine.pending_enroll(engine, certificate, label, code, secret_hash) do
+        case Engine.pending_enroll(engine, certificate, label, code, secret_hash, kind) do
           {:ok, next} -> {:ok, next, code, secret}
-          {:error, :collision} -> generate_pending(engine, certificate, label, attempts - 1)
+          {:error, :collision} -> generate_pending(engine, certificate, label, kind, attempts - 1)
           error -> error
         end
     end
@@ -1351,14 +1358,14 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call(
-         {:pending_enroll, _certificate, _label},
+         {:pending_enroll, _certificate, _label, _kind},
          _from,
          %{deployment_mode: :saas, store: %{auth_schema: %{}}} = state
        ),
        do: {:reply, {:error, :not_found}, state}
 
-  defp dispatch_call({:pending_enroll, certificate_der, label}, _from, state) do
-    case generate_pending(state.store.engine, certificate_der, label, 8) do
+  defp dispatch_call({:pending_enroll, certificate_der, label, kind}, _from, state) do
+    case generate_pending(state.store.engine, certificate_der, label, kind, 8) do
       {:ok, next_engine, code, secret} ->
         case commit(state.store, next_engine, %{
                person: "unassigned",
@@ -1473,7 +1480,14 @@ defmodule AttentionServer.Relay do
       next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
 
       case commit(state.store, next, audit) do
-        {:ok, store} -> {:reply, result, %{state | store: store}}
+        {:ok, store} ->
+          next_state = %{state | store: store}
+          next_state =
+            if operation in [:send, :reply],
+              do: refresh_pending_set(state, next_state, grant.person),
+              else: next_state
+
+          {:reply, result, next_state}
         _ -> {:reply, {:error, :storage_unavailable}, state}
       end
     end
@@ -1481,6 +1495,9 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_call({:connector_grant, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
+
+  defp dispatch_call({:hosted_agent_connected, person}, _from, state),
+    do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
 
   defp dispatch_call({:hosted_account_create, account_ref}, _from, state) do
     engine = state.store.engine
@@ -1943,7 +1960,7 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp dispatch_call({:invited_enroll, token, certificate, label, status_secret}, _from, state) do
+  defp dispatch_call({:invited_enroll, token, certificate, label, status_secret, kind}, _from, state) do
     with {:ok, hash} <- secret_hash(token), {:ok, status_hash} <- secret_hash(status_secret) do
       case guided_pending(
              state.store.engine,
@@ -1952,6 +1969,7 @@ defmodule AttentionServer.Relay do
              label,
              status_hash,
              state.join_configuration,
+             kind,
              8
            ) do
         {:ok, next, response} ->
@@ -3203,6 +3221,11 @@ defmodule AttentionServer.Relay do
        do: {:error, "forbidden", nil, nil}
 
   defp client_command_enabled(_state, _command), do: :ok
+
+  @doc false
+  def apply_bulk_seen_command(state, key, %{"type" => type} = command)
+      when type in ["message_open", "answer"],
+      do: perform_command(state, key, command, %{})
 
   defp perform_command(state, key, command, staged_sources, durable \\ nil) do
     {next_engine, reply} =

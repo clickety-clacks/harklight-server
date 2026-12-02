@@ -1,8 +1,8 @@
 defmodule AttentionServer.SharedMessages do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Engine, SharedAnswers, SharedReminders}
-  alias AttentionServer.ClientAPI.{PeopleProfiles, SharedAttachments, SharedCapability}
+  alias AttentionServer.{BounceDecision, Engine, Message, SharedAnswers, SharedReminders}
+  alias AttentionServer.ClientAPI.{PeopleProfiles, Resources, SharedAttachments, SharedCapability}
 
   def organizations(%Engine{} = engine, person) do
     hosted =
@@ -50,6 +50,7 @@ defmodule AttentionServer.SharedMessages do
   # supplies its stable operation-derived ID, and commits the receipt with these
   # rows. This transition never copies message content into recipient state.
   def create(%Engine{} = engine, attrs, recipients, selected) do
+    attrs = Map.update!(attrs, :message, &Message.normalize_kind/1)
     people = Enum.uniq(recipients)
 
     with {:ok, organization} <- select_organization(engine, attrs.sender_person, people, selected),
@@ -152,6 +153,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def revise(%Engine{} = engine, record, revision, message, files, now) do
+    message = Message.normalize_kind(message)
     with :ok <- writable_sender(record),
          true <- not Map.has_key?(record, :answer_id) and not Map.has_key?(record, :terminal) ||
                    {:error, :already_closed},
@@ -171,8 +173,28 @@ defmodule AttentionServer.SharedMessages do
         |> Map.put(:files, files)
 
       next = Engine.put_row(engine, :shared_messages, record.id, updated)
-      {:ok, carry_seen(next, record, updated, progress?)}
+      next = carry_seen(next, record, updated, progress?)
+
+      next =
+        if Message.progress_message?(record.message) and
+             (not Message.progress_message?(message) or
+                BounceDecision.progress_changed?(record.message, message)),
+          do: clear_progress_dismissals(next, record.id),
+          else: next
+
+      {:ok, next}
     end
+  end
+
+  defp clear_progress_dismissals(engine, id) do
+    Enum.reduce(engine.shared_recipients, engine, fn
+      {{^id, _} = key, %{progress_dismissed_revision: _} = recipient}, next ->
+        row = Map.delete(recipient, :progress_dismissed_revision)
+        Engine.put_row(next, :shared_recipients, key, row)
+
+      _, next ->
+        next
+    end)
   end
 
   def substantive_accepted_at(record),
@@ -461,7 +483,10 @@ defmodule AttentionServer.SharedMessages do
           group: group_identity(snapshot, record)
         }
 
-        cutoff = Map.merge(cutoff, SharedAnswers.freeze_person(snapshot, record, recipient))
+        cutoff =
+          cutoff
+          |> Map.merge(Map.take(recipient, [:progress_dismissed_revision]))
+          |> Map.merge(SharedAnswers.freeze_person(snapshot, record, recipient))
         Engine.put_row(engine, :shared_recipients, key, Map.put(recipient, :frozen, cutoff))
 
       nil ->
@@ -559,7 +584,7 @@ defmodule AttentionServer.SharedMessages do
       "rev" => rev,
       "sender" => record.sender_id,
       "request_revision" => record.revision,
-      "message" => record.message,
+      "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "seen" => recipient.seen_revision == record.revision,
       "chat" => chat_state(engine, record, recipient, person),
@@ -574,6 +599,7 @@ defmodule AttentionServer.SharedMessages do
         "answers" => answers.answers
       }
     }
+    |> Resources.put_progress_dismissal(record.message, frozen || recipient)
     |> Map.merge(Map.take(record, ["created_at_ms"]))
     |> maybe_group(if(frozen, do: Map.get(frozen, :group) || group_identity(engine, record), else: group_identity(engine, record)))
   end
@@ -632,7 +658,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def revision(record) do
-    %{"request_revision" => record.revision, "message" => record.message,
+    %{"request_revision" => record.revision, "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, []))}
   end
 
@@ -647,7 +673,7 @@ defmodule AttentionServer.SharedMessages do
       "rev" => rev,
       "sender" => record.sender_id,
       "revision" => record.revision,
-      "message" => record.message,
+      "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "seen" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),
       "shared" => %{

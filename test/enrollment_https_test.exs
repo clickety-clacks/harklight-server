@@ -31,6 +31,29 @@ defmodule AttentionServer.EnrollmentHTTPSTest do
     %{relay: relay, listener: listener, path: path}
   end
 
+  test "TLS discovery advertises typed enrollment and a retry keeps the original kind", %{
+    certs: certs, listener: listener, relay: relay
+  } do
+    assert {200, %{"capabilities" => ["enrollment_kind"]}} =
+             request(listener, certs, "GET /enroll HTTP/1.1\r\nHost: relay.test\r\n\r\n")
+
+    payload = %{
+      "public_certificate" => File.read!(Path.join(certs, "a2.pem")),
+      "label" => "Synthetic Agent",
+      "enrollment_kind" => "agent"
+    }
+
+    assert {400, %{"error" => "invalid_request"}} =
+             post(listener, certs, "/enroll", %{payload | "enrollment_kind" => nil})
+
+    assert {200, %{"approval_code" => code}} = post(listener, certs, "/enroll", payload)
+
+    assert {200, %{"approval_code" => ^code}} =
+             post(listener, certs, "/enroll", %{payload | "enrollment_kind" => "device"})
+
+    assert :sys.get_state(relay).store.engine.pending_enrollments[code].enrollment_kind == "agent"
+  end
+
   test "real TLS pending POST is secret-scoped and approval survives restart", %{
     certs: certs,
     listener: listener,
@@ -215,6 +238,19 @@ defmodule AttentionServer.EnrollmentHTTPSTest do
   end
 
   defp post(listener, certs, path, request) do
+    body = JSON.encode!(request)
+
+    request(listener, certs, [
+      "POST #{path} HTTP/1.1\r\n",
+      "Host: relay.test\r\n",
+      "Content-Type: application/json\r\n",
+      "Content-Length: #{byte_size(body)}\r\n",
+      "Connection: close\r\n\r\n",
+      body
+    ])
+  end
+
+  defp request(listener, certs, wire) do
     {:ok, socket} =
       :ssl.connect({127, 0, 0, 1}, EnrollmentHTTPS.port(listener),
         versions: [:"tlsv1.3"],
@@ -227,18 +263,7 @@ defmodule AttentionServer.EnrollmentHTTPSTest do
         packet: :raw
       )
 
-    body = JSON.encode!(request)
-
-    assert :ok =
-             :ssl.send(socket, [
-               "POST #{path} HTTP/1.1\r\n",
-               "Host: relay.test\r\n",
-               "Content-Type: application/json\r\n",
-               "Content-Length: #{byte_size(body)}\r\n",
-               "Connection: close\r\n\r\n",
-               body
-             ])
-
+    assert :ok = :ssl.send(socket, wire)
     bytes = read_all(socket, <<>>)
     :ssl.close(socket)
     [header, response] = :binary.split(bytes, "\r\n\r\n")

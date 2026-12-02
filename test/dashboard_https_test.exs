@@ -264,7 +264,9 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert invitation =~ "HTTP/1.1 200"
     assert invitation =~ "Invitation ready"
-    assert invitation =~ "Destination: <strong>relay.test</strong>"
+    assert invitation =~ "<h2>Destination</h2>"
+    assert invitation =~ "This invitation configures the Harklight server and account for you."
+    assert invitation =~ "Server: <strong>relay.test</strong>"
     assert invitation =~ "Account: <strong>#{person}</strong>"
     assert invitation =~ "Expires: <strong>"
 
@@ -283,10 +285,10 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert invitation =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute invitation =~ ~s(<form action="/devices/add" method="post">)
     assert [_, link] = Regex.run(~r/value="(harklight:\/\/join#[^"]+)"/, invitation)
-    assert invitation =~ ~s(<label for="agent-setup-command">On a computer</label>)
+    assert invitation =~ ~s(<p id="agent-setup-label"><strong>On a computer</strong></p>)
 
     assert invitation =~
-             ~s(id="agent-setup-command" readonly value="harklight-agent setup &#39;#{link}&#39;")
+             ~s(id="agent-setup-command"><code>harklight-agent setup &#39;#{link}&#39;</code></pre>)
 
     assert invitation =~
              ~s(id="copy-agent-setup" type="button" aria-controls="agent-setup-command")
@@ -358,7 +360,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert share_script =~ "HTTP/1.1 200"
     assert share_script =~ ~s(["copy-agent-setup", setup, "Setup command copied.")
-    assert share_script =~ "navigator.clipboard.writeText(field.value)"
+    assert share_script =~ "navigator.clipboard.writeText(field.value ?? field.textContent)"
     refute share_script =~ payload["invite_token"]
 
     unsigned_script =
@@ -398,7 +400,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert without_request_cookie =~ "HTTP/1.1 200"
-    assert without_request_cookie =~ "cannot recover an earlier invitation"
+    refute without_request_cookie =~ "We could not reopen your invitation from this browser."
     assert without_request_cookie =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute without_request_cookie =~ ~s(<form action="/devices/add" method="post">)
     refute without_request_cookie =~ "Set-Cookie: __Host-harklight-invite="
@@ -416,7 +418,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert refused_ordinary_create =~ "HTTP/1.1 403"
 
     assert refused_ordinary_create =~
-             "The invitation request was not accepted or its browser cookie is missing."
+             "Use the original link if you still have it."
 
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 1
 
