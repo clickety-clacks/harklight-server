@@ -24,9 +24,11 @@ Updated clients talking to older Servers recognize the legacy typed FYI plus Pro
 
 ## Agent-facing creation and updates
 
-Agents choose Progress as its own kind. The CLI owner is adding `send --kind progress --progress PERCENT --progress-stage STAGE`; the existing `progress --session UUID --request ITEM --percent PERCENT --stage STAGE` revises that item (optional `--note`). Existing `send --progress` syntax remains accepted. Guidance published before the new CLI option uses that existing creation syntax without `--type`.
+Agents choose Progress as its own kind. The CLI owner is adding `send --type progress --progress PERCENT --progress-stage STAGE` as the primary form, with `--kind progress` retained as an alias; the existing `progress --session UUID --request ITEM --percent PERCENT --stage STAGE` revises that item (optional `--note`). Existing `send --progress` syntax remains accepted. Guidance published before the new CLI option uses that existing creation syntax without `--type`. The primary form can also carry the existing `--kind blocker|success` metadata.
 
 For compatibility the CLI deliberately sends the existing wire shape on both older and newer Servers, with no Progress capability discovery dependency: `message.message_type: "fyi"`, `message.progress` containing the existing percent/stage payload, and the unchanged Seen descriptor. This is an internal transport representation, not the agent-facing kind. New Servers normalize that input to stored Progress. New native API senders may submit the same message with `message_type: "progress"` to a Server advertising support; its body, timestamps, sender envelope, files and session fields follow the existing send API. Tightbeam sends continue unchanged.
+
+`harklight-agent capabilities --local` reports `{"cli_features":{"progress_kind":true},"progress_wire":"legacy"}` without identity, network access or journal writes. Integrations such as Tightbeam can select supported argv before preparing a send. This describes local CLI syntax support, not Server discovery.
 
 `GET /v2/me` is available to the enrolled device identity used for CLI sends; separately registered agent principals currently cannot use that route or send new messages. This work does not expand those principals' permissions. The CLI need not call it, send a new feature token, retry a rejected native send, or expose an FYI fallback to the agent. Old Servers therefore receive precisely the already supported Progress representation.
 
