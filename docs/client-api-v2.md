@@ -185,7 +185,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "key": { "type": "string", "description": "Sort ascending, byte-wise, to get the server's attention list order across and within sections" },
         "section": { "enum": ["current", "resolved"], "description": "Draw a heading where it changes; resolved takes today's History heading (closed list, §4)" },
         "group": { "enum": ["common", "earlier_messages"], "description": "Only for current items while the attention list is in free order; common has no heading" },
-        "level": { "$ref": "#/$defs/PriorityLevel4", "description": "Present only when the attention list entry carries priority, in baseline and fallback views. Omitted under a selected JEV ranking and for progress FYIs." },
+        "level": { "$ref": "#/$defs/PriorityLevel4", "description": "Present only when the attention list entry carries priority, in baseline and fallback views. Omitted under a selected JEV ranking and for Progress messages." },
         "score": { "type": "number", "description": "Present for current items wherever today's priority view has it" },
         "due_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Present wherever today's priority view has it" }
       }
@@ -513,7 +513,7 @@ capability. Clients offer dismissal only when it is advertised.
 
 Dismiss takes the displayed Progress item's positive `request_revision`
 and a required `Idempotency-Key`. Use the usual browser write Origin and
-shared/group capability checks where applicable. Only Progress FYIs are
+shared/group capability checks where applicable. Only Progress messages are
 eligible, including finished and Seen Progress. Dismiss leaves Seen,
 Chat, detail and history access intact. A mismatched revision returns
 `409 stale_request` with field `request_revision`. An eligible revision
@@ -1590,8 +1590,10 @@ send replay. It leaves the acceptance of the write and the Agent reply
   answers `403 forbidden`. Revise requires `If-Match` with the current
   integer `revision`; a missing or mismatched precondition answers
   `412 precondition_failed`. A retracted message refuses revision with
-  `409 already_retracted`. Progress updates are revisions of an FYI using
-  its `progress` member. A session-backed Progress FYI has the existing
+  `409 already_retracted`. Progress updates revise the same Progress message using
+  its `progress` member. The current wire representation uses
+  `message_type: "fyi"` for compatibility; Progress is a distinct message
+  kind in the product, not an FYI. A session-backed Progress message has the existing
   recipient Chat route. An explicitly declared process sender has no writable
   Chat. A changed Progress payload can make a dismissed recipient item
   reappear with the same ID. Dismissal has no Agent write or feed event.
