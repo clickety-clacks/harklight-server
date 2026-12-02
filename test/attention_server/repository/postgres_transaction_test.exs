@@ -377,11 +377,6 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           INSERT INTO harklight.principals (key, person_id, kind, revision)
           VALUES ($1, $2, $4, 1), ($3, $2, 'device', 1)
           """, [origin, person, device, if(legacy?, do: "device", else: "agent")])
-        assert {:ok, _} = Transaction.query("""
-          INSERT INTO harklight.messages (id, person_id, origin_key, sender_id, message_id,
-                                         revision, accepted_at_ms, accepted_position, attributes, session_handle)
-          VALUES ($1,$2,$3,$4,$1,2,$5,1,$6,$7)
-          """, [id, person, origin, sender, accepted, Attributes.encode(%{}), handle])
         if legacy? do
           assert {:ok, _} = Transaction.query("""
             INSERT INTO harklight.origin_sessions VALUES ($1,$2,$3,$4)
@@ -395,6 +390,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             """, [person, origin, handle, Attributes.encode(origin_revision)])
           put_certificate_fact("advisory_feeds", {:advisory, route, :high}, 3)
         end
+        assert {:ok, _} = Transaction.query("""
+          INSERT INTO harklight.messages (id, person_id, origin_key, sender_id, message_id,
+                                         revision, accepted_at_ms, accepted_position, attributes, session_handle)
+          VALUES ($1,$2,$3,$4,$1,2,$5,1,$6,$7)
+          """, [id, person, origin, sender, accepted, Attributes.encode(%{}), handle])
         assert {:ok, _} = Transaction.query("""
           INSERT INTO harklight.message_revisions VALUES ($1,1,$2,$3),($1,2,$2,$3)
           """, [id, accepted, Attributes.encode(message)])
