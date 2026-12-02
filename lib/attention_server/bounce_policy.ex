@@ -130,7 +130,8 @@ defmodule AttentionServer.BouncePolicy do
   end
 
   def same_substance?(old_message, old_files, new_message, new_files) do
-    substantive_content(old_message, old_files) == substantive_content(new_message, new_files)
+    substantive_content(AttentionServer.Message.normalize_kind(old_message), old_files) ==
+      substantive_content(AttentionServer.Message.normalize_kind(new_message), new_files)
   end
 
   # Large message data compares by content: the same bytes can be a durable

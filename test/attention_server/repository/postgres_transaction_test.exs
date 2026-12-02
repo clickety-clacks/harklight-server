@@ -169,7 +169,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert agent_head == initial_agent + 1
     end
 
-    test "ordinary bulk Seen marks the substantive revision without answering running Progress" do
+    test "ordinary bulk Seen refuses Progress and marks a legacy FYI's substantive revision" do
       alias AttentionServer.{BounceDecision, ChangeLog, Engine, JSON, Message}
       alias AttentionServer.ClientAPI.BulkSeen
       alias AttentionServer.Repository.Postgres.{OrdinarySeen, Streams}
@@ -184,15 +184,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       sender = "app:synthetic"
       key = {person, sender, id}
       at = 500
-      message = %{
-        "message_type" => "fyi", "answer_ui" => Message.seen_descriptor(),
-        "progress" => %{"percent" => 50}
-      }
+      message = %{}
       record = %{message: message, revision: 2, terminal: nil, origin: origin, accepted_at: 1}
       assert BulkSeen.operation(record) == :seen
-      assert BulkSeen.operation(put_in(record.message["progress"]["percent"], 100)) == :answer
       state = %{current_substantive_revision: 1, raw_to_substantive: %{1 => 1, 2 => 1},
-                revisions: %{1 => %{qualified: true, accepted_at_ms: 1,
+                revisions: %{1 => %{qualified: false, accepted_at_ms: 1,
                   selection: %{"decision" => "pending", "due_at_ms" => at}}}}
       route = {person, origin, nil}
       waiting_item = {key, 1}
@@ -204,7 +200,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       expected_times = opened.messages[key]["bounce_opened_at"]
       expected_state = opened.bounce_revisions[key]
       expected_waiting = MapSet.new([sibling_item])
-      assert get_in(expected_state, [:revisions, 1, :selection, "reason"]) == "ineligible_message"
+      assert get_in(expected_state, [:revisions, 1, :selection, "reason"]) == "not_qualified"
       assert opened.bounce_waiting_routes[route] == expected_waiting
       opened_key = {person, sender, id, 1}
       assert MapSet.member?(opened.opened_revisions, opened_key)
@@ -232,16 +228,34 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       put_certificate_fact("bounce_waiting_routes", {:row, :bounce_waiting_routes, route}, waiting)
       put_certificate_fact("ordinary_entry_view_state", {person, item}, true)
       receipt_key = Attributes.key({:row, :receipts, {person, device, op}})
+      for type <- ["fyi", "progress"], percent <- [50, 100] do
+        progress = %{"message_type" => type, "answer_ui" => Message.seen_descriptor(),
+                     "progress" => %{"percent" => percent}}
+        assert {:ok, _} = Transaction.query(
+          "UPDATE harklight.message_revisions SET body = $2 WHERE message_id = $1",
+          [id, Attributes.encode(progress)])
+        assert :ineligible = BulkSeen.eligible(%{record | message: progress}, 2)
+        assert {:ok, :ineligible} =
+          Transaction.run([], fn _ -> OrdinarySeen.apply(actor, item, 2, op, at) end)
+      end
       assert {:ok, _} = Transaction.query(
         "UPDATE harklight.message_revisions SET body = $2 WHERE message_id = $1",
-        [id, Attributes.encode(%{"message_type" => "fyi"})])
+        [id, Attributes.encode(message)])
       assert {:ok, :stale} = run.(1, at)
-      unqualified_route = put_in(record.message, %{"message_type" => "fyi"})
+      qualifying = put_in(state.revisions[1].qualified, true)
+      deferred_record = put_in(record.message, %{"message_type" => "fyi"})
+      deferred_engine = %{
+        engine | messages: %{key => deferred_record}, bounce_revisions: %{key => qualifying}
+      }
       assert {:ok, deferred, 1} =
-        BounceDecision.open_at(put_in(engine.messages[key], unqualified_route), key, unqualified_route, 2, at)
+        BounceDecision.open_at(deferred_engine, key, deferred_record, 2, at)
       assert BounceDecision.pending_selection?(deferred.bounce_revisions[key])
       assert {:error, :deferred_fixture} =
         Transaction.run([], fn _ ->
+          put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, key}, qualifying)
+          assert {:ok, _} = Transaction.query(
+            "UPDATE harklight.message_revisions SET body = $2 WHERE message_id = $1",
+            [id, Attributes.encode(deferred_record.message)])
           assert {:ok, :marked} = OrdinarySeen.mark(person, item, 2, actor, op, at)
           for {family, scope, value} <- [
                 {:bounce_revisions, key, deferred.bounce_revisions[key]},
@@ -259,10 +273,6 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:ok, %{rows: []}} = Transaction.query(
         "SELECT body FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1",
         [receipt_key])
-      assert {:ok, _} = Transaction.query(
-        "UPDATE harklight.message_revisions SET body = $2 WHERE message_id = $1",
-        [id, Attributes.encode(message)])
-
       assert {:error, :rollback_fixture} =
         Transaction.run([], fn _ ->
           assert {:ok, :marked} = OrdinarySeen.mark(person, item, 2, actor, op, at)
@@ -834,13 +844,20 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         sender = "app:synthetic"
         key = {person, sender, id}
         item = "i1"
-        message = %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor(),
-                    "default" => %{"at" => at, "value" => answer}}
-        message = if kind == :seen, do: Map.put(message, "progress", %{"percent" => 40}), else: message
+        descriptor = Message.seen_descriptor()
+        legacy_descriptor = Map.update!(descriptor, "actions", fn [seen] ->
+          [Map.put(seen, "label", "Acknowledge")]
+        end)
+        message =
+          if kind == :seen,
+            do: %{"answer_ui" => legacy_descriptor},
+            else: %{"message_type" => "fyi", "answer_ui" => descriptor}
+        message = Map.put(message, "default", %{"at" => at, "value" => answer})
         actor = %{person: person, key: device, kind: :device}
         record = %{message: message, origin: origin, accepted_seq: 1, accepted_at: 10,
                    session_handle: handle, revision: 1, terminal: nil}
         assert BulkSeen.operation(record) == kind
+        assert BulkSeen.eligible(record, 1) == :eligible
         assert Engine.due_default?(record, at)
         engine = Engine.rebuild_route_b_index(%Engine{
           persons: %{person => 1}, devices: %{device => %{person: person, revoked: false}},

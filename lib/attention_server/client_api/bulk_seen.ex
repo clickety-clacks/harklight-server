@@ -30,7 +30,7 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
     terminal = Map.get(record, :terminal)
 
     cond do
-      not (fyi?(record.message) or Message.progress_message?(record.message)) -> :ineligible
+      not Message.fyi?(record.message) -> :ineligible
       Map.has_key?(record, "full_bounced_at_ms") -> :ineligible
       match?(%{state: "retracted"}, terminal) -> :ineligible
       match?(%{"state" => "retracted"}, terminal) -> :ineligible
@@ -42,18 +42,10 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
   end
 
   def operation(%{message: message}) do
-    if message["answer_ui"] == Message.seen_descriptor() and not running_progress?(message),
+    if message["answer_ui"] == Message.seen_descriptor(),
       do: :answer,
       else: :seen
   end
-
-  defp running_progress?(%{"progress" => %{"percent" => percent}})
-       when is_number(percent) and percent >= 100, do: false
-
-  defp running_progress?(message), do: Message.progress_message?(message)
-
-  defp fyi?(%{"message_type" => type}), do: type == "fyi"
-  defp fyi?(message), do: not Message.request_for_alert?(message)
 
   defp seen_answer?(%{terminal: %{state: "answered"} = terminal} = record),
     do: match?(%{"kind" => "seen"}, Resources.answer_outcome(record, terminal))

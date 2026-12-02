@@ -180,7 +180,7 @@ defmodule AttentionServer.MessageFieldsRelayTest do
     assert %{
              "type" => "error",
              "code" => "message_type_invalid",
-             "reason" => ~s(message_type must be "fyi" or "request"; got "notice")
+             "reason" => ~s(message_type must be "fyi", "request" or "progress"; got "notice")
            } =
              request(relay, "origin", %{
                "type" => "forward",
@@ -609,7 +609,7 @@ defmodule AttentionServer.MessageFieldsRelayTest do
     assert %{
              "type" => "error",
              "code" => "message_type_invalid",
-             "reason" => ~s(message_type must be "fyi" or "request"; got "notice")
+             "reason" => ~s(message_type must be "fyi", "request" or "progress"; got "notice")
            } =
              request(relay, "origin", %{
                "type" => "conversation_revise",
@@ -771,7 +771,7 @@ defmodule AttentionServer.MessageFieldsRelayTest do
     assert %{
              "type" => "error",
              "code" => "message_type_invalid",
-             "reason" => ~s(message_type must be "fyi" or "request"; got "notice")
+             "reason" => ~s(message_type must be "fyi", "request" or "progress"; got "notice")
            } =
              request(relay, "origin", %{
                "type" => "conversation_revise",

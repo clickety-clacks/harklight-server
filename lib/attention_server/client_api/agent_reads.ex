@@ -54,7 +54,7 @@ defmodule AttentionServer.ClientAPI.AgentReads do
       {:ok, %{"message" => message} = body} ->
         Errors.send_streamed_json(conn, 200, body, fn conn, _body_digest ->
           # The Agent ETag covers the message resource without the stream head.
-          digest = message |> JSON.encode_stream()
+          digest = message |> then(&AttentionServer.ClientAPI.ProgressKind.render(conn, &1)) |> JSON.encode_stream()
             |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
             |> :crypto.hash_final()
           Reads.streamed_read_headers(conn, digest)

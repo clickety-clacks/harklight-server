@@ -204,6 +204,22 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
 
   ## Backlog, then live
 
+  test "person SSE negotiates native Progress while legacy streams retain FYI", ctx do
+    assert %{"type" => "ok"} = request(ctx.relay, "origin", %{
+      "type" => "forward", "op_id" => op(1), "session_handle" => @handle,
+      "message" => %{"sender_id" => "app:test", "message_id" => "progress", "created_at" => 1,
+        "title" => "Working", "message_type" => "progress", "progress" => %{"percent" => 10},
+        "answer_ui" => AttentionServer.Message.seen_descriptor()}})
+    for {query, type} <- [{"?after=0", "fyi"}, {"?after=0&features=progress_kind", "progress"}] do
+      {conn, feed} = open_feed(connect(ctx), query)
+      {conn, _feed, seen} = changes_through(conn, feed, head(ctx))
+      items = for %{event: "item", data: %{"message" => message}} <- seen, do: message
+      assert items != []
+      assert Enum.all?(items, &(&1["message_type"] == type))
+      Mint.HTTP.close(conn)
+    end
+  end
+
   test "a feed sends the backlog, then live changes, while reads and writes run beside it",
        ctx do
     forward(ctx.relay, "m1", 1)

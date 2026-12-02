@@ -159,9 +159,9 @@ defmodule AttentionServer.BounceDecision do
 
     progress_changed?(old_message, message) and old_files === files and
       BouncePolicy.same_substance?(
-        Map.drop(old_message, progress_fields),
+        Map.drop(Message.normalize_kind(old_message), progress_fields),
         [],
-        Map.drop(message, progress_fields),
+        Map.drop(Message.normalize_kind(message), progress_fields),
         []
       )
   end

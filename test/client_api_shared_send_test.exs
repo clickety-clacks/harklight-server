@@ -967,8 +967,10 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              get_request(ctx, server, "b1", second_path, headers)
     assert {200, %{"message" => ^origin_before}, _} =
              get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
-    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
              bulk_seen(ctx, server, [seen_row(first_id, 1)], headers)
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", first_path <> "/seen", op_key(190), %{"request_revision" => 1}, headers)
     assert {200, %{"item" => %{"seen" => true, "progress_dismissed" => true}}, _} =
              get_request(ctx, server, "a2", first_path, headers)
 
@@ -1258,7 +1260,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
       [{"content-type", "application/json"} | headers], JSON.encode!(%{"items" => items}))
   end
 
-  test "bulk Seen distinguishes running and finished typed Progress and preserves substantive Seen", ctx do
+  test "Progress never enters bulk Seen; explicit Seen and revisions retain their lifecycle", ctx do
     server = start_supervised!({Server, ctx.server_opts})
     relay = Server.relay(server)
     {_, person, _} = people(ctx, relay)
@@ -1270,7 +1272,8 @@ defmodule AttentionServer.ClientAPISharedSendTest do
       progress = %{"percent" => percent, "segments" => []}
       message = %{
         "sender_id" => "app:progress", "message_id" => id, "title" => id, "created_at" => 1,
-        "message_type" => "fyi", "answer_ui" => AttentionServer.Message.seen_descriptor(),
+        "message_type" => if(id == "finished", do: "progress", else: "fyi"),
+        "answer_ui" => AttentionServer.Message.seen_descriptor(),
         "progress" => progress
       }
       command = %{"type" => "forward", "op_id" => op_key(op), "message" => message,
@@ -1283,6 +1286,15 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     running = Map.fetch!(ids, "running")
     finished = Map.fetch!(ids, "finished")
     single_first = Map.fetch!(ids, "single-first")
+    assert {200, %{"item" => %{"message" => %{"message_type" => "fyi"}}}, legacy_headers} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, [])
+    native_headers = [{"harklight-features", "progress_kind"}]
+    assert {200, %{"item" => %{"message" => %{"message_type" => "progress"}}}, progress_headers} =
+             get_request(ctx, server, "a2", "/v2/items/" <> running, native_headers)
+    refute List.keyfind(legacy_headers, "etag", 0) == List.keyfind(progress_headers, "etag", 0)
+    assert {200, %{"features" => %{"progress_kind" => true}}, _} =
+             get_request(ctx, server, "a2", "/v2/me", [])
+    assert :sys.get_state(relay).store.engine.messages[{person, "app:progress", "running"}].message["message_type"] == "progress"
     answer = %{"request_revision" => 1, "choice" => "seen"}
     initial = bulk_seen_effects(relay, person)
     assert {200, _, _} =
@@ -1290,17 +1302,24 @@ defmodule AttentionServer.ClientAPISharedSendTest do
                op_key(115), answer, [])
     before = bulk_seen_effects(relay, person)
     assert_bulk_seen_delta(relay, person, {person, "app:progress", "single-first"}, initial, before, 0)
-    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
              bulk_seen(ctx, server, [seen_row(single_first, 1)], [])
     assert bulk_seen_effects(relay, person) == before
 
     initial = bulk_seen_effects(relay, person)
-    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
              bulk_seen(ctx, server, [seen_row(finished, 1)], [])
+    assert bulk_seen_effects(relay, person) == initial
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> finished <> "/answer",
+               op_key(191), answer, [])
     typed = bulk_seen_effects(relay, person)
     assert_bulk_seen_delta(relay, person, {person, "app:progress", "finished"}, initial, typed, 0)
-    assert {200, %{"results" => [%{"outcome" => "marked"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
              bulk_seen(ctx, server, [seen_row(running, 1)], [])
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", "/v2/items/" <> running <> "/seen",
+               op_key(192), %{}, [])
     assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
              get_request(ctx, server, "a2", "/v2/items/" <> running, [])
     assert {200, %{"item" => %{"seen" => false, "terminal" => %{"answer" => %{"kind" => "seen"}}}}, _} =
@@ -1310,7 +1329,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              write_request(ctx, server, "a2", "POST", "/v2/items/" <> finished <> "/answer",
                op_key(116), answer, [])
     assert bulk_seen_effects(relay, person) == before
-    assert {200, %{"results" => [%{"outcome" => "already_seen"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
              bulk_seen(ctx, server, [seen_row(finished, 1)], [])
     assert bulk_seen_effects(relay, person) == before
 
@@ -1319,7 +1338,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     command = %{"type" => "conversation_revise", "op_id" => op_key(112), "sender_id" => "app:progress",
                 "message_id" => "running", "base_revision" => 1, "message" => updated}
     ordinary_progress_command(relay, reader, command)
-    assert {200, %{"results" => [%{"outcome" => "stale"}, %{"outcome" => "already_seen"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}, %{"outcome" => "ineligible"}]}} =
              bulk_seen(ctx, server, [seen_row(running, 1), seen_row(running, 2)], [])
     assert {200, %{"item" => %{"seen" => true, "terminal" => nil}}, _} =
              get_request(ctx, server, "a2", "/v2/items/" <> running, [])
@@ -1327,7 +1346,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     substantive = Map.put(updated, "title", "New work")
     ordinary_progress_command(relay, reader,
       Map.merge(command, %{"op_id" => op_key(113), "base_revision" => 2, "message" => substantive}))
-    assert {200, %{"results" => [%{"outcome" => "stale"}]}} =
+    assert {200, %{"results" => [%{"outcome" => "ineligible"}]}} =
              bulk_seen(ctx, server, [seen_row(running, 2)], [])
     assert {200, %{"item" => %{"request_revision" => 3, "seen" => false, "terminal" => nil}}, _} =
              get_request(ctx, server, "a2", "/v2/items/" <> running, [])
