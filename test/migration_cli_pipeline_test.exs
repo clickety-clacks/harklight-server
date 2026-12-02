@@ -34,8 +34,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, progress_key} =
                  Relay.setup_device_certificate(relay, "synthetic-progress", fixture.ders.progress)
         assert :ok = Relay.setup_sender(relay, progress_key, "app:compatibility")
+        undismissed = add_progress(fixture, opts, "6")
         item = add_dismissed_progress(fixture, opts)
-        history = Map.put(history, "progress_item", item)
+        history = Map.merge(history, %{"progress_item" => item, "undismissed_progress_item" => undismissed})
         progress_path = "/v2/items/#{item}"
         progress = Router.call(device_conn(fixture, :progress, progress_path), opts)
         assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} = group_view(progress)
@@ -261,6 +262,18 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp add_dismissed_progress(fixture, opts) do
+      id = add_progress(fixture, opts, "1")
+
+      assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} =
+               fixture
+               |> device_write(:progress, "/v2/items/#{id}/dismiss", %{"request_revision" => 1}, "2")
+               |> Router.call(opts)
+               |> group_view()
+
+      id
+    end
+
+    defp add_progress(fixture, opts, key_suffix) do
       send = %{
         "sender" => "app:compatibility",
         "message" => %{
@@ -274,16 +287,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       assert %{status: 200, body: %{"message" => %{"item_id" => id}}} =
                fixture
-               |> device_write(:progress, "/v2/agent/messages", send, "1")
+               |> device_write(:progress, "/v2/agent/messages", send, key_suffix)
                |> Router.call(opts)
                |> group_view()
-
-      assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} =
-               fixture
-               |> device_write(:progress, "/v2/items/#{id}/dismiss", %{"request_revision" => 1}, "2")
-               |> Router.call(opts)
-               |> group_view()
-
       id
     end
 
@@ -522,16 +528,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert group_view(Router.call(conn, opts)) == expected
       end
 
-      assert %{status: 404} =
-               fixture
-               |> device_write(:progress, "/v2/items/#{history["progress_item"]}/dismiss",
-                   %{"request_revision" => 1}, "3")
-               |> Router.call(opts)
-
       for {{role, path, features}, expected} <- device_views do
         conn = Router.call(device_conn(fixture, role, path, features), opts)
         assert read_view(conn) == expected
       end
+
+      verify_progress_dismissal(fixture, opts, history)
 
       agent_path = "/v2/agent/messages/" <> history["item_id"]
       %{etag: [agent_etag]} = Map.fetch!(device_views, {:agent, agent_path, nil})
@@ -577,6 +579,38 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       verify_manifest_catchup(fixture, opts, history)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
+    end
+
+    defp verify_progress_dismissal(fixture, opts, history) do
+      dismissed = "/v2/items/#{history["progress_item"]}"
+      fresh = "/v2/items/#{history["undismissed_progress_item"]}"
+      write = fn path, revision, key ->
+        fixture
+        |> device_write(:progress, path <> "/dismiss", %{"request_revision" => revision}, key)
+        |> Router.call(opts)
+      end
+
+      already_dismissed = Router.call(device_conn(fixture, :progress, dismissed), opts)
+      assert %{status: 200} = already_dismissed
+      assert %{status: 200, resp_body: original_body} = replay = write.(dismissed, 1, "2")
+      assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
+      assert original_body == already_dismissed.resp_body
+      assert %{status: 200, resp_body: ^original_body} = write.(dismissed, 1, "3")
+
+      before_write = Router.call(device_conn(fixture, :progress, fresh), opts) |> group_view()
+      assert %{status: 200, body: %{"rev" => previous, "item" => item}} = before_write
+      refute Map.has_key?(item, "progress_dismissed")
+
+      assert %{status: 409, body: %{"code" => "stale_request", "field" => "request_revision"}} =
+               write.(fresh, 2, "7") |> group_view()
+      assert %{status: 200, resp_body: body} = write.(fresh, 1, "7")
+      assert {:ok, %{"rev" => revision, "item" => %{"progress_dismissed" => true}}} =
+               JSON.decode_line(body <> "\n")
+      assert revision == previous + 1
+      assert %{status: 200, resp_body: ^body} = replay = write.(fresh, 1, "7")
+      assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
+      assert %{status: 409, body: %{"code" => "idempotency_conflict"}} =
+               write.(fresh, 2, "7") |> group_view()
     end
 
     defp verify_entry_feed_views(history, person) do

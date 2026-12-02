@@ -58,6 +58,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     SharedReads,
     Uploads
   }
+  alias AttentionServer.Repository.Postgres.ProgressDismissal
 
   # Today's request frame limit (TlsRelay packet_size), so a UI/1 result or a
   # long reply that today's path accepts is accepted here too. No new limit.
@@ -172,6 +173,32 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   @doc false
   def post_dismiss_progress(conn, %Context{} = ctx) do
+    dismiss_progress_request(conn, ctx, fn item, revision, key, digest, capability ->
+      ctx.relay
+      |> call({:dismiss_progress, ctx.principal, item, revision, key, digest, capability})
+      |> result(false)
+    end)
+  end
+
+  @doc false
+  def post_postgres_dismiss_progress(conn, %Context{} = ctx, mode) do
+    dismiss_progress_request(conn, ctx, fn item, revision, key, digest, _capability ->
+      digest = Base.decode16!(digest, case: :lower)
+
+      case ProgressDismissal.execute(ctx.principal, mode, item, revision, key, digest,
+             System.system_time(:millisecond)) do
+        {:ok, {status, body, replayed?}} -> {:ok, status, body, replayed?}
+        {:error, {token, field}} -> {:error, to_string(token), field, false}
+        {:error, token}
+        when token in [:unauthorized, :account_paused, :forbidden, :not_found, :unsupported,
+                       :idempotency_conflict, :retry_later] ->
+          {:error, to_string(token), nil, false}
+        {:error, _} -> {:error, "storage_unavailable", nil, false}
+      end
+    end)
+  end
+
+  defp dismiss_progress_request(conn, ctx, execute) do
     with {:ok, key} <- required_key(conn),
          {:ok, capability} <- SharedCapability.parse(conn),
          {:ok, body, conn} <- json_body(conn),
@@ -180,8 +207,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       item = ctx.params.item_id
       digest = Idempotency.digest(conn.method, conn.path_info, body)
 
-      response = call(ctx.relay, {:dismiss_progress, ctx.principal, item, revision, key, digest, capability})
-      respond(conn, result(response, false))
+      respond(conn, execute.(item, revision, key, digest, capability))
     else
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
@@ -1016,7 +1042,8 @@ defmodule AttentionServer.ClientAPI.Writes do
     end
   end
 
-  defp dismiss_eligible(record, revision) do
+  @doc false
+  def dismiss_eligible(record, revision) do
     cond do
       record.revision != revision -> {:error, :stale_request, "request_revision"}
       not Message.progress_message?(record.message) -> {:error, :unsupported}
