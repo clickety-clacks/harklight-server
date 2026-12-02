@@ -1080,15 +1080,7 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp principal(_engine, _who), do: {:error, :unauthorized}
 
-  defp browser_render_principal(%{person: person} = who) do
-    %{
-      person: person,
-      # Internal only: never an origin, never sent or logged.
-      key: "browser:" <> Base.url_encode64(to_string(Map.get(who, :session_id))),
-      kind: :browser,
-      senders: MapSet.new()
-    }
-  end
+  defp browser_render_principal(who), do: Resources.browser_principal(who)
 
   # Ranks are stored by the change log's rank hook, once per change (review
   # findings F3/F5). A read pages from that stored order. Only a person with

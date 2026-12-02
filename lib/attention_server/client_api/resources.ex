@@ -199,6 +199,16 @@ defmodule AttentionServer.ClientAPI.Resources do
     end
   end
 
+  def browser_principal(%{person: person} = who) do
+    %{
+      person: person,
+      # Internal only: never an origin, never sent or logged.
+      key: "browser:" <> Base.url_encode64(to_string(Map.get(who, :session_id))),
+      kind: :browser,
+      senders: MapSet.new()
+    }
+  end
+
   ## Items
 
   @doc "Every engine key of the person's items, in no particular order."
