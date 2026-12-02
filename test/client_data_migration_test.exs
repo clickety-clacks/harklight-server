@@ -17,7 +17,7 @@ defmodule AttentionServer.ClientDataMigrationTest do
     ]
   }
 
-  @budget %{memory: 4 * 1024 * 1024 * 1024, disk: 4 * 1024 * 1024 * 1024, uploads: 0}
+  @budget %{memory: 4 * 1024 * 1024 * 1024, disk: 4 * 1024 * 1024 * 1024}
 
   test "retained-data migration never canonicalizes legacy Progress or its history" do
     message = %{"message_type" => "fyi", "title" => "Working", "progress" => %{"percent" => 10},
