@@ -10,14 +10,12 @@ defmodule AttentionServer.Repository.Postgres.BounceContext do
          {:ok, opened} <- prior_opens(key, Map.keys(state.revisions)),
          false <- MapSet.member?(opened, Tuple.append(key, sub)),
          {:ok, discussed?} <- discussed(id, key),
-         {:ok, sessions, feeds} <- origin_facts(route) do
+         {:ok, origin} <- origin_facts(key, route) do
       {:ok,
-       %{
+       Map.merge(origin, %{
          opened_revisions: opened,
-         bounce_discussed_messages: if(discussed?, do: MapSet.new([key]), else: MapSet.new()),
-         origin_sessions: sessions,
-         origin_feeds: feeds
-       }}
+         bounce_discussed_messages: if(discussed?, do: MapSet.new([key]), else: MapSet.new())
+       })}
     else
       true -> {:error, :storage_unavailable}
       {:error, _} = error -> error
@@ -105,19 +103,41 @@ defmodule AttentionServer.Repository.Postgres.BounceContext do
     end)
   end
 
-  defp origin_facts({person, origin, handle} = route) do
-    with {:ok, %{rows: [[attributes, high]]}} <-
+  defp origin_facts({person, sender, external}, {person, origin, handle} = route) do
+    with {:ok, %{rows: [[attributes, origin_high, advisory_high, device_revoked]]}} <-
            Transaction.query(
              """
              SELECT (SELECT attributes FROM harklight.origin_sessions
                       WHERE person_id=$1 AND origin_key=$2 AND handle=$3),
                     (SELECT high FROM harklight.allocation_highs
-                      WHERE person_id=$1 AND origin_key=$2 AND session_handle='' AND kind='origin_feed')
+                      WHERE person_id=$1 AND origin_key=$2 AND session_handle='' AND kind='origin_feed'),
+                    (SELECT high FROM harklight.allocation_highs
+                      WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'),
+                    (SELECT revoked FROM harklight.principals
+                      WHERE person_id=$1 AND key=$2 AND kind='device')
              """,
              [person, origin, handle]
            ),
-         {:ok, sessions} <- session(route, attributes) do
-      {:ok, sessions, %{{person, origin} => %{high: high || 0}}}
+         {:ok, sessions} <- session(route, attributes),
+         member = {person, origin, handle, sender, external},
+         {:ok, entries} <- origin_revision(member, origin_high || 0, device_revoked, sessions) do
+      advisory_feeds =
+        if is_integer(advisory_high),
+          do: %{route => %{high: advisory_high, entries: %{}, receipts: MapSet.new()}},
+          else: %{}
+
+      {:ok,
+       %{
+         devices:
+           if(device_revoked == false,
+             do: %{origin => %{person: person, revoked: false}},
+             else: %{}
+           ),
+         origin_sessions: sessions,
+         origin_feeds: %{{person, origin} => %{high: origin_high || 0}},
+         bounce_origin_entries: entries,
+         advisory_feeds: advisory_feeds
+       }}
     else
       {:error, _} = error -> error
       _ -> {:error, :storage_unavailable}
@@ -128,8 +148,63 @@ defmodule AttentionServer.Repository.Postgres.BounceContext do
 
   defp session(route, attributes) do
     case Attributes.decode(attributes) do
-      {:ok, value} when is_map(value) -> {:ok, %{route => value}}
+      {:ok, %{gone: gone} = value} when is_boolean(gone) -> {:ok, %{route => value}}
       _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp origin_revision({person, origin, handle, _, _} = member, high, false, sessions)
+       when is_binary(handle) and high > 0 do
+    case sessions do
+      %{{^person, ^origin, ^handle} => %{gone: false}} -> origin_revision_page(member, high, 0)
+      _ -> {:ok, MapSet.new()}
+    end
+  end
+
+  defp origin_revision(_member, _high, _revoked, _sessions), do: {:ok, MapSet.new()}
+
+  defp origin_revision_page({person, origin, handle, sender, external} = member, high, after_pos) do
+    with {:ok, %{rows: rows}} <-
+           Transaction.query(
+             """
+             SELECT position, body FROM harklight.origin_feed_entries
+             WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3
+               AND position>$4 AND position<=$5
+             ORDER BY position LIMIT $6
+             """,
+             [person, origin, handle, after_pos, high, @page_size]
+           ) do
+      Enum.reduce_while(rows, {:ok, MapSet.new()}, fn [_, body], missing ->
+        case Attributes.decode(body) do
+          {:ok,
+           %{
+             "kind" => "revision",
+             "author" => "origin",
+             "session_handle" => ^handle,
+             "sender_id" => ^sender,
+             "message_id" => ^external
+           }} ->
+            {:halt, {:ok, MapSet.new([member])}}
+
+          {:ok, %{"session_handle" => ^handle}} ->
+            {:cont, missing}
+
+          _ ->
+            {:halt, {:error, :storage_unavailable}}
+        end
+      end)
+      |> case do
+        {:ok, entries} = result ->
+          if MapSet.size(entries) == 0 and length(rows) == @page_size do
+            [last, _] = List.last(rows)
+            origin_revision_page(member, high, last)
+          else
+            result
+          end
+
+        error ->
+          error
+      end
     end
   end
 end

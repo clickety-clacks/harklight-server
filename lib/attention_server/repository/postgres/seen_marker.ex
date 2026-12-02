@@ -12,8 +12,6 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
   }
 
   # OrdinarySeen locks the message and recipient before calling this writer.
-  # Legacy advisory-feed decisions require an additional feed writer and are
-  # refused before the open marker is persisted.
   def persist(row, actor, op, at), do: write(row, actor, op, at, :publish)
 
   # The default terminal transaction publishes the combined resource change.
@@ -37,16 +35,17 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     route = {person, record.origin, record.session_handle}
 
     with {:ok, state} <- load_state(row),
-         {:ok, context, due?} <- decision_context(row, state, route, at),
+         {:ok, heads} <- lock_streams(row, mode),
+         {:ok, context} <- decision_context(row, state, route, at),
          {:ok, waiting} <- load_waiting(state, route),
          engine = engine(key, record, state, route, waiting, context),
          {:ok, next, ^sub} <- BounceDecision.open_at(engine, key, record, record.revision, at),
-         :ok <- supported_result(next, key, due?),
-         {:ok, heads} <- lock_streams(row, mode),
-         {:ok, removed?, advisory_ids} <- persist_open(row, next, heads.agent),
+         {:ok, legacy} <-
+           persist_legacy(route, engine.advisory_feeds, next.advisory_feeds, heads.agent, at),
+         {:ok, removed?, item_notices} <- persist_open(row, next, heads.agent, at),
          :ok <- persist_decision(key, state, route, waiting, next),
          :ok <- insert_receipt(person, actor, op, frame),
-         :ok <- publish(row, heads, removed?, advisory_ids, at, mode) do
+         :ok <- publish(row, heads, removed?, legacy ++ item_notices, at, mode) do
       {:ok, :marked}
     else
       {:error, _} = error -> error
@@ -54,14 +53,14 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     end
   end
 
-  defp publish(row, heads, removed?, advisory_ids, at, :publish) do
-    with :ok <- append_changes(row, heads, removed?, advisory_ids, at),
+  defp publish(row, heads, removed?, notices, at, :publish) do
+    with :ok <- append_changes(row, heads, removed?, notices, at),
          do: refresh_removed_rank(row, removed?, at)
   end
 
   defp publish(_row, _heads, false, [], _at, :default), do: :ok
 
-  defp publish(_row, _heads, _removed?, _advisory_ids, _at, :default),
+  defp publish(_row, _heads, _removed?, _notices, _at, :default),
     do: {:error, :bounce_evaluation_unavailable}
 
   defp load_state(%{key: key, sub: sub, record: %{revision: raw}}) do
@@ -89,7 +88,7 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     case get_in(state || %{}, [:revisions, sub]) do
       %{selection: %{"decision" => "pending", "due_at_ms" => due}}
       when is_integer(due) and due > at ->
-        {:ok, %{}, false}
+        {:ok, %{}}
 
       %{
         qualified: qualified,
@@ -98,24 +97,70 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
       } = revision
       when is_boolean(qualified) and is_integer(accepted) and is_integer(due) ->
         if BounceDecision.record_suppression_reason(record, revision, due) do
-          {:ok, %{}, true}
+          {:ok, %{}}
         else
-          with {:ok, context} <- BounceContext.retained(row, route, state, sub),
-               do: {:ok, context, true}
+          BounceContext.retained(row, route, state, sub)
         end
 
       %{selection: %{"decision" => "pending"}} ->
         {:error, :storage_unavailable}
 
       _ ->
-        {:ok, %{}, false}
+        {:ok, %{}}
     end
   end
 
-  defp supported_result(%{advisory_feeds: feeds, bounce_revisions: revisions}, key, due?) do
-    if map_size(feeds) == 0 and not (due? and BounceDecision.pending_selection?(revisions[key])),
-      do: :ok,
-      else: {:error, :bounce_evaluation_unavailable}
+  defp persist_legacy(_route, feeds, feeds, _head, _at), do: {:ok, []}
+
+  defp persist_legacy({person, origin, handle} = route, previous, next, head, at)
+       when is_integer(head) and is_binary(handle) and handle != "" and map_size(next) == 1 do
+    high = get_in(previous, [route, :high]) || 0
+    position = high + 1
+
+    with %{high: ^position, entries: %{^position => %{"advisory_id" => id} = entry}} <-
+           Map.get(next, route),
+         entry = Map.put(entry, "decided_at_rev", head),
+         :ok <-
+           write_one(
+             """
+             INSERT INTO harklight.allocation_highs AS allocation
+               (person_id, origin_key, session_handle, kind, high)
+             VALUES ($1, $2, $3, 'advisory_feed', $4)
+             ON CONFLICT (person_id, origin_key, session_handle, kind)
+             DO UPDATE SET high = excluded.high WHERE allocation.high = $5
+             """,
+             [person, origin, handle, position, high]
+           ),
+         :ok <-
+           write_one(
+             """
+             INSERT INTO harklight.advisory_feed_entries
+               (person_id, origin_key, session_handle, position, body)
+             VALUES ($1, $2, $3, $4, $5)
+             """,
+             [person, origin, handle, position, Attributes.encode(entry)]
+           ),
+         :ok <- put_advisory_high(route, position),
+         :ok <- insert_fact("advisory_feeds", {:advisory, route, {:entry, position}}, entry) do
+      {:ok, [change("advisory", "advisory:" <> id, handle, at)]}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :bounce_evaluation_unavailable}
+    end
+  end
+
+  defp persist_legacy(_route, _previous, _next, _head, _at),
+    do: {:error, :bounce_evaluation_unavailable}
+
+  defp put_advisory_high(route, high) do
+    write_one(
+      """
+      INSERT INTO harklight.compatibility_facts (family, address, body)
+      VALUES ('advisory_feeds', $1, $2)
+      ON CONFLICT (family, address) DO UPDATE SET body = excluded.body
+      """,
+      [Attributes.key({:advisory, route, :high}), Attributes.encode(high)]
+    )
   end
 
   defp load_waiting(state, route) do
@@ -154,7 +199,8 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
            sub: sub
          },
          next,
-         agent_head
+         agent_head,
+         at
        ) do
     updated = Map.fetch!(next.messages, key)
     removed? = BounceDecision.fully_bounced?(updated)
@@ -176,7 +222,17 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
              [id, Attributes.encode(attrs)]
            ),
          :ok <- insert_fact("opened_revisions", {:member, :opened_revisions, member}, true) do
-      {:ok, removed?, ids}
+      notices =
+        Enum.map(ids, fn id ->
+          change(
+            "advisory",
+            AgentChangeLog.item_advisory_resource(key, id),
+            record.session_handle,
+            at
+          )
+        end)
+
+      {:ok, removed?, notices}
     else
       false -> {:error, :bounce_evaluation_unavailable}
       {:error, _} = error -> error
@@ -230,23 +286,13 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
          %{key: {person, _, _} = key, record: record},
          heads,
          removed?,
-         advisory_ids,
+         notices,
          at
        ) do
     item = ChangeLog.item_resource(key)
     person_scope = {person, ""}
     agent_scope = {person, record.origin}
     message = change("message", item, record.session_handle, at)
-
-    notices =
-      Enum.map(advisory_ids, fn id ->
-        change(
-          "advisory",
-          AgentChangeLog.item_advisory_resource(key, id),
-          record.session_handle,
-          at
-        )
-      end)
 
     with {:ok, changes} <- person_changes(person, item, removed?, at),
          {:ok, _} <- Transaction.append(%{person_scope => heads.person}, person_scope, changes),
