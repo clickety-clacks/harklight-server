@@ -568,6 +568,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                Transaction.snapshot(fn -> InboxRanks.page(person, first_key, 200) end)
 
       verify_inbox_views(fixture, opts, device_views, person, first_rank)
+      verify_agent_send_replay(fixture, opts, history)
       verify_entry_views(history, person, other, fixture, opts, device_views)
       verify_entry_feed_views(history, person)
       verify_manifest_catchup(fixture, opts, history)
@@ -624,6 +625,30 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       refute Map.has_key?(observed["features"], "bulk_seen")
       refute Map.has_key?(observed["features"], "progress_dismissal")
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
+    end
+
+    defp verify_agent_send_replay(fixture, opts, history) do
+      retry = history["send_retry"]
+      request = fn role, key, body ->
+        Plug.Test.conn(:post, retry["path"], JSON.encode!(body))
+        |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1,
+          ssl_cert: Map.fetch!(fixture.ders, role)})
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> Plug.Conn.put_req_header("idempotency-key", key)
+        |> Router.call(opts)
+      end
+
+      expected = Map.delete(retry["response"], "rev")
+      assert %{status: 200, resp_body: body} = response = request.(:agent, retry["key"], retry["body"])
+      assert Plug.Conn.get_resp_header(response, "idempotent-replayed") == ["true"]
+      assert {:ok, actual} = JSON.decode_line(body <> "\n")
+      assert Map.delete(actual, "rev") == expected
+
+      mismatched = put_in(retry["body"], ["message", "title"], "Different synthetic request")
+      assert %{status: 409} = request.(:agent, retry["key"], mismatched)
+      assert %{status: 404} = request.(:tablet, retry["key"], retry["body"])
+      assert %{status: 404} = request.(:other, retry["key"], retry["body"])
+      assert %{status: 404} = request.(:agent, "6c4a9e59-c9f7-4dad-b57c-419aca6fec30", retry["body"])
     end
 
     defp verify_upload_conditional(fixture, opts, path, tag) do
