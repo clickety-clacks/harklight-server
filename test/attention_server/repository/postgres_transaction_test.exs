@@ -97,6 +97,78 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok
     end
 
+    test "shared bulk Seen commits the FORMAT32 event, recipient state, and scoped stream changes" do
+      alias AttentionServer.{ChangeLog, Engine, SharedMessages}
+      alias AttentionServer.Repository.Postgres.{SharedSeen, Streams}
+
+      person = "shared-seen-recipient"
+      sender = "shared-seen-sender"
+      origin = "synthetic-shared-seen-origin"
+      org = "synthetic-shared-seen-organization"
+      id = "shared_synthetic-bulk-seen"
+      item = "shared_synthetic-bulk-seen-recipient"
+      at = 500
+      revision = 2
+      record = %{
+        id: id, sender_person: sender, sender_key: origin, sender_id: "app:synthetic",
+        organization_id: org, revision: revision, message: %{"message_type" => "fyi"}
+      }
+      recipient = %{item_id: item, seen_revision: nil}
+      assert {:ok, expected, event_id} = SharedMessages.seen(Engine.new(), record, person, recipient, revision, at)
+      expected_recipient = expected.shared_recipients[{id, person}]
+      expected_event = expected.shared_seen[event_id]
+
+      for id <- [person, sender] do
+        assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [id])
+      end
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.organizations (id) VALUES ($1)", [org])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.organization_members VALUES ($1, $2)", [org, person])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.messages (id, person_id, origin_key, sender_id, message_id, kind, revision, accepted_at_ms, attributes)
+        VALUES ($1, $2, $3, 'app:synthetic', $1, 'shared', $4, 1, $5)
+        """, [id, sender, origin, revision, Attributes.encode(record)])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_recipients VALUES ($1, $2, $3, NULL, $4)",
+        [id, person, item, Attributes.encode(recipient)])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_recipients VALUES ($1, $2, $3, NULL, $4)",
+        [id, sender, item, Attributes.encode(Map.put(recipient, :frozen, %{revision: revision}))])
+      put_certificate_fact("shared_read_access", person, true)
+      put_certificate_fact("shared_read_access", sender, true)
+      flags = %{shared_messages: true, groups: true}
+      support = %{shared?: true, groups?: false}
+      assert {:ok, %{rows: [[initial_person, initial_agent]]}} = Transaction.query("""
+        SELECT coalesce((SELECT head FROM harklight.stream_heads WHERE person_id=$1 AND origin_key=''),1),
+               coalesce((SELECT head FROM harklight.stream_heads WHERE person_id=$2 AND origin_key=$3),1)
+        """, [person, sender, origin])
+
+      assert {:ok, :ineligible} = Transaction.run([], fn _ -> SharedSeen.mark(sender, item, revision, support, flags, at) end)
+      assert {:ok, :stale} = Transaction.run([], fn _ -> SharedSeen.mark(person, item, 1, support, flags, at) end)
+      assert {:ok, :marked} = Transaction.run([], fn _ -> SharedSeen.mark(person, item, revision, support, flags, at) end)
+      assert {:ok, :already_seen} = Transaction.run([], fn _ -> SharedSeen.mark(person, item, revision, support, flags, at + 1) end)
+
+      assert {:ok, %{rows: [[^revision, actual]]}} = Transaction.query(
+        "SELECT seen_revision, attributes FROM harklight.message_recipients WHERE message_id=$1 AND person_id=$2",
+        [id, person])
+      assert {:ok, ^expected_recipient} = Attributes.decode(actual)
+      assert {:ok, %{rows: [[actual]]}} = Transaction.query(
+        "SELECT body FROM harklight.compatibility_facts WHERE family='shared_seen' AND address=$1",
+        [Attributes.key({:row, :shared_seen, event_id})])
+      assert {:ok, ^expected_event} = Attributes.decode(actual)
+
+      item_resource = ChangeLog.shared_item_resource(id)
+      assert {:ok, [%{kind: "item", resource_id: ^item_resource},
+                    %{kind: "counts", resource_id: "shared-counts"}], false, person_head} =
+               Streams.person_page(person, initial_person, 20)
+      assert person_head == initial_person + 2
+      seen_resource = "shared-seen:" <> event_id
+      assert {:ok, [%{kind: "shared_seen", resource_id: ^seen_resource}], false, agent_head} =
+               Streams.agent_page({sender, origin}, initial_agent, 20, nil, true)
+      assert agent_head == initial_agent + 1
+    end
+
     test "inbox rank pages require completed projection and seek within one person's bytewise order" do
       alias AttentionServer.JSON
       alias AttentionServer.Repository.Postgres.InboxRanks
