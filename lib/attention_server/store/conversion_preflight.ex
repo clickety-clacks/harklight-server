@@ -23,8 +23,7 @@ defmodule AttentionServer.Store.ConversionPreflight do
     memory_per_byte: 23,
     revisions: 104_801,
     changes: 69_166,
-    references: 43,
-    uploads: 33_624_064
+    references: 43
   })
 
   # The retained-data extension was rehearsed with these counts and the
@@ -36,13 +35,14 @@ defmodule AttentionServer.Store.ConversionPreflight do
       revisions: 119_801,
       changes: 79_166
   }
-  @shape_fields [:upload_bytes, :client_resource_revs, :agent_changes, :large_data_references]
+  @shape_fields [:client_resource_revs, :agent_changes, :large_data_references]
 
-  # Both 50,000-message fixtures were rehearsed with this upload allocation
-  # and no retained large-data references. Round each measured memory ratio
-  # up with 20% headroom and apply the fixed reserve. Budget each band at its
-  # upper end so smaller payloads can still carry its densest admitted shape.
-  @large_budget Map.merge(@common_budget, %{references: 0, uploads: 8_392_704})
+  # Both 50,000-message fixtures were rehearsed without retained large-data
+  # references. Upload files stay in place and referenced files are hashed in
+  # bounded chunks. Their metadata is already part of the snapshot budget.
+  # Round each measured memory ratio up with 20% headroom and apply the fixed
+  # reserve. Budget each band at its upper end for the densest admitted shape.
+  @large_budget Map.put(@common_budget, :references, 0)
   @envelopes [
     @shape_a,
     Map.put(@shape_a_extension, :extension, true),
@@ -99,7 +99,7 @@ defmodule AttentionServer.Store.ConversionPreflight do
 
     with :ok <- within_limit(memory, budget.memory, :memory),
          :ok <- within_limit(disk, budget.disk, :disk) do
-      check_shape(db, budget.uploads, envelope)
+      check_shape(db, envelope)
     end
   end
 
@@ -120,9 +120,8 @@ defmodule AttentionServer.Store.ConversionPreflight do
   defp check_format(actual, expected) when is_nil(expected) or actual == expected, do: :ok
   defp check_format(_, _), do: {:error, :source_format_mismatch}
 
-  defp check_shape(db, uploads, envelope) do
-    with :ok <- within_limit(uploads, envelope.uploads, :upload_bytes),
-         :ok <- check_count(db, "client_resource_revs", envelope.revisions, :client_resource_revs),
+  defp check_shape(db, envelope) do
+    with :ok <- check_count(db, "client_resource_revs", envelope.revisions, :client_resource_revs),
          :ok <- check_count(db, "agent_changes", envelope.changes, :agent_changes) do
       check_count(db, "relay_large_data_refs", envelope.references, :large_data_references)
     end

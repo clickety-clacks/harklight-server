@@ -75,13 +75,13 @@ defmodule AttentionServer.Store.ConversionPreflightTest do
     :ok = Sqlite3.release(db, stmt)
 
     mib = 1024 * 1024
-    budget = %{memory: 128 * mib, disk: 128 * mib, uploads: 0}
+    budget = %{memory: 128 * mib, disk: 128 * mib}
 
     envelope = %{
       expanded_bytes: mib,
       memory_fixed: 64 * mib, memory_per_byte: 32,
       disk_fixed: 64 * mib, disk_per_byte: 3,
-      revisions: 0, changes: 0, references: 0, uploads: 0
+      revisions: 0, changes: 0, references: 0
     }
 
     assert {:ok, %{format: 30}} = ConversionPreflight.check(db, budget, 30, [envelope])
@@ -114,7 +114,7 @@ defmodule AttentionServer.Store.ConversionPreflightTest do
     end
   end
 
-  test "admits retained data only within the measured source-format limits" do
+  test "admits retained large-data references only within the measured source-format limits" do
     {:ok, db} = Sqlite3.open(":memory:")
     on_exit(fn -> Sqlite3.close(db) end)
 
@@ -128,13 +128,10 @@ defmodule AttentionServer.Store.ConversionPreflightTest do
     ) INSERT INTO relay_large_data_refs SELECT id FROM ids;
     """)
 
-    budget = %{memory: 4 * 1024 * 1024 * 1024, disk: 4 * 1024 * 1024 * 1024, uploads: 33_624_064}
+    budget = %{memory: 4 * 1024 * 1024 * 1024, disk: 4 * 1024 * 1024 * 1024}
 
     put_snapshot_header(db, 30)
     assert {:ok, %{format: 30}} = ConversionPreflight.check(db, budget, 30)
-
-    assert {:error, {:fit_not_established, :upload_bytes, 33_624_065, 33_624_064}} =
-             ConversionPreflight.check(db, %{budget | uploads: budget.uploads + 1}, 30)
 
     :ok = Sqlite3.execute(db, "INSERT INTO relay_large_data_refs VALUES (44)")
     assert {:error, {:fit_not_established, :large_data_references, 44, 43}} =
@@ -157,7 +154,7 @@ defmodule AttentionServer.Store.ConversionPreflightTest do
     """)
 
     gib = 1024 * 1024 * 1024
-    generous = %{memory: 14 * gib, disk: 14 * gib, uploads: 169_939}
+    generous = %{memory: 14 * gib, disk: 14 * gib}
 
     # The admission code reads only the header and enough output to identify
     # the term. These fixtures declare measured sizes without allocating them.
@@ -177,12 +174,6 @@ defmodule AttentionServer.Store.ConversionPreflightTest do
 
       assert {:error, {:fit_not_established, :disk, ^disk, _}} =
                ConversionPreflight.check(db, %{exact | disk: disk - 1}, 30)
-
-      assert {:ok, %{expanded_bytes: ^size}} =
-               ConversionPreflight.check(db, %{exact | uploads: 8_392_704}, 30)
-
-      assert {:error, {:fit_not_established, :upload_bytes, 8_392_705, 8_392_704}} =
-               ConversionPreflight.check(db, %{exact | uploads: 8_392_705}, 30)
     end
 
     :ok = Sqlite3.execute(db, "INSERT INTO relay_large_data_refs VALUES (1)")
@@ -211,7 +202,7 @@ defmodule AttentionServer.Store.ConversionPreflightTest do
     size = 137_000_000
     put_large_header(db, size)
     memory = 512 * 1024 * 1024 + 23 * size
-    budget = %{memory: memory, disk: 4 * 1024 * 1024 * 1024, uploads: 256 * 1024}
+    budget = %{memory: memory, disk: 4 * 1024 * 1024 * 1024}
     assert {:ok, %{expanded_bytes: ^size}} = ConversionPreflight.check(db, budget, 30)
 
     :ok = Sqlite3.execute(db, "INSERT INTO agent_changes VALUES (79167)")
