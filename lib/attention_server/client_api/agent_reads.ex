@@ -5,9 +5,10 @@ defmodule AttentionServer.ClientAPI.AgentReads do
 
   import Plug.Conn, only: [fetch_query_params: 1]
 
-  alias AttentionServer.{AgentChangeLog, Engine, Message, RouteBIndex}
+  alias AttentionServer.{AgentChangeLog, Engine, JSON, Message, RouteBIndex}
   alias AttentionServer.AgentAPI.RecipientReach
-  alias AttentionServer.ClientAPI.{AgentResources, Context, Projection, Reads, SharedReads}
+  alias AttentionServer.ClientAPI.{AgentResources, Auth, Context, Errors, Projection, Reads, SharedCapability, SharedReads}
+  alias AttentionServer.Repository.Postgres.{AgentMessage, Settings, SharedAccess, Transaction}
 
   @page_size 50
   @filters ~w(session sender legacy_message_id)
@@ -31,6 +32,43 @@ defmodule AttentionServer.ClientAPI.AgentReads do
     SharedReads.respond(conn, ctx, :sender, :summary, fn ->
       Reads.respond(conn, call(ctx, {:message, ctx.params.item_id}), &Reads.etag(&1["message"]))
     end)
+  end
+
+  @doc false
+  def postgres_message(conn, %Context{} = ctx, mode) do
+    result = Transaction.snapshot(fn ->
+      with {:ok, %{kind: :device, person: person, key: key}} <- Auth.device(conn, {:postgres, mode}),
+           :ok <- Settings.check_active(person),
+           {:ok, capability} <- SharedCapability.parse(conn),
+           :ok <- SharedAccess.check(person, capability, ctx.shared_features) do
+        AgentMessage.read({person, key}, ctx.params.item_id, mode)
+      else
+        {:ok, _other} -> {:error, :forbidden}
+        {:error, :unavailable} -> {:error, :retry_later}
+        {:error, token, field} -> {:error, {token, field}}
+        error -> error
+      end
+    end)
+
+    case result do
+      {:ok, %{"message" => message} = body} ->
+        Errors.send_streamed_json(conn, 200, body, fn conn, _body_digest ->
+          # The Agent ETag covers the message resource without the stream head.
+          digest = message |> then(&AttentionServer.ClientAPI.ProgressKind.render(conn, &1)) |> JSON.encode_stream()
+            |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+            |> :crypto.hash_final()
+          Reads.streamed_read_headers(conn, digest)
+        end)
+
+      {:error, {token, field}} ->
+        Reads.respond(conn, {:error, token, field})
+
+      {:error, reason} when reason in [:unauthorized, :forbidden, :account_paused, :not_found, :unsupported, :retry_later] ->
+        Reads.respond(conn, {:error, reason})
+
+      _ ->
+        Reads.respond(conn, {:error, :storage_unavailable})
+    end
   end
 
   def entries(conn, ctx) do

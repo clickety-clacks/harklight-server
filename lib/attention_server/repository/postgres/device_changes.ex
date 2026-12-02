@@ -1,0 +1,95 @@
+defmodule AttentionServer.Repository.Postgres.DeviceChanges do
+  @moduledoc false
+
+  alias AttentionServer.ChangeLog
+  alias AttentionServer.ClientAPI.Resources
+  alias AttentionServer.Repository.RecipientItems
+  alias AttentionServer.Repository.Postgres.{EntryViews, InboxCounts, InboxRanks, Settings, Streams, Transaction}
+
+  @max_cursor 9_223_372_036_854_775_807
+
+  def read(%{person: person} = viewer, cursor, limit) do
+    with :ok <- InboxRanks.source_ready(person),
+         true <- cursor <= @max_cursor,
+         {:ok, rows, more, position} <- Streams.person_page(person, cursor, limit),
+         {:ok, changes} <- render(viewer, rows) do
+      {:ok, {changes, more, position}}
+    else
+      false -> {:error, :cursor_expired}
+      {:error, :cursor_expired} = error -> error
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp render(viewer, rows) do
+    Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, changes} ->
+      case project(viewer, row, ChangeLog.decode_resource(row.resource_id)) do
+        {:ok, data} ->
+          change = %{"rev" => row.rev, "kind" => row.kind, "data" => data}
+          {:cont, {:ok, [change | changes]}}
+
+        :skip ->
+          {:cont, {:ok, changes}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, changes} -> {:ok, Enum.reverse(changes)}
+      error -> error
+    end
+  end
+
+  defp project(viewer, %{kind: "item", rev: rev}, {:item, key}) do
+    with {:ok, item_id} <- ordinary_item_id(viewer.person, key),
+         {:ok, %{"item" => item}} <- RecipientItems.item(:postgres, viewer, item_id) do
+      {:ok, Resources.stamp(item, rev)}
+    else
+      {:error, :not_found} -> :skip
+      {:error, _} = error -> error
+    end
+  end
+
+  defp project(viewer, %{kind: "item_removed"}, {:item, key}) do
+    with {:ok, item_id} <- ordinary_item_id(viewer.person, key) do
+      {:ok, %{"item_id" => item_id}}
+    end
+  end
+
+  defp project(viewer, %{kind: "entry", rev: rev}, {:entry, position}),
+    do: EntryViews.feed_change(viewer.person, position, rev)
+
+  defp project(viewer, %{kind: "counts"}, :counts), do: InboxCounts.read(viewer.person)
+
+  defp project(viewer, %{kind: "settings", rev: rev}, :settings) do
+    with {:ok, view} <- Settings.for_person(viewer.person),
+         {:ok, %{"settings" => settings}} <- Settings.project(view, viewer) do
+      {:ok, Resources.stamp(settings, rev)}
+    end
+  end
+
+  # An ordinary feed still consumes the underlying shared rows.
+  defp project(_viewer, %{kind: "item"}, {:shared_item, _}), do: :skip
+  defp project(_viewer, %{kind: "entry"}, {:shared_entry, _}), do: :skip
+  defp project(_viewer, %{kind: "counts"}, kind) when kind in [:shared_counts, :group_counts], do: :skip
+  defp project(_viewer, _row, _resource), do: {:error, :storage_unavailable}
+
+  defp ordinary_item_id(person, {sender, external}) do
+    case Transaction.query(
+           """
+           SELECT recipient.item_id
+           FROM harklight.messages AS message
+           JOIN harklight.message_recipients AS recipient ON recipient.message_id=message.id
+             AND recipient.person_id=message.person_id
+           WHERE message.person_id=$1 AND message.sender_id=$2 AND message.message_id=$3
+             AND message.kind='ordinary'
+           """,
+           [person, sender, external]
+         ) do
+      {:ok, %{rows: [[item]]}} -> {:ok, item}
+      {:ok, %{rows: []}} -> {:error, :not_found}
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+end

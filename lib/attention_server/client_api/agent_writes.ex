@@ -3,16 +3,18 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   @behaviour AttentionServer.ClientAPI.Routes
 
-  import Plug.Conn, only: [get_req_header: 2, read_body: 1]
+  import Plug.Conn, only: [get_req_header: 2, put_resp_header: 3, read_body: 1]
 
   alias AttentionServer.{AgentChangeLog, ConversationFiles, Engine, Groups, JSON, Message, Relay, SharedMessages}
 
   alias AttentionServer.AgentAPI.{Advisories, RecipientReach}
   alias AttentionServer.Repository.AgentItems
+  alias AttentionServer.Repository.Postgres.{AgentMessage, Operations, Settings, Transaction}
 
   alias AttentionServer.ClientAPI.{
     AgentResources,
     AgentShow,
+    Auth,
     Errors,
     GroupRoutes,
     Idempotency,
@@ -74,6 +76,95 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   def session_end(conn, ctx), do: request(conn, ctx, :session_end)
   def file_use(conn, ctx), do: request(conn, ctx, :file_use)
   def advisory_ack(conn, ctx), do: request(conn, ctx, :advisory_ack)
+
+  @doc false
+  def postgres_send_replay(conn, _ctx, mode), do: postgres_replay(conn, :send, %{}, mode)
+
+  @doc false
+  def postgres_handoff_replay(conn, ctx, mode), do: postgres_replay(conn, :chat_receipt, ctx.params, mode)
+
+  defp postgres_replay(conn, operation, params, mode) do
+    with {:ok, principal} <- postgres_replay_principal(conn, mode),
+         :ok <- Settings.check_active(principal.person),
+         {:ok, key} <- request_key(conn),
+         {:ok, body, conn} <- json_body(conn, []),
+         :ok <- Writes.only_members(body, Map.fetch!(@members, operation)) do
+      digest = conn |> write_digest(get_req_header(conn, "if-match"), body) |> Base.decode16!(case: :lower)
+
+      result = Transaction.snapshot(fn ->
+        with {:ok, ^principal} <- postgres_replay_principal(conn, mode),
+             :ok <- Settings.check_active(principal.person),
+             scope = {principal.person, principal.key},
+             {:ok, {status, receipt}} <-
+               Operations.lookup_agent(Tuple.append(scope, key), digest, System.system_time(:millisecond)),
+             {:ok, response} <- postgres_replay_response(operation, scope, params, receipt, mode) do
+          {:ok, {status, response}}
+        else
+          {:ok, _changed} -> {:error, :unauthorized}
+          error -> error
+        end
+      end)
+
+      case result do
+        {:ok, {status, response}} ->
+          conn
+          |> put_resp_header("idempotent-replayed", "true")
+          |> Errors.send_streamed_json(status, response)
+
+        error ->
+          postgres_replay_error(conn, error)
+      end
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      error -> postgres_replay_error(conn, error)
+    end
+  end
+
+  defp postgres_replay_principal(conn, mode) do
+    case Auth.device(conn, {:postgres, mode}) do
+      {:ok, %{kind: :device}} = principal -> principal
+      {:ok, _other} -> {:error, :forbidden}
+      {:error, :unavailable} -> {:error, :retry_later}
+      error -> error
+    end
+  end
+
+  defp postgres_replay_response(:send, scope, _params,
+         %{"agent_write" => 1, "item_id" => "i" <> _ = item,
+           "include_message" => true, "entry_position" => nil, "outcome" => %{} = outcome}, mode) do
+    with {:ok, projection} <- AgentMessage.read(scope, item, mode) do
+      {:ok, Map.merge(outcome, projection)}
+    end
+  end
+
+  defp postgres_replay_response(:chat_receipt, scope, %{item_id: item, entry_id: entry_id},
+         %{"agent_write" => 1, "item_id" => item, "include_message" => false,
+           "entry_position" => position, "outcome" => %{} = outcome}, _mode)
+       when is_integer(position) and position > 0 do
+    with true <- Resources.entry_id(position) == entry_id,
+         {:ok, projection} <- AgentMessage.handoff_entry(scope, item, position) do
+      {:ok, Map.merge(outcome, projection)}
+    else
+      false -> {:error, :not_found}
+      error -> error
+    end
+  end
+
+  defp postgres_replay_response(_operation, _scope, _params, %{"agent_write" => 1}, _mode),
+    do: {:error, :receipt_unavailable}
+
+  defp postgres_replay_response(_operation, _scope, _params, %{} = legacy_response, _mode),
+    do: {:ok, legacy_response}
+
+  defp postgres_replay_response(_operation, _scope, _params, _receipt, _mode),
+    do: {:error, :receipt_unavailable}
+
+  defp postgres_replay_error(conn, {:error, reason})
+       when reason in [:unauthorized, :account_paused, :forbidden, :not_found, :idempotency_conflict, :retry_later],
+       do: Errors.send_error(conn, Atom.to_string(reason))
+
+  defp postgres_replay_error(conn, _), do: Errors.send_error(conn, "storage_unavailable")
 
   defp request(conn, ctx, operation) do
     with :ok <- write_principal(ctx.principal, operation),
@@ -711,7 +802,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          :ok <- files(body),
          :ok <- if_match(match, record.revision),
          {:ok, message} <- content(body),
-         true <- (is_nil(record.answer_policy) == (message["message_type"] == "fyi")) ||
+         true <- (is_nil(record.answer_policy) == (message["message_type"] in ["fyi", "progress"])) ||
                    {:error, "invalid_field", "message_type"},
          message <- Map.merge(message, %{"sender_id" => record.sender_id, "message_id" => record.id}),
          :ok <- shared_content_valid(message),
@@ -794,7 +885,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp opaque_id?(value), do: is_binary(value) and byte_size(value) in 1..128
 
-  defp shared_answer_policy(%{"message_type" => "fyi"}, body) do
+  defp shared_answer_policy(%{"message_type" => type}, body) when type in ["fyi", "progress"] do
     if Map.has_key?(body, "answer_policy"),
       do: {:error, "invalid_field", "answer_policy"},
       else: {:ok, nil}

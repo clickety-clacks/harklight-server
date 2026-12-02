@@ -448,6 +448,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   def respond(conn, result, etag_of \\ &etag/1)
 
   def respond(conn, {:ok, body}, etag_of) do
+    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
     tag = Projection.run(Projection.response_key(body), fn -> etag_of.(body) end)
 
     conn = read_headers(conn, tag)
@@ -934,7 +935,8 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.new(&{&1, Map.get(flags, &1) == true})
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)
-        |> Map.put("choice_notes", true),
+        |> Map.put("choice_notes", true)
+        |> Map.put("progress_kind", true),
       "limits" => %{
         "upload_cap_bytes_per_file" => if(upload_cap == :none, do: "none", else: upload_cap),
         "inline_decoded_bytes_per_entry" => ConversationFiles.inline_limit(),

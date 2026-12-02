@@ -89,7 +89,7 @@ defmodule AttentionServer.ClientAPI.Router do
 
   require Logger
 
-  alias AttentionServer.ClientAPI.{Auth, Context, Errors, GroupRoutes, Projection, Reads, SharedReads, Writes}
+  alias AttentionServer.ClientAPI.{AgentReads, AgentWrites, Auth, Context, Errors, Feed, GroupRoutes, Projection, Reads, SharedReads, Writes}
   alias AttentionServer.{Diagnostics, Relay}
   alias AttentionServer.Repository.Postgres.{Identities, Settings}
 
@@ -234,6 +234,18 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["changes"],
+         {:ok, Feed, :changes, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), Feed, :postgres_device_changes, ctx, opts, [mode])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
          ["inbox"],
          {:ok, Reads, :get_inbox, _, _},
          request_id
@@ -253,6 +265,49 @@ defmodule AttentionServer.ClientAPI.Router do
        when mode in [:self_hosted, :saas] do
     ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
     run(on_device_refusal(conn), Reads, :get_postgres_file, ctx, opts, [mode])
+  end
+
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["agent", "messages"],
+         {:ok, AgentWrites, :send_message, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), AgentWrites, :postgres_send_replay, ctx, opts, [mode])
+  end
+
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["agent", "messages", "i" <> _, "entries", _, "receipt"],
+         {:ok, AgentWrites, :chat_receipt, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), AgentWrites, :postgres_handoff_replay, ctx, opts, [mode])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["agent", "messages", "i" <> _],
+         {:ok, AgentReads, :message, params, _},
+         request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    ctx = %Context{
+      principal: nil,
+      relay: nil,
+      params: params,
+      request_id: request_id,
+      shared_features: opts.shared_features
+    }
+
+    run(on_device_refusal(conn), AgentReads, :postgres_message, ctx, opts, [mode])
   end
 
   defp authenticated(
@@ -296,7 +351,7 @@ defmodule AttentionServer.ClientAPI.Router do
        )
        when is_map_key(@postgres_settings_writes, handler) do
     with {:ok, principal} <- Auth.web(conn, Identities, :postgres),
-         :ok <- postgres_settings_scope(principal, handler),
+         :ok <- postgres_settings_scope(principal),
          :ok <- Settings.check_active(principal.person),
          true <- pending_allowed?(conn.method, segments, principal) and
                    origin_ok?(conn, opts.auth, principal) do
@@ -406,9 +461,8 @@ defmodule AttentionServer.ClientAPI.Router do
   defp principal_allowed?(%{kind: :agent}, :nomatch), do: false
   defp principal_allowed?(_principal, _route), do: true
 
-  defp postgres_settings_scope(%{kind: :browser}, _handler), do: :ok
-  defp postgres_settings_scope(%{kind: :device}, :put_alerts), do: :ok
-  defp postgres_settings_scope(_principal, _handler), do: {:error, :not_found}
+  defp postgres_settings_scope(%{kind: kind}) when kind in [:browser, :device], do: :ok
+  defp postgres_settings_scope(_principal), do: {:error, :not_found}
 
   defp origin_ok?(conn, {:browser, _backend, origin}, %{kind: :browser}),
     do: Auth.browser_origin_ok?(conn, origin)

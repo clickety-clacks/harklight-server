@@ -1176,6 +1176,43 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       refute Map.has_key?(get_in(decode_response(get(ctx, "a2", "/v2/items/" <> id)), ["item", "message"]), "alarm")
     end
 
+    test "released CLI reads and revises native Progress through the legacy wire form", ctx do
+      capabilities = []
+      n = 200
+      message = %{"title" => "Working", "created_at" => 1, "message_type" => "progress",
+        "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor()}
+      sent = request(ctx, "a1", "POST", "/v2/agent/messages",
+        %{"sender" => "app:test", "session" => @first_session, "message" => message}, n)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      path = "/v2/agent/messages/" <> id
+      native = get(ctx, "a1", path, [{"harklight-features", "progress_kind"}])
+      assert decode_response(native)["message"]["message"]["message_type"] == "progress"
+      assert decode_response(get(ctx, "a1", path, capabilities))["message"]["message"]["message_type"] == "fyi"
+      revision = decode_response(get(ctx, "a1", path <> "/revisions/1", capabilities))
+      assert revision["revision"]["message"]["message_type"] == "fyi"
+      legacy = message |> Map.put("message_type", "fyi") |> Map.put("progress", %{"percent" => 50})
+      headers = [{"if-match", "1"} | capabilities]
+      revised = request(ctx, "a1", "PUT", path, %{"message" => legacy}, n + 1, headers)
+      assert revised.status == 200, revised.body
+      assert decode_response(revised)["message"]["message"]["message_type"] == "fyi"
+      replay = request(ctx, "a1", "PUT", path, %{"message" => legacy}, n + 1, headers)
+      assert replay.status == 200, replay.body
+      assert replay.body == revised.body
+      for {headers, type} <- [{capabilities, "fyi"}, {[{"harklight-features", "progress_kind"}], "progress"}] do
+        feed = get(ctx, "a1", "/v2/agent/changes?after=0", headers)
+        assert feed.status == 200, feed.body
+        messages = for %{"kind" => "message", "data" => %{"item_id" => ^id} = data} <- decode_response(feed)["changes"], do: data["message"]
+        assert messages != []
+        assert Enum.all?(messages, &(&1["message_type"] == type))
+      end
+      # Omitting both type and progress preserves the old transition to a plain FYI.
+      cleared = request(ctx, "a1", "PUT", path,
+        %{"message" => %{"title" => "Finished update", "created_at" => 1}}, n + 2, [{"if-match", "2"}])
+      assert cleared.status == 200, cleared.body
+      assert decode_response(cleared)["message"]["message"]["message_type"] == "fyi"
+    end
+
     test "revise uses If-Match, advances revision, and replays before checking it", ctx do
       id = forward(ctx, "a1", 1, @first_session)
       path = "/v2/agent/messages/" <> id

@@ -8,6 +8,21 @@ defmodule AttentionServer.Repository.Postgres.Operations do
   @retained "harklight_app_receipts"
   @recent "client_idempotency"
 
+  # An imported Agent retry may consult its recent receipt without reserving
+  # a key or making a missing operation eligible to execute.
+  def lookup_agent({person, origin, key}, digest, at_ms) when is_binary(origin) and origin != "" do
+    if Repo.in_transaction?() do
+      case lookup([person, origin, @recent, key], digest, at_ms) do
+        {:ok, {status, body, false}} -> {:ok, {status, body}}
+        {:ok, nil} -> {:error, :not_found}
+        {:ok, _} -> {:error, :receipt_unavailable}
+        {:error, _} = error -> error
+      end
+    else
+      {:error, :transaction_required}
+    end
+  end
+
   # Run one operation in the checked-out transaction that owns its effects.
   # Reserving the exact unique operation address makes concurrent retries
   # wait for the winning commit or rollback. The reservation is never useful

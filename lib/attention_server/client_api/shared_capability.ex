@@ -9,18 +9,19 @@ defmodule AttentionServer.ClientAPI.SharedCapability do
     with {:ok, features} <- value(conn, query, "harklight-features", "features", &flags/1),
          {:ok, continuation} <- value(conn, query, "harklight-continuation", "continuation") do
       {:ok, %{shared?: "shared_messages" in features, groups?: "groups" in features,
-              continuation: continuation}}
+              progress_kind?: "progress_kind" in features, continuation: continuation}}
     end
   rescue
     ArgumentError -> {:error, "invalid_field", "features"}
   end
 
   defp flags(value) do
-    case value |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.sort() do
-      ["groups", "shared_messages"] = flags -> {:ok, flags}
-      ["shared_messages"] = flags -> {:ok, flags}
-      _ -> {:error, "invalid_field", "features"}
-    end
+    flags = value |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.sort()
+    if flags != [] and Enum.uniq(flags) == flags and
+         Enum.all?(flags, &(&1 in ~w(groups shared_messages progress_kind))) and
+         ("groups" not in flags or "shared_messages" in flags),
+      do: {:ok, flags},
+      else: {:error, "invalid_field", "features"}
   end
 
   def scope(%{groups?: true}, filters), do: Map.put(filters, :groups, true)
