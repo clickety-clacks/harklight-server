@@ -341,7 +341,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   end
 
   defp send_changes(conn, []), do: {:ok, conn}
-  defp send_changes(conn, changes), do: chunk_safely(conn, Enum.map(changes, &event/1))
+  defp send_changes(conn, changes), do: chunk_safely(conn, Enum.map(AttentionServer.ClientAPI.ProgressKind.render(conn, changes), &event/1))
 
   defp write_ephemeral(conn, event, data, key) do
     Projection.capture(fn ->

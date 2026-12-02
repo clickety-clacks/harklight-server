@@ -6,7 +6,7 @@ defmodule AttentionServer.Message do
   @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
   @uuid_v4 ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
   @urgencies ~w(low normal high now)
-  @message_types ~w(fyi request)
+  @message_types ~w(fyi request progress)
   @message_kinds ~w(blocker success)
   @seen_descriptor %{
     "schema" => "attention-client.actions/1",
@@ -119,6 +119,7 @@ defmodule AttentionServer.Message do
       case Map.fetch(message, "message_type") do
         :error -> :ok
         {:ok, "fyi"} -> validate_fyi(message)
+        {:ok, "progress"} -> validate_progress(message)
         {:ok, "request"} -> validate_request(message)
       end
     end
@@ -146,10 +147,26 @@ defmodule AttentionServer.Message do
   def valid_message_type?(value), do: value in @message_types
 
   @doc false
-  def progress_message?(%{"message_type" => "fyi"} = message),
+  def progress_message?(%{"message_type" => type} = message) when type in ["fyi", "progress"],
     do: Map.has_key?(message, "progress")
 
   def progress_message?(_), do: false
+
+  @doc false
+  def normalize_kind(message) do
+    if progress_message?(message), do: Map.put(message, "message_type", "progress"), else: message
+  end
+
+  @doc false
+  def fyi?(%{"message_type" => "fyi"} = message), do: not progress_message?(message)
+  def fyi?(%{"message_type" => _}), do: false
+  def fyi?(message), do: not request_for_alert?(message)
+
+  defp validate_progress(message) do
+    if Map.has_key?(message, "progress") and message["answer_ui"] == @seen_descriptor,
+      do: :ok,
+      else: {:error, typed_error("progress_invalid", "Progress requires progress and the Seen descriptor")}
+  end
 
   @doc false
   def type_seen_only(%{
@@ -159,7 +176,7 @@ defmodule AttentionServer.Message do
         }
       } = message)
       when not is_nil(value),
-      do: Map.put_new(message, "message_type", "fyi")
+      do: message |> Map.put_new("message_type", "fyi") |> normalize_kind()
 
   def type_seen_only(message), do: message
 
@@ -542,7 +559,7 @@ defmodule AttentionServer.Message do
   defp typed_error(code, reason), do: {:typed_message, code, reason}
 
   defp invalid_type_reason(value) do
-    ~s(message_type must be "fyi" or "request"; got #{json_value(value)})
+    ~s(message_type must be "fyi", "request" or "progress"; got #{json_value(value)})
   end
 
   defp json_value(value), do: AttentionServer.JSON.encode!(value)

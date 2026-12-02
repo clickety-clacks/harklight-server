@@ -3770,6 +3770,7 @@ defmodule AttentionServer.Engine do
               Message.admit_answer_ui(message, Enum.map(files, & &1["name"]))
 
             message = if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
+            message = Message.normalize_kind(message)
 
             commit_forward(
               engine,
@@ -4941,6 +4942,7 @@ defmodule AttentionServer.Engine do
                 message =
                   if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
 
+                message = Message.normalize_kind(message)
                 field_warnings = normalized_warnings ++ screen_warnings
 
                 updated =
