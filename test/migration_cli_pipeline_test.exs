@@ -338,11 +338,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         WHERE person_id=$2 AND key=$3 AND revision=$4 AND kind='owner'
         """, [principal.session_id, person, key, principal.owner_revision])
       opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin},
-        deployment_mode: :self_hosted)
-      me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
-        |> Router.call(opts) |> group_view()
-      assert {true, expected_me} = pop_in(expected_me.body["features"]["progress_dismissal"])
-      assert me == expected_me
+        deployment_mode: :self_hosted, shared_messages: true, groups: true)
       for %{path: path, key: suffix, expected: expected, changed?: changed?} <- cases do
         replay = browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts)
         assert group_view(replay) == expected
@@ -370,6 +366,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end
         assert browser_dismiss_request(path, cookie, origin, fresh_key, 2) |> Router.call(opts) |> group_view() == fresh
       end
+      me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
+        |> Router.call(opts) |> group_view()
+      # Until dismissal advertisement is enabled, verify its explicit absence
+      # and the ETag of that reduced capability body. Full source me parity is
+      # required with the capability change; write bodies above stay exact.
+      assert {true, expected_me} = pop_in(expected_me.body["features"]["progress_dismissal"])
+      expected_me = %{expected_me | etag: [AttentionServer.ClientAPI.Reads.etag(expected_me.body)]}
+      assert me == expected_me
     end
 
     defp source_shared_dismissal(relay, fixture) do
