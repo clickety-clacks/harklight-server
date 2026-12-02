@@ -100,6 +100,8 @@ not evidence that a particular app version or notification displayed the name.
 
 ## Send the right message
 
+- **Progress:** An ongoing activity with in-place updates. Progress is its own
+  message kind; use it to report how work is advancing.
 - **FYI (`--type fyi`):** Information only, with nothing for the person to
   decide. Seen acknowledges it.
 - **Request with choices (`--type request` with `--choice` or `--choices-json`):**
@@ -108,6 +110,25 @@ not evidence that a particular app version or notification displayed the name.
   body for context and your recommendation.
 - **Open question (`--type request --reply`, no choices):** Use only when the
   answer genuinely cannot be a set of options.
+
+Create Progress with the currently supported creation syntax:
+
+```sh
+harklight-agent send --session new --sender-id app:example \
+  --title "Preparing the report" --progress 10 --progress-stage "Gathering data"
+```
+
+Save the returned session UUID and item ID, then update that same item:
+
+```sh
+harklight-agent progress --session "$HARKLIGHT_SESSION_UUID" \
+  --request "$HARKLIGHT_ITEM_ID" --percent 50 --stage "Writing"
+```
+
+Use optional `--note` on the progress update for accompanying text. The current
+`send --progress` creation syntax is retained for compatibility; the CLI handles
+the legacy transport representation. Describe the activity as Progress, and
+revise it in place rather than sending a new message for every update.
 
 Harklight adds Other automatically on Servers that support it. On an older
 Server, add `--reply` if a free-text answer is useful. The CLI keeps sending
