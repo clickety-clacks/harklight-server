@@ -4,7 +4,7 @@ defmodule AttentionServer.Conversation do
   Delivery facts and private baseline service metadata do not change the turn.
   """
 
-  alias AttentionServer.{ConversationFiles, Engine, Message}
+  alias AttentionServer.{ConnectorGrants, ConversationFiles, Engine, Message}
 
   def valid_session?(handle, vendor_id) do
     Message.uuid_v4?(handle) and
@@ -550,7 +550,7 @@ defmodule AttentionServer.Conversation do
 
   def valid_state?(engine) do
     Enum.all?(engine.origin_feeds, fn {{person, origin}, feed} ->
-      get_in(engine.devices, [origin, :person]) == person and
+      historical_origin?(engine, person, origin) and
         is_integer(feed.high) and feed.high >= 0 and
         map_size(feed.entries) == feed.high and
         valid_delivery_acks?(engine, person, origin, feed) and
@@ -571,13 +571,19 @@ defmodule AttentionServer.Conversation do
 
   @doc false
   def valid_origin_session?(engine, {person, origin, handle}, session) do
-    get_in(engine.devices, [origin, :person]) == person and
+    historical_origin?(engine, person, origin) and
       valid_session?(handle, session.vendor_session_id) and
       valid_support_record?(Map.get(session, :support)) and
       (is_nil(Map.get(session, :support)) or session.support["origin"] == origin) and
       is_boolean(session.gone) and
       (is_nil(session.last_detached_at) or
          (is_integer(session.last_detached_at) and session.last_detached_at > 0))
+  end
+
+  @doc false
+  def historical_origin?(engine, person, origin) do
+    get_in(engine.devices, [origin, :person]) == person or
+      ConnectorGrants.historical_origin?(engine, person, origin)
   end
 
   @doc false

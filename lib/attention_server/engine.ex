@@ -85,6 +85,7 @@ defmodule AttentionServer.Engine do
             subscriptions: %{},
             cursors: %{},
             hosted_accounts: %{},
+            connector_grants: %{},
             hosted_organizations: %{},
             local_organizations: %{},
             delivery_states: %{},
@@ -2322,6 +2323,13 @@ defmodule AttentionServer.Engine do
   end
 
   @doc false
+  def request_connector_command(engine, {person, origin, sender}, %{"type" => type} = command, now)
+      when type in ["forward", "conversation_reply"] do
+    principal = %{person: person, key: origin, connector_sender: sender}
+    run_command(engine, principal, command, now)
+  end
+
+  @doc false
   def request_account_retract(engine, key, %{"type" => "conversation_withdraw"} = command, now) do
     case account_device_principal(engine, key) do
       {:ok, principal} ->
@@ -3743,7 +3751,7 @@ defmodule AttentionServer.Engine do
              do: :ok,
              else: {:error, "files"}
            ),
-         true <- sender_allowed?(engine, person, device, original_message["sender_id"]) do
+         true <- forward_sender_allowed?(engine, principal, original_message["sender_id"]) do
       accepted_at = Map.get(principal, :request_at, System.system_time(:millisecond))
       {message, field_warnings} = Message.normalize_optional_fields(original_message, accepted_at)
 
@@ -3793,6 +3801,11 @@ defmodule AttentionServer.Engine do
       false -> failure("sender_not_authorized")
     end
   end
+
+  defp forward_sender_allowed?(_engine, %{connector_sender: sender}, sender), do: true
+
+  defp forward_sender_allowed?(engine, %{person: person, key: key}, sender),
+    do: sender_allowed?(engine, person, key, sender)
 
   defp commit_forward(
          engine,
