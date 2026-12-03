@@ -1801,6 +1801,14 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  defp dispatch_call({:redeem_native_transaction, %{"method" => "link_token"} = request}, _from, state) do
+    if hosted_phone_configure?(state) do
+      redeem_hosted_phone_link(request, state)
+    else
+      {:reply, {:error, :disabled}, state}
+    end
+  end
+
   defp dispatch_call({:redeem_native_transaction, %{"token" => _} = request}, _from, state) do
     result =
       with :self_hosted <- state.deployment_mode,
@@ -1860,14 +1868,6 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:issue_hosted_phone_link, request}, _from, state) do
     if hosted_phone_configure?(state) do
       issue_hosted_phone_link_request(request, state)
-    else
-      {:reply, {:error, :disabled}, state}
-    end
-  end
-
-  defp dispatch_call({:redeem_native_transaction, %{"method" => "link_token"} = request}, _from, state) do
-    if hosted_phone_configure?(state) do
-      redeem_hosted_phone_link(request, state)
     else
       {:reply, {:error, :disabled}, state}
     end

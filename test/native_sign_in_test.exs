@@ -97,7 +97,9 @@ defmodule AttentionServer.NativeSignInTest do
       assert issued.status == 404
       assert json(issued) == %{"error" => "not_found"}
 
-      redeemed = post("/v2/auth/sign-in", %{"method" => "link_token"}) |> Router.call(router)
+      redeemed =
+        post("/v2/auth/sign-in", %{"method" => "link_token", "token" => BrowserAuth.new_secret()})
+        |> Router.call(router)
       assert redeemed.status == 404
       assert %{"error" => "not_found"} = json(redeemed)
 
