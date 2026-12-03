@@ -155,6 +155,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert resumed["material"] == validated["material"]
         assert {:ok, %{"migration_ready" => false}} = CLI.run(["capabilities"])
         assert {:error, :invalid_arguments} = CLI.run(["activate", "--receipt", receipt])
+        assert :ok = verify_selected_freshness(bundle, receipt, stable_digest, selected)
         verify_device_reads(fixture, history, shared_profiles, group_views, device_views, uri.port, password)
         verify_rank_basis(hidden_entry, hd(history["people"]))
         verify_hidden_entry(hidden_entry)
@@ -758,6 +759,140 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                  ImportInboxRanks.verify(tx, identity, bundle, manifest)
         Postgrex.rollback(tx, :selected_projection_rollback)
       end)
+    end
+
+    defp verify_selected_freshness(bundle, receipt, digest, %{entries: entries}) do
+      alias AttentionServer.Migration.{Connection, ImportReceipt, ImportSession, ValidationReport}
+      alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks}
+
+      [anchor, outside, sibling | replies] = entries
+      assert Enum.map([anchor, outside, sibling], & &1["message_id"]) == ~w(root outside sibling)
+      replacement = [anchor, sibling, outside | replies]
+      person = @selected_person
+
+      assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
+      assert {:ok, options} = Connection.options(System.get_env())
+      staging = ImportPipeline.material_root(receipt)
+
+      Connection.with_options(options, fn db ->
+        assert {:ok, %{"sha256" => ^digest} = report} =
+                 ValidationReport.run(db, identity, bundle, staging)
+        original = selected_import_evidence(db, identity)
+
+        # This connection owns the table across commits. The importer and
+        # runtime never read it.
+        assert {:ok, _} = ImportSession.query(db, """
+          CREATE TEMP TABLE fixture_selected_view (
+            person_id text PRIMARY KEY,
+            revision bigint NOT NULL,
+            entries jsonb
+          ) ON COMMIT PRESERVE ROWS
+          """, [])
+
+        assert {:ok, {head, ranks, keys}} = with_selected_fixture_lock(db, fn tx, head ->
+          query = &ImportSession.query(tx, &1, &2)
+          assert {:ok, %{ranks: ranks, keys: keys}} =
+                   BaselineRanks.verify_selected(query, person, entries)
+          assert {:ok, %{num_rows: 1}} = query.(
+            "INSERT INTO pg_temp.fixture_selected_view VALUES ($1,1,$2)",
+            [person, Attributes.encode(entries)])
+          {head, ranks, keys}
+        end)
+
+        assert {:ok, 2} = with_selected_fixture_lock(db, fn tx, ^head ->
+          query = &ImportSession.query(tx, &1, &2)
+          assert ^entries = read_fixture_selected_view(tx, 1)
+          assert {:ok, %{ranks: ^ranks, keys: ^keys}} =
+                   BaselineRanks.verify_selected(query, person, replacement)
+          write_fixture_selected_view(tx, 1, Attributes.encode(replacement))
+        end)
+
+        assert {:error, :stale_selected_revision} = with_selected_fixture_lock(db, fn tx, ^head ->
+          read_fixture_selected_view(tx, 1)
+        end)
+
+        assert {:ok, ^replacement} = with_selected_fixture_lock(db, fn tx, ^head ->
+          read_fixture_selected_view(tx, 2)
+        end)
+
+        assert {:error, :fixture_invalidation_rollback} = with_selected_fixture_lock(db, fn tx, ^head ->
+          assert 3 = write_fixture_selected_view(tx, 2, nil)
+          Postgrex.rollback(tx, :fixture_invalidation_rollback)
+        end)
+
+        assert {:ok, 3} = with_selected_fixture_lock(db, fn tx, ^head ->
+          assert ^replacement = read_fixture_selected_view(tx, 2)
+          write_fixture_selected_view(tx, 2, nil)
+        end)
+
+        assert {:error, :selected_view_unavailable} = with_selected_fixture_lock(db, fn tx, ^head ->
+          read_fixture_selected_view(tx, 3)
+        end)
+
+        assert {:ok, :ok} = with_selected_fixture_lock(db, fn tx, ^head ->
+          query = &ImportSession.query(tx, &1, &2)
+          assert {:ok, %{ranks: ^ranks, keys: ^keys}} =
+                   BaselineRanks.verify_selected(query, person, replacement)
+          :ok
+        end)
+
+        assert selected_import_evidence(db, identity) == original
+        assert {:ok, ^report} = ValidationReport.run(db, identity, bundle, staging)
+        :ok
+      end)
+    end
+
+    defp selected_import_evidence(db, identity) do
+      alias AttentionServer.Migration.{ImportInboxRanks, ImportSession}
+      alias AttentionServer.Repository.Postgres.Attributes
+
+      assert {:ok, %{rows: [[body, ordinal, checksum]]}} = ImportSession.query(db, """
+        SELECT fact.body, checkpoint.last_ordinal, checkpoint.cumulative_sha256
+        FROM harklight.compatibility_facts AS fact
+        JOIN harklight.import_checkpoints AS checkpoint ON checkpoint.import_id=$3
+         AND checkpoint.family='ordinary-inbox/client_selected_ranks/v1'
+        WHERE fact.family=$1 AND fact.address=$2
+        """, [ImportInboxRanks.selected_family(), Attributes.key(@selected_person), identity.id])
+      assert ordinal > 0
+      {body, ordinal, checksum}
+    end
+
+    defp with_selected_fixture_lock(db, operation) do
+      alias AttentionServer.Migration.ImportSession
+
+      Postgrex.transaction(db, fn tx ->
+        assert {:ok, %{rows: [[head]]}} = ImportSession.query(tx,
+          "SELECT head FROM harklight.stream_heads WHERE person_id=$1 AND origin_key='' FOR UPDATE",
+          [@selected_person])
+        operation.(tx, head)
+      end)
+    end
+
+    defp read_fixture_selected_view(tx, revision) do
+      alias AttentionServer.Migration.ImportSession
+      alias AttentionServer.Repository.Postgres.Attributes
+
+      assert {:ok, %{rows: rows}} = ImportSession.query(tx,
+        "SELECT entries FROM pg_temp.fixture_selected_view WHERE person_id=$1 AND revision=$2",
+        [@selected_person, revision])
+
+      case rows do
+        [] -> Postgrex.rollback(tx, :stale_selected_revision)
+        [[nil]] -> Postgrex.rollback(tx, :selected_view_unavailable)
+        [[body]] ->
+          assert {:ok, entries} = Attributes.decode(body)
+          entries
+      end
+    end
+
+    defp write_fixture_selected_view(tx, revision, body) do
+      alias AttentionServer.Migration.ImportSession
+
+      assert {:ok, %{rows: [[next]]}} = ImportSession.query(tx, """
+        UPDATE pg_temp.fixture_selected_view SET revision=revision+1, entries=$3
+        WHERE person_id=$1 AND revision=$2 RETURNING revision
+        """, [@selected_person, revision, body])
+      next
     end
 
     defp verify_empty_rank_extension(tx, identity, root) do
