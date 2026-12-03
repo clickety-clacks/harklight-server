@@ -191,6 +191,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, store} = Store.open_relay(path)
 
       try do
+        # Keep the existing compatibility cursors across this stopped write.
+        assert {:ok, store} = Store.enable_change_log(store)
         {engine, :ok, touched} = Engine.with_touches(store.engine, fn engine ->
           {:ok, levels} = BouncePolicy.normalize_levels([
             %{"name" => "Fixture", "lower_bound" => 0, "bounce_after_days" => 1}
