@@ -96,6 +96,9 @@ defmodule AttentionServer.ClientAPI.SignIn do
   defp send_failure(conn, {:error, :disabled}), do: Errors.send_error(conn, "not_found")
   defp send_failure(conn, {:error, :invalid_request}), do: Errors.send_error(conn, "invalid_field")
   defp send_failure(conn, {:error, :unauthorized}), do: Errors.send_error(conn, "unauthorized")
+  defp send_failure(conn, {:error, reason}) when reason in [:link_expired, :link_invalid, :link_used],
+    do: Errors.send_error(conn, Atom.to_string(reason))
+
   defp send_failure(conn, {:error, :already_migrated}), do: Errors.send_error(conn, "already_migrated")
   defp send_failure(conn, _), do: Errors.send_error(conn, "storage_unavailable")
 end

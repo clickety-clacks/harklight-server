@@ -2,7 +2,7 @@ Code.require_file("../support/migration_fixtures.ex", __DIR__)
 
 defmodule AttentionServer.Migration.Format32Test do
   use ExUnit.Case, async: true
-  alias AttentionServer.{Store, Migration.Format32}
+  alias AttentionServer.{Relay, Store, Migration.Format32}
   alias Exqlite.Sqlite3
 
   setup do
@@ -54,6 +54,30 @@ defmodule AttentionServer.Migration.Format32Test do
                provenance: AttentionServer.MigrationFixtures.provenance(path),
                scratch_root: root
              )
+  end
+
+  test "refuses conversion of a source with a revoked connector grant", %{root: root, path: path} do
+    {:ok, relay} = Relay.start_link(store_path: path, deployment_mode: :saas)
+    assert {:ok, _} = Relay.hosted_account_create(relay, "export-fixture")
+    id = "00000000-0000-4000-8000-000000000001"
+
+    assert {:ok, %{"grant_id" => ^id}} =
+             Relay.connector_grant(relay, :provision, nil, %{
+               "account_ref" => "export-fixture",
+               "grant_id" => id
+             })
+
+    assert :ok = Relay.connector_grant(relay, :revoke, id, nil)
+    assert :ok = GenServer.stop(relay)
+    before = File.read!(path)
+
+    assert {:error, :unsupported_source_record_address} =
+             Format32.preflight(path,
+               provenance: AttentionServer.MigrationFixtures.provenance(path),
+               scratch_root: root
+             )
+
+    assert File.read!(path) == before
   end
 
   test "refuses unknown durable tables and columns", %{root: root, path: path} do

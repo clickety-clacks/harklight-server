@@ -16,7 +16,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       schema_fixture = CompatibilityScenarios.fixture(Path.join(root, "source"))
       certs = Path.join(schema_fixture.root, "certs")
       extra_ders =
-        for role <- [:progress, :hidden, :seen_sender, :seen_recipient, :fallback], into: %{} do
+        for role <- [:progress, :hidden, :dismiss, :dismiss_peer, :dismiss_browser, :seen_sender,
+                     :seen_recipient, :fallback],
+            into: %{} do
           name = Atom.to_string(role)
           TLSFixtures.make_self_signed_client!(certs, name)
           {role, TLSFixtures.certificate_der!(certs, name)}
@@ -72,6 +74,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, hidden_key} =
                  Relay.setup_device_certificate(relay, "synthetic-hidden-entry", fixture.ders.hidden)
         assert :ok = Relay.setup_sender(relay, hidden_key, "app:compatibility")
+        history = Map.put(history, "shared_dismissal", source_shared_dismissal(relay, fixture))
+        history = Map.put(history, "browser_dismissal", source_browser_dismissal(relay, fixture))
         hidden_item = add_hidden_entry(fixture, opts)
         seen_fixture = seed_mixed_seen(fixture, relay, opts)
         fallback = seed_fallback_seen(fixture, relay)
@@ -587,6 +591,249 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                ImportInboxRanks.verify(tx, identity, root, manifest)
     end
 
+    defp source_browser_dismissal(relay, fixture) do
+      alias AttentionServer.{DashboardBackend, DashboardBrowserSession, DeviceIdentity}
+      assert {:ok, person} = Relay.operator_bootstrap(relay, fixture.ders.dismiss_browser)
+      assert {:ok, key} = DeviceIdentity.from_certificate(fixture.ders.dismiss_browser)
+      assert :ok = Relay.setup_device(relay, person, "synthetic-browser-progress-origin")
+      assert :ok = Relay.setup_sender(relay, "synthetic-browser-progress-origin", "app:compatibility")
+      assert {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+      try do
+        assert {:ok, credential} = Relay.owner_browser_sign_in_create(relay, person, key)
+        assert {:ok, cookie, nil} = DashboardBrowserSession.redeem(sessions, credential["sign_in_token"])
+        backend = {DashboardBackend, %DashboardBackend{relay: relay, sessions: sessions}}
+        origin = "https://dismissal.example.test"
+        opts = Router.init(relay: relay, auth: {:browser, backend, origin})
+        assert {:ok, principal} = AttentionServer.ClientAPI.Auth.web(
+          Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie), backend, relay)
+        text = :binary.copy("large progress body ", 110_000) <> "💡\"\\\n"
+        assert byte_size(text) > AttentionServer.LargeData.inline_limit()
+        cases = for {changed?, suffix} <- [{false, "1"}, {true, "2"}] do
+          message = %{"sender_id" => "app:compatibility", "message_id" => "large-progress-" <> suffix,
+            "title" => "Browser Progress", "body" => text, "created_at" => 10,
+            "message_type" => "fyi", "progress" => %{"percent" => 10},
+            "answer_ui" => AttentionServer.Message.seen_descriptor()}
+          frame = %{"v" => 1, "type" => "forward",
+            "op_id" => "00000000-0000-4000-8000-00000000090" <> suffix,
+            "session_handle" => "10000000-0000-4000-8000-000000000901", "message" => message}
+          assert {:ok, line} = Relay.request_line(relay, "synthetic-browser-progress-origin", JSON.encode!(frame) <> "\n")
+          assert {:ok, %{"type" => "ok", "seq" => seq}} = JSON.decode_line(line)
+          path = "/v2/items/i#{seq}/dismiss"
+          response = browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts)
+          assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true,
+            "message" => %{"body" => ^text}}}} = group_view(response)
+          updated = if changed?, do: %{message | "progress" => %{"percent" => 20}},
+            else: %{message | "title" => "Cosmetic large Progress"}
+          revision = %{"v" => 1, "type" => "conversation_revise",
+            "op_id" => "00000000-0000-4000-8000-00000000091" <> suffix,
+            "sender_id" => message["sender_id"], "message_id" => message["message_id"],
+            "base_revision" => 1, "message" => updated}
+          assert {:ok, reply} = Relay.request_line(relay, "synthetic-browser-progress-origin", JSON.encode!(revision) <> "\n")
+          assert {:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
+          {path, suffix, changed?}
+        end
+        cases = for {path, suffix, changed?} <- cases do
+          response = browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts)
+          assert %{status: 200, body: %{"item" => %{"request_revision" => 2}}} = expected = group_view(response)
+          assert (expected.body["item"]["progress_dismissed"] == true) == (not changed?)
+          %{path: path, key: suffix, expected: expected, changed?: changed?}
+        end
+        me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
+          |> Router.call(opts) |> group_view()
+        %{cases: cases, cookie: cookie, origin: origin, person: person, key: key, principal: principal, me: me}
+      after
+        GenServer.stop(sessions)
+      end
+    end
+
+    defp browser_dismiss_request(path, cookie, origin, suffix, revision \\ 1) do
+      conn = Plug.Test.conn(:post, path, JSON.encode!(%{"request_revision" => revision}))
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> Plug.Conn.put_req_header("idempotency-key", "744e413a-5bbb-4b98-8848-9e218d4d712" <> suffix)
+      conn = if cookie, do: Plug.Test.put_req_cookie(conn, "__Host-harklight", cookie), else: conn
+      if origin, do: Plug.Conn.put_req_header(conn, "origin", origin), else: conn
+    end
+
+    defp verify_browser_dismissal(%{cases: cases, cookie: cookie, origin: origin,
+                                  person: person, key: key, principal: principal, me: expected_me}) do
+      alias AttentionServer.Repository.Postgres.{Identities, Transaction}
+      # This FORMAT32 fixture predates durable browser sessions. Keep its real
+      # cookie and owner revision for the authority comparison; stage only that
+      # session after import. This is not a durable-session import assertion.
+      assert {:ok, %{num_rows: 1}} = Transaction.query("""
+        INSERT INTO harklight.auth_sessions
+          (token_hash,person_id,principal_key,kind,principal_revision)
+        SELECT $1,person_id,key,'browser',revision FROM harklight.principals
+        WHERE person_id=$2 AND key=$3 AND revision=$4 AND kind='owner'
+        """, [principal.session_id, person, key, principal.owner_revision])
+      opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin},
+        deployment_mode: :self_hosted, shared_messages: true, groups: true)
+      for %{path: path, key: suffix, expected: expected, changed?: changed?} <- cases do
+        # Verify the authorized, imported current Item before receipt rendering.
+        # Keep these stages explicit so a failed read names its boundary rather
+        # than dumping the multi-megabyte expected HTTP body.
+        item_id = path |> String.split("/") |> Enum.at(3)
+        assert {:ok, projected} = Transaction.snapshot(fn ->
+          assert {:ok, viewer} = AttentionServer.ClientAPI.Auth.web(
+            browser_dismiss_request(path, cookie, origin, suffix), Identities, :postgres)
+          assert {:ok, facts} = AttentionServer.Repository.Postgres.ItemSummaryFacts.read(person, item_id)
+          assert is_map(facts.chat)
+          assert is_map(facts.availability)
+          assert {:ok, _, _, _} = AttentionServer.Repository.Postgres.Items.current_recipient(
+            person, item_id, facts.request_revision)
+          AttentionServer.Repository.RecipientItems.item(:postgres, viewer, item_id)
+        end)
+        assert projected["item"]["request_revision"] == 2
+        encoded_size = projected |> JSON.encode_stream() |> Enum.reduce(0, &(byte_size(&1) + &2))
+        assert encoded_size > AttentionServer.LargeData.inline_limit()
+        replay = browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts)
+        assert replay.status == 200
+        assert group_view(replay) == expected
+        assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
+        assert %{status: 403} = browser_dismiss_request(path, cookie, nil, "9") |> Router.call(opts)
+        assert %{status: 403} = browser_dismiss_request(path, cookie, "https://wrong.example.test", "9") |> Router.call(opts)
+        assert %{status: 401} = browser_dismiss_request(path, nil, origin, "9") |> Router.call(opts)
+        assert {:error, :synthetic_drift} = Transaction.run([], fn _ ->
+          assert {:ok, %{num_rows: 1}} = Transaction.query(
+            "UPDATE harklight.principals SET revision=revision+1 WHERE person_id=$1 AND key=$2", [person, key])
+          assert %{status: 401} = browser_dismiss_request(path, cookie, origin, "9") |> Router.call(opts)
+          {:error, :synthetic_drift}
+        end)
+        assert browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts) |> group_view() == expected
+        fresh_key = if changed?, do: "4", else: "3"
+        fresh = browser_dismiss_request(path, cookie, origin, fresh_key, 2) |> Router.call(opts) |> group_view()
+        assert fresh.status == 200
+        if changed? do
+          assert fresh.body["rev"] == expected.body["rev"] + 1
+          assert fresh.body["item"]["progress_dismissed"] == true
+          assert Map.drop(fresh.body["item"], ["rev", "progress_dismissed"]) ==
+            Map.drop(expected.body["item"], ["rev", "progress_dismissed"])
+        else
+          assert fresh == expected
+        end
+        assert browser_dismiss_request(path, cookie, origin, fresh_key, 2) |> Router.call(opts) |> group_view() == fresh
+      end
+      me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
+        |> Router.call(opts) |> group_view()
+      assert me == expected_me
+    end
+
+    defp source_shared_dismissal(relay, fixture) do
+      people = for role <- [:dismiss, :dismiss_peer], into: %{} do
+        assert {:ok, person} = Relay.hosted_account_create(relay, "synthetic-" <> Atom.to_string(role))
+        assert {:ok, key} = Relay.setup_device_certificate(relay, person, fixture.ders[role])
+        assert :ok = Relay.setup_sender(relay, key, "app:compatibility")
+        {role, person}
+      end
+      assert :ok = Relay.replace_hosted_organization(relay, "synthetic-dismiss-org", Map.values(people))
+      opts = Router.init(relay: relay, auth: :device, shared_messages: true, groups: true)
+      message = %{"title" => "Shared progress", "created_at" => 10, "message_type" => "fyi",
+        "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor()}
+      cases = for {changed?, send_key, dismiss_key, update_key} <-
+          [{false, "a", "b", "e"}, {true, "c", "d", "f"}] do
+        send = %{"sender" => "app:compatibility", "message" => message,
+          "recipients" => %{"kind" => "people", "people" => [people.dismiss_peer]}}
+        assert %{status: 200, body: %{"message" => %{"item_id" => id}}} = fixture
+          |> device_write(:dismiss, "/v2/agent/messages", send, send_key)
+          |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+          |> Router.call(opts) |> group_view()
+        recipient = :sys.get_state(relay).store.engine.shared_recipients[{id, people.dismiss_peer}]
+        path = "/v2/items/" <> recipient.item_id <> "/dismiss"
+        assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} = fixture
+          |> device_write(:dismiss_peer, path, %{"request_revision" => 1}, dismiss_key)
+          |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+          |> Router.call(opts) |> group_view()
+        updated = if changed?, do: %{message | "progress" => %{"percent" => 20}},
+          else: %{message | "title" => "Cosmetic title change"}
+        assert %{status: 200} = fixture
+          |> device_write(:dismiss, "/v2/agent/messages/" <> id, %{"message" => updated}, update_key, :put)
+          |> Plug.Conn.put_req_header("if-match", "1")
+          |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+          |> Router.call(opts)
+        {path, dismiss_key, changed?}
+      end
+      for {path, dismiss_key, changed?} <- cases do
+        # A stored dismissal receipt renders the current revision. Only a
+        # change to Progress itself clears the recipient's dismissed state.
+        assert %{status: 200, body: expected} = fixture
+          |> device_write(:dismiss_peer, path, %{"request_revision" => 1}, dismiss_key)
+          |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+          |> Router.call(opts) |> group_view()
+        assert expected["item"]["request_revision"] == 2
+        assert (expected["item"]["progress_dismissed"] == true) == (not changed?)
+        %{path: path, expected: expected, key: dismiss_key, changed?: changed?}
+      end
+    end
+
+    defp verify_shared_dismissal(fixture, opts, cases) do
+      for %{path: path, expected: expected, key: key, changed?: changed?} <- cases do
+        request = fn role, suffix, body, features ->
+          conn = device_write(fixture, role, path, body, suffix)
+          conn = if features, do: Plug.Conn.put_req_header(conn, "harklight-features", features), else: conn
+          Router.call(conn, opts)
+        end
+        replay = request.(:dismiss_peer, key, %{"request_revision" => 1}, "shared_messages")
+        assert %{status: 200, body: ^expected} = group_view(replay)
+        assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
+        next_key = if changed?, do: "6", else: "5"
+        assert %{status: 401} = Plug.Test.conn(:post, path, "not JSON") |> Router.call(opts)
+        alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
+        assert {:ok, principal} = AttentionServer.ClientAPI.Auth.device(
+          device_conn(fixture, :dismiss_peer, path), {:postgres, :self_hosted})
+        person = principal.person
+        item = path |> String.split("/") |> Enum.at(3)
+        assert {:ok, %{rows: [[original_attrs]]}} = Transaction.query(
+          "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
+        assert {:ok, attrs} = Attributes.decode(original_attrs)
+        assert {:ok, %{rows: [[delivery]]}} = Transaction.query(
+          "SELECT delivery_state FROM harklight.people WHERE id=$1", [person])
+        assert {:ok, %{rows: [[organization]]}} = Transaction.query(
+          "SELECT organization_id FROM harklight.organization_members WHERE person_id=$1", [person])
+        for drift <- [:paused, :frozen, :departed] do
+          try do
+            case drift do
+              :paused ->
+                assert {:ok, %{num_rows: 1}} = Transaction.query(
+                  "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
+              :frozen ->
+                assert {:ok, %{num_rows: 1}} = Transaction.query(
+                  "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2",
+                  [person, item, Attributes.encode(Map.put(attrs, :frozen, %{revision: 2}))])
+              :departed ->
+                assert {:ok, %{num_rows: 1}} = Transaction.query(
+                  "DELETE FROM harklight.organization_members WHERE person_id=$1", [person])
+            end
+            result = request.(:dismiss_peer, next_key, %{"request_revision" => 2}, "shared_messages") |> group_view()
+            assert result.status == 403
+            assert result.body["error"] == if(drift == :paused, do: "account_paused", else: "forbidden")
+          after
+            assert {:ok, _} = Transaction.query(
+              "UPDATE harklight.people SET delivery_state=$2 WHERE id=$1", [person, delivery])
+            assert {:ok, _} = Transaction.query(
+              "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2", [person, item, original_attrs])
+            assert {:ok, _} = Transaction.query(
+              "INSERT INTO harklight.organization_members VALUES ($1,$2) ON CONFLICT DO NOTHING", [organization, person])
+          end
+        end
+        assert %{status: 404} = request.(:dismiss, next_key, %{"request_revision" => 2}, "shared_messages")
+        assert %{status: 404} = request.(:dismiss_peer, next_key, %{"request_revision" => 2}, nil)
+        assert %{body: %{"error" => "stale_request"}} = request.(:dismiss_peer, next_key,
+          %{"request_revision" => 1}, "shared_messages") |> group_view()
+        assert %{status: 200, body: fresh} = request.(:dismiss_peer, next_key,
+          %{"request_revision" => 2}, "shared_messages") |> group_view()
+        if changed? do
+          assert fresh["rev"] == expected["rev"] + 1
+          assert fresh["item"]["progress_dismissed"] == true
+          assert Map.drop(fresh["item"], ["rev", "progress_dismissed"]) ==
+            Map.drop(expected["item"], ["rev", "progress_dismissed"])
+        else
+          assert fresh == expected
+        end
+        assert %{status: 200, body: ^fresh} = request.(:dismiss_peer, next_key,
+          %{"request_revision" => 2}, "shared_messages") |> group_view()
+      end
+    end
+
     defp add_dismissed_progress(fixture, opts) do
       send = %{
         "sender" => "app:compatibility",
@@ -892,7 +1139,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert group_view(Router.call(conn, opts)) == expected
       end
 
-      assert %{status: 404} =
+      assert %{status: 200} =
                fixture
                |> device_write(:progress, "/v2/items/#{history["progress_item"]}/dismiss",
                    %{"request_revision" => 1}, "3")
@@ -946,7 +1193,94 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       verify_entry_feed_views(history, person)
       verify_manifest_catchup(fixture, opts, history)
       verify_upload_chunks(fixture, opts, person, history["attachment"])
+      verify_progress_dismissal_transaction(fixture, history["progress_item"])
+      verify_shared_dismissal(fixture, opts, history["shared_dismissal"])
+      verify_browser_dismissal(history["browser_dismissal"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
+    end
+
+    defp verify_progress_dismissal_transaction(fixture, item) do
+      alias AttentionServer.ClientAPI.Auth
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{Attributes, ProgressDismissal, Transaction}
+
+      conn = device_conn(fixture, :progress, "/v2/items/" <> item)
+      authorize = fn -> Auth.device(conn, {:postgres, :self_hosted}) end
+      assert {:ok, principal} = authorize.()
+      person = principal.person
+      capability = %{shared?: false, groups?: false}
+      flags = %{shared_messages: true, groups: true}
+      project = fn who, %{"item_id" => id} -> RecipientItems.item(:postgres, who, id) end
+      execute = fn key, revision, digest, projection ->
+        ProgressDismissal.execute(authorize, item, revision, key, digest, capability, flags,
+          System.system_time(:millisecond), projection)
+      end
+      digest = :crypto.hash(:sha256, "synthetic-dismissal")
+      assert {:ok, {200, imported, false}} = execute.("dismiss-imported", 1, digest, project)
+      assert imported["item"]["progress_dismissed"] == true
+      assert {:ok, {200, ^imported, true}} = execute.("dismiss-imported", 1, digest, project)
+      assert {:error, :idempotency_conflict} =
+        execute.("dismiss-imported", 1, :crypto.hash(:sha256, "different"), project)
+      assert {:error, {:stale_request, "request_revision"}} = execute.("dismiss-stale", 2, digest, project)
+
+      # Remove the synthetic source dismissal to exercise a first committed
+      # transition, not just a receipt-only repeat of imported state.
+      assert {:ok, %{rows: [[attrs]]}} = Transaction.query(
+        "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
+      assert {:ok, decoded} = Attributes.decode(attrs)
+      clear = Attributes.encode(Map.delete(decoded, :progress_dismissed_revision))
+      assert {:ok, %{num_rows: 1}} = Transaction.query(
+        "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2", [person, item, clear])
+      assert {:error, :storage_unavailable} =
+        execute.("dismiss-rollback", 1, digest, fn _, _ -> {:error, :storage_unavailable} end)
+      assert {:ok, %{rows: [[^clear]]}} = Transaction.query(
+        "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2", [person, item])
+      assert {:ok, {200, changed, false}} = execute.("dismiss-new", 1, digest, project)
+      assert changed["item"]["progress_dismissed"] == true
+      assert changed["rev"] == imported["rev"] + 1
+      assert changed["item"]["rev"] == changed["rev"]
+      assert {:ok, {200, ^changed, true}} = execute.("dismiss-new", 1, digest, project)
+      assert {:ok, {200, ^changed, false}} = execute.("dismiss-other-key", 1, digest, project)
+
+      # Native bearer authority uses the same imported enrollment, with pending
+      # and revoked status checked by the actual web Router path.
+      secret = Base.url_encode64(:binary.copy(<<7>>, 32), padding: false)
+      hash = AttentionServer.DeviceProof.digest(secret) |> Base.decode16!(case: :lower)
+      opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, nil, nil})
+      request = fn ->
+        browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
+        |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+        |> Plug.Conn.put_req_header("harklight-features", "progress_kind")
+        |> Router.call(opts)
+      end
+      try do
+        assert {:ok, %{num_rows: 1}} = Transaction.query("""
+          INSERT INTO harklight.auth_sessions
+            (token_hash,person_id,principal_key,kind,principal_revision,attributes)
+          SELECT $1,person_id,key,'native',revision,$4 FROM harklight.principals
+          WHERE person_id=$2 AND key=$3 AND kind='device'
+          """, [hash, person, principal.key, Attributes.encode(%{pending: false})])
+        assert %{status: 200, body: ^changed} = request.() |> group_view()
+        # The same receipt keeps its canonical message; old clients receive
+        # the legacy wire kind without changing any other response field.
+        legacy = browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
+          |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+          |> Router.call(opts)
+        assert group_view(legacy).body == put_in(changed, ["item", "message", "message_type"], "fyi")
+        assert Plug.Conn.get_resp_header(legacy, "idempotent-replayed") == ["true"]
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.auth_sessions SET attributes=$2 WHERE token_hash=$1", [hash, Attributes.encode(%{pending: true})])
+        assert %{status: 403} = request.()
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.auth_sessions SET attributes=$2 WHERE token_hash=$1", [hash, Attributes.encode(%{pending: false})])
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2", [person, principal.key])
+        assert %{status: 401} = request.()
+      after
+        assert {:ok, _} = Transaction.query("DELETE FROM harklight.auth_sessions WHERE token_hash=$1", [hash])
+        assert {:ok, _} = Transaction.query(
+          "UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2", [person, principal.key])
+      end
     end
 
     defp verify_entry_feed_views(history, person) do
@@ -994,9 +1328,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp assert_device_me_parity(expected, observed) do
       assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
-      assert {true, expected} = pop_in(expected["features"]["progress_dismissal"])
       refute Map.has_key?(observed["features"], "bulk_seen")
-      refute Map.has_key?(observed["features"], "progress_dismissal")
+      assert observed["features"]["progress_dismissal"] == true
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
 

@@ -2,7 +2,7 @@ defmodule AttentionServer.Store.KeyedRetainedUploadsTest do
   use ExUnit.Case, async: true
 
   alias AttentionServer.{JSON, Relay, Store}
-  alias AttentionServer.Store.KeyedMigration
+  alias AttentionServer.Store.{ConversionCapacity, KeyedMigration}
   alias Exqlite.Sqlite3
 
   @moduletag :tmp_dir
@@ -11,7 +11,7 @@ defmodule AttentionServer.Store.KeyedRetainedUploadsTest do
   @forward "00000000-0000-4000-8000-000000000012"
   @bytes <<0, 17, 250, 99>>
 
-  setup %{tmp_dir: directory} do
+  setup %{tmp_dir: directory} = context do
     path = Path.join(directory, "state.sqlite3")
     assert {:ok, relay} = Relay.start_link(store_path: path)
 
@@ -43,9 +43,10 @@ defmodule AttentionServer.Store.KeyedRetainedUploadsTest do
     }
 
     source = Path.join(directory, "source.bin")
-    File.write!(source, @bytes)
-    size = byte_size(@bytes)
-    digest = Base.encode16(:crypto.hash(:sha256, @bytes), case: :lower)
+    bytes = if context[:large_upload], do: :crypto.strong_rand_bytes(34 * 1024 * 1024), else: @bytes
+    File.write!(source, bytes)
+    size = byte_size(bytes)
+    digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
     assert {:ok, lease} = Relay.upload_begin(relay, "reader", attributes, size)
 
     assert {:ok, %{"upload_id" => id}} =
@@ -67,11 +68,11 @@ defmodule AttentionServer.Store.KeyedRetainedUploadsTest do
 
     assert {:ok, %{person: "A"}, file} = Relay.fetch_file(relay, "reader", id)
     assert {:error, :not_found} = Relay.fetch_file(relay, "reader-b", id)
-    assert File.read!(file) == @bytes
+    assert File.stat!(file).size == size
     assert :ok = GenServer.stop(relay)
     :ok = AttentionServer.PreChangeLogStore.snapshot_fixture(path)
 
-    %{path: path, upload_path: file, id: id}
+    %{path: path, upload_path: file, id: id, size: size, digest: digest}
   end
 
   test "missing retained bytes refuse conversion and permit retry after repair", %{
@@ -134,6 +135,25 @@ defmodule AttentionServer.Store.KeyedRetainedUploadsTest do
                engine.origin_feeds[{"A", "origin"}].entries[2]
 
       assert engine.origin_feeds[{"B", "reader-b"}] == nil
+    end)
+  end
+
+  @tag :large_upload
+  test "stopped conversion verifies a retained upload above the old allocation cap", %{
+    path: path,
+    upload_path: file,
+    id: id,
+    size: size,
+    digest: digest
+  } do
+    assert size == 34 * 1024 * 1024
+    assert {:ok, budget} = ConversionCapacity.read(path)
+    assert {:ok, :converted} = Store.convert_stopped(path, budget, 30)
+
+    with_db(path, fn db ->
+      assert {:ok, engine, _version} = KeyedMigration.load(db)
+      assert %{person: "A", id: ^id, size: ^size, sha256: ^digest} = upload = engine.uploads[id]
+      assert :ok = Store.verify_upload(file, upload)
     end)
   end
 

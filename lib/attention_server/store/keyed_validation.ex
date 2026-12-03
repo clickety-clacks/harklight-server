@@ -24,6 +24,7 @@ defmodule AttentionServer.Store.KeyedValidation do
     :enrollment_read_grants,
     :free_order_highs,
     :hosted_accounts,
+    :connector_grants,
     :join_invitations,
     :maintainer_grants,
     :owners,
@@ -157,7 +158,7 @@ defmodule AttentionServer.Store.KeyedValidation do
 
       case Map.get(next.origin_feeds, scope) do
         %{high: high, entries: entries} ->
-          get_in(next.devices, [origin, :person]) == person and
+          Conversation.historical_origin?(next, person, origin) and
             nonnegative_integer?(high) and is_map(entries) and map_size(entries) == high and
             high == old_high + appended and
             ((Map.has_key?(old.origin_feeds, scope) and high == old_high) or
@@ -244,6 +245,7 @@ defmodule AttentionServer.Store.KeyedValidation do
     :browser_sign_ins,
     :join_invitations,
     :hosted_accounts,
+    :connector_grants,
     :delivery_states,
     :alert_choices,
     :algorithm_choices,
@@ -358,7 +360,7 @@ defmodule AttentionServer.Store.KeyedValidation do
       do: [{:person, person}, {:actor, key}, {:actor, target}]
 
   def record_authority({:row, field, _}, %{person: person})
-      when field in [:hosted_accounts, :devices, :agents],
+      when field in [:hosted_accounts, :connector_grants, :devices, :agents],
       do: [{:person, person}]
 
   def record_authority({:row, field, _}, %{state: :approved, key: key, person: person})
