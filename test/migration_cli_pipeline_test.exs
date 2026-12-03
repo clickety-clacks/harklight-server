@@ -12,6 +12,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     @selected_sender "app:fixture-selected"
     @stale_selected_person "synthetic-stale-selected-rank"
     @unsupported_selected_person "synthetic-unsupported-selected-rank"
+    @advisory_person "synthetic-legacy-advisory"
+    @advisory_sender "app:fixture-legacy-advisory"
 
     @tag timeout: 600_000
     test "command path prepares an empty owned database, resumes and validates without activation" do
@@ -23,7 +25,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       certs = Path.join(schema_fixture.root, "certs")
       extra_ders =
         for role <- [:progress, :hidden, :dismiss, :dismiss_peer, :dismiss_browser, :seen_sender,
-                     :seen_recipient, :fallback],
+                     :seen_recipient, :fallback, :legacy_advisory],
             into: %{} do
           name = Atom.to_string(role)
           TLSFixtures.make_self_signed_client!(certs, name)
@@ -33,7 +35,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       fixture = update_in(schema_fixture.ders, &Map.merge(&1, extra_ders))
       {:ok, relay} = CompatibilityScenarios.start(schema_fixture)
       {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture,
-       fallback} = try do
+       fallback, legacy_origin} = try do
         history = CompatibilityScenarios.run(relay, schema_fixture)
         opts = Router.init(relay: relay, auth: :device)
 
@@ -86,8 +88,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         seen_fixture = seed_mixed_seen(fixture, relay, opts)
         fallback = seed_fallback_seen(fixture, relay)
         seed_selected_ranks(relay)
+        assert :ok = Relay.setup_person(relay, @advisory_person)
+        assert {:ok, legacy_origin} =
+          Relay.setup_device_certificate(relay, @advisory_person, fixture.ders.legacy_advisory)
+        assert :ok = Relay.setup_sender(relay, legacy_origin, @advisory_sender)
         {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture,
-         fallback}
+         fallback, legacy_origin}
       after
         GenServer.stop(relay)
       end
@@ -105,7 +111,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       map = Path.join(root, "material-map.json")
       File.write!(map, JSON.encode!(material))
       source = Path.join(fixture.root, "relay.sqlite3")
+      advisory = seed_legacy_advisory(source, legacy_origin)
       {hidden_entry, selected} = hide_retained_entry(source, hidden_item, hidden_key, fallback.person)
+      advisory = verify_source_legacy_marker(source, advisory)
       original = File.read!(source)
       bundle = Path.join(root, "bundle")
       receipt = Path.join(root, "receipt.json")
@@ -161,6 +169,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_hidden_entry(hidden_entry)
         verify_imported_selected_seen(source, selected)
         verify_mixed_seen(fixture, seen_fixture, fallback)
+        verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -169,6 +178,225 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert File.read!(source) == original
       assert {:ok, ^manifest, ^sealed_digest} = AttentionServer.Migration.Bundle.verify(bundle)
       assert {:ok, _} = CLI.run(["verify", bundle])
+    end
+
+    defp seed_legacy_advisory(path, origin) do
+      alias AttentionServer.{BounceDecision, BouncePolicy, Engine, Message, Store}
+
+      target = {@advisory_person, @advisory_sender, "legacy-advisory-target"}
+      other = {@advisory_person, @advisory_sender, "legacy-advisory-retained"}
+      target_scope = {@advisory_person, origin, "d375844f-188d-4b3a-87ff-93f9ea03b75a"}
+      other_scope = {@advisory_person, origin, "d375844f-188d-4b3a-87ff-93f9ea03b75b"}
+      accepted = 1_794_700_000_000
+      assert {:ok, store} = Store.open_relay(path)
+
+      try do
+        {engine, :ok, touched} = Engine.with_touches(store.engine, fn engine ->
+          {:ok, levels} = BouncePolicy.normalize_levels([
+            %{"name" => "Fixture", "lower_bound" => 0, "bounce_after_days" => 1}
+          ])
+          {:ok, engine, _} = BounceDecision.configure_levels(engine, @advisory_person, levels, accepted)
+
+          forward = fn current, key, scope, suffix, at ->
+            frame = %{
+              "type" => "forward",
+              "op_id" => "d375844f-188d-4b3a-87ff-93f9ea03b75#{suffix}",
+              "session_handle" => elem(scope, 2),
+              "route" => "other", "cli_version" => "synthetic",
+              "advisory_v1" => true, "unsupported_reason" => nil,
+              "message" => %{"sender_id" => @advisory_sender, "message_id" => elem(key, 2),
+                "title" => "Synthetic advisory", "created_at" => 1, "message_type" => "fyi",
+                "answer_ui" => Message.seen_descriptor()}
+            }
+            assert {next, {:ok, _}} = Engine.request_command(current, origin, frame, at)
+            BounceDecision.record_scores(next, @advisory_person,
+              [%{"sender_id" => @advisory_sender, "message_id" => elem(key, 2), "score" => 0.9}], at)
+          end
+
+          engine = forward.(engine, other, other_scope, "1", accepted)
+          engine = BounceDecision.evaluate_before_open(engine, other, 1, accepted + 86_400_000)
+          assert %{high: 1, entries: %{1 => retained}} = engine.advisory_feeds[other_scope]
+          assert {:ok, engine, _} =
+            BounceDecision.advisory_ack(engine, origin, elem(other_scope, 2), retained["advisory_id"])
+
+          engine = forward.(engine, target, target_scope, "2", accepted + 90_000_000)
+          record = Map.fetch!(engine.messages, target)
+          # Model a retained FYI predating the canonical Seen control. The
+          # fresh forward above uses the currently required descriptor.
+          message = Map.delete(record.message, "answer_ui")
+          engine = Engine.put_message(engine, target, %{record | message: message, revisions: %{1 => message}})
+          origin_scope = {@advisory_person, origin}
+          position = engine.origin_feeds[origin_scope].high
+          assert %{"message_id" => "legacy-advisory-target"} = engine.origin_feeds[origin_scope].entries[position]
+
+          engine =
+            put_in(engine.origin_feeds[origin_scope].entries[position]["message"], message)
+            |> Engine.touch_fact({:origin_feed, origin_scope, {:entry, position}})
+
+          engine =
+            put_in(engine.advisory_feeds[target_scope], %{high: 0, entries: %{}, receipts: MapSet.new()})
+            |> Engine.touch_fact({:advisory, target_scope, :high})
+
+          {engine, :ok}
+        end)
+
+        assert {:ok, _} = Store.commit(store, {engine, touched},
+          %{person: @advisory_person, actor: "fixture", action: "retained_advisory"})
+      after
+        Store.close(store)
+      end
+
+      %{target: target, other: other, scope: target_scope, other_scope: other_scope,
+        op: "d375844f-188d-4b3a-87ff-93f9ea03b753"}
+    end
+
+    defp verify_source_legacy_marker(path, %{target: key, scope: scope, other_scope: other_scope} = fixture) do
+      alias AttentionServer.{BounceDecision, Store}
+      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+
+      assert {:ok, engine} = Store.read_stopped_engine(path)
+      assert %{revision: 1} = record = Map.fetch!(engine.messages, key)
+      assert :eligible = BulkSeen.eligible(record, 1)
+      assert :seen = BulkSeen.operation(record)
+      assert %{revisions: %{1 => %{qualified: true, selection: %{"decision" => "pending", "due_at_ms" => at}}}} =
+        engine.bounce_revisions[key]
+      assert {:ok, decided, 1} = BounceDecision.open_at(engine, key, record, 1, at)
+      assert BounceDecision.fully_bounced?(decided.messages[key])
+      assert %{high: 1, entries: %{1 => appended}} = decided.advisory_feeds[scope]
+      assert %{high: 1, entries: %{1 => retained}, receipts: receipts} = engine.advisory_feeds[other_scope]
+      assert MapSet.member?(receipts, retained["advisory_id"])
+      Map.merge(fixture, %{at: at, item: Resources.item_id(record),
+        appended: appended, retained: %{entries: [retained], receipts: receipts}})
+    end
+
+    defp verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.ClientAPI.Auth
+      alias AttentionServer.Migration.{AdvisoryPositions, ImportReceipt, ImportSession, ImportStatus, Connection}
+      alias AttentionServer.Repository.Postgres.{Attributes, InboxCounts, InboxRanks, OrdinarySeen, Streams, Transaction}
+
+      %{target: {person, sender, message} = key, scope: {person, origin, handle} = scope,
+        other: {person, sender, other_message}, other_scope: other_scope, item: item,
+        op: op, at: at, retained: retained, appended: source_notice} = advisory
+      assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
+      assert {:ok, options} = Connection.options(System.get_env())
+      assert {:ok, %{kind: :device, person: ^person, key: ^origin} = actor} =
+        Auth.device(device_conn(fixture, :legacy_advisory, "/v2/me"), {:postgres, :self_hosted})
+      assert {:ok, :baseline} = Transaction.snapshot(fn -> InboxRanks.verified_basis(person) end)
+      assert {:ok, {[{^item, _}], false} = ranks} =
+        Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+      assert {:ok, %{"unresolved" => 1}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+      assert {:ok, %{rows: [[person_head, agent_head]]}} = Transaction.query("""
+        SELECT person.head, agent.head FROM harklight.stream_heads AS person
+        JOIN harklight.stream_heads AS agent USING (person_id)
+        WHERE person.person_id=$1 AND person.origin_key='' AND agent.origin_key=$2
+        """, [person, origin])
+
+      Connection.with_options(options, fn reader ->
+        assert {:ok, %{rows: [[reader_pid]]}} = ImportSession.query(reader, "SELECT pg_backend_pid()", [])
+        assert {:ok, %{"phase" => "validated"} = status} = ImportStatus.read(reader, identity)
+        assert status["validation_sha256"] == validated["validation_sha256"]
+        sealed = sealed_advisory_rows(reader, identity)
+        empty = %{entries: [], receipts: MapSet.new()}
+        read_target = fn -> AdvisoryPositions.read_staged(reader, identity, scope, sender, message) end
+        read_other = fn -> AdvisoryPositions.read_staged(reader, identity, other_scope, sender, other_message) end
+        assert {:ok, ^empty} = read_target.()
+        assert {:ok, ^retained} = read_other.()
+        original = legacy_marker_rows(reader, scope, item, op)
+        assert {0, nil, nil, _, nil} = original
+
+        mark = fn ->
+          assert {:ok, %{rows: [[writer_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+          refute writer_pid == reader_pid
+          assert {:ok, :marked} = OrdinarySeen.mark(person, item, 1, actor, op, at)
+          assert {:ok, %{rows: [[1]]}} = Transaction.query("""
+            SELECT high FROM harklight.allocation_highs
+            WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+            """, [person, origin, handle])
+        end
+
+        assert {:error, :synthetic_marker_rollback} = Transaction.run([], fn _ ->
+          mark.()
+          assert {:ok, ^empty} = read_target.()
+          {:error, :synthetic_marker_rollback}
+        end)
+        assert {:ok, ^empty} = read_target.()
+        assert {:ok, ^retained} = read_other.()
+        assert original == legacy_marker_rows(reader, scope, item, op)
+        assert {:ok, ^ranks} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+        assert {:ok, %{"unresolved" => 1}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+        assert {:ok, [], false, ^person_head} = Streams.person_page(person, person_head, 10)
+        assert {:ok, [], false, ^agent_head} = Streams.agent_page({person, origin}, agent_head, 10, handle, false)
+
+        assert {:ok, :marked} = Transaction.run([], fn _ ->
+          mark.()
+          assert {:ok, ^empty} = read_target.()
+          {:ok, :marked}
+        end)
+        assert {:error, :advisory_positions_unavailable} = read_target.()
+        assert {:ok, ^retained} = read_other.()
+        assert {1, notice_body, 1, attrs_body, receipt_body} =
+          legacy_marker_rows(reader, scope, item, op)
+        assert {:ok, %{"advisory_id" => id, "decided_at_rev" => ^agent_head} = notice} =
+          Attributes.decode(notice_body)
+        assert Map.drop(notice, ["advisory_id", "decided_at_rev"]) ==
+          Map.delete(source_notice, "advisory_id")
+        assert {:ok, %{"full_bounced_at_ms" => ^at}} = Attributes.decode(attrs_body)
+        assert {:ok, %{reply: %{"opened" => true}}} = Attributes.decode(receipt_body)
+        assert {:ok, %{rows: [[^notice_body, selection_body]]}} = ImportSession.query(reader, """
+          SELECT notice.body, selection.body FROM harklight.compatibility_facts AS notice
+          CROSS JOIN harklight.compatibility_facts AS selection
+          WHERE notice.family='advisory_feeds' AND notice.address=$1
+            AND selection.family='bounce_revisions' AND selection.address=$2
+          """, [Attributes.key({:advisory, scope, {:entry, 1}}),
+                Attributes.key({:row, :bounce_revisions, key})])
+        assert {:ok, %{revisions: %{1 => %{selection: %{"decision" => "bounced", "advisory_id" => ^id}}}}} =
+          Attributes.decode(selection_body)
+        assert {:ok, {[], false}} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+        assert {:ok, %{"unresolved" => 0}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+        resource = ChangeLog.item_resource(key)
+        assert {:ok, [%{kind: "item_removed", resource_id: ^resource}, %{kind: "counts"}], false, _} =
+          Streams.person_page(person, person_head, 10)
+        assert {:ok, [%{kind: "message", resource_id: ^resource}, %{kind: "advisory", resource_id: advisory_resource}], false, _} =
+          Streams.agent_page({person, origin}, agent_head, 10, handle, false)
+        assert advisory_resource == "advisory:" <> id
+        assert sealed == sealed_advisory_rows(reader, identity)
+        assert {:ok, ^status} = ImportStatus.read(reader, identity)
+        assert {:error, :postgres_not_active} = Transaction.verify_ready()
+      end)
+    end
+
+    defp legacy_marker_rows(db, {person, origin, handle}, item, op) do
+      alias AttentionServer.Migration.ImportSession
+      alias AttentionServer.Repository.Postgres.Attributes
+
+      assert {:ok, %{rows: [row]}} = ImportSession.query(db, """
+        SELECT allocation.high, entry.body, recipient.seen_revision, message.attributes, receipt.body
+        FROM harklight.allocation_highs AS allocation
+        JOIN harklight.message_recipients AS recipient ON recipient.person_id=$1 AND recipient.item_id=$4
+        JOIN harklight.messages AS message ON message.id=recipient.message_id
+        LEFT JOIN harklight.advisory_feed_entries AS entry
+          ON entry.person_id=allocation.person_id AND entry.origin_key=allocation.origin_key
+          AND entry.session_handle=allocation.session_handle AND entry.position=1
+        LEFT JOIN harklight.compatibility_facts AS receipt ON receipt.family='receipts' AND receipt.address=$5
+        WHERE allocation.person_id=$1 AND allocation.origin_key=$2 AND allocation.session_handle=$3
+          AND allocation.kind='advisory_feed'
+        """, [person, origin, handle, item, Attributes.key({:row, :receipts, {person, origin, op}})])
+      List.to_tuple(row)
+    end
+
+    defp sealed_advisory_rows(db, identity) do
+      alias AttentionServer.Migration.{AdvisoryPositions, ImportSession}
+
+      assert {:ok, %{rows: facts}} = ImportSession.query(db, """
+        SELECT family,address,body FROM harklight.compatibility_facts
+        WHERE family=ANY($1) ORDER BY family,address
+        """, [AdvisoryPositions.fact_families()])
+      assert {:ok, %{rows: checkpoints}} = ImportSession.query(db, """
+        SELECT family,last_ordinal,cumulative_sha256 FROM harklight.import_checkpoints
+        WHERE import_id=$1 AND family=ANY($2) ORDER BY family
+        """, [identity.id, AdvisoryPositions.checkpoint_families()])
+      {facts, checkpoints}
     end
 
     defp seed_selected_ranks(relay) do
@@ -1257,6 +1485,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         {hidden, selected} = capture_selected_ranks(hidden)
         capture_rank_basis(hidden, person, :baseline)
         capture_rank_basis(hidden, fallback_person, :jev_fallback)
+        capture_rank_basis(hidden, @advisory_person, :baseline)
         {{person, item, seq, row.rev}, selected}
       after
         Store.close(store)
