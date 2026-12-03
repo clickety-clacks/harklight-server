@@ -53,8 +53,8 @@ done
   printf 'source_status=%s\n' "$(git status --porcelain)"
   printf 'build_system=%s\n' "$(uname -srvmo)"
   mix --version
-  erl -noshell -eval 'io:format("crypto_library=~p~n", [crypto:info_lib()]), halt().'
   printf 'native_dependencies\n'
+  erl -noshell -eval 'io:format("crypto_library=~p~n", [crypto:info_lib()]), halt().'
   ldd "$stage/$name"/erts-*/bin/beam.smp
   ldd "$stage/$name"/lib/exqlite-*/priv/sqlite3_nif.so
   ldd "$stage/$name"/lib/crypto-*/priv/lib/crypto.so
