@@ -9,6 +9,7 @@ defmodule AttentionServer.Migration.ImportPipeline do
     AttentionServer.Migration.ImportStreams,
     AttentionServer.Migration.ImportReceipts,
     AttentionServer.Migration.ImportFeeds,
+    AttentionServer.Migration.AdvisoryPositions,
     AttentionServer.Migration.ImportRecipients,
     AttentionServer.Migration.ImportSubscriptions,
     AttentionServer.Migration.ImportAnswers,
