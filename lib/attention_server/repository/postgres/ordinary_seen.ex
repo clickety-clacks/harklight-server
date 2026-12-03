@@ -41,6 +41,15 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
     end)
   end
 
+  # Order stream locks by the full {account_id, origin_key} tuple. For this
+  # single account the empty person key sorts before its origin key.
+  def lock_streams(%{key: {person, _, _}, epoch: epoch, record: record}) do
+    with {:ok, person_head} <- Transaction.lock_stream({person, ""}, epoch),
+         {:ok, agent_head} <- Transaction.lock_stream({person, record.origin}, 0) do
+      {:ok, %{person: person_head, agent: agent_head}}
+    end
+  end
+
   # The batch caller authenticates the device and owns this row's transaction.
   def mark(person, item, revision, %{kind: :device, person: person} = actor, op, at) do
     eligible_item(person, item, revision, fn row ->

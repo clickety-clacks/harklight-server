@@ -325,6 +325,179 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                Streams.agent_page({person, origin}, 0, 20, nil, true)
     end
 
+    test "ordinary Seen writers take stream locks in ascending account and origin tuple order across connections" do
+      alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.Postgres.{
+        AgentMessage, BulkSeen, InboxCounts, InboxRanks, LegacyAdvisories, OrdinarySeen, Streams
+      }
+
+      person = "seen-advisory-lock-order"
+      origin = person <> "-origin"
+      device = person <> "-device"
+      sender = "app:synthetic"
+      handle = "75f55f81-f2cf-4745-ae07-1417c9c591da"
+      scope = {person, origin}
+      session = {person, origin, handle}
+      marker = person <> "-marker"
+      answer = person <> "-answer"
+      marker_key = {person, sender, marker}
+      answer_key = {person, sender, answer}
+      marker_op = "75f55f81-f2cf-4745-ae07-1417c9c591d1"
+      answer_op = "75f55f81-f2cf-4745-ae07-1417c9c591d2"
+      accepted = 1_794_900_000_000
+      at = accepted + 86_400_000
+      actor = %{kind: :device, person: person, key: device}
+      notice = %{
+        "advisory_id" => "75f55f81-f2cf-4745-ae07-1417c9c591d3",
+        "advisory_type" => "soft_bounce",
+        "delivered" => true,
+        "request_revision" => 1,
+        "decided_at_rev" => 5
+      }
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.principals (key, person_id, kind, revision)
+        VALUES ($1,$2,'device',1), ($3,$2,'device',1)
+        """, [origin, person, device])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.sender_grants VALUES ($1,$2)", [device, sender])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.origin_sessions VALUES ($1,$2,$3,$4)",
+        [person, origin, handle, Attributes.encode(%{gone: false,
+          support: %{"advisory_v1" => true, "unsupported_reason" => nil}})])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.allocation_highs VALUES
+          ($1,'','','accepted',2), ($1,$2,'','origin_feed',1), ($1,$2,$3,'advisory_feed',0)
+        """, [person, origin, handle])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.origin_feed_entries VALUES ($1,$2,$3,1,$4)",
+        [person, origin, handle, Attributes.encode(%{"kind" => "revision", "author" => "origin",
+          "session_handle" => handle, "sender_id" => sender, "message_id" => marker})])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.stream_heads (person_id, origin_key, head, seed_revision)
+        VALUES ($1,'',4,4), ($1,$2,5,5)
+        """, [person, origin])
+      put_certificate_fact("advisory_feeds", {:advisory, session, :high}, 0)
+
+      records =
+        Map.new([{marker, 1, %{"message_type" => "fyi"}, %{}},
+                 {answer, 2, %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor()},
+                  %{"item_advisories" => %{notice["advisory_id"] => notice}}}],
+          fn {id, seq, message, attrs} ->
+            assert {:ok, _} = Transaction.query("""
+              INSERT INTO harklight.messages (id,person_id,origin_key,sender_id,message_id,
+                revision,accepted_at_ms,accepted_position,attributes,session_handle)
+              VALUES ($1,$2,$3,$4,$1,2,$5,$6,$7,$8)
+              """, [id, person, origin, sender, accepted, seq, Attributes.encode(attrs), handle])
+            assert {:ok, _} = Transaction.query("""
+              INSERT INTO harklight.message_revisions VALUES ($1,1,$2,$3), ($1,2,$2,$3)
+              """, [id, accepted, Attributes.encode(message)])
+            assert {:ok, _} = Transaction.query(
+              "INSERT INTO harklight.message_recipients VALUES ($1,$2,$3,NULL,$4)",
+              [id, person, "i#{seq}", Attributes.encode(%{visible: true, substantive_revision: 2})])
+
+            record = %{accepted_seq: seq, message: message, revision: 2, terminal: nil,
+              origin: origin, session_handle: handle}
+            {{person, sender, id}, Map.merge(record, attrs)}
+          end)
+
+      state = %{current_substantive_revision: 2, raw_to_substantive: %{1 => 1, 2 => 2},
+        revisions: %{1 => %{qualified: false, accepted_at_ms: accepted, selection: nil},
+          2 => %{qualified: true, accepted_at_ms: accepted, selection: %{
+            "decision" => "pending", "due_at_ms" => at,
+            "level_name" => "normal", "bounce_after_days" => 1}}}}
+      put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, marker_key}, state)
+      put_certificate_fact("bounce_revisions", {:row, :bounce_revisions, answer_key},
+        put_in(state.revisions[2].selection, nil))
+      put_certificate_fact("ordinary_entry_view_state", {person, "i1"}, true)
+      put_certificate_fact("ordinary_entry_view_state", {person, "i2"}, true)
+      put_certificate_fact("ordinary_revision_files", {person, "i2", 2}, [])
+      put_certificate_fact(InboxCounts.family(), person, 2)
+      put_certificate_fact("client_rank_state", person, [person])
+      put_certificate_fact(InboxRanks.state_family(), person, true)
+
+      engine = %Engine{messages: records}
+      {items, replies} = Placement.ranking_projection(engine, person)
+      view = Placement.baseline_view(items)
+      {shown, _} = Placement.client_view(engine, person, view, view.entries, replies)
+      for {item, rank} <- Resources.ranks(engine, person, shown) do
+        row = [person, item, rank["key"], JSON.encode!(rank)]
+        put_certificate_fact("client_ranks", {person, item}, row)
+        put_certificate_fact("client_rank_keys", {person, item}, [person, item, rank["key"]])
+        assert {:ok, {family, address, body}} = InboxRanks.ordered_fact(row)
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.compatibility_facts VALUES ($1,$2,$3)", [family, address, body])
+      end
+
+      assert {:ok, %{"message" => %{"advisories" => notices}}} =
+        Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
+      assert [%{"moot" => true, "delivered" => true}] = Enum.map(notices, &Map.take(&1, ["moot", "delivered"]))
+
+      # Incomplete session coverage keeps the existing refusal, before any writes.
+      assert {:error, :coverage_fixture} = Transaction.run([], fn _ ->
+        assert {:ok, _} = Transaction.query("""
+          UPDATE harklight.allocation_highs SET high=1
+          WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+          """, [person, origin, handle])
+        assert {:error, :advisory_projection_unavailable} =
+          OrdinarySeen.answer(person, "i2", 2, Map.put(actor, :id, device), answer_op, at)
+        {:error, :coverage_fixture}
+      end)
+
+      parent = self()
+      release = make_ref()
+      mark_task = Task.async(fn ->
+        Transaction.run([], fn _ ->
+          assert {:ok, %{rows: [[pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+          assert {:ok, :marked} = OrdinarySeen.mark(person, "i1", 2, actor, marker_op, at)
+          send(parent, {:marker_appended, pid})
+          receive do
+            ^release -> {:ok, :marked}
+          after
+            4_000 -> {:error, :marker_release_timeout}
+          end
+        end)
+      end)
+      assert_receive {:marker_appended, marker_pid}, 2_000
+      answer_task = Task.async(fn ->
+        Repo.checkout(fn ->
+          assert {:ok, %{rows: [[pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+          send(parent, {:answer_connection, pid})
+          BulkSeen.run_row(actor, {:certificate, :self_hosted}, "i2", 2, %{}, %{}, answer_op, at)
+        end)
+      end)
+
+      try do
+        assert_receive {:answer_connection, answer_pid}, 2_000
+        refute answer_pid == marker_pid
+        await_lock_wait("harklight.stream_heads", 100)
+        assert {:ok, %{rows: [[true, false]]}} = Transaction.query("""
+          SELECT $2 = ANY(pg_blocking_pids($1)),
+                 EXISTS (SELECT 1 FROM pg_locks WHERE pid=$1 AND relation IN
+                   ('harklight.advisory_feed_entries'::regclass, 'harklight.allocation_highs'::regclass))
+          """, [answer_pid, marker_pid])
+      after
+        send(mark_task.pid, release)
+      end
+
+      assert {:ok, :marked} = Task.await(mark_task)
+      assert :marked = Task.await(answer_task)
+      assert {:ok, %{"unresolved" => 0}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+      assert {:ok, {[{"i2", _}], false}} =
+        Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+      assert {:ok, %{"message" => %{"terminal" => %{"state" => "answered"}, "advisories" => ^notices}}} =
+        Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
+      assert {:ok, %{advisory_feeds: %{^session => %{high: 1, entries: %{1 => legacy}}}}} =
+        Transaction.snapshot(fn -> LegacyAdvisories.facts(session, marker_key) end)
+      assert legacy["message_id"] == marker
+      assert legacy["decided_at_rev"] == 5
+      assert {:ok, [%{kind: "message"}, %{kind: "advisory"}, %{kind: "message", resource_id: resource}], false, 8} =
+        Streams.agent_page(scope, 5, 10, handle, false)
+      assert resource == ChangeLog.item_resource(answer_key)
+    end
+
     test "due ordinary Seen preserves soft-bounce visibility and atomically removes a full bounce" do
       alias AttentionServer.{AgentChangeLog, BounceDecision, ChangeLog, Engine, JSON, Placement}
       alias AttentionServer.AgentAPI.Advisories

@@ -8,6 +8,7 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     BaselineRanks,
     BounceContext,
     InboxCounts,
+    OrdinarySeen,
     Transaction
   }
 
@@ -275,12 +276,7 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
 
   defp lock_streams(_row, :default), do: {:ok, %{agent: nil}}
 
-  defp lock_streams(%{key: {person, _, _}, epoch: epoch, record: record}, :publish) do
-    with {:ok, head} <- Transaction.lock_stream({person, ""}, epoch),
-         {:ok, agent} <- Transaction.lock_stream({person, record.origin}, 0) do
-      {:ok, %{person: head, agent: agent}}
-    end
-  end
+  defp lock_streams(row, :publish), do: OrdinarySeen.lock_streams(row)
 
   defp append_changes(
          %{key: {person, _, _} = key, record: record},

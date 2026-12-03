@@ -117,20 +117,25 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   defp facts({person, origin} = scope, key, record) do
     session = {person, origin, record.session_handle}
 
-    with {:ok, legacy} <- LegacyAdvisories.facts(session, key),
-         {:ok, advisory_context} <- advisory_context(key, record, legacy),
+    with {:ok, advisories} <- advisory_facts(scope, key, record),
          {:ok, availability} <- fact(:origin_sessions, session),
          {:ok, terminal} <- terminal_delivery(scope, key, record) do
       facts =
-        legacy
+        advisories
         |> Map.merge(terminal)
-        |> Map.merge(advisory_context)
         |> Map.merge(%{
           messages: %{key => record},
           origin_sessions: %{session => availability}
         })
 
       {:ok, struct!(Engine, facts)}
+    end
+  end
+
+  def advisory_facts({person, origin}, {person, _, _} = key, record) do
+    with {:ok, legacy} <- LegacyAdvisories.facts({person, origin, record.session_handle}, key),
+         {:ok, context} <- advisory_context(key, record, legacy) do
+      {:ok, Map.merge(legacy, context)}
     end
   end
 
