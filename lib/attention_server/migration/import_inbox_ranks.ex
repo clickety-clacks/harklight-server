@@ -3,33 +3,41 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
 
   alias AttentionServer.JSON
   alias AttentionServer.Migration.{Bundle, Frames, ImportRows, ImportSession}
-  alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks}
+  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, InboxRanks}
 
   @basis_table "client_rank_basis"
+  @selected_table "client_selected_ranks"
+  @selected_family "ordinary_inbox_selected_rank"
 
   def run(db, identity, root) do
     with {:ok, manifest, summary} <- Bundle.verify(root),
          true <- identity.source == Base.decode16!(summary.sha256, case: :lower),
-         :ok <- each_projection(projections(), &project(db, identity, root, manifest, &1)) do
-      project(db, identity, root, manifest, basis_projection(identity, manifest))
+         :ok <- each_projection(projections(), &project(db, identity, root, manifest, &1)),
+         :ok <- project(db, identity, root, manifest, basis_projection(identity, manifest)) do
+      project(db, identity, root, manifest, selected_projection(identity, manifest))
     else
       false -> {:error, :import_source_mismatch}
       {:error, _} = error -> error
     end
   end
 
-  def fact_families, do: [InboxRanks.basis_family() | Enum.map(projections(), &elem(&1, 1))]
+  def fact_families do
+    [InboxRanks.basis_family(), selected_family() | Enum.map(projections(), &elem(&1, 1))]
+  end
+
+  def selected_family, do: @selected_family
 
   def checkpoint_families do
-    Enum.map([@basis_table | Enum.map(projections(), &elem(&1, 0))], &checkpoint_family/1)
+    Enum.map([@basis_table, @selected_table | Enum.map(projections(), &elem(&1, 0))], &checkpoint_family/1)
   end
 
   # The v1 report is immutable. This versioned, derived extension is checked
   # in the same snapshot, but its presence cannot change the old report hash.
   # Older validated imports have no extension and cannot page indexed ranks.
   def verify(db, identity, root, manifest) do
-    with :ok <- verify_projections(db, identity, root, manifest, projections()) do
-      verify_projections(db, identity, root, manifest, [basis_projection(identity, manifest)])
+    with :ok <- verify_projections(db, identity, root, manifest, projections()),
+         :ok <- verify_projections(db, identity, root, manifest, [basis_projection(identity, manifest)]) do
+      verify_projections(db, identity, root, manifest, [selected_projection(identity, manifest)])
     end
   end
 
@@ -97,6 +105,61 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
   end
 
   defp basis_fact(_db, _row, _generation, _source), do: :skip
+
+  defp selected_projection(identity, manifest) do
+    generation = get_in(manifest, [:source, :anchor, :generation])
+    {@selected_table, @selected_family, &selected_fact(&1, &2, generation, identity.source)}
+  end
+
+  defp selected_fact(db, [person, generation, payload], generation, source)
+       when is_binary(person) and person != "" and is_integer(generation) and generation >= 0 and
+              is_binary(payload) do
+    query = &ImportSession.query(db, &1, &2)
+    address = Attributes.key(person)
+
+    with {:ok, entries} <- decode_selected(payload),
+         :ok <- selected_person(query, address, person),
+         :ok <- BaselineRanks.verify_selected(query, person, entries) do
+      {:ok, {@selected_family, address, Attributes.encode([source, generation, payload])}}
+    else
+      :skip -> :skip
+      {:error, :rank_projection_unavailable} -> :skip
+      {:error, _} = error -> error
+    end
+  end
+
+  defp selected_fact(_db, _row, _generation, _source), do: :skip
+
+  defp decode_selected(payload) do
+    case :erlang.binary_to_term(payload, [:safe, :used]) do
+      {{1, entries}, used} when is_list(entries) and used == byte_size(payload) -> {:ok, entries}
+      _ -> :skip
+    end
+  rescue
+    ArgumentError -> :skip
+  end
+
+  defp selected_person(query, address, person) do
+    ready = Attributes.encode(true)
+    source = Attributes.encode([person])
+
+    case query.(
+           """
+           SELECT ranked.body, source.body
+           FROM harklight.people AS person
+           JOIN harklight.compatibility_facts AS ranked ON ranked.address=$1 AND ranked.family=$2
+           JOIN harklight.compatibility_facts AS source ON source.address=$1 AND source.family='client_rank_state'
+           WHERE person.id=$3 AND NOT EXISTS (
+             SELECT 1 FROM harklight.compatibility_facts WHERE address=$1 AND family=$4
+           )
+           """,
+           [address, InboxRanks.state_family(), person, InboxRanks.basis_family()]
+         ) do
+      {:ok, %{rows: [[^ready, ^source]]}} -> :ok
+      {:ok, _} -> :skip
+      {:error, _} = error -> error
+    end
+  end
 
   defp each_projection(projections, operation) do
     Enum.reduce_while(projections, :ok, fn projection, :ok ->

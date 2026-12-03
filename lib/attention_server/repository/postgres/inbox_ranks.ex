@@ -211,16 +211,42 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
   def page(person, after_key, limit)
       when is_binary(person) and (is_nil(after_key) or is_binary(after_key)) and limit in 1..200 do
     if Repo.in_transaction?() do
-      read(person, after_key || "", limit)
+      case read(&Transaction.query/2, person, after_key || "", limit) do
+        {:error, _} -> {:error, :storage_unavailable}
+        result -> result
+      end
     else
       {:error, :transaction_required}
     end
   end
 
-  defp read(person, after_key, limit) do
+  def verify_order(query, person, ranks) do
+    expected =
+      ranks
+      |> Enum.map(fn {item, rank} -> {item, rank["key"]} end)
+      |> Enum.sort_by(&elem(&1, 1))
+    verify_order(query, person, "", expected)
+  end
+
+  defp verify_order(query, person, cursor, expected) do
+    {page, remaining} = Enum.split(expected, 200)
+    more? = remaining != []
+
+    case read(query, person, cursor, 200) do
+      {:ok, {^page, false}} when not more? -> :ok
+      {:ok, {^page, true}} when more? ->
+        verify_order(query, person, elem(List.last(page), 1), remaining)
+
+      {:error, :storage_unavailable} -> {:error, :rank_projection_unavailable}
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp read(query, person, after_key, limit) do
     {prefix, upper} = bounds(person)
 
-    case Transaction.query(
+    case query.(
            """
            WITH state AS (
              SELECT EXISTS (
@@ -252,6 +278,9 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
       {:ok, %{rows: [[true, address, _] | _] = rows}} when is_binary(address) ->
         {page, lookahead} = Enum.split(rows, limit)
         decode(page, byte_size(prefix), lookahead != [], [])
+
+      {:error, _} = error ->
+        error
 
       _ ->
         {:error, :storage_unavailable}

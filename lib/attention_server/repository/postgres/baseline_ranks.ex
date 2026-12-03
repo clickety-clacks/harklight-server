@@ -47,6 +47,22 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
   def remove(row, at), do: reproject(row, :bounced, :baseline, at)
 
+  # Used by the stopped importer with its checked-out connection. This compares
+  # a retained selected order without making it available to Seen writes.
+  def verify_selected(query, person, entries) do
+    with {:ok, engine, prior, keys} <- rank_snapshot(query, person, true),
+         {items, replies} <- Placement.ranking_projection(engine, person),
+         true <- exact_selected_entries?(items, entries),
+         view = %{algorithm: "jev-set", basis: "selected", entries: entries},
+         :ok <- check_prior(prior, render_ranks(engine, person, keys, view, replies)),
+         ^keys <- Resources.rank_unit_keys(prior) do
+      InboxRanks.verify_order(query, person, prior)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
   defp reproject(%{key: {person, _, _} = key, epoch: epoch}, transition, basis, at) do
     scope = {person, ""}
 
@@ -56,11 +72,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          {:ok, head} <- Transaction.lock_stream(scope, epoch),
          :ok <- InboxRanks.source_ready(person),
          :ok <- InboxRanks.require_order(person),
-         {:ok, items} <- pages(@item_page, person, "", &decode_item(person, &1)),
-         {:ok, replies} <- pages(@reply_page, person, 0, &decode_reply(person, &1)),
-         {:ok, next} <- engine(person, items, replies),
+         {:ok, next, prior, keys} <- rank_snapshot(&Transaction.query/2, person, false),
          {:ok, prior_record} <- before_record(next.messages[key], transition),
-         {:ok, prior, keys} <- prior_ranks(person, items),
          previous = Engine.put_message(next, key, prior_record),
          :ok <- check_prior(prior, rank(previous, person, keys, view)),
          ^keys <- Resources.rank_unit_keys(prior),
@@ -72,6 +85,36 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
       {:error, _} = error -> error
       _ -> {:error, :rank_projection_unavailable}
     end
+  end
+
+  defp rank_snapshot(query, person, selected?) do
+    with {:ok, items} <- pages(query, @item_page, person, "", &decode_item(person, &1)),
+         {:ok, replies} <- pages(query, @reply_page, person, 0, &decode_reply(person, &1)),
+         {:ok, engine} <- engine(query, person, items, replies, selected?),
+         {:ok, ranks, keys} <- prior_ranks(query, person, items) do
+      {:ok, engine, ranks, keys}
+    end
+  end
+
+  defp exact_selected_entries?(items, entries) do
+    remaining =
+      Enum.reduce_while(entries, Map.new(items, &{&1.identity, &1}), fn
+        %{"sender_id" => _, "message_id" => _} = entry, pending ->
+          case Map.pop(pending, Placement.identity(entry)) do
+            {nil, _} ->
+              {:halt, :invalid}
+
+            {item, pending} ->
+              if Placement.entry(Map.put(item, :score, entry["score"])) === entry,
+                do: {:cont, pending},
+                else: {:halt, :invalid}
+          end
+
+        _, _ ->
+          {:halt, :invalid}
+      end)
+
+    remaining == %{}
   end
 
   defp known_view(:baseline, "baseline"), do: {:ok, &Placement.baseline_view/1}
@@ -88,7 +131,10 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
   defp rank(engine, person, previous, build_view) do
     {items, replies} = Placement.ranking_projection(engine, person)
-    view = build_view.(items)
+    render_ranks(engine, person, previous, build_view.(items), replies)
+  end
+
+  defp render_ranks(engine, person, previous, view, replies) do
     {shown, _} = Placement.client_view(engine, person, view, view.entries, replies)
     Resources.ranks(engine, person, shown, previous)
   end
@@ -101,14 +147,15 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
       else: {:error, :rank_projection_unavailable}
   end
 
-  defp pages(sql, person, initial, decode), do: pages(sql, person, initial, decode, [])
+  defp pages(query, sql, person, initial, decode),
+    do: pages(query, sql, person, initial, decode, [])
 
-  defp pages(sql, person, after_key, decode, acc) do
-    with {:ok, %{rows: rows}} <- Transaction.query(sql, [person, after_key, @page_size]),
+  defp pages(query, sql, person, after_key, decode, acc) do
+    with {:ok, %{rows: rows}} <- query.(sql, [person, after_key, @page_size]),
          {:ok, acc} <- collect(rows, acc, decode) do
       case rows do
         _ when length(rows) < @page_size -> {:ok, acc}
-        _ -> pages(sql, person, hd(List.last(rows)), decode, acc)
+        _ -> pages(query, sql, person, hd(List.last(rows)), decode, acc)
       end
     end
   end
@@ -181,7 +228,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     end
   end
 
-  defp engine(person, items, replies) do
+  defp engine(query, person, items, replies, selected?) do
     messages = Map.new(items, fn {_id, key, record, _read} -> {key, record} end)
     positions = Map.new(items, fn {_id, key, _record, read} -> {key, read || 0} end)
 
@@ -195,7 +242,9 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
       |> Enum.map(fn {_id, _, record, _} -> record.accepted_seq end)
       |> Enum.max(fn -> 0 end)
 
-    with {:ok, history} <- reply_history(Enum.map(items, fn {_id, key, _, _} -> key end)) do
+    item_keys = Enum.map(items, fn {_id, key, _, _} -> key end)
+
+    with {:ok, history} <- reply_history(query, item_keys, selected?) do
       {:ok,
        Engine.rebuild_route_b_index(%Engine{
          persons: %{person => high},
@@ -208,12 +257,13 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     end
   end
 
-  defp prior_ranks(person, items) do
+  defp prior_ranks(query, person, items) do
     ids = Enum.map(items, &elem(&1, 0))
     units = Enum.flat_map(ids, &[&1, "r" <> &1])
 
     with {:ok, ranks} <-
            read_facts(
+             query,
              "client_ranks",
              ids,
              &Attributes.key({person, &1}),
@@ -221,6 +271,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
            ),
          {:ok, keys} <-
            read_facts(
+             query,
              "client_rank_keys",
              units,
              &Attributes.key({person, &1}),
@@ -242,21 +293,24 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   defp decode_key(person, id, [person, id, key]) when is_binary(key), do: {:ok, key}
   defp decode_key(_, _, _), do: {:error, :rank_projection_unavailable}
 
-  defp reply_history(keys) do
+  defp reply_history(query, keys, selected?) do
     read_facts(
+      query,
       "reply_group_history",
       keys,
       &Attributes.key({:row, :reply_group_history, &1}),
       fn _key, value ->
         case value do
-          %{scores: scores} when is_map(scores) and map_size(scores) == 0 -> {:ok, value}
+          %{scores: scores} when is_map(scores) and (selected? or map_size(scores) == 0) ->
+            {:ok, value}
+
           _ -> {:error, :rank_projection_unavailable}
         end
       end
     )
   end
 
-  defp read_facts(family, keys, address, decode) do
+  defp read_facts(query, family, keys, address, decode) do
     keys
     |> Enum.chunk_every(@page_size)
     |> Enum.reduce_while({:ok, %{}}, fn page, {:ok, acc} ->
@@ -264,7 +318,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
       result =
         with {:ok, %{rows: rows}} <-
-               Transaction.query(
+               query.(
                  "SELECT address, body FROM harklight.compatibility_facts WHERE family = $1 AND address = ANY($2)",
                  [family, Map.keys(addresses)]
                ) do
