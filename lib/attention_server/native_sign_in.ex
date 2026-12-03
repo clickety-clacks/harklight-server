@@ -161,6 +161,15 @@ defmodule AttentionServer.NativeSignIn do
 
   def prepare_redemption(_, _, _, _, _), do: {:error, :invalid_request}
 
+  def prepare_phone_link(db, engine, person, request, now) do
+    with {:ok, proof} <- proof(request, "token"),
+         {:ok, next, redemption, response} <-
+           prepare_device(db, engine, person, "link_token", proof, nil, now) do
+      redemption = redemption |> Map.delete(:reference) |> Map.put(:phone_link, true)
+      {:ok, next, redemption, response}
+    end
+  end
+
   defp old_proof(%{"old_proof" => %{"device_id" => id, "public_key" => key, "signature" => signature} = proof}, :self_hosted)
        when is_binary(id) and is_binary(key) and is_binary(signature) and map_size(proof) == 3 do
     if DeviceProof.hash?(id), do: {:ok, proof}, else: {:error, :invalid_request}
@@ -227,6 +236,11 @@ defmodule AttentionServer.NativeSignIn do
 
   def result(person, device, method, duplicate),
     do: %{"person_id" => person, "device_id" => device, "method" => method, "duplicate" => duplicate}
+
+  def commit_redemption(db, %{phone_link: true} = redemption) do
+    %{hash: hash, device: device, person: person, key: key, now: now} = redemption
+    add_session(db, hash, device, person, key, now, false)
+  end
 
   def commit_redemption(db, redemption) do
     %{reference: transaction, person: person, device: device, hash: hash,

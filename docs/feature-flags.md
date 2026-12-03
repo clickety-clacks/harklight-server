@@ -18,6 +18,8 @@ machine names and user identifiers out of this register.
 
 | `ATTENTION_SERVER_NATIVE_PASSKEYS=1` | Offer passkey sign-in in app sheets. Use only in an isolated acceptance fixture until the supported real-phone flow is verified. | Harklight Server maintainers | wi_a080b661-df8a-414c-89f6-7fd006746149 | Off | After the supported App passkey paths are accepted |
 
+| `ATTENTION_SERVER_HOSTED_PHONE_CONFIGURE_ENABLED=1` | Offer account-bound phone configure links only on Hosted Server with S1 active. Hosted Setup also requires its shared sign-in and phone configure switches. | Harklight Server maintainers | wi_bf58b2d4-9775-49e4-bb5e-cc53ba971845 | Off | After the Hosted and iOS configure flow is accepted |
+
 The whole-server `ATTENTION_SERVER_ENABLE` startup switch and permanent operator
 configuration are not temporary feature flags. This register does not declare
 flags for unmerged work; authors add actual flags with their implementation.

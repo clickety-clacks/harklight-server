@@ -59,6 +59,9 @@ defmodule AttentionServer.HostedRequests do
       {"POST", _, ["persons", person, "notices"]} ->
         with_request(conn, &create_notice(&1, &2, opts.relay, person))
 
+      {"POST", "/session-link-tokens", _} ->
+        with_request(conn, &create_session_link_token(&1, &2, opts.relay))
+
       {"POST", "/session-grants", _} ->
         with_request(conn, &create_session_grant(&1, &2, opts))
 
@@ -170,6 +173,16 @@ defmodule AttentionServer.HostedRequests do
       {:error, :invalid_account_ref} -> json(conn, 400, %{"error" => "invalid_account_ref"})
       {:error, :storage_unavailable} -> json(conn, 503, %{"error" => "storage_unavailable"})
       {:error, reason} -> json(conn, 500, %{"error" => to_string(reason)})
+    end
+  end
+
+  defp create_session_link_token(conn, request, relay) do
+    case Relay.issue_hosted_phone_link(relay, request) do
+      {:ok, token} -> json(conn, 200, %{"token" => token})
+      {:error, :disabled} -> json(conn, 404, %{"error" => "not_found"})
+      {:error, :not_hosted} -> json(conn, 404, %{"error" => "unknown_person"})
+      {:error, :invalid_request} -> json(conn, 400, %{"error" => "invalid_request"})
+      _ -> json(conn, 503, %{"error" => "storage_unavailable"})
     end
   end
 
