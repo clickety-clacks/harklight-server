@@ -1480,10 +1480,17 @@ defmodule AttentionServer.ChangeLog do
 
     result =
       with :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE"),
-           {:ok, {head, floor, seed_rev}} <-
+           {:ok, {previous_head, floor, seed_rev}} <-
              load_meta(db, person, fn -> seeded?(engine, person) end),
            {:ok, head} <-
-             write_rows(db, person, Enum.map(change.items, &{:item, &1}), head, now, MapSet.new()),
+             write_rows(
+               db,
+               person,
+               Enum.map(change.items, &{:item, &1}),
+               previous_head,
+               now,
+               MapSet.new()
+             ),
            :ok <-
              run(
                db,
@@ -1498,12 +1505,12 @@ defmodule AttentionServer.ChangeLog do
              run(db, "INSERT OR IGNORE INTO client_rank_state (person_id) VALUES (?)", [person]),
            :ok <- store_rank_provenance(db, person, change.provenance),
            :ok <- Sqlite3.execute(db, "COMMIT") do
-        {:ok, head}
+        {:ok, head, head > previous_head}
       end
 
     case result do
-      {:ok, head} ->
-        notify(%{person => head})
+      {:ok, head, appended?} ->
+        if appended?, do: notify(%{person => head})
         {:ok, head}
 
       error ->
