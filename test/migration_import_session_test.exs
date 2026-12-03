@@ -13,10 +13,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     @original_json ~s({ "synthetic" : true })
 
     for epoch <- [1, 17] do
-      # Full source/import/restore equivalence over >256 records and conversation
-      # entries, including repeated read-only mutation probes, is deliberately
-      # bounded separately from the smaller migration cases below.
-      @tag timeout: 600_000, epoch: epoch
+      # Epoch 1 also repeats full source/import comparisons around advisory and
+      # rank mutations. Hosted PostgreSQL has taken longer than ten minutes
+      # for this fixture; keep the smaller sparse-high case at its old bound.
+      @tag timeout: if(epoch == 1, do: 900_000, else: 600_000), epoch: epoch
       test "interrupted migration and authority readback with epoch #{epoch}", %{epoch: epoch} do
         uri = URI.parse(System.fetch_env!("HARKLIGHT_MIGRATION_TEST_URL"))
         assert uri.host in ["localhost", "127.0.0.1"]
