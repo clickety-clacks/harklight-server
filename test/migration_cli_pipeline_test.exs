@@ -6,6 +6,15 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     alias AttentionServer.{CompatibilityScenarios, JSON, Relay, TLSFixtures}
     alias AttentionServer.ClientAPI.Router
     alias AttentionServer.Migration.{CLI, ImportPipeline}
+    alias AttentionServer.Repository.Postgres.Repo
+
+    @selected_person "synthetic-selected-rank"
+    @selected_reader "synthetic-selected-reader"
+    @selected_sender "app:fixture-selected"
+    @stale_selected_person "synthetic-stale-selected-rank"
+    @unsupported_selected_person "synthetic-unsupported-selected-rank"
+    @advisory_person "synthetic-legacy-advisory"
+    @advisory_sender "app:fixture-legacy-advisory"
 
     @tag timeout: 600_000
     test "command path prepares an empty owned database, resumes and validates without activation" do
@@ -16,7 +25,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       schema_fixture = CompatibilityScenarios.fixture(Path.join(root, "source"))
       certs = Path.join(schema_fixture.root, "certs")
       extra_ders =
-        for role <- [:progress, :hidden, :dismiss, :dismiss_peer, :dismiss_browser], into: %{} do
+        for role <- [:progress, :hidden, :dismiss, :dismiss_peer, :dismiss_browser, :seen_sender,
+                     :seen_recipient, :fallback, :legacy_advisory],
+            into: %{} do
           name = Atom.to_string(role)
           TLSFixtures.make_self_signed_client!(certs, name)
           {role, TLSFixtures.certificate_der!(certs, name)}
@@ -24,7 +35,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       fixture = update_in(schema_fixture.ders, &Map.merge(&1, extra_ders))
       {:ok, relay} = CompatibilityScenarios.start(schema_fixture)
-      {history, shared_profiles, group_views, device_views, hidden_item, hidden_key} = try do
+      {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture,
+       fallback, legacy_origin} = try do
         history = CompatibilityScenarios.run(relay, schema_fixture)
         opts = Router.init(relay: relay, auth: :device)
 
@@ -73,7 +85,16 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert :ok = Relay.setup_sender(relay, hidden_key, "app:compatibility")
         history = Map.put(history, "shared_dismissal", source_shared_dismissal(relay, fixture))
         history = Map.put(history, "browser_dismissal", source_browser_dismissal(relay, fixture))
-        {history, shared_profiles, group_views, device_views, add_hidden_entry(fixture, opts), hidden_key}
+        hidden_item = add_hidden_entry(fixture, opts)
+        seen_fixture = seed_mixed_seen(fixture, relay, opts)
+        fallback = seed_fallback_seen(fixture, relay)
+        seed_selected_ranks(relay)
+        assert :ok = Relay.setup_person(relay, @advisory_person)
+        assert {:ok, legacy_origin} =
+          Relay.setup_device_certificate(relay, @advisory_person, fixture.ders.legacy_advisory)
+        assert :ok = Relay.setup_sender(relay, legacy_origin, @advisory_sender)
+        {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture,
+         fallback, legacy_origin}
       after
         GenServer.stop(relay)
       end
@@ -91,13 +112,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       map = Path.join(root, "material-map.json")
       File.write!(map, JSON.encode!(material))
       source = Path.join(fixture.root, "relay.sqlite3")
-      hidden_entry = hide_retained_entry(source, hidden_item, hidden_key)
+      advisory = seed_legacy_advisory(source, legacy_origin)
+      {hidden_entry, selected} = hide_retained_entry(source, hidden_item, hidden_key, fallback.person)
+      advisory = verify_source_legacy_marker(source, advisory)
       original = File.read!(source)
       bundle = Path.join(root, "bundle")
       receipt = Path.join(root, "receipt.json")
       assert {:ok, %{"bundle_version" => 2}} = CLI.run(["export", "--source", source, "--output", bundle,
         "--supervisor", "synthetic fixture", "--stopped-evidence", "fixture Relay stopped", "--material-map", map])
       assert {:ok, _} = CLI.run(["verify", bundle])
+      assert {:ok, manifest, sealed_digest} = AttentionServer.Migration.Bundle.verify(bundle)
+      assert %{columns: ["person_id", "basis", "generation"], summary: %{count: count}} =
+        manifest.data.tables["client_rank_basis"]
+      assert count > 0
       assert {:error, :receipt_missing} = CLI.run(["validate", "--bundle", bundle, "--receipt", receipt])
       assert {:error, :invalid_arguments} = CLI.run(["import", "--bundle", bundle, "--bundle", bundle])
       uri = URI.parse(System.fetch_env!("HARKLIGHT_MIGRATION_TEST_URL"))
@@ -116,7 +143,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert imported["validation_sha256"] == nil
         assert {:ok, ^imported} = CLI.run(["import" | args])
         assert {:ok, %{"phase" => "loading"}} = CLI.run(["status", "--receipt", receipt])
-        stable_digest = verify_optional_extensions(bundle, receipt, hd(history["people"]))
+        stable_digest = verify_optional_extensions(bundle, receipt, hd(history["people"]), selected)
         assert Bitwise.band(File.stat!(receipt).mode, 0o777) == 0o600
         staged = Path.join([ImportPipeline.material_root(receipt), "files", "owner", "identity.key"])
         bytes = File.read!(staged)
@@ -137,18 +164,796 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert resumed["material"] == validated["material"]
         assert {:ok, %{"migration_ready" => false}} = CLI.run(["capabilities"])
         assert {:error, :invalid_arguments} = CLI.run(["activate", "--receipt", receipt])
-        verify_device_reads(fixture, history, shared_profiles, group_views, device_views, uri.port, password)
+        start_supervised!({Repo, hostname: "127.0.0.1", port: uri.port,
+          username: "harklight_migrator", password: File.read!(password), database: "migration_cli"})
+        assert :ok = verify_selected_freshness(bundle, receipt, stable_digest, source, selected)
+        verify_device_reads(fixture, history, shared_profiles, group_views, device_views)
+        verify_rank_basis(hidden_entry, hd(history["people"]))
         verify_hidden_entry(hidden_entry)
+        verify_mixed_seen(fixture, seen_fixture, fallback)
+        verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
         end)
       end
       assert File.read!(source) == original
+      assert {:ok, ^manifest, ^sealed_digest} = AttentionServer.Migration.Bundle.verify(bundle)
       assert {:ok, _} = CLI.run(["verify", bundle])
     end
 
-    defp verify_optional_extensions(bundle, receipt, person) do
+    defp seed_legacy_advisory(path, origin) do
+      alias AttentionServer.{BounceDecision, BouncePolicy, Engine, Message, Store}
+
+      target = {@advisory_person, @advisory_sender, "legacy-advisory-target"}
+      other = {@advisory_person, @advisory_sender, "legacy-advisory-retained"}
+      target_scope = {@advisory_person, origin, "d375844f-188d-4b3a-87ff-93f9ea03b75a"}
+      other_scope = {@advisory_person, origin, "d375844f-188d-4b3a-87ff-93f9ea03b75b"}
+      accepted = 1_794_700_000_000
+      assert {:ok, store} = Store.open_relay(path)
+
+      try do
+        # Keep the existing compatibility cursors across this stopped write.
+        assert {:ok, store} = Store.enable_change_log(store)
+        {engine, :ok, touched} = Engine.with_touches(store.engine, fn engine ->
+          {:ok, levels} = BouncePolicy.normalize_levels([
+            %{"name" => "Fixture", "lower_bound" => 0, "bounce_after_days" => 1}
+          ])
+          {:ok, engine, _} = BounceDecision.configure_levels(engine, @advisory_person, levels, accepted)
+
+          forward = fn current, key, scope, suffix, at ->
+            frame = %{
+              "type" => "forward",
+              "op_id" => "d375844f-188d-4b3a-87ff-93f9ea03b75#{suffix}",
+              "session_handle" => elem(scope, 2),
+              "route" => "other", "cli_version" => "synthetic",
+              "advisory_v1" => true, "unsupported_reason" => nil,
+              "message" => %{"sender_id" => @advisory_sender, "message_id" => elem(key, 2),
+                "title" => "Synthetic advisory", "created_at" => 1, "message_type" => "fyi",
+                "answer_ui" => Message.seen_descriptor()}
+            }
+            assert {next, {:ok, _}} = Engine.request_command(current, origin, frame, at)
+            BounceDecision.record_scores(next, @advisory_person,
+              [%{"sender_id" => @advisory_sender, "message_id" => elem(key, 2), "score" => 0.9}], at)
+          end
+
+          engine = forward.(engine, other, other_scope, "1", accepted)
+          engine = BounceDecision.evaluate_before_open(engine, other, 1, accepted + 86_400_000)
+          assert %{high: 1, entries: %{1 => retained}} = engine.advisory_feeds[other_scope]
+          assert {:ok, engine, _} =
+            BounceDecision.advisory_ack(engine, origin, elem(other_scope, 2), retained["advisory_id"])
+
+          engine = forward.(engine, target, target_scope, "2", accepted + 90_000_000)
+          record = Map.fetch!(engine.messages, target)
+          # Model a retained FYI predating the canonical Seen control. The
+          # fresh forward above uses the currently required descriptor.
+          message = Map.delete(record.message, "answer_ui")
+          engine = Engine.put_message(engine, target, %{record | message: message, revisions: %{1 => message}})
+          origin_scope = {@advisory_person, origin}
+          position = engine.origin_feeds[origin_scope].high
+          assert %{"message_id" => "legacy-advisory-target"} = engine.origin_feeds[origin_scope].entries[position]
+
+          engine =
+            put_in(engine.origin_feeds[origin_scope].entries[position]["message"], message)
+            |> Engine.touch_fact({:origin_feed, origin_scope, {:entry, position}})
+
+          engine =
+            put_in(engine.advisory_feeds[target_scope], %{high: 0, entries: %{}, receipts: MapSet.new()})
+            |> Engine.touch_fact({:advisory, target_scope, :high})
+
+          {engine, :ok}
+        end)
+
+        assert {:ok, _} = Store.commit(store, {engine, touched},
+          %{person: @advisory_person, actor: "fixture", action: "retained_advisory"})
+      after
+        Store.close(store)
+      end
+
+      %{target: target, other: other, scope: target_scope, other_scope: other_scope,
+        op: "d375844f-188d-4b3a-87ff-93f9ea03b753"}
+    end
+
+    defp verify_source_legacy_marker(path, %{target: key, scope: scope, other_scope: other_scope} = fixture) do
+      alias AttentionServer.{BounceDecision, Store}
+      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+
+      assert {:ok, engine} = Store.read_stopped_engine(path)
+      assert %{revision: 1} = record = Map.fetch!(engine.messages, key)
+      assert :eligible = BulkSeen.eligible(record, 1)
+      assert :seen = BulkSeen.operation(record)
+      assert %{revisions: %{1 => %{qualified: true, selection: %{"decision" => "pending", "due_at_ms" => at}}}} =
+        engine.bounce_revisions[key]
+      assert {:ok, decided, 1} = BounceDecision.open_at(engine, key, record, 1, at)
+      assert BounceDecision.fully_bounced?(decided.messages[key])
+      assert %{high: 1, entries: %{1 => appended}} = decided.advisory_feeds[scope]
+      assert %{high: 1, entries: %{1 => retained}, receipts: receipts} = engine.advisory_feeds[other_scope]
+      assert MapSet.member?(receipts, retained["advisory_id"])
+      Map.merge(fixture, %{at: at, item: Resources.item_id(record),
+        appended: appended, retained: %{entries: [retained], receipts: receipts}})
+    end
+
+    defp verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.ClientAPI.Auth
+      alias AttentionServer.Migration.{AdvisoryPositions, ImportReceipt, ImportSession, ImportStatus, Connection}
+      alias AttentionServer.Repository.Postgres.{Attributes, InboxCounts, InboxRanks, OrdinarySeen, Streams, Transaction}
+
+      %{target: {person, sender, message} = key, scope: {person, origin, handle} = scope,
+        other: {person, sender, other_message}, other_scope: other_scope, item: item,
+        op: op, at: at, retained: retained, appended: source_notice} = advisory
+      assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
+      assert {:ok, options} = Connection.options(System.get_env())
+      assert {:ok, %{kind: :device, person: ^person, key: ^origin} = actor} =
+        Auth.device(device_conn(fixture, :legacy_advisory, "/v2/me"), {:postgres, :self_hosted})
+      assert {:ok, :baseline} = Transaction.snapshot(fn -> InboxRanks.verified_basis(person) end)
+      assert {:ok, {[{^item, _}], false} = ranks} =
+        Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+      assert {:ok, %{"unresolved" => 1}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+      assert {:ok, %{rows: [[person_head, agent_head]]}} = Transaction.query("""
+        SELECT person.head, agent.head FROM harklight.stream_heads AS person
+        JOIN harklight.stream_heads AS agent USING (person_id)
+        WHERE person.person_id=$1 AND person.origin_key='' AND agent.origin_key=$2
+        """, [person, origin])
+
+      Connection.with_options(options, fn reader ->
+        assert {:ok, %{rows: [[reader_pid]]}} = ImportSession.query(reader, "SELECT pg_backend_pid()", [])
+        assert {:ok, %{"phase" => "validated"} = status} = ImportStatus.read(reader, identity)
+        assert status["validation_sha256"] == validated["validation_sha256"]
+        sealed = sealed_advisory_rows(reader, identity)
+        empty = %{entries: [], receipts: MapSet.new()}
+        read_target = fn -> AdvisoryPositions.read_staged(reader, identity, scope, sender, message) end
+        read_other = fn -> AdvisoryPositions.read_staged(reader, identity, other_scope, sender, other_message) end
+        assert {:ok, ^empty} = read_target.()
+        assert {:ok, ^retained} = read_other.()
+        original = legacy_marker_rows(reader, scope, item, op)
+        assert {0, nil, nil, _, nil} = original
+
+        mark = fn ->
+          assert {:ok, %{rows: [[writer_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+          refute writer_pid == reader_pid
+          assert {:ok, :marked} = OrdinarySeen.mark(person, item, 1, actor, op, at)
+          assert {:ok, %{rows: [[1]]}} = Transaction.query("""
+            SELECT high FROM harklight.allocation_highs
+            WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+            """, [person, origin, handle])
+        end
+
+        assert {:error, :synthetic_marker_rollback} = Transaction.run([], fn _ ->
+          mark.()
+          assert {:ok, ^empty} = read_target.()
+          {:error, :synthetic_marker_rollback}
+        end)
+        assert {:ok, ^empty} = read_target.()
+        assert {:ok, ^retained} = read_other.()
+        assert original == legacy_marker_rows(reader, scope, item, op)
+        assert {:ok, ^ranks} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+        assert {:ok, %{"unresolved" => 1}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+        assert {:ok, [], false, ^person_head} = Streams.person_page(person, person_head, 10)
+        assert {:ok, [], false, ^agent_head} = Streams.agent_page({person, origin}, agent_head, 10, handle, false)
+
+        assert {:ok, :marked} = Transaction.run([], fn _ ->
+          mark.()
+          assert {:ok, ^empty} = read_target.()
+          {:ok, :marked}
+        end)
+        assert {:error, :advisory_positions_unavailable} = read_target.()
+        assert {:ok, ^retained} = read_other.()
+        assert {1, notice_body, 1, attrs_body, receipt_body} =
+          legacy_marker_rows(reader, scope, item, op)
+        assert {:ok, %{"advisory_id" => id, "decided_at_rev" => ^agent_head} = notice} =
+          Attributes.decode(notice_body)
+        assert Map.drop(notice, ["advisory_id", "decided_at_rev"]) ==
+          Map.delete(source_notice, "advisory_id")
+        assert {:ok, %{"full_bounced_at_ms" => ^at}} = Attributes.decode(attrs_body)
+        assert {:ok, %{reply: %{"opened" => true}}} = Attributes.decode(receipt_body)
+        assert {:ok, %{rows: [[^notice_body, selection_body]]}} = ImportSession.query(reader, """
+          SELECT notice.body, selection.body FROM harklight.compatibility_facts AS notice
+          CROSS JOIN harklight.compatibility_facts AS selection
+          WHERE notice.family='advisory_feeds' AND notice.address=$1
+            AND selection.family='bounce_revisions' AND selection.address=$2
+          """, [Attributes.key({:advisory, scope, {:entry, 1}}),
+                Attributes.key({:row, :bounce_revisions, key})])
+        assert {:ok, %{revisions: %{1 => %{selection: %{"decision" => "bounced", "advisory_id" => ^id}}}}} =
+          Attributes.decode(selection_body)
+        assert {:ok, {[], false}} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+        assert {:ok, %{"unresolved" => 0}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+        resource = ChangeLog.item_resource(key)
+        assert {:ok, [%{kind: "item_removed", resource_id: ^resource}, %{kind: "counts"}], false, _} =
+          Streams.person_page(person, person_head, 10)
+        assert {:ok, [%{kind: "message", resource_id: ^resource}, %{kind: "advisory", resource_id: advisory_resource}], false, _} =
+          Streams.agent_page({person, origin}, agent_head, 10, handle, false)
+        assert advisory_resource == "advisory:" <> id
+        assert sealed == sealed_advisory_rows(reader, identity)
+        assert {:ok, ^status} = ImportStatus.read(reader, identity)
+        assert {:error, :postgres_not_active} = Transaction.verify_ready()
+      end)
+    end
+
+    defp legacy_marker_rows(db, {person, origin, handle}, item, op) do
+      alias AttentionServer.Migration.ImportSession
+      alias AttentionServer.Repository.Postgres.Attributes
+
+      assert {:ok, %{rows: [row]}} = ImportSession.query(db, """
+        SELECT allocation.high, entry.body, recipient.seen_revision, message.attributes, receipt.body
+        FROM harklight.allocation_highs AS allocation
+        JOIN harklight.message_recipients AS recipient ON recipient.person_id=$1 AND recipient.item_id=$4
+        JOIN harklight.messages AS message ON message.id=recipient.message_id
+        LEFT JOIN harklight.advisory_feed_entries AS entry
+          ON entry.person_id=allocation.person_id AND entry.origin_key=allocation.origin_key
+          AND entry.session_handle=allocation.session_handle AND entry.position=1
+        LEFT JOIN harklight.compatibility_facts AS receipt ON receipt.family='receipts' AND receipt.address=$5
+        WHERE allocation.person_id=$1 AND allocation.origin_key=$2 AND allocation.session_handle=$3
+          AND allocation.kind='advisory_feed'
+        """, [person, origin, handle, item, Attributes.key({:row, :receipts, {person, origin, op}})])
+      List.to_tuple(row)
+    end
+
+    defp sealed_advisory_rows(db, identity) do
+      alias AttentionServer.Migration.{AdvisoryPositions, ImportSession}
+
+      assert {:ok, %{rows: facts}} = ImportSession.query(db, """
+        SELECT family,address,body FROM harklight.compatibility_facts
+        WHERE family=ANY($1) ORDER BY family,address
+        """, [AdvisoryPositions.fact_families()])
+      assert {:ok, %{rows: checkpoints}} = ImportSession.query(db, """
+        SELECT family,last_ordinal,cumulative_sha256 FROM harklight.import_checkpoints
+        WHERE import_id=$1 AND family=ANY($2) ORDER BY family
+        """, [identity.id, AdvisoryPositions.checkpoint_families()])
+      {facts, checkpoints}
+    end
+
+    defp seed_selected_ranks(relay) do
+      person = @selected_person
+      device = "synthetic-selected-device"
+      reader = @selected_reader
+      sender = @selected_sender
+      for id <- [person, @stale_selected_person, @unsupported_selected_person] do
+        assert :ok = Relay.setup_person(relay, id)
+      end
+
+      assert :ok = Relay.setup_device(relay, person, device)
+      assert :ok = Relay.setup_device(relay, person, reader)
+      assert :ok = Relay.setup_sender(relay, device, sender)
+
+      request = fn actor, frame, suffix ->
+        frame =
+          Map.merge(frame, %{"v" => 1, "op_id" => "b56d74ed-0747-445a-841e-d629c86ef18" <> suffix})
+
+        assert {:ok, line} = Relay.request_line(relay, actor, JSON.encode!(frame) <> "\n")
+        assert {:ok, %{"type" => "ok"} = reply} = JSON.decode_line(line)
+        reply
+      end
+
+      for {id, at, thread} <- [{"root", 1, "selected"}, {"outside", 2, nil}, {"sibling", 3, "selected"}] do
+        message = %{
+          "sender_id" => sender, "message_id" => id, "title" => "Synthetic #{id}",
+          "created_at" => at, "message_type" => "fyi",
+          "answer_ui" => AttentionServer.Message.seen_descriptor()
+        }
+        message = if thread, do: Map.put(message, "thread", thread), else: message
+
+        request.(device, %{
+          "type" => "forward",
+          "session_handle" => "b56d74ed-0747-445a-841e-d629c86ef189",
+          "message" => message
+        }, Integer.to_string(at))
+      end
+
+      item = %{"sender_id" => sender, "message_id" => "root", "request_revision" => 1}
+      event = request.(reader, Map.merge(item, %{
+        "type" => "discussion", "text" => "Synthetic question"
+      }), "4")
+
+      request.(device, Map.merge(item, %{
+        "type" => "conversation_reply", "in_reply_to" => String.to_integer(event["event_id"]),
+        "text" => "Synthetic reply"
+      }), "5")
+    end
+
+    defp seed_mixed_seen(fixture, relay, opts) do
+      alias AttentionServer.{Message, SharedMessages}
+      alias AttentionServer.ClientAPI.Resources
+
+      assert {:ok, sender} = Relay.hosted_account_create(relay, "synthetic-seen-sender")
+      assert {:ok, recipient} = Relay.hosted_account_create(relay, "synthetic-seen-recipient")
+      assert :ok = Relay.replace_hosted_organization(relay, "synthetic-seen-org", [sender, recipient])
+
+      assert {:ok, origin} = Relay.setup_device_certificate(relay, sender, fixture.ders.seen_sender)
+      assert {:ok, device} = Relay.setup_device_certificate(relay, recipient, fixture.ders.seen_recipient)
+      assert :ok = Relay.setup_sender(relay, origin, "app:seen-fixture")
+      assert :ok = Relay.setup_sender(relay, device, "app:seen-fixture")
+
+      shared = for {name, suffix} <- [{"Retained shared", "6"}, {"Retryable shared", "7"}] do
+        send = %{"sender" => "app:seen-fixture", "message" => %{"title" => name, "created_at" => 1},
+                 "recipients" => %{"kind" => "people", "people" => [recipient]}}
+        request = device_write(fixture, :seen_sender, "/v2/agent/messages", send, suffix)
+          |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+        assert %{status: 200, body: %{"message" => %{"item_id" => id}}} =
+          request |> Router.call(opts) |> group_view()
+        engine = :sys.get_state(relay).store.engine
+        row = Map.fetch!(engine.shared_recipients, {id, recipient})
+        record = Map.fetch!(engine.shared_messages, id)
+        {_, event} = SharedMessages.seen_facts(record, recipient, row, 1, 1, %{})
+        %{id: id, item: row.item_id, event: event.id}
+      end
+
+      msg = %{"sender_id" => "app:seen-fixture", "message_id" => "typed-seen",
+              "title" => "Retained typed FYI", "created_at" => 1, "message_type" => "fyi",
+              "answer_ui" => Message.seen_descriptor()}
+      command = %{"v" => 1, "type" => "forward", "op_id" => "644e413a-5bbb-4b98-8848-9e218d4d7128",
+                  "session_handle" => "644e413a-5bbb-4b98-8848-9e218d4d7129", "message" => msg}
+      assert {:ok, reply} = Relay.request_line(relay, device, JSON.encode!(command) <> "\n")
+      assert {:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
+      key = {recipient, "app:seen-fixture", "typed-seen"}
+      assert {:ok, ordinary_item} = Resources.item_id(:sys.get_state(relay).store.engine, key)
+      %{recipient: recipient, device: device, ordinary_key: key,
+        ordinary_item: ordinary_item, shared: shared}
+    end
+
+    defp seed_fallback_seen(fixture, relay) do
+      alias AttentionServer.Message
+      alias AttentionServer.ClientAPI.Resources
+
+      person = "synthetic-fallback-seen"
+      sender = "app:fixture-fallback"
+      assert :ok = Relay.setup_person(relay, person)
+      assert {:ok, device} = Relay.setup_device_certificate(relay, person, fixture.ders.fallback)
+      assert :ok = Relay.setup_sender(relay, device, sender)
+
+      for {id, urgency, suffix} <- [{"typed", "normal", "1"}, {"sibling", "high", "2"}] do
+        message = %{"sender_id" => sender, "message_id" => id, "title" => id,
+          "message_type" => "fyi", "created_at" => 1, "thread" => "fixture-thread",
+          "urgency" => urgency, "answer_ui" => Message.seen_descriptor()}
+        frame = %{"v" => 1, "type" => "forward", "message" => message,
+          "op_id" => "b56d74ed-0747-445a-841e-d629c86ef17" <> suffix,
+          "session_handle" => "b56d74ed-0747-445a-841e-d629c86ef173"}
+        assert {:ok, reply} = Relay.request_line(relay, device, JSON.encode!(frame) <> "\n")
+        assert {:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
+      end
+
+      key = {person, sender, "typed"}
+      assert {:ok, item} = Resources.item_id(:sys.get_state(relay).store.engine, key)
+      %{person: person, device: device, key: key, item: item}
+    end
+
+    defp verify_mixed_seen(fixture, %{shared: [first, blocked]} = seen, fallback) do
+      alias AttentionServer.ClientAPI.{Context, Writes}
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      # Its history matches the verified export. Keep the source sealed
+      # while applying the oracle batch to a disposable copy.
+      copy = Path.join(Path.dirname(fixture.root), "bulk-seen-oracle")
+      File.cp_r!(fixture.root, copy)
+      {:ok, relay} = CompatibilityScenarios.start(%{fixture | root: copy})
+      old = Router.init(relay: relay, auth: :device)
+      ctx = %Context{relay: nil, principal: nil, request_id: "fixture",
+        shared_features: %{shared_messages: true, groups: true}}
+      mode = {:certificate, :self_hosted}
+      request = fn ->
+        items = for item <- [first.item, blocked.item, seen.ordinary_item, first.item, seen.ordinary_item],
+          do: %{"item_id" => item, "request_revision" => 1}
+        fixture
+        |> device_write(:seen_recipient, "/v2/items/seen", %{"items" => items}, "a")
+        |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+      end
+
+      try do
+        verify_imported_fallback_seen(relay, fixture, old, fallback)
+        install_source_seen_failure(relay, blocked.event)
+        assert :ok = install_target_seen_failure(blocked.id)
+        try do
+          assert %{status: 200, resp_body: expected} = Router.call(request.(), old)
+          assert %{status: 200, resp_body: ^expected} = Writes.post_postgres_bulk_seen(request.(), ctx, mode)
+          assert {:ok, %{"results" => rows}} = JSON.decode_line(expected <> "\n")
+          assert Enum.map(rows, & &1["outcome"]) == ~w(marked retryable marked already_seen already_seen)
+          verify_mixed_seen_state(relay, seen, false)
+        after
+          remove_source_seen_failure(relay)
+          assert {:ok, _} = Transaction.query(
+            "DROP TRIGGER IF EXISTS fixture_seen_failure ON harklight.message_recipients", [])
+          assert {:ok, _} = Transaction.query("DROP FUNCTION IF EXISTS harklight.fixture_seen_failure()", [])
+        end
+
+        assert %{status: 200, resp_body: expected} = Router.call(request.(), old)
+        assert %{status: 200, resp_body: ^expected} = Writes.post_postgres_bulk_seen(request.(), ctx, mode)
+        assert {:ok, %{"results" => rows}} = JSON.decode_line(expected <> "\n")
+        assert Enum.map(rows, & &1["outcome"]) == ~w(already_seen marked already_seen already_seen already_seen)
+        verify_mixed_seen_state(relay, seen, true)
+        assert {:error, :postgres_not_active} = Transaction.verify_ready()
+      after
+        GenServer.stop(relay)
+      end
+    end
+
+    defp verify_imported_fallback_seen(relay, fixture, router, fallback) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.ClientAPI.{Auth, Resources}
+      alias AttentionServer.Repository.Postgres.{
+        Attributes, BaselineRanks, InboxCounts, InboxRanks, OrdinarySeen, Streams, Transaction
+      }
+
+      %{person: person, device: origin, key: {person, sender, id} = key, item: item} = fallback
+      source = :sys.get_state(relay)
+      assert %{algorithm: "jev-set", basis: "fallback"} = source.priority_views[person]
+      assert {:ok, old_ranks, false} = ChangeLog.rank_page(source.store, person, nil, 10)
+      assert {:ok, head} = ChangeLog.head(source.store, person)
+      old_order = Enum.map(old_ranks, fn {id, rank} -> {id, rank["key"]} end)
+
+      request = device_write(fixture, :fallback, "/v2/items/seen",
+        %{"items" => [%{"item_id" => item, "request_revision" => 1}]}, "b")
+      assert %{status: 200, body: %{"results" => [%{"outcome" => "marked"}]}} =
+        request |> Router.call(router) |> group_view()
+
+      store = :sys.get_state(relay).store
+      terminal = store.engine.messages[key].terminal
+      assert %{state: "answered", actor_id: ^origin, answer: %{"acknowledgment" => "seen"}} = terminal
+      assert {:ok, expected_ranks, false} = ChangeLog.rank_page(store, person, nil, 10)
+      assert {:ok, expected_keys} = ChangeLog.rank_keys(store, person)
+      expected_order = Enum.map(expected_ranks, fn {id, rank} -> {id, rank["key"]} end)
+      assert Map.fetch!(Map.new(expected_ranks), item)["section"] == "resolved"
+      expected_counts = Resources.counts(store.engine, person)
+      %{high: high, entries: entries} = store.engine.origin_feeds[{person, origin}]
+      entry = Map.fetch!(entries, high)
+      receipt_key = {person, origin, terminal.op_id}
+      receipt = Map.fetch!(store.engine.receipts, receipt_key)
+
+      assert {:error, :fallback_seen_fixture} = Transaction.run([], fn _ ->
+        assert {:ok, :jev_fallback} = InboxRanks.verified_basis(person)
+        assert {:ok, {^old_order, false}} = InboxRanks.page(person, nil, 10)
+        assert {:ok, [], false, ^head} = Streams.person_page(person, head, 20)
+        assert {:ok, %{kind: :device, person: ^person, key: ^origin} = actor} =
+          Auth.device(request, {:postgres, :self_hosted})
+        actor = Map.put_new(actor, :id, origin)
+        answer = fn ->
+          OrdinarySeen.answer(person, item, 1, actor, terminal.op_id, terminal.at,
+            &BaselineRanks.refresh_verified/4)
+        end
+        assert {:ok, :marked} = answer.()
+        assert {:ok, :already_seen} = answer.()
+        assert {:ok, %{rows: [[encoded_terminal]]}} = Transaction.query("""
+          SELECT terminal FROM harklight.messages
+          WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
+          """, [person, sender, id])
+        assert {:ok, ^terminal} = Attributes.decode(encoded_terminal)
+        assert {:ok, %{rows: [[encoded_receipt]]}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1",
+          [Attributes.key({:row, :receipts, receipt_key})])
+        assert {:ok, ^receipt} = Attributes.decode(encoded_receipt)
+        assert {:ok, {^expected_order, false}} = InboxRanks.page(person, nil, 10)
+
+        for {family, values} <- [{"client_ranks", expected_ranks}, {"client_rank_keys", expected_keys}],
+            {unit, value} <- values do
+          expected = case family do
+            "client_ranks" -> [person, unit, value["key"], JSON.encode!(value)]
+            "client_rank_keys" -> [person, unit, value]
+          end
+          assert {:ok, %{rows: [[body]]}} = Transaction.query(
+            "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+            [family, Attributes.key({person, unit})])
+          assert {:ok, ^expected} = Attributes.decode(body)
+        end
+
+        assert {:ok, ^expected_counts} = InboxCounts.read(person)
+        assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+          SELECT body FROM harklight.origin_feed_entries
+          WHERE person_id=$1 AND origin_key=$2 AND position=$3
+          """, [person, origin, high])
+        assert {:ok, ^entry} = Attributes.decode(body)
+        {:error, :fallback_seen_fixture}
+      end)
+
+      assert {:ok, {^old_order, false}} =
+        Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+      assert {:ok, [], false, ^head} = Streams.person_page(person, head, 20)
+      assert {:ok, %{rows: [[nil]]}} = Transaction.query("""
+        SELECT terminal FROM harklight.messages
+        WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
+        """, [person, sender, id])
+    end
+
+    defp verify_imported_selected_seen(source, %{generation: generation, entries: entries}, replacement) do
+      alias AttentionServer.{Engine, Placement}
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Migration.ImportInboxRanks
+      alias AttentionServer.Repository.Postgres.{
+        Attributes, BaselineRanks, InboxCounts, InboxRanks, OrdinarySeen, Transaction
+      }
+
+      person = @selected_person
+      person_address = Attributes.key(person)
+      key = {person, @selected_sender, "root"}
+      operation = "b56d74ed-0747-445a-841e-d629c86ef186"
+      original = selected_seen_oracle(source, key, operation, entries, "original")
+      expected = selected_seen_oracle(source, key, operation, replacement, "replacement")
+      assert original.before == expected.before
+      assert original.terminal == expected.terminal
+      refute original.order == expected.order
+      refute original.ranks == expected.ranks
+      actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
+      query = &Transaction.query/2
+
+      Repo.checkout(fn ->
+        assert {:ok, _} = query.("""
+          CREATE TEMP TABLE fixture_selected_view (
+            person_id text PRIMARY KEY,
+            revision bigint NOT NULL,
+            entries jsonb
+          ) ON COMMIT PRESERVE ROWS
+          """, [])
+
+        try do
+          assert {:ok, %{rows: [[source_digest, body]]}} = query.("""
+            SELECT imported.source_sha256, selected.body
+            FROM harklight.import_state AS imported
+            JOIN harklight.compatibility_facts AS selected
+              ON selected.family=$1 AND selected.address=$2
+            WHERE imported.singleton AND imported.phase='validated'
+            """, [ImportInboxRanks.selected_family(), person_address])
+          assert {:ok, [^source_digest, ^generation, payload]} = Attributes.decode(body)
+          assert {1, ^entries} = :erlang.binary_to_term(payload, [:safe])
+
+          assert {:ok, {head, prior, keys}} = with_selected_fixture_lock(fn head ->
+            assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(person)
+            assert {:ok, %{ranks: prior, keys: keys}} =
+              BaselineRanks.verify_selected(query, person, entries)
+            assert {:ok, %{num_rows: 1}} = query.(
+              "INSERT INTO pg_temp.fixture_selected_view VALUES ($1,1,$2)",
+              [person, Attributes.encode(entries)])
+            {:ok, {head, prior, keys}}
+          end)
+
+          assert {:ok, 2} = with_selected_fixture_lock(fn ^head ->
+            assert {:ok, ^entries} = read_fixture_selected_view(1)
+            assert {:ok, %{ranks: ^prior, keys: ^keys}} =
+              BaselineRanks.verify_selected(query, person, replacement)
+            write_fixture_selected_view(1, Attributes.encode(replacement))
+          end)
+
+          # The stored rows and stream head still describe the same public
+          # layout even though the current retained order has changed.
+          assert {:ok, before} = with_selected_fixture_lock(fn ^head ->
+            assert {:ok, ^replacement} = read_fixture_selected_view(2)
+            assert {:ok, %{engine: before, ranks: ^prior, keys: ^keys}} =
+              BaselineRanks.verify_selected(query, person, replacement)
+            {:ok, before}
+          end)
+
+          state = selected_seen_rows()
+          mark = fn revision ->
+            project = fn %{key: ^key, epoch: epoch, id: message_id}, terminal, _entry, at ->
+              assert terminal == expected.terminal
+              assert {:ok, %{rows: [[encoded]]}} =
+                query.("SELECT terminal FROM harklight.messages WHERE id=$1", [message_id])
+              assert {:ok, ^terminal} = Attributes.decode(encoded)
+              assert {:ok, rank_head} = Transaction.lock_stream({person, ""}, epoch)
+
+              with {:ok, current} <- read_fixture_selected_view(revision) do
+                after_answer = Engine.put_message(before, key, %{before.messages[key] | terminal: terminal})
+                {items, replies} = Placement.ranking_projection(after_answer, person)
+                retained = Placement.place("jev-set", items, current, nil)
+                assert retained == expected.retained
+                view = %{algorithm: "jev-set", basis: "selected"}
+                {shown, ^retained} = Placement.client_view(after_answer, person, view, retained, replies)
+                ranks = Resources.ranks(after_answer, person, shown, keys)
+                assert ranks == expected.ranks
+                InboxRanks.replace(person, after_answer, prior, ranks, rank_head, at)
+              end
+            end
+
+            OrdinarySeen.answer(person, expected.item, 1, actor, operation, expected.terminal.at, project)
+          end
+
+          assert {:error, :stale_selected_revision} = Transaction.run([], fn _ -> mark.(1) end)
+          assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
+            assert {:ok, ^replacement} = read_fixture_selected_view(2)
+            assert selected_seen_rows() == state
+            {:ok, :ok}
+          end)
+
+          assert {:error, :selected_seen_fixture} = Transaction.run([], fn _ ->
+            assert {:ok, :marked} = mark.(2)
+            assert {:ok, :already_seen} = mark.(2)
+            assert {:ok, %{keys: actual_keys}} =
+              BaselineRanks.verify_selected(query, person, expected.retained)
+            assert actual_keys == Resources.rank_unit_keys(expected.ranks)
+            assert {:ok, expected.counts} == InboxCounts.read(person)
+            assert {:error, :rank_projection_unavailable} =
+              BaselineRanks.verify_selected(query, person, replacement)
+            assert {:ok, 3} = write_fixture_selected_view(2, nil)
+            {:error, :selected_seen_fixture}
+          end)
+
+          assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
+            assert {:ok, ^replacement} = read_fixture_selected_view(2)
+            assert selected_seen_rows() == state
+            assert {:ok, %{ranks: ^prior, keys: ^keys}} =
+              BaselineRanks.verify_selected(query, person, entries)
+            assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(person)
+            {:ok, :ok}
+          end)
+
+          assert {:ok, 3} = with_selected_fixture_lock(fn ^head ->
+            write_fixture_selected_view(2, nil)
+          end)
+          assert {:error, :selected_view_unavailable} = with_selected_fixture_lock(fn ^head ->
+            read_fixture_selected_view(3)
+          end)
+        after
+          assert {:ok, _} = query.("DROP TABLE pg_temp.fixture_selected_view", [])
+        end
+      end, timeout: 30_000)
+    end
+
+    defp selected_seen_rows do
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      for relation <- ~w(messages answers allocation_highs origin_feed_entries
+                         compatibility_facts stream_heads stream_changes stream_resource_revisions) do
+        assert {:ok, %{rows: [[rows]]}} = Transaction.query(
+          "SELECT jsonb_agg(to_jsonb(fact) ORDER BY to_jsonb(fact)) FROM harklight." <> relation <> " AS fact", [])
+        rows
+      end
+    end
+
+    defp selected_seen_oracle(source, {person, sender, external} = key, operation, entries, label) do
+      alias AttentionServer.{ChangeLog, Engine, Message, Placement, Store}
+      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+
+      copy = Path.join(Path.dirname(source), "selected-seen-#{label}.sqlite3")
+      File.cp!(source, copy)
+      File.cp_r!(source <> ".uploads", copy <> ".uploads")
+      assert {:ok, store} = Store.open_relay(copy)
+
+      try do
+        assert {:ok, store} = Store.enable_change_log(store)
+        record = store.engine.messages[key]
+        assert :eligible = BulkSeen.eligible(record, 1)
+        assert :answer = BulkSeen.operation(record)
+        assert {:ok, keys} = ChangeLog.rank_keys(store, person)
+        assert {:ok, before, false} = ChangeLog.rank_page(store, person, nil, 10)
+
+        item = Resources.item_id(record)
+        sibling = Resources.item_id(store.engine.messages[{person, sender, "sibling"}])
+        outside = Resources.item_id(store.engine.messages[{person, sender, "outside"}])
+        assert Enum.map(before, &elem(&1, 0)) == [item, sibling, outside]
+        assert {:ok, head} = ChangeLog.head(store, person)
+        view = %{algorithm: "jev-set", basis: "selected"}
+        {_, before_replies} = Placement.ranking_projection(store.engine, person)
+        {shown, ^entries} = Placement.client_view(store.engine, person, view, entries, before_replies)
+        ranks = Resources.ranks(store.engine, person, shown, keys)
+        assert {:ok, ^head, _} = ChangeLog.put_ranks(store, person, ranks, nil, {:jev_selected, entries})
+        assert {:ok, ^keys} = ChangeLog.rank_keys(store, person)
+        assert {:ok, ^before, false} = ChangeLog.rank_page(store, person, nil, 10)
+
+        %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
+        command = %{"type" => "answer", "sender_id" => sender, "message_id" => external,
+          "request_revision" => 1, "answer" => value, "answer_path" => "choice", "op_id" => operation}
+        {engine, {:ok, _}, touched} = Engine.with_touches(store.engine, fn engine ->
+          Engine.request_command(engine, @selected_reader, command, record.accepted_at + 1_000)
+        end)
+        assert {:ok, answered} = Store.commit(store, {engine, touched},
+          %{person: person, actor: @selected_reader, action: "fixture_seen"})
+        assert answered.version > store.version
+        terminal = answered.engine.messages[key].terminal
+        assert %{state: "answered", answer: ^value} = terminal
+
+        {items, replies} = Placement.ranking_projection(answered.engine, person)
+        retained = Placement.place("jev-set", items, entries, nil)
+        view = %{algorithm: "jev-set", basis: "selected"}
+        {shown, ^retained} = Placement.client_view(answered.engine, person, view, retained, replies)
+        ranks = Resources.ranks(answered.engine, person, shown, keys)
+        assert {:ok, _, _} = ChangeLog.put_ranks(answered, person, ranks, nil, {:jev_selected, retained})
+        # Mirror the Relay's retry-marker cleanup after a successful rank write.
+        answered = update_in(answered.change_log_touched, &MapSet.delete(&1, person))
+        assert {:ok, after_page, false} = ChangeLog.rank_page(answered, person, nil, 10)
+        order = Enum.map(after_page, &elem(&1, 0))
+        assert order == if(label == "original", do: [outside, sibling, item], else: [sibling, outside, item])
+        assert ranks[item]["section"] == "resolved"
+
+        %{item: item, terminal: terminal, retained: retained, ranks: ranks, order: order,
+          before: {head, before, keys}, counts: Resources.counts(answered.engine, person)}
+      after
+        Store.close(store)
+      end
+    end
+
+    defp install_source_seen_failure(relay, event) do
+      address = {:row, :shared_seen, event} |> AttentionServer.Store.RecordCodec.encode_key() |> Base.encode16()
+      :sys.replace_state(relay, fn state ->
+        assert :ok = Exqlite.Sqlite3.execute(state.store.db, """
+          CREATE TRIGGER fixture_seen_failure BEFORE INSERT ON relay_records
+          WHEN NEW.key = X'#{address}'
+          BEGIN SELECT RAISE(ABORT, 'fixture refused Seen'); END;
+          """)
+        state
+      end)
+    end
+
+    defp remove_source_seen_failure(relay) do
+      :sys.replace_state(relay, fn state ->
+        assert :ok = Exqlite.Sqlite3.execute(state.store.db, "DROP TRIGGER fixture_seen_failure")
+        state
+      end)
+    end
+
+    defp install_target_seen_failure(id) do
+      alias AttentionServer.Repository.Postgres.Transaction
+      assert Regex.match?(~r/\Ashared_[A-Za-z0-9_-]+\z/, id)
+      assert {:ok, _} = Transaction.query("""
+        CREATE FUNCTION harklight.fixture_seen_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE EXCEPTION 'fixture refused Seen';
+        END;
+        $$
+        """, [])
+      assert {:ok, _} = Transaction.query("""
+        CREATE TRIGGER fixture_seen_failure BEFORE UPDATE ON harklight.message_recipients
+        FOR EACH ROW WHEN (NEW.message_id = '#{id}' AND NEW.seen_revision IS DISTINCT FROM OLD.seen_revision)
+        EXECUTE FUNCTION harklight.fixture_seen_failure()
+        """, [])
+      :ok
+    end
+
+    defp verify_mixed_seen_state(relay, %{shared: shared, recipient: person} = fixture, retried?) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.Postgres.{Attributes, InboxCounts, Transaction}
+      store = :sys.get_state(relay).store
+      source = store.engine
+
+      for {entry, i} <- Enum.with_index(shared) do
+        revision = if i == 0 or retried?, do: 1
+        assert source.shared_recipients[{entry.id, person}].seen_revision == revision
+        assert {:ok, %{rows: [[^revision]]}} = Transaction.query(
+          "SELECT seen_revision FROM harklight.message_recipients WHERE message_id=$1 AND person_id=$2",
+          [entry.id, person])
+        assert {:ok, %{rows: rows}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family='shared_seen' AND address=$1",
+          [Attributes.key({:row, :shared_seen, entry.event})])
+        if revision do
+          assert [[body]] = rows
+          assert {:ok, actual} = Attributes.decode(body)
+          expected = Map.fetch!(source.shared_seen, entry.event)
+          assert Map.delete(actual, :at_ms) == Map.delete(expected, :at_ms)
+        else
+          assert rows == []
+          refute Map.has_key?(source.shared_seen, entry.event)
+        end
+      end
+
+      {person, sender, id} = fixture.ordinary_key
+      terminal = source.messages[fixture.ordinary_key].terminal
+      assert terminal.state == "answered"
+      assert terminal.answer == %{"acknowledgment" => "seen"}
+      assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+        SELECT terminal FROM harklight.messages
+        WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
+        """, [person, sender, id])
+      assert {:ok, actual} = Attributes.decode(body)
+      assert Map.drop(actual, [:at, :op_id]) == Map.drop(terminal, [:at, :op_id])
+
+      item = fixture.ordinary_item
+      assert {:ok, rank} = ChangeLog.rank(store, person, item)
+      assert {:ok, %{rows: [[body]]}} = Transaction.query(
+        "SELECT body FROM harklight.compatibility_facts WHERE family='client_ranks' AND address=$1",
+        [Attributes.key({person, item})])
+      assert {:ok, [^person, ^item, _, json]} = Attributes.decode(body)
+      assert {:ok, ^rank} = JSON.decode_line(json <> "\n")
+
+      counts = Resources.counts(source, person)
+      assert {:ok, ^counts} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
+      origin = fixture.device
+      %{high: high, entries: entries} = source.origin_feeds[{person, origin}]
+      entry = Map.fetch!(entries, high)
+      assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+        SELECT body FROM harklight.origin_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND position=$3
+        """, [person, origin, high])
+      assert {:ok, ^entry} = Attributes.decode(body)
+    end
+
+    defp verify_optional_extensions(bundle, receipt, person, selected) do
       alias AttentionServer.Migration.{Bundle, Connection, ImportEntryViews, ImportInboxCounts, ImportInboxRanks, ImportReceipt, ImportSession, ValidationReport}
       alias AttentionServer.Repository.Postgres.{Attributes, EntryViews, InboxCounts, InboxRanks}
 
@@ -157,6 +962,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       staging = ImportPipeline.material_root(receipt)
 
       Connection.with_options(options, fn db ->
+        verify_selected_rank_fact(db, identity, bundle, selected)
         assert {:ok, %{"report" => report, "sha256" => digest}} =
                  ValidationReport.run(db, identity, bundle, staging)
 
@@ -165,7 +971,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
             [EntryViews.families() ++ [EntryViews.feed_family(), InboxCounts.family() | ImportInboxRanks.fact_families()]])
           assert facts > 0
-          assert {:ok, %{num_rows: 5}} = ImportSession.query(tx,
+          assert {:ok, %{num_rows: 7}} = ImportSession.query(tx,
             "DELETE FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
             [[ImportEntryViews.checkpoint_family(), ImportEntryViews.feed_checkpoint_family(), ImportInboxCounts.checkpoint_family() |
               ImportInboxRanks.checkpoint_families()]])
@@ -192,6 +998,25 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_rank_coverage_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_checkpoint_loss)
+        end)
+
+        assert {:error, :synthetic_basis_corruption} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: count}} = ImportSession.query(tx,
+            "UPDATE harklight.compatibility_facts SET body='{}'::jsonb WHERE family=$1",
+            [InboxRanks.basis_family()])
+          assert count > 0
+          assert {:error, :inbox_rank_fact_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_basis_corruption)
+        end)
+
+        assert {:error, :synthetic_basis_checkpoint_loss} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family=$2",
+            [identity.id, "ordinary-inbox/client_rank_basis/v1"])
+          assert {:error, :inbox_rank_coverage_mismatch} =
+                   ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :synthetic_basis_checkpoint_loss)
         end)
 
         assert {:error, :synthetic_count_corruption} = Postgrex.transaction(db, fn tx ->
@@ -226,6 +1051,101 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         digest
       end)
+    end
+
+    defp verify_selected_rank_fact(db, identity, bundle, %{generation: generation, entries: entries}) do
+      alias AttentionServer.Migration.{Bundle, ImportInboxRanks, ImportSession}
+      alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks}
+
+      family = ImportInboxRanks.selected_family()
+      address = Attributes.key(@selected_person)
+      source = identity.source
+      assert {:ok, %{rows: [[^address, body]]}} = ImportSession.query(db,
+        "SELECT address,body FROM harklight.compatibility_facts WHERE family=$1", [family])
+      assert {:ok, [^source, ^generation, payload]} = Attributes.decode(body)
+      assert {1, ^entries} = :erlang.binary_to_term(payload, [:safe])
+      assert {:ok, manifest, _} = Bundle.verify(bundle)
+      assert :ok = ImportInboxRanks.verify(db, identity, bundle, manifest)
+      query = &ImportSession.query(db, &1, &2)
+      assert {:error, :rank_projection_unavailable} =
+               BaselineRanks.verify_selected(query, @selected_person, Enum.reverse(entries))
+
+      assert {:error, :selected_projection_rollback} = Postgrex.transaction(db, fn tx ->
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2",
+          [family, address, Attributes.encode([source, generation, :invalid])])
+        assert {:error, :inbox_rank_fact_mismatch} =
+                 ImportInboxRanks.verify(tx, identity, bundle, manifest)
+        Postgrex.rollback(tx, :selected_projection_rollback)
+      end)
+    end
+
+    defp verify_selected_freshness(bundle, receipt, digest, source, %{entries: entries} = selected) do
+      alias AttentionServer.Migration.{Connection, ImportReceipt, ValidationReport}
+
+      [anchor, outside, sibling | replies] = entries
+      assert Enum.map([anchor, outside, sibling], & &1["message_id"]) == ~w(root outside sibling)
+      replacement = [anchor, sibling, outside | replies]
+
+      assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
+      assert {:ok, options} = Connection.options(System.get_env())
+      staging = ImportPipeline.material_root(receipt)
+
+      Connection.with_options(options, fn db ->
+        assert {:ok, %{"sha256" => ^digest} = report} =
+                 ValidationReport.run(db, identity, bundle, staging)
+        original = selected_import_evidence(db, identity)
+        verify_imported_selected_seen(source, selected, replacement)
+        assert selected_import_evidence(db, identity) == original
+        assert {:ok, ^report} = ValidationReport.run(db, identity, bundle, staging)
+        :ok
+      end)
+    end
+
+    defp selected_import_evidence(db, identity) do
+      alias AttentionServer.Migration.{ImportInboxRanks, ImportSession}
+      alias AttentionServer.Repository.Postgres.Attributes
+
+      assert {:ok, %{rows: [[body, ordinal, checksum]]}} = ImportSession.query(db, """
+        SELECT fact.body, checkpoint.last_ordinal, checkpoint.cumulative_sha256
+        FROM harklight.compatibility_facts AS fact
+        JOIN harklight.import_checkpoints AS checkpoint ON checkpoint.import_id=$3
+         AND checkpoint.family='ordinary-inbox/client_selected_ranks/v1'
+        WHERE fact.family=$1 AND fact.address=$2
+        """, [ImportInboxRanks.selected_family(), Attributes.key(@selected_person), identity.id])
+      assert ordinal > 0
+      {body, ordinal, checksum}
+    end
+
+    defp with_selected_fixture_lock(operation) do
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      scope = {@selected_person, ""}
+      Transaction.run([scope], fn heads -> operation.(Map.fetch!(heads, scope)) end)
+    end
+
+    defp read_fixture_selected_view(revision) do
+      alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
+
+      assert {:ok, %{rows: rows}} = Transaction.query(
+        "SELECT entries FROM pg_temp.fixture_selected_view WHERE person_id=$1 AND revision=$2",
+        [@selected_person, revision])
+
+      case rows do
+        [] -> {:error, :stale_selected_revision}
+        [[nil]] -> {:error, :selected_view_unavailable}
+        [[body]] -> Attributes.decode(body)
+      end
+    end
+
+    defp write_fixture_selected_view(revision, body) do
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      assert {:ok, %{rows: [[next]]}} = Transaction.query("""
+        UPDATE pg_temp.fixture_selected_view SET revision=revision+1, entries=$3
+        WHERE person_id=$1 AND revision=$2 RETURNING revision
+        """, [@selected_person, revision, body])
+      {:ok, next}
     end
 
     defp verify_empty_rank_extension(tx, identity, root) do
@@ -554,7 +1474,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       item
     end
 
-    defp hide_retained_entry(path, item, device_key) do
+    defp hide_retained_entry(path, item, device_key, fallback_person) do
       alias AttentionServer.{ChangeLog, Engine, Store}
       alias AttentionServer.ClientAPI.{FeedRenderer, Resources}
 
@@ -562,6 +1482,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, store} = Store.open_relay(path)
       try do
         assert {:ok, store} = Store.enable_change_log(store)
+        assert {:ok, _, _} =
+                 ChangeLog.put_ranks(store, @stale_selected_person, %{}, nil, {:jev_selected, []})
         assert {:ok, key} = Resources.item_key(store.engine, person, item)
         context = %{engine: store.engine, store: store, view: nil, compact_entries?: true}
         assert {:ok, rows, false, _} = ChangeLog.read(store, person, 0, 200)
@@ -570,10 +1492,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             FeedRenderer.render(context, device_key, row))
         end)
         assert {:entry, seq} = ChangeLog.decode_resource(resource)
+        assert is_nil(store.engine.jev_endpoint) and is_nil(store.engine.jev_model)
 
         # Seed the final durable visibility state while keeping the revision's
         # real conversation fact and change-log row in the stopped store.
         {engine, :ok, touched} = Engine.with_touches(store.engine, fn engine ->
+          assert {:ok, engine} = Engine.set_algorithm_choice(engine, fallback_person, "jev-set")
           record = Map.fetch!(engine.messages, key)
           record = Map.put(record, "full_bounced_at_ms", record.revision_accepted_at + 1)
           {Engine.put_message(engine, key, record), :ok}
@@ -583,10 +1507,89 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, retained, false, _} = ChangeLog.read(hidden, person, 0, 200)
         assert row in retained
         assert :skip = FeedRenderer.render(%{context | engine: hidden.engine, store: hidden}, device_key, row)
-        {person, item, seq, row.rev}
+        {hidden, selected} = capture_selected_ranks(hidden)
+        capture_rank_basis(hidden, person, :baseline)
+        capture_rank_basis(hidden, fallback_person, :jev_fallback)
+        capture_rank_basis(hidden, @advisory_person, :baseline)
+        {{person, item, seq, row.rev}, selected}
       after
         Store.close(store)
       end
+    end
+
+    defp capture_selected_ranks(store) do
+      alias AttentionServer.{ChangeLog, Engine, Placement, Store}
+      alias AttentionServer.ClientAPI.Resources
+
+      person = @selected_person
+      {items, replies} = Placement.ranking_projection(store.engine, person)
+      assert Enum.any?(items, &(tuple_size(&1.identity) == 3))
+      order = %{"root" => 0, "outside" => 1, "sibling" => 2}
+      entries =
+        items
+        |> Enum.sort_by(fn item ->
+          if tuple_size(item.identity) == 3, do: 3, else: Map.fetch!(order, elem(item.identity, 1))
+        end)
+        |> Enum.map(&Placement.entry(Map.put(&1, :score, 0.75)))
+      {engine, score_changes, touched} = Engine.with_touches(store.engine, fn engine ->
+        assert {:ok, engine} = Engine.set_algorithm_choice(engine, person, "jev-set")
+        Engine.retain_reply_scores(engine, person, entries)
+      end)
+      assert {:ok, store} = Store.commit(store, {engine, touched},
+        %{person: person, actor: "fixture", action: "selected_scores"}, score_changes)
+
+      view = %{algorithm: "jev-set", basis: "selected"}
+      {shown, ^entries} = Placement.client_view(store.engine, person, view, entries, replies)
+      assert {:ok, keys} = ChangeLog.rank_keys(store, person)
+      ranks = Resources.ranks(store.engine, person, shown, keys)
+      assert {:ok, _, _} = ChangeLog.put_ranks(store, person, ranks, nil, {:jev_selected, entries})
+
+      # Validly framed and current, but the account cannot reconstruct these entries.
+      assert {:ok, _, _} =
+               ChangeLog.put_ranks(store, @unsupported_selected_person, %{}, nil, {:jev_selected, entries})
+
+      {store, %{generation: store.version, entries: entries}}
+    end
+
+    defp capture_rank_basis(store, person, basis) do
+      alias AttentionServer.{ChangeLog, Placement}
+      alias AttentionServer.ClientAPI.Resources
+
+      {items, replies} = Placement.ranking_projection(store.engine, person)
+      view = case basis do
+        :baseline -> Placement.baseline_view(items)
+        :jev_fallback -> Placement.fallback_view(items)
+      end
+      {shown, _} = Placement.client_view(store.engine, person, view, view.entries, replies)
+      assert {:ok, keys} = ChangeLog.rank_keys(store, person)
+      ranks = Resources.ranks(store.engine, person, shown, keys)
+      assert {:ok, _head, _cache} = ChangeLog.put_ranks(store, person, ranks, nil, basis)
+    end
+
+    defp verify_rank_basis({current, _, _, _}, stale) do
+      alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks, Transaction}
+
+      assert {:ok, :baseline} = Transaction.snapshot(fn -> InboxRanks.verified_basis(current) end)
+      assert {:error, :rank_projection_unavailable} =
+        Transaction.snapshot(fn -> InboxRanks.verified_basis(stale) end)
+      assert {:error, :rank_projection_unavailable} =
+        Transaction.snapshot(fn -> InboxRanks.verified_basis("absent-rank-basis") end)
+      assert {:error, :rank_projection_unavailable} =
+        Transaction.snapshot(fn -> InboxRanks.verified_basis(@selected_person) end)
+
+      assert {:error, :synthetic_selected_basis} = Transaction.run([], fn _ ->
+        family = InboxRanks.basis_family()
+        address = Attributes.key(current)
+        assert {:ok, %{rows: [[body]]}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [family, address])
+        assert {:ok, [source, generation, "baseline"]} = Attributes.decode(body)
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2",
+          [family, address, Attributes.encode([source, generation, "jev_selected"])])
+        assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(current)
+        {:error, :synthetic_selected_basis}
+      end)
     end
 
     defp device_write(fixture, role, path, body, suffix, method \\ :post) do
@@ -728,11 +1731,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       views
     end
 
-    defp verify_device_reads(fixture, history, shared_profiles, group_views, device_views, port, password_file) do
-      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Repo, Transaction}
-
-      start_supervised!({Repo, hostname: "127.0.0.1", port: port,
-        username: "harklight_migrator", password: File.read!(password_file), database: "migration_cli"})
+    defp verify_device_reads(fixture, history, shared_profiles, group_views, device_views) do
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Transaction}
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
       opts = Router.init(relay: nil, repository: :postgres, auth: :device,
         deployment_mode: :self_hosted, shared_messages: true, groups: true)

@@ -14,11 +14,13 @@ defmodule AttentionServer.Migration.SourceSchema do
     "client_changes" => ~w(person_id rev kind resource_id at_ms),
     "client_discarded_files" => ~w(file_id),
     "client_idempotency" => ~w(person_id idempotency_key digest status body at_ms),
+    "client_rank_basis" => ~w(person_id basis generation),
     "client_rank_keys" => ~w(person_id resource_id rank_key),
     "client_rank_state" => ~w(person_id),
     "client_ranks" => ~w(person_id item_id rank_key rank_json),
     "client_resource_created" => ~w(person_id resource_id created_at_ms),
     "client_resource_revs" => ~w(person_id resource_id rev),
+    "client_selected_ranks" => ~w(person_id generation entries),
     "client_staged_file_owners" => ~w(file_id owner_key),
     "client_staged_files" => ~w(file_id person_id name content_type size sha256 at_ms),
     "harklight_app_receipts" =>

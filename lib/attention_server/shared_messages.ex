@@ -108,13 +108,8 @@ defmodule AttentionServer.SharedMessages do
         {:ok, engine, nil}
 
       true ->
-        id = stable_fact_id("seen_", {record.id, person, revision})
-        event = %{
-          id: id, shared_id: record.id, person: person, request_revision: revision,
-          at_ms: now, speaker: PeopleProfiles.speaker(engine, person)
-        }
-
-        row = Map.merge(recipient, %{seen_revision: revision, seen_at_ms: now})
+        {row, %{id: id} = event} =
+          seen_facts(record, person, recipient, revision, now, PeopleProfiles.speaker(engine, person))
 
         next =
           engine
@@ -123,6 +118,17 @@ defmodule AttentionServer.SharedMessages do
 
         {:ok, next, id}
     end
+  end
+
+  @doc false
+  def seen_facts(record, person, recipient, revision, now, speaker) do
+    id = stable_fact_id("seen_", {record.id, person, revision})
+    event = %{
+      id: id, shared_id: record.id, person: person, request_revision: revision,
+      at_ms: now, speaker: speaker
+    }
+
+    {Map.merge(recipient, %{seen_revision: revision, seen_at_ms: now}), event}
   end
 
   def seen_event(event) do

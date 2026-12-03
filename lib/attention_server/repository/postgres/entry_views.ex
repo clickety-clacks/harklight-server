@@ -112,7 +112,7 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
     end
   end
 
-  defp ready(person, item) do
+  def ready(person, item) do
     with {:ok, %{rows: [[body]]}} <- Transaction.query(
            "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
            [@state, Attributes.key({person, item})]),

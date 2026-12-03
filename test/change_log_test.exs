@@ -1,8 +1,10 @@
 defmodule AttentionServer.ChangeLogTest do
   use ExUnit.Case, async: false
 
-  alias AttentionServer.{AgentAPIInProcess, ChangeLog, Engine, JSON, PreChangeLogStore, Relay}
+  alias AttentionServer.{AgentAPIInProcess, ChangeLog, Engine, JSON, Placement, PreChangeLogStore, Relay}
   alias AttentionServer.ClientAPI.{Context, FeedStep, Principal, Reads, Resources}
+  alias AttentionServer.Migration.{Bundle, Frames}
+  alias AttentionServer.Store.RecordTable
   alias Exqlite.Sqlite3
 
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -871,6 +873,209 @@ defmodule AttentionServer.ChangeLogTest do
              paused(relay, fn -> ChangeLog.rank_page(store(relay), "Z", nil, 10) end)
 
     GenServer.stop(relay)
+  end
+
+  test "rank basis changes persist quietly and rank changes notify subscribers", ctx do
+    relay = start(ctx)
+    setup_people(relay)
+    forward(relay, "basis", 2)
+
+    paused(relay, fn ->
+      store = store(relay)
+      generation = store.version
+      basis_rows = fn ->
+        RecordTable.select(store.db, "SELECT basis, generation FROM client_rank_basis WHERE person_id = 'A'")
+      end
+
+      assert {:ok, [["baseline", ^generation]]} = basis_rows.()
+      assert {:ok, head} = ChangeLog.head(store, "A")
+      assert {:ok, ranked, false} = ChangeLog.rank_page(store, "A", nil, 10)
+      ranks = Map.new(ranked)
+      assert :ok = ChangeLog.subscribe("A")
+
+      assert {:ok, ^head, cache} = ChangeLog.put_ranks(store, "A", ranks, nil, :jev_fallback)
+      assert {:ok, [["jev_fallback", ^generation]]} = basis_rows.()
+      refute_received {:change_log, "A", _}
+
+      assert :ok = Sqlite3.execute(store.db, """
+      CREATE TEMP TRIGGER refuse_rank_basis BEFORE UPDATE ON client_rank_basis
+      BEGIN SELECT RAISE(ABORT, 'synthetic rank basis refusal'); END;
+      """)
+
+      [{item, rank}] = ranked
+      changed = %{item => Map.put(rank, "key", "z")}
+      assert {:error, _} = ChangeLog.put_ranks(store, "A", changed, cache, :baseline)
+      assert {:ok, [["jev_fallback", ^generation]]} = basis_rows.()
+      assert {:ok, ^ranked, false} = ChangeLog.rank_page(store, "A", nil, 10)
+      assert {:ok, ^head} = ChangeLog.head(store, "A")
+
+      assert :ok = Sqlite3.execute(store.db, "DROP TRIGGER refuse_rank_basis")
+      assert {:ok, ^head, cache} = ChangeLog.put_ranks(store, "A", ranks, cache)
+      assert {:ok, []} = basis_rows.()
+      refute_received {:change_log, "A", _}
+
+      assert {:ok, moved_head, _} = ChangeLog.put_ranks(store, "A", changed, cache, :baseline)
+      assert moved_head == head + 1
+      assert_received {:change_log, "A", ^moved_head}
+      assert :ok = ChangeLog.unsubscribe("A")
+    end)
+
+    GenServer.stop(relay)
+  end
+
+  test "selected rank order is captured atomically and preserved by stopped export", ctx do
+    relay = start(ctx)
+    setup_people(relay)
+
+    for {id, number} <- [{"first", 2}, {"second", 3}] do
+      frame =
+        update_in(forward_frame(id, number), ["message"], &Map.put(&1, "thread", "synthetic"))
+
+      assert %{"type" => "ok"} = request(relay, "origin", frame)
+    end
+
+    forward(relay, "outside", 4)
+
+    assert %{"type" => "ok", "event_id" => event} =
+             request(relay, "reader", %{
+               "type" => "discussion",
+               "op_id" => op(5),
+               "sender_id" => "app:test",
+               "message_id" => "first",
+               "request_revision" => 1,
+               "text" => "Question"
+             })
+
+    assert %{"type" => "ok"} =
+             request(relay, "origin", %{
+               "type" => "conversation_reply",
+               "op_id" => op(6),
+               "sender_id" => "app:test",
+               "message_id" => "first",
+               "request_revision" => 1,
+               "in_reply_to" => String.to_integer(event),
+               "text" => "Synthetic reply"
+             })
+
+    [generation, payload] =
+      paused(relay, fn ->
+        store = store(relay)
+        generation = store.version
+        assert {:ok, []} = selected_rank_rows(store.db, "A")
+        {items, replies} = Placement.ranking_projection(store.engine, "A")
+        {reply_items, message_items} = Enum.split_with(items, &(tuple_size(&1.identity) == 3))
+        assert [_reply] = reply_items
+
+        entries =
+          Map.new(message_items, fn item ->
+            {elem(item.identity, 1), Placement.entry(Map.put(item, :score, 0.5))}
+          end)
+
+        reply_entries = Enum.map(reply_items, &Placement.entry(Map.put(&1, :score, 0.7)))
+        first = entries["first"]
+        second = entries["second"]
+        outside = entries["outside"]
+        initial = [first, outside, second | reply_entries]
+        revised = [first, second, outside | reply_entries]
+
+        rank = fn order, previous ->
+          view = %{algorithm: "jev-set", basis: "selected"}
+          {shown, ^order} = Placement.client_view(store.engine, "A", view, order, replies)
+          Resources.ranks(store.engine, "A", shown, previous)
+        end
+
+        assert {:ok, prior_keys} = ChangeLog.rank_keys(store, "A")
+        ranks = rank.(initial, prior_keys)
+        keys = Resources.rank_unit_keys(ranks)
+        assert rank.(revised, keys) == ranks
+
+        assert {:ok, head, cache} =
+                 ChangeLog.put_ranks(store, "A", ranks, nil, {:jev_selected, initial})
+
+        assert {:ok, [[^generation, first_payload]]} = selected_rank_rows(store.db, "A")
+        assert {1, ^initial} = :erlang.binary_to_term(first_payload, [:safe])
+        assert {:ok, page, false} = ChangeLog.rank_page(store, "A", nil, 10)
+
+        assert {:ok, ^head, cache} =
+                 ChangeLog.put_ranks(store, "A", ranks, cache, {:jev_selected, revised})
+
+        assert {:ok, [[^generation, payload]]} = selected_rank_rows(store.db, "A")
+        assert {1, ^revised} = :erlang.binary_to_term(payload, [:safe])
+        assert {:ok, ^page, false} = ChangeLog.rank_page(store, "A", nil, 10)
+        assert {:ok, ^keys} = ChangeLog.rank_keys(store, "A")
+
+        assert :ok =
+                 Sqlite3.execute(store.db, """
+                 CREATE TEMP TRIGGER refuse_selected_rank BEFORE UPDATE ON client_selected_ranks
+                 BEGIN SELECT RAISE(ABORT, 'synthetic selected rank refusal'); END;
+                 """)
+
+        [{item, item_rank} | _] = page
+        changed = Map.put(ranks, item, Map.put(item_rank, "key", "zz-rollback"))
+        assert {:error, _} = ChangeLog.put_ranks(store, "A", changed, cache, {:jev_selected, initial})
+        assert {:ok, [[^generation, ^payload]]} = selected_rank_rows(store.db, "A")
+        assert {:ok, ^page, false} = ChangeLog.rank_page(store, "A", nil, 10)
+        assert {:ok, ^keys} = ChangeLog.rank_keys(store, "A")
+        assert {:ok, ^head} = ChangeLog.head(store, "A")
+
+        assert :ok = Sqlite3.execute(store.db, "DROP TRIGGER refuse_selected_rank")
+        assert {:ok, ^head, cache} = ChangeLog.put_ranks(store, "A", ranks, nil, :jev_fallback)
+        assert {:ok, []} = selected_rank_rows(store.db, "A")
+        assert {:ok, ^head, _} =
+                 ChangeLog.put_ranks(store, "A", ranks, cache, {:jev_selected, revised})
+
+        [generation, payload]
+      end)
+
+    assert :ok = Relay.setup_person(relay, "later-account")
+
+    current =
+      paused(relay, fn ->
+        store = store(relay)
+        assert store.version > generation
+        assert {:ok, [[^generation, ^payload]]} = selected_rank_rows(store.db, "A")
+        assert {:ok, []} = selected_rank_rows(store.db, "later-account")
+        assert {:ok, _, _} =
+                 ChangeLog.put_ranks(store, "later-account", %{}, nil, {:jev_selected, []})
+
+        store.version
+      end)
+
+    GenServer.stop(relay)
+    source = File.read!(ctx.path)
+    opts = [supervisor: {:operator, "synthetic fixture", "Relay stopped"}]
+    destination = Path.join(ctx.dir, "bundle")
+
+    assert {:ok, summary} = Bundle.export(ctx.path, destination, opts)
+    assert {:ok, manifest, ^summary} = Bundle.verify(destination)
+    assert manifest.source.anchor.generation == current
+    table = Map.fetch!(manifest.data.tables, "client_selected_ranks")
+    assert table.columns == ["person_id", "generation", "entries"]
+    assert {:ok, [["later-account", ^current, empty_payload], ["A", ^generation, ^payload]]} =
+             Frames.fold(Path.join(destination, table.file), table.summary, [], fn row, rows ->
+               {:ok, [row | rows]}
+             end)
+
+    assert {1, []} = :erlang.binary_to_term(empty_payload, [:safe])
+    assert File.read!(ctx.path) == source
+
+    older = Path.join(ctx.dir, "older.sqlite3")
+    File.write!(older, source)
+    assert {:ok, db} = Sqlite3.open(older)
+    assert :ok = Sqlite3.execute(db, "DROP TABLE client_selected_ranks")
+    assert :ok = Sqlite3.close(db)
+    destination = Path.join(ctx.dir, "older-bundle")
+    assert {:ok, summary} = Bundle.export(older, destination, opts)
+    assert {:ok, manifest, ^summary} = Bundle.verify(destination)
+    refute Map.has_key?(manifest.data.tables, "client_selected_ranks")
+  end
+
+  defp selected_rank_rows(db, person) do
+    RecordTable.select(
+      db,
+      "SELECT generation, entries FROM client_selected_ranks WHERE person_id = ?",
+      [person]
+    )
   end
 
   test "the relay stores ranks once per change and keeps other items' keys stable", ctx do

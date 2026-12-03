@@ -22,6 +22,35 @@ defmodule AttentionServer.ConversationFeedTest do
 
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
+  test "a typed Seen answer retains its raw choice and reply-channel terminal event" do
+    alias AttentionServer.Conversation
+
+    person = "person"
+    key = {person, "app:fixture", "finished-progress"}
+    record = %{revision: 4, origin: "origin", session_handle: @handle}
+    actor = %{kind: :device, key: "recipient", id: "recipient-id"}
+    answer = %{"acknowledgment" => "seen"}
+    frame = %{"answer" => answer, "answer_path" => "choice"}
+    terminal = Engine.terminal_record(frame, true, actor, "op", 8, 500)
+
+    assert terminal == %{
+      state: "answered", at: 500, by: "answer", answer_present: true,
+      answer: answer, answer_path: "choice", actor: actor.key, actor_id: actor.id,
+      actor_kind: :device, op_id: "op", seq: 8
+    }
+
+    assert {_, event} = Conversation.on_terminal(Engine.new(), person, record, key, terminal)
+    assert event == %{
+      "kind" => "terminal", "author" => "person", "sender_id" => "app:fixture",
+      "message_id" => "finished-progress", "session_handle" => @handle,
+      "request_revision" => 4, "terminal_state" => "answered", "terminal_seq" => 8,
+      "has_answer" => true, "answer" => answer,
+      "channel" => "reply", "feed_seq" => 1, "event_id" => "1"
+    }
+    assert {_, nil} =
+             Conversation.on_terminal(Engine.new(), person, %{record | session_handle: nil}, key, terminal)
+  end
+
   defp state_snapshot(path) do
     assert {:ok, db} = Sqlite3.open(path)
 
