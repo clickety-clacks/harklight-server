@@ -159,9 +159,9 @@ defmodule AttentionServer.BounceDecision do
 
     progress_changed?(old_message, message) and old_files === files and
       BouncePolicy.same_substance?(
-        Map.drop(old_message, progress_fields),
+        Map.drop(Message.normalize_kind(old_message), progress_fields),
         [],
-        Map.drop(message, progress_fields),
+        Map.drop(Message.normalize_kind(message), progress_fields),
         []
       )
   end
@@ -375,6 +375,21 @@ defmodule AttentionServer.BounceDecision do
     case current_pending(engine, key, sub) do
       {due, _record} when due <= at -> evaluate_message(engine, key, sub, at)
       _ -> engine
+    end
+  end
+
+  @doc false
+  def open_at(engine, key, record, raw_revision, at) do
+    sub = get_in(engine.bounce_revisions, [key, :raw_to_substantive, raw_revision])
+    engine = evaluate_before_open(engine, key, sub, at)
+
+    with {:ok, next, substantive} <- record_open(engine, key, record, raw_revision) do
+      next =
+        if opened?(engine, key, substantive),
+          do: next,
+          else: remember_open_time(next, key, substantive, at)
+
+      {:ok, next, substantive}
     end
   end
 
@@ -785,6 +800,16 @@ defmodule AttentionServer.BounceDecision do
   end
 
   defp suppression_reason(engine, key, record, revision, legacy_opened?, due) do
+    record_suppression_reason(record, revision, due) ||
+      cond do
+        person_discussed?(engine, key) -> "person_discussion"
+        legacy_opened? -> "opened"
+        true -> nil
+      end
+  end
+
+  @doc false
+  def record_suppression_reason(record, revision, due) do
     cond do
       not revision.qualified ->
         "not_qualified"
@@ -798,12 +823,6 @@ defmodule AttentionServer.BounceDecision do
       not Message.valid_message_type?(record.message["message_type"]) or
           Message.progress_message?(record.message) ->
         "ineligible_message"
-
-      person_discussed?(engine, key) ->
-        "person_discussion"
-
-      legacy_opened? ->
-        "opened"
 
       true ->
         nil

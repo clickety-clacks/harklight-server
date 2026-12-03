@@ -4,7 +4,7 @@ defmodule AttentionServer.Conversation do
   Delivery facts and private baseline service metadata do not change the turn.
   """
 
-  alias AttentionServer.{ConversationFiles, Engine, Message}
+  alias AttentionServer.{ConnectorGrants, ConversationFiles, Engine, Message}
 
   def valid_session?(handle, vendor_id) do
     Message.uuid_v4?(handle) and
@@ -125,42 +125,44 @@ defmodule AttentionServer.Conversation do
   defp channel(%{"kind" => "reply", "author" => "origin"}), do: "chat"
   defp channel(_), do: "reply"
 
-  def on_terminal(engine, person, record, {_, sender, message_id}, terminal) do
-    if is_nil(Map.get(record, :session_handle)) do
-      {engine, nil}
-    else
-      entry = %{
-        "kind" => "terminal",
-        "author" => terminal_author(record, terminal),
-        "sender_id" => sender,
-        "message_id" => message_id,
-        "session_handle" => record.session_handle,
-        "request_revision" => Map.get(record, :revision, 1),
-        "terminal_state" => terminal.state,
-        "terminal_seq" => terminal.seq,
-        "has_answer" => terminal.answer_present
-      }
-
-      entry = if terminal.by == "default", do: Map.put(entry, "by", "default"), else: entry
-
-      entry =
-        if terminal.state == "retracted",
-          do: Map.put(entry, "retracted_at", terminal.at),
-          else: entry
-
-      entry =
-        if Map.get(terminal, :kind) == "no_comment",
-          do: Map.put(entry, "terminal_kind", "no_comment"),
-          else: entry
-
-      entry =
-        if terminal.answer_present,
-          do: Map.put(entry, "answer", terminal.answer),
-          else: entry
-
-      append_entry(engine, person, record.origin, entry)
+  def on_terminal(engine, person, record, key, terminal) do
+    case terminal_fact(record, key, terminal) do
+      nil -> {engine, nil}
+      entry -> append_entry(engine, person, record.origin, entry)
     end
   end
+
+  @doc false
+  def terminal_fact(%{session_handle: handle} = record, {_, sender, message_id}, terminal)
+      when not is_nil(handle) do
+    entry = %{
+      "kind" => "terminal",
+      "author" => terminal_author(record, terminal),
+      "sender_id" => sender,
+      "message_id" => message_id,
+      "session_handle" => handle,
+      "request_revision" => Map.get(record, :revision, 1),
+      "terminal_state" => terminal.state,
+      "terminal_seq" => terminal.seq,
+      "has_answer" => terminal.answer_present
+    }
+
+    entry = if terminal.by == "default", do: Map.put(entry, "by", "default"), else: entry
+
+    entry =
+      if terminal.state == "retracted",
+        do: Map.put(entry, "retracted_at", terminal.at),
+        else: entry
+
+    entry =
+      if Map.get(terminal, :kind) == "no_comment",
+        do: Map.put(entry, "terminal_kind", "no_comment"),
+        else: entry
+
+    if terminal.answer_present, do: Map.put(entry, "answer", terminal.answer), else: entry
+  end
+
+  def terminal_fact(_record, _key, _terminal), do: nil
 
   @doc false
   def file_report(engine, person, origin, feed_seq, name, report) do
@@ -423,10 +425,7 @@ defmodule AttentionServer.Conversation do
     feed = Map.get(engine.origin_feeds, key, %{high: 0, entries: %{}})
     seq = feed.high + 1
 
-    item =
-      entry
-      |> Map.put("channel", channel(entry))
-      |> Map.merge(%{"feed_seq" => seq, "event_id" => Integer.to_string(seq)})
+    item = stamp_entry(entry, seq)
 
     by_handle = Map.get(feed, :entry_seqs_by_handle, %{})
     handle = item["session_handle"]
@@ -462,6 +461,13 @@ defmodule AttentionServer.Conversation do
       |> Engine.touch_fact({:origin_feed, key, {:entry, seq}})
 
     {engine, item}
+  end
+
+  @doc false
+  def stamp_entry(entry, seq) do
+    entry
+    |> Map.put("channel", channel(entry))
+    |> Map.merge(%{"feed_seq" => seq, "event_id" => Integer.to_string(seq)})
   end
 
   defp valid_delivery_acks?(engine, person, origin, feed) do
@@ -550,7 +556,7 @@ defmodule AttentionServer.Conversation do
 
   def valid_state?(engine) do
     Enum.all?(engine.origin_feeds, fn {{person, origin}, feed} ->
-      get_in(engine.devices, [origin, :person]) == person and
+      historical_origin?(engine, person, origin) and
         is_integer(feed.high) and feed.high >= 0 and
         map_size(feed.entries) == feed.high and
         valid_delivery_acks?(engine, person, origin, feed) and
@@ -571,13 +577,19 @@ defmodule AttentionServer.Conversation do
 
   @doc false
   def valid_origin_session?(engine, {person, origin, handle}, session) do
-    get_in(engine.devices, [origin, :person]) == person and
+    historical_origin?(engine, person, origin) and
       valid_session?(handle, session.vendor_session_id) and
       valid_support_record?(Map.get(session, :support)) and
       (is_nil(Map.get(session, :support)) or session.support["origin"] == origin) and
       is_boolean(session.gone) and
       (is_nil(session.last_detached_at) or
          (is_integer(session.last_detached_at) and session.last_detached_at > 0))
+  end
+
+  @doc false
+  def historical_origin?(engine, person, origin) do
+    get_in(engine.devices, [origin, :person]) == person or
+      ConnectorGrants.historical_origin?(engine, person, origin)
   end
 
   @doc false

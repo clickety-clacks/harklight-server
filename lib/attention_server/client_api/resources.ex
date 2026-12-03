@@ -199,6 +199,16 @@ defmodule AttentionServer.ClientAPI.Resources do
     end
   end
 
+  def browser_principal(%{person: person} = who) do
+    %{
+      person: person,
+      # Internal only: never an origin, never sent or logged.
+      key: "browser:" <> Base.url_encode64(to_string(Map.get(who, :session_id))),
+      kind: :browser,
+      senders: MapSet.new()
+    }
+  end
+
   ## Items
 
   @doc "Every engine key of the person's items, in no particular order."
@@ -250,7 +260,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "item_id" => item_id(record),
       "sender" => sender,
       "request_revision" => Map.get(record, :revision, 1),
-      "message" => record.message,
+      "message" => Message.normalize_kind(record.message),
       "files" => facts.files,
       "seen" => facts.seen,
       "chat" => facts.chat,

@@ -4,7 +4,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
   defmodule AttentionServer.Migration.ImportSessionTest do
     use ExUnit.Case, async: false
     alias AttentionServer.{CompatibilityScenarios, JSON, Relay}
-    alias AttentionServer.Migration.{Bundle, Frames, ImportFacts, ImportOrganizations, ImportSession, ImportTables, SourceTables, ImportAuth, ImportStreams, ImportReceipts, ImportMessages, ImportFeeds, ImportUploads}
+    alias AttentionServer.Migration.{AdvisoryPositions, Bundle, Frames, ImportFacts, ImportOrganizations, ImportSession, ImportTables, SourceTables, ImportAuth, ImportStreams, ImportReceipts, ImportMessages, ImportFeeds, ImportUploads}
     alias AttentionServer.Repository.Postgres.{Attributes, Operations, Repo, Transaction}
     alias AttentionServer.ClientAPI.{Idempotency, Writes}
 
@@ -13,10 +13,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     @original_json ~s({ "synthetic" : true })
 
     for epoch <- [1, 17] do
-      # Full source/import/restore equivalence over >256 records and conversation
-      # entries, including repeated read-only mutation probes, is deliberately
-      # bounded separately from the smaller migration cases below.
-      @tag timeout: 600_000, epoch: epoch
+      # Epoch 1 also repeats full source/import comparisons around advisory and
+      # rank mutations. Hosted PostgreSQL has taken longer than ten minutes
+      # for this fixture; keep the smaller sparse-high case at its old bound.
+      @tag timeout: if(epoch == 1, do: 900_000, else: 600_000), epoch: epoch
       test "interrupted migration and authority readback with epoch #{epoch}", %{epoch: epoch} do
         uri = URI.parse(System.fetch_env!("HARKLIGHT_MIGRATION_TEST_URL"))
         assert uri.host in ["localhost", "127.0.0.1"]
@@ -96,9 +96,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           GenServer.stop(relay)
         end
 
-        # Synthetic setup: allocation high deliberately exceeds retained history.
         source_path = Path.join(fixture.root, "relay.sqlite3")
-        seed_advisory(source_path)
+        advisory = seed_advisory(source_path, if(epoch == 1, do: 258, else: 1))
         seed_historical_messages(source_path)
         seed_long_conversation(source_path)
         expected_organizations = seed_organizations(source_path, epoch)
@@ -145,28 +144,33 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             String.duplicate("a", 64), 1_700_000_000_000 + index, index == 0)
         end
 
-        {address, _} =
-          Enum.find_value(rows, fn [key, payload, hash] ->
-            case AttentionServer.Store.RecordCodec.decode_row({key, payload, hash}) do
-              {:ok, {:row, :persons, _} = address, value} -> {address, value}
-              _ -> nil
-            end
-          end)
+        # Keep the sparse allocation-high probe in the epoch 17 import.
+        # The epoch 1 advisory oracle must reopen under normal Store validation.
+        if epoch == 17 do
+          {address, _} =
+            Enum.find_value(rows, fn [key, payload, hash] ->
+              case AttentionServer.Store.RecordCodec.decode_row({key, payload, hash}) do
+                {:ok, {:row, :persons, _} = address, value} -> {address, value}
+                _ -> nil
+              end
+            end)
 
-        {key, payload, hash} = AttentionServer.Store.RecordCodec.encode_row(address, 1_000_000)
+          {key, payload, hash} = AttentionServer.Store.RecordCodec.encode_row(address, 1_000_000)
 
-        :ok =
-          AttentionServer.Store.RecordTable.run(
-            sqlite,
-            "UPDATE relay_records SET payload=?,checksum=? WHERE key=?",
-            [{:blob, payload}, {:blob, hash}, {:blob, key}]
-          )
+          :ok =
+            AttentionServer.Store.RecordTable.run(
+              sqlite,
+              "UPDATE relay_records SET payload=?,checksum=? WHERE key=?",
+              [{:blob, payload}, {:blob, hash}, {:blob, key}]
+            )
+        end
 
         for number <- 1..300 do
+          high = if epoch == 17, do: 10_000 + number, else: 0
           {key, payload, hash} =
             AttentionServer.Store.RecordCodec.encode_row(
               {:row, :persons, "synthetic-extra-#{number}"},
-              10_000 + number
+              high
             )
 
           :ok =
@@ -243,6 +247,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                  )
 
         {:ok, manifest, _} = Bundle.verify(bundle)
+        advisory =
+          if epoch == 1 do
+            assert {:ok, engine} = AttentionServer.Store.read_stopped_engine(Path.join(bundle, "source.sqlite3"))
+            Map.put(advisory, :source_engine, AttentionServer.RouteBIndex.enable_agent_feed(engine))
+          else
+            advisory
+          end
 
         receipt = Path.join(root, "import-receipt.json")
         assert {:ok, identity} = AttentionServer.Migration.ImportReceipt.open(receipt, bundle)
@@ -453,6 +464,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert :ok = ImportFeeds.run(db, identity, bundle)
         assert :ok = ImportFeeds.run(db, identity, bundle)
         verify_feeds(db, bundle, manifest)
+        if epoch == 1, do: verify_advisory_projection_resume(db, identity, bundle, manifest, advisory)
         assert :ok = ImportMessages.run(db, identity, bundle)
         assert :ok = ImportMessages.run(db, identity, bundle)
         start_supervised!({Repo, config})
@@ -673,6 +685,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_delivery_ack_links(db, identity, bundle)
         verify_conversation_drift(db, identity, bundle)
         verify_ordinary_entry_uploads(db, identity, bundle)
+        if epoch == 1 do
+          assert :ok = AttentionServer.Migration.ImportEntryViews.run(db, identity, bundle)
+        end
         verify_catalog_drift(db, identity, bundle)
         assert {:ok, %{references: 0}} = AttentionServer.Migration.VerifyLargeText.run(db, identity, bundle)
         extra_hash = :crypto.hash(:sha256, "")
@@ -684,7 +699,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         if expected_inbox_counts,
           do: verify_inbox_counts(db, identity, bundle, manifest, expected_inbox_counts)
 
-        verify_complete_report(db, identity, bundle, root, config)
+        verify_complete_report(db, identity, bundle, root, config, epoch, advisory)
         # The expiry/replacement exercise intentionally changes a receipt. Run
         # it only after comparing the untouched imported state with the source.
         verify_receipt_replay(session_person, {agent_person, agent_key}, receipt_digest)
@@ -928,7 +943,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, ^counts} = Transaction.snapshot(fn -> InboxCounts.read(account) end)
       end
 
-      # This account was added by the later synthetic high-water fixture.
+      # This empty account was added after collecting the source inbox counts.
       assert {:ok, %{"unresolved" => 0}} =
                Transaction.snapshot(fn -> InboxCounts.read("synthetic-extra-300") end)
 
@@ -945,7 +960,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end)
     end
 
-    defp verify_complete_report(db, identity, bundle, root, config) do
+    defp verify_complete_report(db, identity, bundle, root, config, epoch, advisory) do
       alias AttentionServer.Migration.{ImportInboxCounts, ImportInboxRanks, ImportMaterial, ImportStatus, ValidateImport, ValidationReport}
       # Complete the shared projections too: the report cannot accept a partial
       # ordinary-only import even when all ordinary checks already passed.
@@ -995,6 +1010,27 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert validated["report"] == report["report"]
       assert validated["material"] == material
       assert {:ok, ^validated} = ValidateImport.run(db, identity, bundle, staging)
+      if epoch == 1 do
+        verify_indexed_advisories(db, identity, advisory)
+        verify_advisory_append_invalidation(db, identity, bundle, staging, advisory)
+        assert {:error, :legacy_advisory_projection} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, _} = ImportSession.query(tx,
+            "DELETE FROM harklight.compatibility_facts WHERE family='legacy_advisory_scope_highs'", [])
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family='legacy-advisory-scope-highs/v1'",
+            [identity.id])
+          assert {:ok, ^report} = ValidationReport.in_transaction(tx, identity, bundle, staging)
+          Postgrex.rollback(tx, :legacy_advisory_projection)
+        end, timeout: 300_000)
+      else
+        assert {:ok, %{rows: [[0]]}} = ImportSession.query(db,
+          "SELECT count(*) FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
+          [AdvisoryPositions.fact_families()])
+        %{scope: scope, first: entry} = advisory
+        assert {:error, :advisory_position_coverage_mismatch} =
+          AdvisoryPositions.read_staged(db, identity, scope, entry["sender_id"], entry["message_id"])
+      end
+      assert {:error, :import_not_loading} = AdvisoryPositions.run(db, identity, bundle)
       assert {:ok, %{rows: [[0]]}} = ImportSession.query(db,
         "SELECT count(*) FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
         [ImportInboxRanks.fact_families()])
@@ -1547,46 +1583,608 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       :ok = Store.close(store)
     end
 
-    defp seed_advisory(path) do
+    defp seed_advisory(path, count) do
       alias AttentionServer.{BounceDecision, BouncePolicy, Engine, Store}
       {:ok, store} = Store.open_relay(path)
       {{person, sender, _}, sample} = Enum.find(store.engine.messages, fn {_, record} ->
         is_binary(Map.get(record, :session_handle))
       end)
-      {engine, :ok, touched} = Engine.with_touches(store.engine, fn engine ->
-      {:ok, levels} = BouncePolicy.normalize_levels([
-        %{"name" => "Follow up", "lower_bound" => 0, "bounce_after_days" => 1}
-      ])
-      {:ok, engine, _} = BounceDecision.configure_levels(engine, person, levels, sample.accepted_at)
-      external_id = "synthetic-migration-advisory"
-      frame = %{
-        "type" => "forward", "op_id" => "30000000-0000-4000-8000-000000000007",
-        "session_handle" => sample.session_handle,
-        "route" => "other", "cli_version" => "synthetic", "unsupported_reason" => nil,
-        "advisory_v1" => true,
-        "message" => %{"sender_id" => sender, "message_id" => external_id,
-          "created_at" => 1, "title" => "Synthetic advisory", "message_type" => "fyi",
-          "answer_ui" => %{"schema" => "attention-client.actions/1", "actions" => [
-            %{"id" => "seen", "label" => "Seen", "kind" => "value", "value" => %{"acknowledgment" => "seen"}}
-          ]}}
-      }
-      {engine, {:ok, _}} = Engine.request_command(engine, sample.origin, frame, sample.accepted_at + 1)
-      record = Map.fetch!(engine.messages, {person, sender, external_id})
-      scope = {person, record.origin, record.session_handle}
-      engine = BounceDecision.record_scores(engine, person,
-        [%{"sender_id" => sender, "message_id" => external_id, "score" => 0.9}], record.accepted_at)
-      engine = BounceDecision.evaluate_due(engine, record.accepted_at + 86_400_001)
-      feed = Map.fetch!(engine.advisory_feeds, scope)
-      assert feed.high > 0
-      engine = Enum.reduce(feed.entries, engine, fn {_, entry}, acc ->
-        {:ok, next, _} = BounceDecision.advisory_ack(acc, record.origin, record.session_handle, entry["advisory_id"])
-        next
+
+      {engine, fixture, touched} = Engine.with_touches(store.engine, fn engine ->
+        {:ok, levels} = BouncePolicy.normalize_levels([
+          %{"name" => "Follow up", "lower_bound" => 0, "bounce_after_days" => 1}
+        ])
+        {:ok, engine, _} = BounceDecision.configure_levels(engine, person, levels, sample.accepted_at)
+        scope = {person, sample.origin, sample.session_handle}
+
+        engine = Enum.reduce(1..count, engine, fn i, engine ->
+          id = if i == 1, do: "synthetic-migration-advisory", else: "synthetic-advisory-#{i}"
+          serial = i |> Integer.to_string(16) |> String.pad_leading(12, "0")
+          frame = %{
+            "type" => "forward", "op_id" => "36000000-0000-4000-8000-" <> serial,
+            "session_handle" => sample.session_handle,
+            "route" => "other", "cli_version" => "synthetic", "unsupported_reason" => nil,
+            "advisory_v1" => true,
+            "message" => %{"sender_id" => sender, "message_id" => id,
+              "created_at" => 1, "title" => "Synthetic advisory", "message_type" => "fyi",
+              "answer_ui" => %{"schema" => "attention-client.actions/1", "actions" => [
+                %{"id" => "seen", "label" => "Seen", "kind" => "value", "value" => %{"acknowledgment" => "seen"}}
+              ]}}
+          }
+
+          accepted = sample.accepted_at + i
+          {engine, {:ok, _}} = Engine.request_command(engine, sample.origin, frame, accepted)
+          BounceDecision.record_scores(engine, person,
+            [%{"sender_id" => sender, "message_id" => id, "score" => 0.9}], accepted)
+        end)
+
+        due = sample.accepted_at + count + 86_400_000
+        engine = BounceDecision.evaluate_due(engine, due)
+        assert %{high: ^count, entries: entries} = engine.advisory_feeds[scope]
+        first = Map.fetch!(entries, 1)
+        last = Map.fetch!(entries, count)
+        {:ok, engine, _} = BounceDecision.advisory_ack(engine, sample.origin, sample.session_handle, first["advisory_id"])
+
+        {engine, fixture} =
+          if count > 1 do
+            retain_ordered_advisories(engine, scope, first, last, due)
+          else
+            {engine, %{scope: scope, first: first, count: count}}
+          end
+
+        assert BounceDecision.valid_state?(engine)
+        {engine, fixture}
       end)
-      assert BounceDecision.valid_state?(engine)
-      {engine, :ok}
-      end)
+
       {:ok, store} = Store.commit(store, {engine, touched}, %{person: person, actor: "fixture", action: "synthetic_advisory"})
       :ok = Store.close(store)
+      fixture
+    end
+
+    defp retain_ordered_advisories(engine, {person, origin, _} = scope, first, last, due) do
+      alias AttentionServer.{BounceDecision, Engine}
+
+      first_key = {person, first["sender_id"], first["message_id"]}
+      record = Map.fetch!(engine.messages, first_key)
+      assert BounceDecision.fully_bounced?(record)
+
+      # Model retained history with a notice that predates the full-bounce
+      # marker. Current revision writes refuse a fully bounced message.
+      first = Map.put(first, "decided_at_rev", 7)
+      engine = put_in(engine.advisory_feeds[scope].entries[1], first)
+      engine = Engine.put_message(engine, first_key, Map.delete(record, "full_bounced_at_ms"))
+
+      revise = %{
+        "type" => "conversation_revise",
+        "op_id" => "36000000-0000-4000-8001-000000000001",
+        "sender_id" => first["sender_id"],
+        "message_id" => first["message_id"],
+        "base_revision" => 1,
+        "message" => Map.merge(record.message, %{
+          "sender_id" => first["sender_id"],
+          "message_id" => first["message_id"],
+          "body" => "The retained request changed."
+        })
+      }
+
+      revised_at = due + 1
+      {engine, {:ok, _}} = Engine.request_command(engine, origin, revise, revised_at)
+      assert engine.bounce_revisions[first_key].current_substantive_revision == 2
+      engine = BounceDecision.record_scores(engine, person, [
+        %{"sender_id" => first["sender_id"], "message_id" => first["message_id"], "score" => 0.9}
+      ], revised_at)
+
+      later_due = revised_at + 86_400_000
+      engine = BounceDecision.evaluate_due(engine, later_due)
+      %{high: high, entries: entries} = engine.advisory_feeds[scope]
+      later = Map.fetch!(entries, high)
+      assert high == last["advisory_seq"] + 1
+      assert later["sender_id"] == first["sender_id"] and later["message_id"] == first["message_id"]
+      assert later["request_revision"] == 2
+      refute Map.has_key?(later, "decided_at_rev")
+
+      withdraw = %{
+        "type" => "conversation_withdraw",
+        "op_id" => "36000000-0000-4000-8001-000000000002",
+        "sender_id" => last["sender_id"],
+        "message_id" => last["message_id"]
+      }
+
+      {engine, {:ok, _}} = Engine.request_command(engine, origin, withdraw, later_due + 1)
+      assert engine.messages[{person, last["sender_id"], last["message_id"]}].terminal.state == "retracted"
+      {engine, targets} = seed_empty_advisory_targets(engine, scope, first["sender_id"], later_due + 2)
+      {engine, %{scope: scope, first: first, later: later, withdrawn: last, count: high, targets: targets}}
+    end
+
+    defp seed_empty_advisory_targets(engine, {person, origin, handle}, sender, at) do
+      targets = [
+        {{person, origin, handle}, "synthetic-advisory-append-target"},
+        {{person, origin, "36000000-0000-4000-8002-000000000001"}, "synthetic-advisory-other-session"}
+      ]
+
+      engine = targets |> Enum.with_index(2) |> Enum.reduce(engine, fn {{scope, message}, counter}, engine ->
+        frame = %{
+          "type" => "forward", "op_id" => "36000000-0000-4000-8002-00000000000#{counter}",
+          "session_handle" => elem(scope, 2), "route" => "other", "cli_version" => "synthetic",
+          "unsupported_reason" => nil, "advisory_v1" => true,
+          "message" => %{"sender_id" => sender, "message_id" => message,
+            "created_at" => 1, "title" => "Synthetic advisory placement", "message_type" => "fyi",
+            "answer_ui" => AttentionServer.Message.seen_descriptor()}
+        }
+
+        {next, reply} = AttentionServer.Engine.request_command(engine, origin, frame, at + counter)
+        assert {:ok, _} = reply
+        assert %{origin: ^origin, session_handle: session} = next.messages[{person, sender, message}]
+        assert session == elem(scope, 2)
+        next
+      end)
+
+      [{_, _}, {other_scope, _}] = targets
+      engine =
+        put_in(engine.advisory_feeds[other_scope], %{high: 0, entries: %{}, receipts: MapSet.new()})
+        |> AttentionServer.Engine.touch_fact({:advisory, other_scope, :high})
+
+      {engine, targets}
+    end
+
+    defp verify_advisory_projection_resume(db, identity, bundle, manifest, fixture) do
+      %{scope: scope, first: entry, count: count} = fixture
+      [positions, ready, coverage] = AdvisoryPositions.fact_families()
+
+      assert :ok = AdvisoryPositions.verify(db, identity, bundle, manifest)
+      assert {:ok, _} = ImportSession.query(db, """
+        CREATE FUNCTION harklight.fixture_reject_advisory_ready() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'synthetic advisory publication interruption'; END;
+        $$
+        """, [])
+      assert {:ok, _} = ImportSession.query(db, """
+        CREATE TRIGGER fixture_reject_advisory_ready BEFORE INSERT ON harklight.compatibility_facts
+        FOR EACH ROW WHEN (NEW.family = 'legacy_advisory_item_positions_ready')
+        EXECUTE FUNCTION harklight.fixture_reject_advisory_ready()
+        """, [])
+
+      assert {:error, %Postgrex.Error{}} = AdvisoryPositions.run(db, identity, bundle)
+      assert {:ok, %{rows: [[^count]]}} = ImportSession.query(db,
+        "SELECT count(*) FROM harklight.compatibility_facts WHERE family=$1", [positions])
+      assert {:ok, %{rows: [[0]]}} = ImportSession.query(db,
+        "SELECT count(*) FROM harklight.compatibility_facts WHERE family=$1", [ready])
+      assert {:error, :advisory_position_coverage_mismatch} =
+        AdvisoryPositions.verify(db, identity, bundle, manifest)
+      assert {:error, :advisory_positions_unavailable} =
+        AdvisoryPositions.read_staged(db, identity, scope, entry["sender_id"], entry["message_id"])
+      assert {:ok, _} = ImportSession.query(db,
+        "DROP TRIGGER fixture_reject_advisory_ready ON harklight.compatibility_facts", [])
+      assert {:ok, _} = ImportSession.query(db, "DROP FUNCTION harklight.fixture_reject_advisory_ready()", [])
+      assert :ok = AdvisoryPositions.run(db, identity, bundle)
+      assert :ok = AdvisoryPositions.run(db, identity, bundle)
+      assert :ok = AdvisoryPositions.verify(db, identity, bundle, manifest)
+
+      assert {:error, :fixture_scope_high_corruption} = Postgrex.transaction(db, fn tx ->
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [coverage, Attributes.key(scope)])
+        assert {:error, :advisory_scope_high_mismatch} =
+          AdvisoryPositions.verify(tx, identity, bundle, manifest)
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "INSERT INTO harklight.compatibility_facts VALUES ($1,$2,$3)",
+          [coverage, Attributes.key(scope), Attributes.encode(count + 1)])
+        assert {:error, :advisory_scope_high_mismatch} =
+          AdvisoryPositions.verify(tx, identity, bundle, manifest)
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family='legacy-advisory-scope-highs/v1'",
+          [identity.id])
+        assert {:error, :advisory_scope_high_mismatch} =
+          AdvisoryPositions.verify(tx, identity, bundle, manifest)
+        Postgrex.rollback(tx, :fixture_scope_high_corruption)
+      end)
+
+      assert {:error, :fixture_advisory_corruption} = Postgrex.transaction(db, fn tx ->
+        assert {:ok, %{num_rows: ^count}} = ImportSession.query(tx,
+          "UPDATE harklight.compatibility_facts SET body='{}'::jsonb WHERE family=$1", [positions])
+        assert {:error, :advisory_position_fact_mismatch} =
+          AdvisoryPositions.verify(tx, identity, bundle, manifest)
+        Postgrex.rollback(tx, :fixture_advisory_corruption)
+      end)
+    end
+
+    defp verify_indexed_advisories(db, identity, fixture) do
+      alias AttentionServer.AgentAPI.Advisories
+      alias AttentionServer.ClientAPI.Resources
+
+      %{scope: {person, origin, handle} = scope, first: first, later: later,
+        withdrawn: withdrawn, source_engine: source_engine} = fixture
+      assert first["advisory_seq"] == 1
+      assert later["advisory_seq"] > 256
+
+      for {entry, entries, delivered, outcomes} <- [
+            {first, [first, later], [first["advisory_id"]], [
+              {first["advisory_id"], 1, true, true, first["decided_at_rev"]},
+              {later["advisory_id"], 2, false, false, 0}
+            ]},
+            {withdrawn, [withdrawn], [], [{withdrawn["advisory_id"], 1, false, true, 0}]}
+          ] do
+        sender = entry["sender_id"]
+        message = entry["message_id"]
+        key = {person, sender, message}
+        receipts = MapSet.new(delivered)
+
+        assert {:ok, %{entries: ^entries, receipts: ^receipts}} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, message)
+
+        item = Resources.item_id(Map.fetch!(source_engine.messages, key))
+        assert {:ok, imported} =
+          Transaction.snapshot(fn -> render_imported_advisories(scope, key, item, entries, receipts) end)
+
+        expected = Advisories.for_message(source_engine, {person, origin}, key)
+        assert Enum.map(expected, fn notice ->
+          {notice["advisory_id"], notice["request_revision"], notice["delivered"], notice["moot"],
+            notice["decided_at_rev"]}
+        end) == outcomes
+
+        assert JSON.encode!(imported) == JSON.encode!(expected)
+      end
+
+      for {sender, message} <- [
+            {first["sender_id"], "synthetic-no-advisory"},
+            {"app:other", first["message_id"]}
+          ] do
+        assert {:ok, %{entries: [], receipts: receipts}} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, message)
+        assert MapSet.size(receipts) == 0
+      end
+
+      for {scope, sender, message} <- [
+            {{person, origin, "other-handle"}, first["sender_id"], first["message_id"]},
+            {{person, "other-origin", handle}, first["sender_id"], first["message_id"]}
+          ] do
+        assert {:error, :advisory_positions_unavailable} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, message)
+      end
+    end
+
+    defp verify_advisory_append_invalidation(db, identity, bundle, staging, fixture) do
+      alias AttentionServer.BounceDecision
+      alias AttentionServer.Migration.{ImportStatus, ValidationReport}
+
+      %{scope: {person, origin, _} = scope, first: first, later: later, source_engine: source} = fixture
+      assert [{^scope, target}, {other_scope, other_target}] = fixture.targets
+      sender = first["sender_id"]
+      high = 259
+      position = 260
+      assert fixture.count == high
+      accepted = source.messages[{person, sender, target}].accepted_at
+      due = accepted + 86_400_000
+      appended = Map.merge(later, %{
+        "advisory_id" => "36000000-0000-4000-8002-000000000004",
+        "advisory_seq" => position,
+        "message_id" => target,
+        "request_revision" => 1,
+        "accepted_at_ms" => accepted,
+        "due_at_ms" => due,
+        "evaluated_at_ms" => due,
+        "origin_cursor_at_decision" => source.origin_feeds[{person, origin}].high,
+        "text" => BounceDecision.advisory_text(1, due)
+      })
+      body = Attributes.encode(appended)
+      empty = %{entries: [], receipts: MapSet.new()}
+
+      assert {:ok, manifest, seal} = Bundle.verify(bundle)
+      assert {:ok, %{"phase" => "validated"} = status} = ImportStatus.read(db, identity)
+      evidence = sealed_advisory_evidence(db, identity)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, other_scope, sender, other_target)
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert [[0, nil]] = fixture_advisory_state(db, other_scope, position)
+      assert {:ok, %{rows: [[0]]}} = ImportSession.query(db, """
+        SELECT count(*) FROM harklight.advisory_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3
+        """, Tuple.to_list(other_scope))
+
+      assert {:ok, _} = ImportSession.query(db, """
+        CREATE TEMP TABLE fixture_advisory_coverage (
+          person_id text, origin_key text, session_handle text, high bigint NOT NULL, valid boolean NOT NULL,
+          PRIMARY KEY (person_id, origin_key, session_handle)
+        ) ON COMMIT PRESERVE ROWS
+        """, [])
+      for {covered_scope, covered_high} <- [{scope, high}, {other_scope, 0}] do
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(db,
+          "INSERT INTO pg_temp.fixture_advisory_coverage VALUES ($1,$2,$3,$4,true)",
+          Tuple.to_list(covered_scope) ++ [covered_high])
+      end
+
+      assert {:error, :fixture_append_rollback} = Postgrex.transaction(db, fn tx ->
+        append_and_invalidate_advisory(tx, scope, high, position, body)
+        Postgrex.rollback(tx, :fixture_append_rollback)
+      end)
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+
+      assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
+        append_and_invalidate_advisory(tx, scope, high, position, body)
+      end)
+
+      try do
+        assert [[^position, ^body]] = fixture_advisory_state(db, scope, position)
+        assert {:error, :fixture_coverage_unavailable} = fixture_advisory_coverage(db, scope)
+        assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
+        assert [[0, nil]] = fixture_advisory_state(db, other_scope, position)
+        assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, other_scope, sender, other_target)
+        assert {:error, :advisory_positions_unavailable} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+        assert {:error, :advisory_positions_unavailable} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, first["message_id"])
+
+        assert {:ok, ^manifest, ^seal} = Bundle.verify(bundle)
+        assert {:ok, ^status} = ImportStatus.read(db, identity)
+        assert sealed_advisory_evidence(db, identity) == evidence
+        assert {:error, {:validation_comparison_failed, "accounts",
+                 {:account_state_mismatch, :allocation_high, _}}} =
+          ValidationReport.run(db, identity, bundle, staging)
+      after
+        assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
+          restore_fixture_advisory(tx, scope, high, position, body)
+          set_fixture_advisory_validity(tx, scope, true)
+        end)
+      end
+
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
+      assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+      assert sealed_advisory_evidence(db, identity) == evidence
+
+      verify_indexed_advisory_append(db, identity, fixture, appended, fn ->
+        assert {:ok, ^manifest, ^seal} = Bundle.verify(bundle)
+        assert {:ok, ^status} = ImportStatus.read(db, identity)
+        assert sealed_advisory_evidence(db, identity) == evidence
+      end)
+    end
+
+    defp verify_indexed_advisory_append(db, identity, fixture, appended, verify_seal) do
+      %{scope: scope, count: high, first: first, later: later,
+        targets: [{_, target}, {other_scope, other_target}]} = fixture
+      sender = first["sender_id"]
+      position = appended["advisory_seq"]
+      body = Attributes.encode(appended)
+      address = fixture_advisory_prefix(scope, sender, target) <> <<position::64>>
+      locator = Attributes.encode({scope, sender, target, position})
+      empty = %{entries: [], receipts: MapSet.new()}
+      original = %{entries: [first, later], receipts: MapSet.new([first["advisory_id"]])}
+
+      assert {:ok, _} = ImportSession.query(db, """
+        CREATE TEMP TABLE fixture_advisory_locators (
+          address bytea PRIMARY KEY, body jsonb NOT NULL
+        ) ON COMMIT PRESERVE ROWS
+        """, [])
+
+      assert {:ok, ^empty} = read_fixture_indexed_advisories(db, scope, sender, target, high)
+      assert {:ok, ^original} = read_fixture_indexed_advisories(db, scope, sender, first["message_id"], high)
+
+      publish = fn tx ->
+        assert {:ok, ^high} = fixture_advisory_coverage(tx, scope)
+        append_fixture_advisory(tx, scope, high, position, body)
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "INSERT INTO pg_temp.fixture_advisory_locators (address,body) VALUES ($1,$2)", [address, locator])
+        set_fixture_coverage_high(tx, scope, high, position)
+      end
+
+      assert {:error, :fixture_indexed_append_rollback} = Postgrex.transaction(db, fn tx ->
+        :ok = publish.(tx)
+        Postgrex.rollback(tx, :fixture_indexed_append_rollback)
+      end)
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
+      assert {:ok, %{rows: []}} = ImportSession.query(db,
+        "SELECT address FROM pg_temp.fixture_advisory_locators", [])
+      assert {:ok, ^empty} = read_fixture_indexed_advisories(db, scope, sender, target, high)
+
+      assert {:ok, :ok} = Postgrex.transaction(db, publish)
+      try do
+        assert [[^position, ^body]] = fixture_advisory_state(db, scope, position)
+        assert {:ok, ^position} = fixture_advisory_coverage(db, scope)
+        assert {:ok, %{rows: [[^address, ^locator]]}} = ImportSession.query(db,
+          "SELECT address,body FROM pg_temp.fixture_advisory_locators", [])
+        assert {:ok, %{entries: [^appended], receipts: receipts}} =
+          read_fixture_indexed_advisories(db, scope, sender, target, high)
+        assert MapSet.size(receipts) == 0
+        assert {:ok, ^original} =
+          read_fixture_indexed_advisories(db, scope, sender, first["message_id"], high)
+        assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
+        assert {:ok, ^empty} = read_fixture_indexed_advisories(db, other_scope, sender, target, 0)
+        assert {:ok, ^empty} = read_fixture_indexed_advisories(db, other_scope, sender, other_target, 0)
+        assert {:error, :advisory_positions_unavailable} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+        verify_seal.()
+      after
+        assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "DELETE FROM pg_temp.fixture_advisory_locators WHERE address=$1 AND body=$2", [address, locator])
+          restore_fixture_advisory(tx, scope, high, position, body)
+          set_fixture_coverage_high(tx, scope, position, high)
+        end)
+      end
+
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
+      assert {:ok, ^empty} = read_fixture_indexed_advisories(db, scope, sender, target, high)
+      assert {:ok, ^original} = read_fixture_indexed_advisories(db, scope, sender, first["message_id"], high)
+      verify_seal.()
+    end
+
+    defp read_fixture_indexed_advisories(db, {person, origin, handle} = scope, sender, message, sealed_high) do
+      Postgrex.transaction(db, fn tx ->
+        assert {:ok, _} = ImportSession.query(tx,
+          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", [])
+
+        case fixture_advisory_coverage(tx, scope) do
+          {:ok, high} ->
+            prefix = fixture_advisory_prefix(scope, sender, message)
+            [family | _] = AdvisoryPositions.fact_families()
+            assert {:ok, %{rows: locators}} = ImportSession.query(tx, """
+              SELECT address,body,false AS overlay FROM harklight.compatibility_facts
+              WHERE family=$1 AND address BETWEEN $2 AND $3
+              UNION ALL
+              SELECT address,body,true AS overlay FROM pg_temp.fixture_advisory_locators
+              WHERE address BETWEEN $2 AND $3
+              ORDER BY address LIMIT 257
+              """, [family, prefix <> <<1::64>>, prefix <> <<9_223_372_036_854_775_807::64>>])
+            assert length(locators) <= 256
+
+            positions = Enum.map(locators, fn [address, body, overlay] ->
+              assert {:ok, {^scope, ^sender, ^message, position}} = Attributes.decode(body)
+              assert is_integer(position) and position >= 1 and position <= high
+              assert address == prefix <> <<position::64>>
+              assert overlay == (position > sealed_high)
+              position
+            end)
+            assert positions == Enum.uniq(positions)
+            scope_params = [person, origin, handle]
+            assert {:ok, %{rows: rows}} = ImportSession.query(tx, """
+              SELECT position,body FROM harklight.advisory_feed_entries
+              WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=ANY($4::bigint[])
+              ORDER BY position
+              """, scope_params ++ [positions])
+            assert Enum.map(rows, &hd/1) == positions
+
+            entries = Enum.map(rows, fn [position, body] ->
+              assert {:ok, %{"kind" => "advisory", "session_handle" => ^handle,
+                "advisory_seq" => ^position, "sender_id" => ^sender, "message_id" => ^message,
+                "advisory_id" => id, "request_revision" => revision} = entry} = Attributes.decode(body)
+              assert is_binary(id) and is_integer(revision) and revision > 0
+              entry
+            end)
+            ids = Enum.map(entries, & &1["advisory_id"])
+            assert {:ok, %{rows: receipts}} = ImportSession.query(tx, """
+              SELECT advisory_id FROM harklight.advisory_feed_receipts
+              WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND advisory_id=ANY($4::text[])
+              """, scope_params ++ [ids])
+            %{entries: entries, receipts: MapSet.new(receipts, &hd/1)}
+
+          {:error, reason} ->
+            Postgrex.rollback(tx, reason)
+        end
+      end)
+    end
+
+    defp fixture_advisory_prefix(scope, sender, message),
+      do: :crypto.hash(:sha256, Attributes.key({scope, sender, message}))
+
+    defp set_fixture_coverage_high(db, scope, previous, next) do
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        UPDATE pg_temp.fixture_advisory_coverage SET high=$5
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND valid AND high=$4
+        """, Tuple.to_list(scope) ++ [previous, next])
+      :ok
+    end
+
+    defp append_and_invalidate_advisory(db, scope, high, position, body) do
+      append_fixture_advisory(db, scope, high, position, body)
+      set_fixture_advisory_validity(db, scope, false)
+    end
+
+    defp append_fixture_advisory(db, scope, high, position, body) do
+      set_fixture_advisory_high(db, scope, high, position)
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        INSERT INTO harklight.advisory_feed_entries (person_id,origin_key,session_handle,position,body)
+        VALUES ($1,$2,$3,$4,$5)
+        """, Tuple.to_list(scope) ++ [position, body])
+      assert {:error, :fixture_coverage_unavailable} = fixture_advisory_coverage(db, scope)
+    end
+
+    defp restore_fixture_advisory(db, scope, high, position, body) do
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        DELETE FROM harklight.advisory_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=$4 AND body=$5
+        """, Tuple.to_list(scope) ++ [position, body])
+      set_fixture_advisory_high(db, scope, position, high)
+    end
+
+    defp set_fixture_advisory_high(db, scope, previous, next) do
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        UPDATE harklight.allocation_highs SET high=$5
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed' AND high=$4
+        """, Tuple.to_list(scope) ++ [previous, next])
+      :ok
+    end
+
+    defp set_fixture_advisory_validity(db, scope, valid) do
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        UPDATE pg_temp.fixture_advisory_coverage SET valid=$4
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3
+        """, Tuple.to_list(scope) ++ [valid])
+      :ok
+    end
+
+    defp fixture_advisory_state(db, scope, position) do
+      assert {:ok, %{rows: rows}} = ImportSession.query(db, """
+        SELECT coalesce((SELECT high FROM harklight.allocation_highs
+          WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'), 0),
+          (SELECT body FROM harklight.advisory_feed_entries
+          WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=$4)
+        """, Tuple.to_list(scope) ++ [position])
+      rows
+    end
+
+    defp fixture_advisory_coverage(db, scope) do
+      assert {:ok, %{rows: rows}} = ImportSession.query(db, """
+        SELECT covered.high
+        FROM pg_temp.fixture_advisory_coverage AS covered
+        LEFT JOIN harklight.allocation_highs AS allocation
+          ON allocation.person_id=covered.person_id AND allocation.origin_key=covered.origin_key
+          AND allocation.session_handle=covered.session_handle AND allocation.kind='advisory_feed'
+        WHERE covered.person_id=$1 AND covered.origin_key=$2 AND covered.session_handle=$3
+          AND covered.valid AND covered.high=coalesce(allocation.high, 0)
+        """, Tuple.to_list(scope))
+
+      case rows do
+        [[high]] -> {:ok, high}
+        [] -> {:error, :fixture_coverage_unavailable}
+      end
+    end
+
+    defp sealed_advisory_evidence(db, identity) do
+      assert {:ok, %{rows: facts}} = ImportSession.query(db, """
+        SELECT family,address,body FROM harklight.compatibility_facts
+        WHERE family=ANY($1::text[]) ORDER BY family,address
+        """, [AdvisoryPositions.fact_families()])
+      assert {:ok, %{rows: checkpoints}} = ImportSession.query(db, """
+        SELECT family,last_ordinal,cumulative_sha256 FROM harklight.import_checkpoints
+        WHERE import_id=$1 AND family=ANY($2::text[]) ORDER BY family
+        """, [identity.id, AdvisoryPositions.checkpoint_families()])
+      {facts, checkpoints}
+    end
+
+    defp render_imported_advisories({person, origin, _} = scope, key, item, entries, receipts) do
+      alias AttentionServer.{Engine, RouteBIndex}
+      alias AttentionServer.AgentAPI.Advisories
+      alias AttentionServer.Repository.Postgres.{BounceContext, EntryViews, Items}
+
+      assert {:ok, ^key, record} = Items.agent_item({person, origin}, item)
+      assert :ok = EntryViews.ready(person, item)
+      assert {:ok, %{rows: [[body]]}} =
+        Transaction.query("""
+        SELECT body FROM harklight.compatibility_facts
+        WHERE family='bounce_revisions' AND address=$1
+        """, [Attributes.key({:row, :bounce_revisions, key})])
+      assert {:ok, %{current_substantive_revision: current} = state} = Attributes.decode(body)
+      assert current == record.revision
+      assert {:ok, discussed?} = BounceContext.discussed(key)
+
+      index = Enum.reduce(entries, %{RouteBIndex.new() | agent_feed?: true}, fn entry, acc ->
+        RouteBIndex.put_advisory(acc, key, entry["advisory_seq"])
+      end)
+      entries = Map.new(entries, &{&1["advisory_seq"], &1})
+
+      engine = %Engine{
+        messages: %{key => record},
+        advisory_feeds: %{scope => %{entries: entries, receipts: receipts}},
+        bounce_revisions: %{key => state},
+        bounce_discussed_messages: if(discussed?, do: MapSet.new([key]), else: MapSet.new()),
+        route_b_index: index
+      }
+
+      {:ok, Advisories.for_message(engine, {person, origin}, key)}
     end
 
     defp verify_feeds(db, bundle, manifest) do

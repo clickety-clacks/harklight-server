@@ -4,7 +4,14 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   alias AttentionServer.{ChangeLog, Conversation, Engine}
   alias AttentionServer.ClientAPI.{AgentResources, Resources}
   alias AttentionServer.Repository.AgentItems
-  alias AttentionServer.Repository.Postgres.{Attributes, Items, Transaction}
+  alias AttentionServer.Repository.Postgres.{
+    Attributes,
+    BounceContext,
+    EntryViews,
+    Items,
+    LegacyAdvisories,
+    Transaction
+  }
   alias AttentionServer.Store.AuthSchema
 
   @max_position 9_223_372_036_854_775_807
@@ -110,34 +117,49 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
   defp facts({person, origin} = scope, key, record) do
     session = {person, origin, record.session_handle}
 
-    with :ok <- supported_advisories(session, record),
+    with {:ok, advisories} <- advisory_facts(scope, key, record),
          {:ok, availability} <- fact(:origin_sessions, session),
          {:ok, terminal} <- terminal_delivery(scope, key, record) do
-      {:ok,
-       struct!(Engine, Map.merge(terminal, %{
-         messages: %{key => record},
-         origin_sessions: %{session => availability}
-       }))}
+      facts =
+        advisories
+        |> Map.merge(terminal)
+        |> Map.merge(%{
+          messages: %{key => record},
+          origin_sessions: %{session => availability}
+        })
+
+      {:ok, struct!(Engine, facts)}
     end
   end
 
-  # Legacy advisories lack a relational per-message key. Keep that scope
-  # unavailable until it has an indexed projection, instead of scanning
-  # every advisory in the session on an item read.
-  # Live item advisories also depend on the derived person-discussed index.
-  # Terminal items make their current advisories moot without that index.
-  defp supported_advisories(_session, %{"item_advisories" => advisories, terminal: nil})
-       when map_size(advisories) > 0, do: {:error, :storage_unavailable}
+  def advisory_facts({person, origin}, {person, _, _} = key, record) do
+    with {:ok, legacy} <- LegacyAdvisories.facts({person, origin, record.session_handle}, key),
+         {:ok, context} <- advisory_context(key, record, legacy) do
+      {:ok, Map.merge(legacy, context)}
+    end
+  end
 
-  defp supported_advisories({person, origin, handle}, _record) do
-    case Transaction.query(
-           """
-           SELECT EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
-             WHERE person_id = $1 AND origin_key = $2 AND session_handle = $3)
-           """,
-           [person, origin, handle]
-         ) do
-      {:ok, %{rows: [[false]]}} -> :ok
+  defp advisory_context(key, %{terminal: nil} = record, legacy) do
+    item_notices = Map.get(record, "item_advisories", %{})
+
+    if map_size(legacy) > 0 or map_size(item_notices) > 0,
+      do: pending_advisory_context(key, record),
+      else: {:ok, %{}}
+  end
+
+  defp advisory_context(_key, _record, _legacy), do: {:ok, %{}}
+
+  defp pending_advisory_context({person, _, _} = key, record) do
+    with :ok <- EntryViews.ready(person, Resources.item_id(record)),
+         {:ok, %{current_substantive_revision: current} = state} when is_integer(current) <-
+           fact(:bounce_revisions, key),
+         {:ok, discussed?} <- BounceContext.discussed(key) do
+      {:ok, %{
+        bounce_revisions: %{key => state},
+        bounce_discussed_messages: if(discussed?, do: MapSet.new([key]), else: MapSet.new())
+      }}
+    else
+      {:error, _} = error -> error
       _ -> {:error, :storage_unavailable}
     end
   end

@@ -17,11 +17,20 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
 
   defp snapshot_item?(_row), do: false
 
+  def results(items, mark) do
+    Enum.map(items, fn %{"item_id" => item, "request_revision" => revision} = row ->
+      Map.put(row, "outcome", Atom.to_string(mark.(item, revision)))
+    end)
+  end
+
+  def target("shared_" <> _), do: :shared
+  def target(_), do: :ordinary
+
   def eligible(record, revision) do
     terminal = Map.get(record, :terminal)
 
     cond do
-      not fyi?(record.message) -> :ineligible
+      not Message.fyi?(record.message) -> :ineligible
       Map.has_key?(record, "full_bounced_at_ms") -> :ineligible
       match?(%{state: "retracted"}, terminal) -> :ineligible
       match?(%{"state" => "retracted"}, terminal) -> :ineligible
@@ -32,8 +41,11 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
     end
   end
 
-  defp fyi?(%{"message_type" => type}), do: type == "fyi"
-  defp fyi?(message), do: not Message.request_for_alert?(message)
+  def operation(%{message: message}) do
+    if message["answer_ui"] == Message.seen_descriptor(),
+      do: :answer,
+      else: :seen
+  end
 
   defp seen_answer?(%{terminal: %{state: "answered"} = terminal} = record),
     do: match?(%{"kind" => "seen"}, Resources.answer_outcome(record, terminal))

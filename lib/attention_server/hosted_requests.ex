@@ -9,9 +9,10 @@ defmodule AttentionServer.HostedRequests do
 
   import Plug.Conn
 
-  alias AttentionServer.{BrowserAuth, Diagnostics, JSON, Relay}
+  alias AttentionServer.{BrowserAuth, ConnectorGrants, Diagnostics, JSON, Relay}
 
   @max_body 4 * 1024
+  @connector_operations %{"send" => :send, "updates" => :updates, "reply" => :reply}
 
   @impl Plug
   def init(opts), do: %{relay: Keyword.fetch!(opts, :relay), groups: Keyword.get(opts, :groups, false) == true}
@@ -37,6 +38,17 @@ defmodule AttentionServer.HostedRequests do
         send_resp(conn, 404, "")
 
       {"POST", "/accounts", _} -> with_request(conn, &create_account(&1, &2, opts))
+
+      {"POST", "/connector-grants", _} ->
+        with_request(conn, &connector(&1, opts.relay, :provision, nil, &2))
+
+      {"POST", _, ["connector-grants", id, operation]}
+      when is_map_key(@connector_operations, operation) ->
+        with_request(conn, &connector(&1, opts.relay, Map.fetch!(@connector_operations, operation), id, &2))
+
+      {"DELETE", _, ["connector-grants", id]} ->
+        connector(conn, opts.relay, :revoke, id, nil)
+
       {"POST", "/algorithm", _} -> with_request(conn, &set_algorithm(&1, &2, opts))
       {"POST", "/sign-in-links", _} -> with_request(conn, &create_sign_in_link(&1, &2, opts))
       {"POST", "/delivery-state", _} -> with_request(conn, &set_delivery_state(&1, &2, opts))
@@ -46,6 +58,9 @@ defmodule AttentionServer.HostedRequests do
 
       {"POST", _, ["persons", person, "notices"]} ->
         with_request(conn, &create_notice(&1, &2, opts.relay, person))
+
+      {"POST", "/session-link-tokens", _} ->
+        with_request(conn, &create_session_link_token(&1, &2, opts.relay))
 
       {"POST", "/session-grants", _} ->
         with_request(conn, &create_session_grant(&1, &2, opts))
@@ -61,6 +76,25 @@ defmodule AttentionServer.HostedRequests do
       Diagnostics.failure(:hosted_http, :request_dispatch, error, :outcome_unknown)
       reraise error, __STACKTRACE__
   end
+
+  defp connector(conn, relay, operation, id, body) do
+    case relay |> Relay.connector_grant(operation, id, body) |> ConnectorGrants.response() do
+      :ok -> send_resp(conn, 204, "")
+      {:ok, value} -> json(conn, 200, value)
+      {:error, :invalid_message, field} ->
+        response = %{"error" => "invalid_message"}
+        json(conn, 400, if(is_binary(field), do: Map.put(response, "field", field), else: response))
+
+      {:error, reason} -> json(conn, connector_status(reason), %{"error" => Atom.to_string(reason)})
+    end
+  end
+
+  defp connector_status(:invalid_request), do: 400
+  defp connector_status(:account_paused), do: 403
+  defp connector_status(:not_found), do: 404
+  defp connector_status(:grant_revoked), do: 410
+  defp connector_status(:storage_unavailable), do: 503
+  defp connector_status(_conflict), do: 409
 
   defp agent_connected(conn, relay, person) do
     case Relay.hosted_agent_connected(relay, person) do
@@ -139,6 +173,16 @@ defmodule AttentionServer.HostedRequests do
       {:error, :invalid_account_ref} -> json(conn, 400, %{"error" => "invalid_account_ref"})
       {:error, :storage_unavailable} -> json(conn, 503, %{"error" => "storage_unavailable"})
       {:error, reason} -> json(conn, 500, %{"error" => to_string(reason)})
+    end
+  end
+
+  defp create_session_link_token(conn, request, relay) do
+    case Relay.issue_hosted_phone_link(relay, request) do
+      {:ok, token} -> json(conn, 200, %{"token" => token})
+      {:error, :disabled} -> json(conn, 404, %{"error" => "not_found"})
+      {:error, :not_hosted} -> json(conn, 404, %{"error" => "unknown_person"})
+      {:error, :invalid_request} -> json(conn, 400, %{"error" => "invalid_request"})
+      _ -> json(conn, 503, %{"error" => "storage_unavailable"})
     end
   end
 

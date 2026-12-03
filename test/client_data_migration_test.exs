@@ -17,7 +17,38 @@ defmodule AttentionServer.ClientDataMigrationTest do
     ]
   }
 
-  @budget %{memory: 4 * 1024 * 1024 * 1024, disk: 4 * 1024 * 1024 * 1024, uploads: 0}
+  @budget %{memory: 4 * 1024 * 1024 * 1024, disk: 4 * 1024 * 1024 * 1024}
+
+  test "retained-data migration never canonicalizes legacy Progress or its history" do
+    message = %{"message_type" => "fyi", "title" => "Working", "progress" => %{"percent" => 10},
+      "answer_ui" => AttentionServer.Message.seen_descriptor()}
+    revision = %{"kind" => "revision", "message" => message}
+    engine = %{Engine.new() |
+      messages: %{@key => %{message: message, revisions: %{1 => message}}},
+      conversation_events: %{{"A", 1} => %{key: @key, payload: revision}},
+      origin_feeds: %{{"A", "origin"} => %{entries: %{1 => revision}}}}
+    {prepared, _touched} = AttentionServer.Store.ClientDataMigration.prepare(engine)
+    assert prepared.messages == engine.messages
+    assert prepared.conversation_events == engine.conversation_events
+    assert prepared.origin_feeds == engine.origin_feeds
+    assert prepared.messages[@key].message["message_type"] == "fyi"
+  end
+
+  test "legacy Progress retains its stored kind through conversion and restart", %{tmp_dir: directory} do
+    path = Path.join(directory, "legacy-progress.sqlite3")
+    seed_retained_snapshot(path, %{"message_type" => "fyi", "progress" => %{"percent" => 10},
+      "answer_ui" => AttentionServer.Message.seen_descriptor()})
+    assert {:ok, :converted} = Store.convert_stopped(path, @budget, 30)
+    assert {:ok, converted} = Store.open(path, :keyed)
+    assert converted.engine.messages[@key].message["message_type"] == "fyi"
+    assert converted.engine.messages[@key].revisions[1]["message_type"] == "fyi"
+    assert :ok = Store.close(converted)
+    assert {:ok, relay} = Relay.start_link(store_path: path)
+    record = :sys.get_state(relay).store.engine.messages[@key]
+    assert record.message["message_type"] == "fyi"
+    assert AttentionServer.Message.progress_message?(record.message)
+    assert :ok = GenServer.stop(relay)
+  end
 
   test "stopped conversion rewrites retained data atomically before the Relay serves it", %{
     tmp_dir: directory
@@ -219,7 +250,7 @@ defmodule AttentionServer.ClientDataMigrationTest do
     ])
   end
 
-  defp seed_retained_snapshot(path) do
+  defp seed_retained_snapshot(path, extra_message \\ %{}) do
     PreChangeLogStore.write(path, fn store ->
       store =
         store
@@ -239,7 +270,7 @@ defmodule AttentionServer.ClientDataMigrationTest do
             "created_at" => 1,
             "title" => "Historical FYI",
             "answer_ui" => @seen
-          }
+          } |> Map.merge(extra_message)
         })
 
       {%{"type" => "ok"}, store} =
@@ -257,7 +288,21 @@ defmodule AttentionServer.ClientDataMigrationTest do
             entry["kind"] == "discussion",
             do: entry
 
-      PreChangeLogStore.origin_ack(store, "origin", @discussion_feed_seq)
+      store = PreChangeLogStore.origin_ack(store, "origin", @discussion_feed_seq)
+      if Map.has_key?(extra_message, "progress") do
+        # The fixture writer uses current admission code. Restore the historical
+        # representation before serializing the stopped store under test.
+        old_kind = fn message -> Map.put(message, "message_type", "fyi") end
+        record = store.engine.messages[@key]
+        record = %{record | message: old_kind.(record.message),
+          revisions: Map.new(record.revisions, fn {n, message} -> {n, old_kind.(message)} end)}
+        next = Engine.put_message(store.engine, @key, record)
+        {:ok, historical} = Store.commit(store, next,
+          %{person: "A", actor: "fixture", action: "historical_progress"})
+        historical
+      else
+        store
+      end
     end)
   end
 end

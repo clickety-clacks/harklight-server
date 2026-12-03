@@ -116,7 +116,7 @@ defmodule AttentionServer.Store.RecordCodec do
       :persons, :people_profiles, :owners, :pending_enrollments, :pending_history, :join_invitations,
       :browser_sign_ins, :maintainer_grants, :devices, :agents, :sender_grants,
       :source_report_grants, :enrollment_read_grants, :free_order_highs, :conversation_highs,
-      :conversation_cursors, :subscriptions, :cursors, :hosted_accounts, :hosted_organizations,
+      :conversation_cursors, :subscriptions, :cursors, :hosted_accounts, :connector_grants, :hosted_organizations,
       :local_organizations, :groups, :hosted_group_refs, :delivery_states,
       :algorithm_choices, :alert_choices, :push_bindings, :bounce_levels
     ]

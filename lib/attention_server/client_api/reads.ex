@@ -290,11 +290,18 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   @doc false
-  def get_postgres_me(conn, %Context{} = ctx, mode, flags_path, upload_cap) do
+  def get_postgres_me(conn, %Context{} = ctx, mode, flags_path, upload_cap),
+    do: postgres_me(conn, ctx, {:certificate, mode}, mode, flags_path, upload_cap)
+
+  @doc false
+  def get_postgres_web_me(conn, %Context{} = ctx, mode, flags_path, upload_cap),
+    do: postgres_me(conn, ctx, :web, mode, flags_path, upload_cap)
+
+  defp postgres_me(conn, ctx, auth, mode, flags_path, upload_cap) do
     result =
       Transaction.snapshot(fn ->
-        with {:ok, %{kind: :device, person: person, key: key} = principal} <-
-               Auth.device(conn, {:postgres, mode}),
+        with {:ok, %{kind: kind, person: person, key: key} = principal} when kind in [:device, :browser] <-
+               postgres_authority(conn, auth),
              {:ok, capability} <- SharedCapability.parse(conn),
              :ok <- SharedAccess.check(person, capability, ctx.shared_features),
              {:ok, view} <- DeviceMe.read(person, key, mode, capability.shared?) do
@@ -304,11 +311,13 @@ defmodule AttentionServer.ClientAPI.Reads do
           response =
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
+            # PostgreSQL recipient writes use the persistent item change stream.
+            |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
-            |> Map.put("sender_names", view.sender_names)
 
+          response = if kind == :device, do: Map.put(response, "sender_names", view.sender_names), else: response
           response =
-            if view.migration?,
+            if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),
               else: response
 
@@ -448,6 +457,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   def respond(conn, result, etag_of \\ &etag/1)
 
   def respond(conn, {:ok, body}, etag_of) do
+    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
     tag = Projection.run(Projection.response_key(body), fn -> etag_of.(body) end)
 
     conn = read_headers(conn, tag)
@@ -934,7 +944,8 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.new(&{&1, Map.get(flags, &1) == true})
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)
-        |> Map.put("choice_notes", true),
+        |> Map.put("choice_notes", true)
+        |> Map.put("progress_kind", true),
       "limits" => %{
         "upload_cap_bytes_per_file" => if(upload_cap == :none, do: "none", else: upload_cap),
         "inline_decoded_bytes_per_entry" => ConversationFiles.inline_limit(),
@@ -1071,15 +1082,7 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp principal(_engine, _who), do: {:error, :unauthorized}
 
-  defp browser_render_principal(%{person: person} = who) do
-    %{
-      person: person,
-      # Internal only: never an origin, never sent or logged.
-      key: "browser:" <> Base.url_encode64(to_string(Map.get(who, :session_id))),
-      kind: :browser,
-      senders: MapSet.new()
-    }
-  end
+  defp browser_render_principal(who), do: Resources.browser_principal(who)
 
   # Ranks are stored by the change log's rank hook, once per change (review
   # findings F3/F5). A read pages from that stored order. Only a person with

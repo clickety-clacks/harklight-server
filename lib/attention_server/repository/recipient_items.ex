@@ -44,7 +44,8 @@ defmodule AttentionServer.Repository.RecipientItems do
     end
   end
 
-  defp item_viewer(%{kind: :browser} = principal, _sender, _origin), do: {:ok, principal}
+  defp item_viewer(%{kind: :browser} = principal, _sender, _origin),
+    do: {:ok, Resources.browser_principal(principal)}
   defp item_viewer(%{kind: :device, key: key} = principal, _sender, key), do: {:ok, principal}
 
   defp item_viewer(%{kind: :device, person: person, key: key} = principal, sender, _origin) do

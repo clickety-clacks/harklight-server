@@ -85,6 +85,7 @@ defmodule AttentionServer.Engine do
             subscriptions: %{},
             cursors: %{},
             hosted_accounts: %{},
+            connector_grants: %{},
             hosted_organizations: %{},
             local_organizations: %{},
             delivery_states: %{},
@@ -2322,6 +2323,13 @@ defmodule AttentionServer.Engine do
   end
 
   @doc false
+  def request_connector_command(engine, {person, origin, sender}, %{"type" => type} = command, now)
+      when type in ["forward", "conversation_reply"] do
+    principal = %{person: person, key: origin, connector_sender: sender}
+    run_command(engine, principal, command, now)
+  end
+
+  @doc false
   def request_account_retract(engine, key, %{"type" => "conversation_withdraw"} = command, now) do
     case account_device_principal(engine, key) do
       {:ok, principal} ->
@@ -2445,7 +2453,8 @@ defmodule AttentionServer.Engine do
     end)
   end
 
-  defp due_default?(%{terminal: nil} = record, now_ms)
+  @doc false
+  def due_default?(%{terminal: nil} = record, now_ms)
        when not is_map_key(record, "full_bounced_at_ms") do
     accepted_at = Map.get(record, :revision_accepted_at, Map.get(record, :accepted_at))
 
@@ -2455,25 +2464,11 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp due_default?(_, _), do: false
+  def due_default?(_, _), do: false
 
   defp commit_default_answer(engine, {person, _sender, _id} = key, record, now_ms) do
-    accepted_at = Map.get(record, :revision_accepted_at, Map.get(record, :accepted_at))
-    default = Message.default_answer(record.message, accepted_at)
     {next, seq} = next_seq(engine, person)
-
-    terminal = %{
-      state: "answered",
-      by: "default",
-      answer_present: true,
-      answer: default.value,
-      actor: nil,
-      actor_id: nil,
-      actor_kind: :server,
-      op_id: nil,
-      seq: seq,
-      at: now_ms
-    }
+    terminal = default_terminal_record(record, seq, now_ms)
 
     next =
       next
@@ -2495,6 +2490,25 @@ defmodule AttentionServer.Engine do
     else
       next
     end
+  end
+
+  @doc false
+  def default_terminal_record(record, seq, now_ms) do
+    accepted_at = Map.get(record, :revision_accepted_at, Map.get(record, :accepted_at))
+    default = Message.default_answer(record.message, accepted_at)
+
+    %{
+      state: "answered",
+      by: "default",
+      answer_present: true,
+      answer: default.value,
+      actor: nil,
+      actor_id: nil,
+      actor_kind: :server,
+      op_id: nil,
+      seq: seq,
+      at: now_ms
+    }
   end
 
   @doc "Projects retained events to one current device, without advancing a cursor."
@@ -3743,7 +3757,7 @@ defmodule AttentionServer.Engine do
              do: :ok,
              else: {:error, "files"}
            ),
-         true <- sender_allowed?(engine, person, device, original_message["sender_id"]) do
+         true <- forward_sender_allowed?(engine, principal, original_message["sender_id"]) do
       accepted_at = Map.get(principal, :request_at, System.system_time(:millisecond))
       {message, field_warnings} = Message.normalize_optional_fields(original_message, accepted_at)
 
@@ -3770,6 +3784,7 @@ defmodule AttentionServer.Engine do
               Message.admit_answer_ui(message, Enum.map(files, & &1["name"]))
 
             message = if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
+            message = Message.normalize_kind(message)
 
             commit_forward(
               engine,
@@ -3792,6 +3807,11 @@ defmodule AttentionServer.Engine do
       false -> failure("sender_not_authorized")
     end
   end
+
+  defp forward_sender_allowed?(_engine, %{connector_sender: sender}, sender), do: true
+
+  defp forward_sender_allowed?(engine, %{person: person, key: key}, sender),
+    do: sender_allowed?(engine, person, key, sender)
 
   defp commit_forward(
          engine,
@@ -4150,32 +4170,7 @@ defmodule AttentionServer.Engine do
       record ->
         {next, seq} = next_seq(engine, person)
 
-        terminal = %{
-          state: if(answer?, do: "answered", else: frame["state"]),
-          at: if(answer?, do: committed_at, else: frame["at"]),
-          by: if(answer?, do: "answer", else: Map.get(frame, "by")),
-          answer_present: answer?,
-          answer: if(answer?, do: frame["answer"], else: nil),
-          actor: actor,
-          actor_id: actor_id,
-          actor_kind: kind,
-          op_id: op,
-          seq: seq
-        }
-
-        # Client API v2 records which answer path was taken (contract rulings
-        # round 16); today's frames carry none, so their terminals keep their shape.
-        terminal =
-          if answer? and is_binary(frame["answer_path"]),
-            do: Map.put(terminal, :answer_path, frame["answer_path"]),
-            else: terminal
-
-        # A choice's optional note (features.choice_notes) is kept beside the
-        # stored answer, which stays the choice's raw value.
-        terminal =
-          if answer? and is_binary(frame["answer_note"]),
-            do: Map.put(terminal, :answer_note, frame["answer_note"]),
-            else: terminal
+        terminal = terminal_record(frame, answer?, %{key: actor, id: actor_id, kind: kind}, op, seq, committed_at)
 
         reply =
           %{"seq" => seq}
@@ -4233,6 +4228,33 @@ defmodule AttentionServer.Engine do
           end
 
         {:ok, next, reply}
+    end
+  end
+
+  @doc false
+  def terminal_record(frame, answer?, actor, op, seq, committed_at) do
+    terminal = %{
+      state: if(answer?, do: "answered", else: frame["state"]),
+      at: if(answer?, do: committed_at, else: frame["at"]),
+      by: if(answer?, do: "answer", else: Map.get(frame, "by")),
+      answer_present: answer?,
+      answer: if(answer?, do: frame["answer"], else: nil),
+      actor: actor.key,
+      actor_id: actor.id,
+      actor_kind: actor.kind,
+      op_id: op,
+      seq: seq
+    }
+
+    # Preserve the choice value independently of its optional path and note.
+    if answer? do
+      Enum.reduce([{:answer_path, frame["answer_path"]}, {:answer_note, frame["answer_note"]}],
+        terminal, fn
+          {key, value}, acc when is_binary(value) -> Map.put(acc, key, value)
+          _, acc -> acc
+        end)
+    else
+      terminal
     end
   end
 
@@ -4403,12 +4425,7 @@ defmodule AttentionServer.Engine do
          :ok <- valid_global_id(frame),
          :ok <- valid_no_selectors(frame),
          true <- is_integer(frame["request_revision"]) and frame["request_revision"] > 0 do
-      semantic = %{
-        "type" => "message_open",
-        "sender_id" => frame["sender_id"],
-        "message_id" => frame["message_id"],
-        "request_revision" => frame["request_revision"]
-      }
+      semantic = open_semantic(frame)
 
       case receipt(engine, person, device, frame["op_id"], semantic) do
         {:duplicate, reply} ->
@@ -4429,41 +4446,15 @@ defmodule AttentionServer.Engine do
                    Map.get(record, :revisions, %{1 => record.message}),
                    frame["request_revision"]
                  ) do
-                sub =
-                  get_in(engine.bounce_revisions, [
-                    key,
-                    :raw_to_substantive,
-                    frame["request_revision"]
-                  ])
-
-                engine =
-                  BounceDecision.evaluate_before_open(engine, key, sub, principal.request_at)
-
-                case AttentionServer.BounceDecision.record_open(
+                case BounceDecision.open_at(
                        engine,
                        key,
                        record,
-                       frame["request_revision"]
+                       frame["request_revision"],
+                       principal.request_at
                      ) do
-                  {:ok, next, substantive_revision} ->
-                    next =
-                      if BounceDecision.opened?(engine, key, substantive_revision),
-                        do: next,
-                        else:
-                          BounceDecision.remember_open_time(
-                            next,
-                            key,
-                            substantive_revision,
-                            principal.request_at
-                          )
-
-                    reply = %{
-                      "op_id" => frame["op_id"],
-                      "sender_id" => frame["sender_id"],
-                      "message_id" => frame["message_id"],
-                      "request_revision" => frame["request_revision"],
-                      "opened" => true
-                    }
+                  {:ok, next, _substantive_revision} ->
+                    reply = open_reply(frame)
 
                     {:ok, save_receipt(next, person, device, frame["op_id"], semantic, reply),
                      reply}
@@ -4483,6 +4474,14 @@ defmodule AttentionServer.Engine do
   end
 
   defp message_open(_engine, _principal, _frame), do: failure("forbidden")
+
+  @doc false
+  def open_semantic(frame),
+    do: frame |> Map.take(~w(sender_id message_id request_revision)) |> Map.put("type", "message_open")
+
+  @doc false
+  def open_reply(frame),
+    do: frame |> Map.take(~w(op_id sender_id message_id request_revision)) |> Map.put("opened", true)
 
   defp conversation_read(engine, %{person: person, key: actor}, frame) do
     with :ok <- valid_op(frame),
@@ -4941,6 +4940,7 @@ defmodule AttentionServer.Engine do
                 message =
                   if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
 
+                message = Message.normalize_kind(message)
                 field_warnings = normalized_warnings ++ screen_warnings
 
                 updated =
@@ -5066,9 +5066,15 @@ defmodule AttentionServer.Engine do
       Map.has_key?(stored, "message_type") and
         (stored["message_type"] != "fyi" or Message.validate_typed_message(stored) == :ok)
 
+    # Preserve legacy untyped revisions that intentionally remove Progress.
+    carried_type =
+      if stored["message_type"] == "progress" and not Map.has_key?(revised, "progress"),
+        do: "fyi",
+        else: stored["message_type"]
+
     revised =
       if not Map.has_key?(revised, "message_type") and carry_type?,
-        do: Map.put(revised, "message_type", stored["message_type"]),
+        do: Map.put(revised, "message_type", carried_type),
         else: revised
 
     if Map.has_key?(revised, "message_type") and not Map.has_key?(revised, "answer_ui") and
@@ -5522,7 +5528,8 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp terminal_semantic(frame, true) do
+  @doc false
+  def terminal_semantic(frame, true) do
     %{
       "type" => "answer",
       "sender_id" => frame["sender_id"],
@@ -5532,7 +5539,7 @@ defmodule AttentionServer.Engine do
     |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note)))
   end
 
-  defp terminal_semantic(frame, false) do
+  def terminal_semantic(frame, false) do
     base = %{
       "type" => "lifecycle",
       "sender_id" => frame["sender_id"],
@@ -5676,41 +5683,7 @@ defmodule AttentionServer.Engine do
       Map.new(engine.push_bindings, fn
         {{^person, _device} = key, %{active: true} = binding} ->
           if high > Map.get(engine.cursors, key, 0) do
-            fresh =
-              binding.pending_high == 0 and binding.pending_conversation_high == 0
-
-            # The first unsent item is eligible at once. Items arriving within
-            # five minutes of the last push, or during an in-flight push, wait
-            # for the end of that window and go out as one push.
-            opens_window? =
-              immediate? or fresh or
-                (binding.state == "sending" and high > binding.pending_high and
-                   is_nil(binding.next_at))
-
-            deadline_at = if opens_window?, do: now_ms, else: binding.deadline_at
-
-            next_at =
-              cond do
-                immediate? -> min(binding.next_at || now_ms, now_ms)
-                opens_window? -> push_open_at(binding, now_ms)
-                true -> binding.next_at
-              end
-
-            state =
-              cond do
-                binding.state in ["sending", "blocked_configuration"] -> binding.state
-                fresh -> "queued"
-                true -> binding.state
-              end
-
-            {key,
-             %{
-               binding
-               | pending_high: max(binding.pending_high, high),
-                 deadline_at: deadline_at,
-                 next_at: next_at,
-                 state: state
-             }}
+            {key, queue_push_binding(binding, high, now_ms, immediate?)}
           else
             {key, binding}
           end
@@ -5720,6 +5693,36 @@ defmodule AttentionServer.Engine do
       end)
 
     replace_rows(engine, :push_bindings, bindings)
+  end
+
+  @doc false
+  def queue_push_binding(binding, high, now_ms, immediate?) do
+    fresh = binding.pending_high == 0 and binding.pending_conversation_high == 0
+
+    # The first unsent item is eligible at once. Items arriving within five
+    # minutes of the last push, or during an in-flight push, share a window.
+    opens_window? =
+      immediate? or fresh or
+        (binding.state == "sending" and high > binding.pending_high and is_nil(binding.next_at))
+
+    deadline_at = if opens_window?, do: now_ms, else: binding.deadline_at
+
+    next_at =
+      cond do
+        immediate? -> min(binding.next_at || now_ms, now_ms)
+        opens_window? -> push_open_at(binding, now_ms)
+        true -> binding.next_at
+      end
+
+    state =
+      cond do
+        binding.state in ["sending", "blocked_configuration"] -> binding.state
+        fresh -> "queued"
+        true -> binding.state
+      end
+
+    %{binding | pending_high: max(binding.pending_high, high), deadline_at: deadline_at,
+                next_at: next_at, state: state}
   end
 
   defp queue_conversation_hint(engine, person, high) do

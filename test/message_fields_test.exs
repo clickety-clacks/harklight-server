@@ -73,13 +73,13 @@ defmodule AttentionServer.MessageFieldsTest do
 
     assert {:error,
             {:typed_message, "message_type_invalid",
-             ~s(message_type must be "fyi" or "request"; got "notice")}} =
+             ~s(message_type must be "fyi", "request" or "progress"; got "notice")}} =
              Message.validate_present_message_type(Map.put(request, "message_type", "notice"))
 
     assert {:error, {:typed_message, "message_type_invalid", reason}} =
              Message.validate_present_message_type(Map.put(request, "message_type", nil))
 
-    assert reason == ~s(message_type must be "fyi" or "request"; got null)
+    assert reason == ~s(message_type must be "fyi", "request" or "progress"; got null)
 
     for invalid_type <- ["FYI", "", 7, false, []] do
       assert {:error, {:typed_message, "message_type_invalid", _}} =
@@ -232,7 +232,7 @@ defmodule AttentionServer.MessageFieldsTest do
     assert seen_reason =~ "remove the action with id \"seen\""
   end
 
-  test "Progress is identified only by a present progress member on a typed FYI" do
+  test "Legacy Progress is recognized by its typed compatibility representation" do
     fyi =
       message()
       |> Map.put("message_type", "fyi")

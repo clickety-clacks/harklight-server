@@ -15,6 +15,7 @@ defmodule AttentionServer.Relay do
   @max_timer_delay_ms 4_294_967_295
   @prioritization_debounce_ms 250
   @hosted_test_states ~w(no-devices device-waiting device-enrolled)
+  @hosted_phone_link_window_ms 600_000
   @hosted_test_label "Test account"
   @hosted_test_device "Test device"
 
@@ -25,6 +26,7 @@ defmodule AttentionServer.Relay do
     BounceDecision,
     BouncePolicy,
     ChangeLog,
+    ConnectorGrants,
     Conversation,
     ConversationFiles,
     Diagnostics,
@@ -316,6 +318,9 @@ defmodule AttentionServer.Relay do
   def create_native_transaction(server, verifier_hash),
     do: GenServer.call(server, {:create_native_transaction, verifier_hash}, :infinity)
 
+  def issue_hosted_phone_link(server, request),
+    do: GenServer.call(server, {:issue_hosted_phone_link, request}, :infinity)
+
   def redeem_native_transaction(server, request),
     do: GenServer.call(server, {:redeem_native_transaction, request}, :infinity)
 
@@ -358,6 +363,10 @@ defmodule AttentionServer.Relay do
 
   def hosted_account_create(server, account_ref),
     do: GenServer.call(server, {:hosted_account_create, account_ref}, :infinity)
+
+  @doc false
+  def connector_grant(server, operation, id, body),
+    do: GenServer.call(server, {:connector_grant, operation, id, body}, :infinity)
 
   @doc """
   Issue a one-use browser sign-in for a hosted person under its server-held owner
@@ -636,6 +645,8 @@ defmodule AttentionServer.Relay do
               sender_names: Keyword.get(opts, :sender_names, %{}),
               join_configuration: Keyword.get(opts, :join_configuration),
               dashboard_origin: Keyword.get(opts, :dashboard_origin),
+              hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
+              hosted_phone_links: %{},
               native_passkeys: Keyword.get(opts, :native_passkeys, false),
               hosted_test_account: Keyword.get(opts, :hosted_test_account),
               deployment_mode: Keyword.get(opts, :deployment_mode, :self_hosted),
@@ -846,6 +857,97 @@ defmodule AttentionServer.Relay do
 
       error ->
         error
+    end
+  end
+
+  defp hosted_phone_configure?(state) do
+    state.hosted_phone_configure and state.deployment_mode == :saas and
+      is_map(state.store.auth_schema)
+  end
+
+  defp issue_hosted_phone_link_request(
+         %{"person_id" => person, "display_name" => name, "email" => email} = request,
+         state
+       )
+       when map_size(request) == 3 and is_binary(person) and byte_size(person) > 0 and
+              is_binary(name) and byte_size(name) > 0 and is_binary(email) and byte_size(email) > 0 do
+    case hosted_record(state.store.engine, person) do
+      {:ok, _} ->
+        now = state.clock.()
+        token = BrowserAuth.new_secret()
+        digest = DeviceProof.digest(token)
+        expires = now + @hosted_phone_link_window_ms
+        grant = %{person: person, name: name, email: email, expires: expires}
+        links = Map.reject(state.hosted_phone_links, fn {_, grant} -> grant.expires <= now end)
+        links = Map.put(links, digest, grant)
+        Process.send_after(self(), {:expire_hosted_phone_link, digest, expires}, @hosted_phone_link_window_ms)
+        {:reply, {:ok, token}, %{state | hosted_phone_links: links}}
+
+      error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp issue_hosted_phone_link_request(_, state), do: {:reply, {:error, :invalid_request}, state}
+
+  defp redeem_hosted_phone_link(
+         %{"token" => token, "public_key" => _, "label" => _, "session_hash" => _, "signature" => _} = request,
+         state
+       )
+       when map_size(request) == 6 do
+    now = state.clock.()
+    store = state.store
+
+    with true <- DeviceProof.secret?(token),
+         digest = DeviceProof.digest(token),
+         {:ok, grant} <- phone_link_grant(state.hosted_phone_links, digest, now),
+         {:ok, _} <- hosted_record(store.engine, grant.person),
+         {:ok, next, redemption, response} <-
+           NativeSignIn.prepare_phone_link(store.db, store.engine, grant.person, request, now) do
+      response = Map.merge(response, %{"display_name" => grant.name, "email" => grant.email})
+
+      case commit_native_redemption(state, next, redemption, response) do
+        {:reply, {:ok, _} = result, committed} ->
+          used = %{used: true, expires: grant.expires}
+          links = Map.put(committed.hosted_phone_links, digest, used)
+          {:reply, result, %{committed | hosted_phone_links: links}}
+
+        error ->
+          error
+      end
+    else
+      false -> {:reply, {:error, :invalid_request}, state}
+      {:error, :not_hosted} -> {:reply, {:error, :link_invalid}, state}
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp redeem_hosted_phone_link(_, state), do: {:reply, {:error, :invalid_request}, state}
+
+  defp phone_link_grant(links, digest, now) do
+    case Map.get(links, digest) do
+      nil -> {:error, :link_invalid}
+      %{expires: expires} when expires <= now -> {:error, :link_expired}
+      %{used: true} -> {:error, :link_used}
+      %{person: _} = grant -> {:ok, grant}
+      _ -> {:error, :link_expired}
+    end
+  end
+
+  defp commit_native_redemption(state, next, redemption, response) do
+    audit = %{
+      person: redemption.person,
+      actor: redemption.device,
+      action: "native_sign_in",
+      native_redemption: redemption
+    }
+
+    case commit(state.store, next, audit) do
+      {:ok, store} ->
+        notify_native_recovery(redemption)
+        {:reply, {:ok, response}, %{state | store: store}}
+
+      _ -> {:reply, {:error, :storage_unavailable}, state}
     end
   end
 
@@ -1460,6 +1562,37 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:delete_hosted_group, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
 
+  defp dispatch_call({:connector_grant, operation, id, body}, _from, %{deployment_mode: :saas} = state) do
+    engine = state.store.engine
+
+    {next, result, touched} =
+      Engine.with_touches(engine, &ConnectorGrants.transition(&1, operation, id, body, state.clock.()))
+
+    if MapSet.size(touched) == 0 do
+      {:reply, result, state}
+    else
+      grant_id = if operation == :provision, do: body["grant_id"], else: id
+      grant = Map.fetch!(next.connector_grants, grant_id)
+      audit = %{person: grant.person, actor: "hosted_component", action: "connector_#{operation}"}
+      next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+
+      case commit(state.store, next, audit) do
+        {:ok, store} ->
+          next_state = %{state | store: store}
+          next_state =
+            if operation in [:send, :reply],
+              do: refresh_pending_set(state, next_state, grant.person),
+              else: next_state
+
+          {:reply, result, next_state}
+        _ -> {:reply, {:error, :storage_unavailable}, state}
+      end
+    end
+  end
+
+  defp dispatch_call({:connector_grant, _, _, _}, _from, state),
+    do: {:reply, {:error, :not_found}, state}
+
   defp dispatch_call({:hosted_agent_connected, person}, _from, state),
     do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
 
@@ -1668,6 +1801,14 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  defp dispatch_call({:redeem_native_transaction, %{"method" => "link_token"} = request}, _from, state) do
+    if hosted_phone_configure?(state) do
+      redeem_hosted_phone_link(request, state)
+    else
+      {:reply, {:error, :disabled}, state}
+    end
+  end
+
   defp dispatch_call({:redeem_native_transaction, %{"token" => _} = request}, _from, state) do
     result =
       with :self_hosted <- state.deployment_mode,
@@ -1702,6 +1843,15 @@ defmodule AttentionServer.Relay do
         result -> result
       end
 
+    methods =
+      case methods do
+        {:ok, available} ->
+          {:ok, if(hosted_phone_configure?(state), do: available ++ ["link_token"], else: available)}
+
+        error ->
+          error
+      end
+
     {:reply, methods, state}
   end
 
@@ -1715,6 +1865,14 @@ defmodule AttentionServer.Relay do
     {:reply, result, state}
   end
 
+  defp dispatch_call({:issue_hosted_phone_link, request}, _from, state) do
+    if hosted_phone_configure?(state) do
+      issue_hosted_phone_link_request(request, state)
+    else
+      {:reply, {:error, :disabled}, state}
+    end
+  end
+
   defp dispatch_call({:redeem_native_transaction, request}, _from, state) do
     case state.store do
       %{auth_schema: %{}, db: db, engine: engine} ->
@@ -1722,20 +1880,7 @@ defmodule AttentionServer.Relay do
 
         case result do
           {:ok, next, redemption, response} ->
-            audit = %{
-              person: redemption.person,
-              actor: redemption.device,
-              action: "native_sign_in",
-              native_redemption: redemption
-            }
-
-            case commit(state.store, next, audit) do
-              {:ok, store} ->
-                notify_native_recovery(redemption)
-                {:reply, {:ok, response}, %{state | store: store}}
-
-              _ -> {:reply, {:error, :storage_unavailable}, state}
-            end
+            commit_native_redemption(state, next, redemption, response)
 
           {:ok, %{"person_id" => person, "device_id" => device} = response} ->
             case Engine.authorized_person(engine, device) do
@@ -2734,15 +2879,26 @@ defmodule AttentionServer.Relay do
           end
 
         with {:ok, previous} <- previous do
+          view = Map.get(state.priority_views, person)
           ranks =
             AttentionServer.ClientAPI.Resources.ranks(
               store.engine,
               person,
-              Map.get(state.priority_views, person),
+              view,
               previous
             )
 
-          ChangeLog.put_ranks(store, person, ranks, cache)
+          basis =
+            case view do
+              %{algorithm: "baseline", basis: "selected"} -> :baseline
+              %{algorithm: "jev-set", basis: "fallback"} -> :jev_fallback
+              %{algorithm: "jev-set", basis: "selected", engine_entries: entries} ->
+                {:jev_selected, entries}
+
+              _ -> nil
+            end
+
+          ChangeLog.put_ranks(store, person, ranks, cache, basis)
         end
       else
         {:ok, nil, nil}
@@ -2802,6 +2958,16 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_info({:agent_feed_activity, action, scope}, state) do
     {:noreply, AttentionServer.AgentAPI.FeedActivity.handle_info(action, scope, state)}
+  end
+
+  defp dispatch_info({:expire_hosted_phone_link, digest, expires}, state) do
+    links =
+      case Map.get(state.hosted_phone_links, digest) do
+        %{expires: ^expires} -> Map.put(state.hosted_phone_links, digest, %{expires: expires})
+        _ -> state.hosted_phone_links
+      end
+
+    {:noreply, %{state | hosted_phone_links: links}}
   end
 
   defp dispatch_info(:change_log_prune, state) do
@@ -3392,14 +3558,10 @@ defmodule AttentionServer.Relay do
     view =
       cond do
         choice == "baseline" ->
-          %{
-            algorithm: "baseline",
-            basis: "selected",
-            entries: Placement.place(choice, items, [], nil)
-          }
+          Placement.baseline_view(items)
 
         not jev_ready?(state) ->
-          fallback_view(items)
+          Placement.fallback_view(items)
 
         match?(%{algorithm: "jev-set", basis: "selected"}, previous) ->
           %{
@@ -3415,7 +3577,7 @@ defmodule AttentionServer.Relay do
           }
 
         true ->
-          fallback_view(items)
+          Placement.fallback_view(items)
       end
 
     put_priority_view(state, person, view, reply_summary)
@@ -3426,13 +3588,6 @@ defmodule AttentionServer.Relay do
       do: state,
       else: ensure_priority_view(state, person)
   end
-
-  defp fallback_view(items),
-    do: %{
-      algorithm: "jev-set",
-      basis: "fallback",
-      entries: Placement.place("baseline", items, [], nil)
-    }
 
   defp put_priority_view(state, person, view, reply_summary) do
     previous = Map.get(state.priority_views, person)
@@ -3459,86 +3614,11 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  # Display metadata is added only to public baseline/fallback entries. Internal
-  # engine_entries and every score/bounce path remain unscored.
-  defp urgency_display_priority(entry, engine, person) do
-    message =
-      case Map.get(engine.messages, {person, entry["sender_id"], entry["message_id"]}) do
-        %{message: message} -> message
-        _ -> nil
-      end
-
-    Map.put(entry, "priority", Message.effective_urgency(message))
-  end
-
   defp publish_priority_view(state, person, view, previous, engine_entries, reply_summary) do
-    engine = state.store.engine
+    {shown, engine_entries} =
+      Placement.client_view(state.store.engine, person, view, engine_entries, reply_summary)
 
-    engine_entries =
-      Enum.reject(engine_entries, fn entry ->
-        key = {person, entry["sender_id"], entry["message_id"]}
-        BounceDecision.fully_bounced?(engine.messages[key])
-      end)
-
-    reply_summary =
-      Map.reject(reply_summary, fn {{sender, id}, _} ->
-        BounceDecision.fully_bounced?(engine.messages[{person, sender, id}])
-      end)
-
-    {replies, messages} = Enum.split_with(engine_entries, &Map.has_key?(&1, "conversation_seq"))
-
-    shown =
-      view
-      |> Map.take([:algorithm, :basis, :reason])
-      |> Map.put(:entries, Placement.grouped(messages))
-      |> Map.put(:replies, Enum.sort_by(replies, & &1["conversation_seq"]))
-      |> Map.put(
-        :list_items,
-        Placement.list_items(
-          state.store.engine,
-          person,
-          engine_entries,
-          reply_summary,
-          view.algorithm
-        )
-      )
-
-    # Baseline entries follow the list order. Ranks read the entries through
-    # message_entries_by_identity, where the first entry for an identity wins.
-    shown =
-      if view.algorithm == "baseline" do
-        entries_by_id = Map.new(messages, &{Placement.identity(&1), &1})
-
-        ordered_messages =
-          shown.list_items
-          |> Enum.filter(&(&1["kind"] == "message"))
-          |> Enum.flat_map(fn row ->
-            case Map.get(entries_by_id, Placement.identity(row)) do
-              nil -> []
-              entry -> [entry]
-            end
-          end)
-
-        Map.put(shown, :entries, ordered_messages)
-      else
-        shown
-      end
-
-    shown =
-      if view.algorithm == "baseline" or view.basis == "fallback" do
-        decorate = fn entries ->
-          Enum.map(entries, &urgency_display_priority(&1, state.store.engine, person))
-        end
-
-        shown |> Map.update!(:entries, decorate) |> Map.update!(:replies, decorate)
-      else
-        shown
-      end
-
-    # The first entry for an identity wins.
-    message_entries_by_identity =
-      shown.entries |> Enum.reverse() |> Map.new(&{Placement.identity(&1), &1})
-
+    message_entries_by_identity = shown.message_entries_by_identity
     comparable = Map.take(shown, [:algorithm, :basis, :reason, :entries, :replies, :list_items])
 
     if previous &&
@@ -3753,7 +3833,7 @@ defmodule AttentionServer.Relay do
 
                 put_scored_priority_view(state, person, items, entries, reply_summary)
               else
-                {put_priority_view(state, person, fallback_view(items), reply_summary), false}
+                {put_priority_view(state, person, Placement.fallback_view(items), reply_summary), false}
               end
 
             state =
@@ -3786,7 +3866,7 @@ defmodule AttentionServer.Relay do
 
           _ ->
             state
-            |> put_priority_view(person, fallback_view(items), reply_summary)
+            |> put_priority_view(person, Placement.fallback_view(items), reply_summary)
             |> schedule_priority_retry(person, 1)
         end
       else
@@ -3847,7 +3927,7 @@ defmodule AttentionServer.Relay do
       {:error, reason} ->
         Diagnostics.failure(:bounce_schedule, :score_selection_commit, reason, :unavailable)
 
-        {put_priority_view(state, person, fallback_view(items), reply_summary), true}
+        {put_priority_view(state, person, Placement.fallback_view(items), reply_summary), true}
     end
   end
 
@@ -3934,7 +4014,7 @@ defmodule AttentionServer.Relay do
 
   defp set_fallback_priority_view(state, person) do
     {items, reply_summary} = Placement.ranking_projection(state.store.engine, person)
-    put_priority_view(state, person, fallback_view(items), reply_summary)
+    put_priority_view(state, person, Placement.fallback_view(items), reply_summary)
   end
 
   defp clear_priority_cache(state, person) do

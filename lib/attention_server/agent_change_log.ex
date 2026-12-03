@@ -562,6 +562,10 @@ defmodule AttentionServer.AgentChangeLog do
   defp resource_id({:advisory, id}), do: "advisory:" <> id
 
   defp resource_id({:item_advisory, {key, id}}),
+    do: item_advisory_resource(key, id)
+
+  @doc false
+  def item_advisory_resource(key, id),
     do: "item-advisory:" <> id <> ":" <> ChangeLog.item_resource(key)
 
   defp decode_resource(_person, "shared-answer:" <> id), do: {:shared_answer, id}

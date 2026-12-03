@@ -4,26 +4,37 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
   alias AttentionServer.Store.AuthSchema
 
-  def resolve(key, mode) when mode in [:self_hosted, :saas] do
-    case Transaction.query(
-           """
-           SELECT principal.person_id, principal.kind, auth.body, roster.body,
-                  EXISTS (
-                    SELECT 1 FROM harklight.sender_grants WHERE principal_key = principal.key
-                  ),
-                  EXISTS (
-                    SELECT 1 FROM harklight.auth_sessions
-                    WHERE person_id = principal.person_id AND principal_key = principal.key AND kind = 'native'
-                  )
-           FROM harklight.principals AS principal
-           LEFT JOIN harklight.compatibility_facts AS auth
-             ON auth.family = 'harklight_auth_schema' AND auth.address = $2
-           LEFT JOIN harklight.compatibility_facts AS roster
-             ON roster.family = 'harklight_migration_roster' AND roster.address = $3
-           WHERE principal.key = $1 AND NOT principal.revoked
-           """,
-           [key, Attributes.key(1), Attributes.key(key)]
-         ) do
+  @scope_sql """
+  SELECT principal.person_id, principal.kind, auth.body, roster.body,
+         EXISTS (
+           SELECT 1 FROM harklight.sender_grants WHERE principal_key = principal.key
+         ),
+         EXISTS (
+           SELECT 1 FROM harklight.auth_sessions
+           WHERE person_id = principal.person_id AND principal_key = principal.key AND kind = 'native'
+         )
+  FROM harklight.principals AS principal
+  LEFT JOIN harklight.compatibility_facts AS auth
+    ON auth.family = 'harklight_auth_schema' AND auth.address = $2
+  LEFT JOIN harklight.compatibility_facts AS roster
+    ON roster.family = 'harklight_migration_roster' AND roster.address = $3
+  WHERE principal.key = $1 AND NOT principal.revoked
+  """
+
+  def resolve(key, mode) when mode in [:self_hosted, :saas],
+    do: resolve_scope(key, mode, @scope_sql)
+
+  def lock_device(%{kind: :device, person: person, key: key}, mode)
+      when mode in [:self_hosted, :saas] do
+    case resolve_scope(key, mode, @scope_sql <> " FOR SHARE OF principal") do
+      {:ok, ^person, :device} -> :ok
+      {:error, _} = error -> error
+      _ -> {:error, :unauthorized}
+    end
+  end
+
+  defp resolve_scope(key, mode, sql) do
+    case Transaction.query(sql, [key, Attributes.key(1), Attributes.key(key)]) do
       {:ok, %{rows: [[person, "agent" | _]]}} ->
         {:ok, person, :agent}
 

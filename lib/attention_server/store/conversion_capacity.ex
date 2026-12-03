@@ -4,9 +4,8 @@ defmodule AttentionServer.Store.ConversionCapacity do
   def read(path) do
     with {:ok, host} <- measured(host_memory(), :host_memory),
          {:ok, memory} <- measured(cgroup_memory(host), :cgroup_memory),
-         {:ok, disk} <- measured(disk_available(Path.dirname(path)), :disk),
-         {:ok, uploads} <- measured(upload_bytes(path <> ".uploads"), :upload_bytes) do
-      {:ok, %{memory: memory, disk: disk, uploads: uploads}}
+         {:ok, disk} <- measured(disk_available(Path.dirname(path)), :disk) do
+      {:ok, %{memory: memory, disk: disk}}
     end
   end
 
@@ -91,18 +90,6 @@ defmodule AttentionServer.Store.ConversionCapacity do
          [_, _, _, kib | _] <- output |> String.trim_trailing() |> String.split("\n") |> List.last() |> String.split(),
          {kib, ""} <- Integer.parse(kib) do
       {:ok, kib * 1024}
-    end
-  end
-
-  defp upload_bytes(directory) do
-    case File.stat(directory) do
-      {:error, :enoent} -> {:ok, 0}
-      {:ok, %{type: :directory}} ->
-        with {output, 0} <- System.cmd("du", ["-sk", "--", directory], env: [{"LC_ALL", "C"}]),
-             {kib, _} <- Integer.parse(output) do
-          {:ok, kib * 1024}
-        end
-      error -> error
     end
   end
 end

@@ -112,6 +112,7 @@ defmodule AttentionServer.ClientAPI.Feed do
   defp postgres_capability(_capability), do: :ok
 
   def send_batch(conn, changes, more, position) do
+    changes = AttentionServer.ClientAPI.ProgressKind.render(conn, changes)
     encoded =
       Enum.map_intersperse(changes, ",", fn %{"data" => data} = change ->
         Projection.run(Projection.change_key(data), fn -> JSON.encode!(change) end)

@@ -27,7 +27,7 @@ defmodule AttentionServer.Store.KeyedMigrationTest do
        } do
     assert :ok = Store.close(store)
     gib = 1024 * 1024 * 1024
-    budget = %{memory: 2 * gib, disk: 2 * gib, uploads: 4096}
+    budget = %{memory: 2 * gib, disk: 2 * gib}
 
     assert {:error, :source_format_mismatch} = Store.convert_stopped(path, budget, 29)
     assert {:ok, :converted} = Store.convert_stopped(path, budget, 30)
@@ -92,7 +92,7 @@ defmodule AttentionServer.Store.KeyedMigrationTest do
 
   defp conversion_budget do
     gib = 1024 * 1024 * 1024
-    %{memory: 2 * gib, disk: 2 * gib, uploads: 4096}
+    %{memory: 2 * gib, disk: 2 * gib}
   end
 
   for stage <-
@@ -109,7 +109,7 @@ defmodule AttentionServer.Store.KeyedMigrationTest do
       assert :ok = Store.close(legacy)
 
       gib = 1024 * 1024 * 1024
-      budget = %{memory: 2 * gib, disk: 2 * gib, uploads: 4096}
+      budget = %{memory: 2 * gib, disk: 2 * gib}
 
       {worker, monitor} =
         spawn_monitor(fn ->

@@ -44,6 +44,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   }
 
   alias AttentionServer.ClientAPI.{
+    Auth,
     BulkSeen,
     Context,
     Errors,
@@ -58,6 +59,9 @@ defmodule AttentionServer.ClientAPI.Writes do
     SharedReads,
     Uploads
   }
+
+  alias AttentionServer.Repository.Postgres.{Identities, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.BulkSeen, as: PostgresBulkSeen
 
   # Today's request frame limit (TlsRelay packet_size), so a UI/1 result or a
   # long reply that today's path accepts is accepted here too. No new limit.
@@ -86,16 +90,51 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   @doc false
   def post_bulk_seen(conn, %Context{} = ctx) do
-    with :ok <- device_only(ctx.principal),
+    bulk_seen_response(conn, ctx.principal, fn item, revision, capability ->
+      call(ctx.relay, {:bulk_seen, ctx.principal, item, revision, capability})
+    end)
+  end
+
+  @doc false
+  def post_postgres_bulk_seen(conn, %Context{} = ctx, auth) do
+    admitted = Transaction.snapshot(fn ->
+      with {:ok, principal} <- bulk_seen_authority(conn, auth),
+           :ok <- Settings.check_active(principal.person),
+           :ok <- device_only(principal),
+           false <- principal.pending do
+        {:ok, principal}
+      else
+        true -> {:error, :forbidden}
+        {:error, token, _field} -> {:error, token}
+        {:error, :unavailable} -> {:error, :retry_later}
+        {:error, _} = error -> error
+      end
+    end)
+
+    case admitted do
+      {:ok, principal} ->
+        bulk_seen_response(conn, principal, fn item, revision, capability ->
+          PostgresBulkSeen.run_row(principal, auth, item, revision, capability,
+            ctx.shared_features, op_id(nil), System.system_time(:millisecond))
+        end)
+
+      {:error, token} when token in [:unauthorized, :forbidden, :account_paused, "forbidden"] ->
+        Errors.send_error(conn, to_string(token))
+
+      {:error, _} ->
+        Errors.send_error(conn, "retry_later")
+    end
+  end
+
+  defp bulk_seen_authority(conn, {:certificate, mode}), do: Auth.device(conn, {:postgres, mode})
+  defp bulk_seen_authority(conn, :web), do: Auth.web(conn, Identities, :postgres)
+
+  defp bulk_seen_response(conn, principal, mark) do
+    with :ok <- device_only(principal),
          {:ok, capability} <- SharedCapability.parse(conn),
          {:ok, body, conn} <- json_body(conn),
          {:ok, items} <- BulkSeen.snapshot(body) do
-      results =
-        Enum.map(items, fn %{"item_id" => item, "request_revision" => revision} = row ->
-          outcome = call(ctx.relay, {:bulk_seen, ctx.principal, item, revision, capability})
-          Map.put(row, "outcome", Atom.to_string(outcome))
-        end)
-
+      results = BulkSeen.results(items, &mark.(&1, &2, capability))
       Errors.send_json(conn, 200, %{"results" => results})
     else
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
@@ -108,16 +147,16 @@ defmodule AttentionServer.ClientAPI.Writes do
 
     with {:ok, %{kind: :device, person: person} = actor} <- principal(engine, who),
          false <- Engine.delivery_stopped?(engine, person) do
-      bulk_seen_item(state, actor, item, revision, capability)
+      case BulkSeen.target(item) do
+        :shared -> SharedChat.bulk_seen(state, actor, item, revision, capability)
+        :ordinary -> bulk_seen_item(state, actor, item, revision)
+      end
     else
       _ -> {:reply, :ineligible, state}
     end
   end
 
-  defp bulk_seen_item(state, actor, "shared_" <> _ = item, revision, capability),
-    do: SharedChat.bulk_seen(state, actor, item, revision, capability)
-
-  defp bulk_seen_item(state, actor, item, revision, _capability) do
+  defp bulk_seen_item(state, actor, item, revision) do
     engine = state.store.engine
 
     with {:ok, key, record} <- RecipientItems.fetch(engine, actor.person, item),
@@ -134,17 +173,10 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   defp bulk_seen_operation(record, item, revision) do
-    if record.message["answer_ui"] == Message.seen_descriptor() and
-         not running_bulk_seen_progress?(record.message),
+    if BulkSeen.operation(record) == :answer,
       do: {:answer, item, revision, {:choice, "seen"}},
       else: {:seen, item}
   end
-
-  defp running_bulk_seen_progress?(%{"progress" => %{"percent" => percent}})
-       when is_number(percent) and percent >= 100,
-       do: false
-
-  defp running_bulk_seen_progress?(message), do: Message.progress_message?(message)
 
   @doc false
   def post_seen(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
@@ -185,6 +217,53 @@ defmodule AttentionServer.ClientAPI.Writes do
     else
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  @doc false
+  def post_postgres_dismiss_progress(conn, %Context{} = ctx, auth) do
+    alias AttentionServer.ClientAPI.Auth
+    alias AttentionServer.Repository.Postgres.{Identities, ProgressDismissal, SharedSummary}
+
+    authorize = fn ->
+      case auth do
+        {:certificate, mode} -> Auth.device(conn, {:postgres, mode})
+        :web -> Auth.web(conn, Identities, :postgres)
+      end
+    end
+    with {:ok, principal} <- authorize.(),
+         :ok <- AttentionServer.Repository.Postgres.Settings.check_active(principal.person),
+         :ok <- if(principal.kind in [:device, :browser], do: :ok, else: {:error, :forbidden}),
+         {:ok, key} <- required_key(conn),
+         {:ok, capability} <- SharedCapability.parse(conn),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision"]),
+         {:ok, revision} <- request_revision(body) do
+      project = fn principal, receipt ->
+        case receipt do
+          %{"item_id" => item} -> RecipientItems.item(:postgres, principal, item)
+          %{"dismissed_shared_item_id" => item} -> SharedSummary.read(principal.person, item)
+          _ -> {:error, :receipt_unavailable}
+        end
+      end
+      digest = Idempotency.digest(conn.method, conn.path_info, body) |> Base.decode16!(case: :lower)
+      response = ProgressDismissal.execute(authorize, ctx.params.item_id, revision, key, digest,
+        capability, ctx.shared_features, System.system_time(:millisecond), project)
+      case response do
+        {:ok, {status, {:encoded_json, _} = body, true}} ->
+          respond(conn, {:ok, status, body, true})
+        {:ok, {status, body, replayed?}} ->
+          conn |> replayed(replayed?) |> Errors.send_streamed_json(status, body)
+        {:error, {token, field}} -> respond(conn, result({:error, token, field}, false))
+        {:error, :unavailable} -> respond(conn, result({:error, :retry_later}, false))
+        {:error, reason} when is_atom(reason) -> respond(conn, result({:error, reason}, false))
+        _ -> respond(conn, result({:error, :storage_unavailable}, false))
+      end
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
+      {:error, token} -> Errors.send_error(conn, to_string(token))
     end
   end
 

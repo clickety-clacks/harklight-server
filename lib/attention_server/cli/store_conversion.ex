@@ -13,7 +13,6 @@ defmodule AttentionServer.CLI.StoreConversion do
 
   @shape_labels %{
     expanded_snapshot: {"expanded snapshot size", "bytes"},
-    upload_bytes: {"allocated upload directory size", "bytes"},
     client_resource_revs: {"client resource revisions", "rows"},
     agent_changes: {"agent changes", "rows"},
     large_data_references: {"large-data references", "rows"}
