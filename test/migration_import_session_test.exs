@@ -1012,6 +1012,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, ^validated} = ValidateImport.run(db, identity, bundle, staging)
       if epoch == 1 do
         verify_indexed_advisories(db, identity, advisory)
+        verify_advisory_append_invalidation(db, identity, bundle, staging, advisory)
         assert {:error, :legacy_advisory_projection} = Postgrex.transaction(db, fn tx ->
           assert {:ok, _} = ImportSession.query(tx,
             "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
@@ -1692,7 +1693,34 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       {engine, {:ok, _}} = Engine.request_command(engine, origin, withdraw, later_due + 1)
       assert engine.messages[{person, last["sender_id"], last["message_id"]}].terminal.state == "retracted"
-      {engine, %{scope: scope, first: first, later: later, withdrawn: last, count: high}}
+      {engine, targets} = seed_empty_advisory_targets(engine, scope, first["sender_id"], later_due + 2)
+      {engine, %{scope: scope, first: first, later: later, withdrawn: last, count: high, targets: targets}}
+    end
+
+    defp seed_empty_advisory_targets(engine, {person, origin, handle}, sender, at) do
+      targets = [
+        {{person, origin, handle}, "synthetic-advisory-append-target"},
+        {{person, origin, "36000000-0000-4000-8002-000000000001"}, "synthetic-advisory-other-session"}
+      ]
+
+      engine = targets |> Enum.with_index(2) |> Enum.reduce(engine, fn {{scope, message}, counter}, engine ->
+        frame = %{
+          "type" => "forward", "op_id" => "36000000-0000-4000-8002-00000000000#{counter}",
+          "session_handle" => elem(scope, 2), "route" => "other", "cli_version" => "synthetic",
+          "unsupported_reason" => nil, "advisory_v1" => true,
+          "message" => %{"sender_id" => sender, "message_id" => message,
+            "created_at" => 1, "title" => "Synthetic advisory placement", "message_type" => "fyi",
+            "answer_ui" => AttentionServer.Message.seen_descriptor()}
+        }
+
+        {next, reply} = AttentionServer.Engine.request_command(engine, origin, frame, at + counter)
+        assert {:ok, _} = reply
+        assert %{origin: ^origin, session_handle: session} = next.messages[{person, sender, message}]
+        assert session == elem(scope, 2)
+        next
+      end)
+
+      {engine, targets}
     end
 
     defp verify_advisory_projection_resume(db, identity, bundle, manifest, fixture) do
@@ -1783,6 +1811,170 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           AdvisoryPositions.read_staged(db, identity, scope, sender, message)
         assert MapSet.size(receipts) == 0
       end
+    end
+
+    defp verify_advisory_append_invalidation(db, identity, bundle, staging, fixture) do
+      alias AttentionServer.BounceDecision
+      alias AttentionServer.Migration.{ImportStatus, ValidationReport}
+
+      %{scope: {person, origin, _} = scope, first: first, later: later, source_engine: source} = fixture
+      assert [{^scope, target}, {other_scope, other_target}] = fixture.targets
+      sender = first["sender_id"]
+      high = 259
+      position = 260
+      assert fixture.count == high
+      accepted = source.messages[{person, sender, target}].accepted_at
+      due = accepted + 86_400_000
+      appended = Map.merge(later, %{
+        "advisory_id" => "36000000-0000-4000-8002-000000000004",
+        "advisory_seq" => position,
+        "message_id" => target,
+        "request_revision" => 1,
+        "accepted_at_ms" => accepted,
+        "due_at_ms" => due,
+        "evaluated_at_ms" => due,
+        "origin_cursor_at_decision" => source.origin_feeds[{person, origin}].high,
+        "text" => BounceDecision.advisory_text(1, due)
+      })
+      body = Attributes.encode(appended)
+      empty = %{entries: [], receipts: MapSet.new()}
+
+      assert {:ok, manifest, seal} = Bundle.verify(bundle)
+      assert {:ok, %{"phase" => "validated"} = status} = ImportStatus.read(db, identity)
+      evidence = sealed_advisory_evidence(db, identity)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, other_scope, sender, other_target)
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert [[0, nil]] = fixture_advisory_state(db, other_scope, position)
+      assert {:ok, %{rows: [[0]]}} = ImportSession.query(db, """
+        SELECT count(*) FROM harklight.advisory_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3
+        """, Tuple.to_list(other_scope))
+
+      assert {:ok, _} = ImportSession.query(db, """
+        CREATE TEMP TABLE fixture_advisory_coverage (
+          person_id text, origin_key text, session_handle text, high bigint NOT NULL, valid boolean NOT NULL,
+          PRIMARY KEY (person_id, origin_key, session_handle)
+        ) ON COMMIT PRESERVE ROWS
+        """, [])
+      for {covered_scope, covered_high} <- [{scope, high}, {other_scope, 0}] do
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(db,
+          "INSERT INTO pg_temp.fixture_advisory_coverage VALUES ($1,$2,$3,$4,true)",
+          Tuple.to_list(covered_scope) ++ [covered_high])
+      end
+
+      assert {:error, :fixture_append_rollback} = Postgrex.transaction(db, fn tx ->
+        append_and_invalidate_advisory(tx, scope, high, position, body)
+        Postgrex.rollback(tx, :fixture_append_rollback)
+      end)
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+
+      assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
+        append_and_invalidate_advisory(tx, scope, high, position, body)
+      end)
+
+      try do
+        assert [[^position, ^body]] = fixture_advisory_state(db, scope, position)
+        assert {:error, :fixture_coverage_unavailable} = fixture_advisory_coverage(db, scope)
+        assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
+        assert [[0, nil]] = fixture_advisory_state(db, other_scope, position)
+        assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, other_scope, sender, other_target)
+        # The unguarded sealed reader still sees its old prefix. The fixture
+        # coverage check prevents treating this as a current empty result.
+        assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+        receipts = MapSet.new([first["advisory_id"]])
+        assert {:ok, %{entries: [^first, ^later], receipts: ^receipts}} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, first["message_id"])
+
+        assert {:ok, ^manifest, ^seal} = Bundle.verify(bundle)
+        assert {:ok, ^status} = ImportStatus.read(db, identity)
+        assert sealed_advisory_evidence(db, identity) == evidence
+        assert {:error, {:validation_comparison_failed, "accounts",
+                 {:account_state_mismatch, :allocation_high, _}}} =
+          ValidationReport.run(db, identity, bundle, staging)
+      after
+        assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx, """
+            DELETE FROM harklight.advisory_feed_entries
+            WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=$4 AND body=$5
+            """, Tuple.to_list(scope) ++ [position, body])
+          set_fixture_advisory_high(tx, scope, position, high)
+          set_fixture_advisory_validity(tx, scope, true)
+        end)
+      end
+
+      assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
+      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
+      assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
+      assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+      assert sealed_advisory_evidence(db, identity) == evidence
+    end
+
+    defp append_and_invalidate_advisory(db, scope, high, position, body) do
+      set_fixture_advisory_high(db, scope, high, position)
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        INSERT INTO harklight.advisory_feed_entries (person_id,origin_key,session_handle,position,body)
+        VALUES ($1,$2,$3,$4,$5)
+        """, Tuple.to_list(scope) ++ [position, body])
+      assert {:error, :fixture_coverage_unavailable} = fixture_advisory_coverage(db, scope)
+      set_fixture_advisory_validity(db, scope, false)
+    end
+
+    defp set_fixture_advisory_high(db, scope, previous, next) do
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        UPDATE harklight.allocation_highs SET high=$5
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed' AND high=$4
+        """, Tuple.to_list(scope) ++ [previous, next])
+      :ok
+    end
+
+    defp set_fixture_advisory_validity(db, scope, valid) do
+      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
+        UPDATE pg_temp.fixture_advisory_coverage SET valid=$4
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3
+        """, Tuple.to_list(scope) ++ [valid])
+      :ok
+    end
+
+    defp fixture_advisory_state(db, scope, position) do
+      assert {:ok, %{rows: rows}} = ImportSession.query(db, """
+        SELECT coalesce((SELECT high FROM harklight.allocation_highs
+          WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'), 0),
+          (SELECT body FROM harklight.advisory_feed_entries
+          WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=$4)
+        """, Tuple.to_list(scope) ++ [position])
+      rows
+    end
+
+    defp fixture_advisory_coverage(db, scope) do
+      assert {:ok, %{rows: rows}} = ImportSession.query(db, """
+        SELECT covered.high
+        FROM pg_temp.fixture_advisory_coverage AS covered
+        LEFT JOIN harklight.allocation_highs AS allocation
+          ON allocation.person_id=covered.person_id AND allocation.origin_key=covered.origin_key
+          AND allocation.session_handle=covered.session_handle AND allocation.kind='advisory_feed'
+        WHERE covered.person_id=$1 AND covered.origin_key=$2 AND covered.session_handle=$3
+          AND covered.valid AND covered.high=coalesce(allocation.high, 0)
+        """, Tuple.to_list(scope))
+
+      case rows do
+        [[high]] -> {:ok, high}
+        [] -> {:error, :fixture_coverage_unavailable}
+      end
+    end
+
+    defp sealed_advisory_evidence(db, identity) do
+      assert {:ok, %{rows: facts}} = ImportSession.query(db, """
+        SELECT family,address,body FROM harklight.compatibility_facts
+        WHERE family=ANY($1::text[]) ORDER BY family,address
+        """, [AdvisoryPositions.fact_families()])
+      assert {:ok, %{rows: checkpoints}} = ImportSession.query(db, """
+        SELECT family,last_ordinal,cumulative_sha256 FROM harklight.import_checkpoints
+        WHERE import_id=$1 AND family=ANY($2::text[]) ORDER BY family
+        """, [identity.id, AdvisoryPositions.checkpoint_families()])
+      {facts, checkpoints}
     end
 
     defp render_imported_advisories({person, origin, _} = scope, key, item, entries, receipts) do
