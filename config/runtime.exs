@@ -162,6 +162,7 @@ if System.get_env("ATTENTION_SERVER_ENABLE") == "1" do
     feature_flags_path: System.get_env("ATTENTION_SERVER_FEATURE_FLAGS_PATH"),
     upload_cap: upload_cap,
     sign_in_s1: System.get_env("ATTENTION_SERVER_SIGN_IN_S1") == "1",
+    hosted_phone_configure: System.get_env("ATTENTION_SERVER_HOSTED_PHONE_CONFIGURE_ENABLED") == "1",
     native_passkeys: System.get_env("ATTENTION_SERVER_NATIVE_PASSKEYS") == "1",
     auth_migration_devices:
       System.get_env("ATTENTION_SERVER_AUTH_MIGRATION_DEVICES", "")

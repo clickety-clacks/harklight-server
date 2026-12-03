@@ -74,6 +74,110 @@ defmodule AttentionServer.NativeSignInTest do
     assert fragment_page.resp_body =~ ~s(src="/sign-in.js")
   end
 
+  test "Hosted phone links require SaaS, active S1 and their own flag", %{tmp_dir: dir} do
+    for {mode, active, enabled} <- [
+          {:saas, true, false},
+          {:saas, false, true},
+          {:self_hosted, true, true}
+        ] do
+      path = Path.join(dir, "#{mode}-#{active}.sqlite3")
+
+      {:ok, relay} =
+        Relay.start_link(
+          store_path: path,
+          deployment_mode: mode,
+          sign_in_s1: active,
+          hosted_phone_configure: enabled
+        )
+
+      issuer = HostedRequests.init(relay: relay)
+      router = Router.init(relay: relay, auth: {:browser, nil, "https://example.test"})
+
+      issued = post("/session-link-tokens", phone_profile("synthetic")) |> HostedRequests.call(issuer)
+      assert issued.status == 404
+      assert json(issued) == %{"error" => "not_found"}
+
+      redeemed =
+        post("/v2/auth/sign-in", %{"method" => "link_token", "token" => BrowserAuth.new_secret()})
+        |> Router.call(router)
+      assert redeemed.status == 404
+      assert %{"error" => "not_found"} = json(redeemed)
+
+      methods = Plug.Test.conn(:get, "/v2/auth/methods") |> Router.call(router)
+      refute "link_token" in Map.get(json(methods), "methods", [])
+    end
+  end
+
+  test "Hosted phone link proof creates one account-bound device and the session survives restart",
+       %{tmp_dir: dir} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, System.system_time(:millisecond))
+
+    opts = [
+      store_path: Path.join(dir, "phone-link.sqlite3"),
+      deployment_mode: :saas,
+      sign_in_s1: true,
+      hosted_phone_configure: true,
+      clock: fn -> :atomics.get(clock, 1) end
+    ]
+
+    {:ok, relay} = Relay.start_link(opts)
+    {:ok, person} = Relay.hosted_account_create(relay, "phone-link-account")
+    {:ok, other} = Relay.hosted_account_create(relay, "different-account")
+    issuer = HostedRequests.init(relay: relay)
+    router = Router.init(relay: relay, auth: {:browser, nil, "https://example.test"})
+    methods = Plug.Test.conn(:get, "/v2/auth/methods") |> Router.call(router)
+    assert json(methods) == %{"methods" => ~w(google apple email_code link_token)}
+
+    denied = post("/session-link-tokens", phone_profile("unknown")) |> HostedRequests.call(issuer)
+    assert denied.status == 404
+    assert json(denied) == %{"error" => "unknown_person"}
+
+    expired = phone_link_token(issuer, other)
+    expired_request = phone_link_request(dir, expired, BrowserAuth.new_secret())
+    :atomics.add(clock, 1, 600_000)
+    assert_phone_error(router, expired_request, 401, "link_expired")
+
+    token = phone_link_token(issuer, person)
+    bearer = BrowserAuth.new_secret()
+    request = phone_link_request(dir, token, bearer)
+
+    assert_phone_error(router, Map.put(request, "verifier", BrowserAuth.new_secret()), 400, "invalid_field")
+    assert_phone_error(router, %{request | "token" => BrowserAuth.new_secret()}, 401, "link_invalid")
+    assert_phone_error(router, %{request | "session_hash" => DeviceProof.digest(BrowserAuth.new_secret())}, 401, "unauthorized")
+
+    responses =
+      1..2
+      |> Task.async_stream(fn _ -> post("/v2/auth/sign-in", request) |> Router.call(router) end)
+      |> Enum.map(fn {:ok, conn} -> conn end)
+      |> Enum.sort_by(& &1.status)
+
+    assert [success, replay] = responses
+    assert success.status == 200
+
+    assert %{
+             "person_id" => ^person,
+             "device_id" => device,
+             "method" => "link_token",
+             "duplicate" => false,
+             "display_name" => "Sample Account",
+             "email" => "sample@example.test"
+           } = json(success)
+
+    assert replay.status == 409
+    assert %{"error" => "link_used", "retryable" => false} = json(replay)
+    assert {:ok, %{device_id: ^device, person_id: ^person}} = Relay.native_session(relay, bearer)
+
+    outstanding = phone_link_request(dir, phone_link_token(issuer, person), BrowserAuth.new_secret())
+    :ok = GenServer.stop(relay)
+
+    {:ok, restarted} = Relay.start_link(opts)
+    router = Router.init(relay: restarted, auth: {:browser, nil, "https://example.test"})
+    assert_phone_error(router, outstanding, 401, "link_invalid")
+    assert_phone_error(router, request, 401, "link_invalid")
+    assert {:ok, %{device_id: ^device, person_id: ^person}} = Relay.native_session(restarted, bearer)
+  end
+
   test "native redemption binds verifier and proof and resumes the same device after restart",
        %{tmp_dir: dir} do
     path = Path.join(dir, "relay.sqlite3")
@@ -388,6 +492,29 @@ defmodule AttentionServer.NativeSignInTest do
     |> Map.put(:scheme, :https)
     |> Map.put(:port, 443)
     |> Plug.Conn.put_req_header("content-type", "application/json")
+  end
+
+  defp phone_profile(person),
+    do: %{"person_id" => person, "display_name" => "Sample Account", "email" => "sample@example.test"}
+
+  defp phone_link_token(issuer, person) do
+    response = post("/session-link-tokens", phone_profile(person)) |> HostedRequests.call(issuer)
+    assert response.status == 200
+    assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store"]
+    assert %{"token" => token} = json(response)
+    assert DeviceProof.secret?(token)
+    token
+  end
+
+  defp phone_link_request(dir, token, bearer) do
+    request = migration_request(dir, token, DeviceProof.digest(bearer))
+    Map.put(request, "method", "link_token")
+  end
+
+  defp assert_phone_error(router, request, status, token) do
+    response = post("/v2/auth/sign-in", request) |> Router.call(router)
+    assert response.status == status
+    assert %{"error" => ^token, "retryable" => false} = json(response)
   end
 
   defp migration_request(dir, token, hash) do
