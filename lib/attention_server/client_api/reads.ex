@@ -311,6 +311,8 @@ defmodule AttentionServer.ClientAPI.Reads do
           response =
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
+            # PostgreSQL recipient writes use the persistent item change stream.
+            |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
 
           response = if kind == :device, do: Map.put(response, "sender_names", view.sender_names), else: response

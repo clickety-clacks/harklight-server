@@ -386,11 +386,6 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
         |> Router.call(opts) |> group_view()
-      # Until dismissal advertisement is enabled, verify its explicit absence
-      # and the ETag of that reduced capability body. Full source me parity is
-      # required with the capability change; write bodies above stay exact.
-      assert {true, expected_me} = pop_in(expected_me.body["features"]["progress_dismissal"])
-      expected_me = %{expected_me | etag: [AttentionServer.ClientAPI.Reads.etag(expected_me.body)]}
       assert me == expected_me
     end
 
@@ -961,9 +956,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp assert_device_me_parity(expected, observed) do
       assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
-      assert {true, expected} = pop_in(expected["features"]["progress_dismissal"])
       refute Map.has_key?(observed["features"], "bulk_seen")
-      refute Map.has_key?(observed["features"], "progress_dismissal")
+      assert observed["features"]["progress_dismissal"] == true
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
 
