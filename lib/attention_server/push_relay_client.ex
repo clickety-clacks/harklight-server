@@ -149,7 +149,8 @@ defmodule AttentionServer.PushRelayClient do
     options = [
       mode: :passive,
       timeout: @connect_timeout,
-      transport_opts: [supported_groups: AttentionServer.TLS.groups()]
+      transport_opts:
+        if(scheme == :https, do: [supported_groups: AttentionServer.TLS.groups()], else: [])
     ]
 
     options =
