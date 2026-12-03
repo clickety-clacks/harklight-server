@@ -45,7 +45,7 @@ defmodule M4FullSchema2Observer do
         actual_sha256: Base.encode16(:crypto.hash(:sha256, conn.resp_body), case: :lower)}
     end)
     true = before == :crypto.hash(:sha256, :erlang.term_to_binary(manifest))
-    report = %{source_commit: "6259fbd1e8ec44b5adb62ea8f46a5f0edc7850a2", strict: strict,
+    report = %{source_commit: "034f4771124543be98dabf93f65fd67b5667d9fe", strict: strict,
       observations: observations, baseline: baseline, catchup: catchup, replay: replay,
       attachment: attachment, manifest_unchanged: true, activation: false}
     path = System.fetch_env!("M4_FULL_SCHEMA2_REPORT")
