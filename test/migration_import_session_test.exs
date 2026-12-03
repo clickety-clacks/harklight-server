@@ -96,7 +96,6 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           GenServer.stop(relay)
         end
 
-        # Synthetic setup: allocation high deliberately exceeds retained history.
         source_path = Path.join(fixture.root, "relay.sqlite3")
         advisory = seed_advisory(source_path, if(epoch == 1, do: 258, else: 1))
         seed_historical_messages(source_path)
@@ -145,28 +144,33 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             String.duplicate("a", 64), 1_700_000_000_000 + index, index == 0)
         end
 
-        {address, _} =
-          Enum.find_value(rows, fn [key, payload, hash] ->
-            case AttentionServer.Store.RecordCodec.decode_row({key, payload, hash}) do
-              {:ok, {:row, :persons, _} = address, value} -> {address, value}
-              _ -> nil
-            end
-          end)
+        # Keep the sparse allocation-high probe in the epoch 17 import.
+        # The epoch 1 advisory oracle must reopen under normal Store validation.
+        if epoch == 17 do
+          {address, _} =
+            Enum.find_value(rows, fn [key, payload, hash] ->
+              case AttentionServer.Store.RecordCodec.decode_row({key, payload, hash}) do
+                {:ok, {:row, :persons, _} = address, value} -> {address, value}
+                _ -> nil
+              end
+            end)
 
-        {key, payload, hash} = AttentionServer.Store.RecordCodec.encode_row(address, 1_000_000)
+          {key, payload, hash} = AttentionServer.Store.RecordCodec.encode_row(address, 1_000_000)
 
-        :ok =
-          AttentionServer.Store.RecordTable.run(
-            sqlite,
-            "UPDATE relay_records SET payload=?,checksum=? WHERE key=?",
-            [{:blob, payload}, {:blob, hash}, {:blob, key}]
-          )
+          :ok =
+            AttentionServer.Store.RecordTable.run(
+              sqlite,
+              "UPDATE relay_records SET payload=?,checksum=? WHERE key=?",
+              [{:blob, payload}, {:blob, hash}, {:blob, key}]
+            )
+        end
 
         for number <- 1..300 do
+          high = if epoch == 17, do: 10_000 + number, else: 0
           {key, payload, hash} =
             AttentionServer.Store.RecordCodec.encode_row(
               {:row, :persons, "synthetic-extra-#{number}"},
-              10_000 + number
+              high
             )
 
           :ok =
@@ -243,6 +247,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                  )
 
         {:ok, manifest, _} = Bundle.verify(bundle)
+        advisory =
+          if epoch == 1 do
+            assert {:ok, engine} = AttentionServer.Store.read_stopped_engine(Path.join(bundle, "source.sqlite3"))
+            Map.put(advisory, :source_engine, AttentionServer.RouteBIndex.enable_agent_feed(engine))
+          else
+            advisory
+          end
 
         receipt = Path.join(root, "import-receipt.json")
         assert {:ok, identity} = AttentionServer.Migration.ImportReceipt.open(receipt, bundle)
@@ -674,6 +685,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_delivery_ack_links(db, identity, bundle)
         verify_conversation_drift(db, identity, bundle)
         verify_ordinary_entry_uploads(db, identity, bundle)
+        if epoch == 1 do
+          assert :ok = AttentionServer.Migration.ImportEntryViews.run(db, identity, bundle)
+        end
         verify_catalog_drift(db, identity, bundle)
         assert {:ok, %{references: 0}} = AttentionServer.Migration.VerifyLargeText.run(db, identity, bundle)
         extra_hash = :crypto.hash(:sha256, "")
@@ -929,7 +943,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, ^counts} = Transaction.snapshot(fn -> InboxCounts.read(account) end)
       end
 
-      # This account was added by the later synthetic high-water fixture.
+      # This empty account was added after collecting the source inbox counts.
       assert {:ok, %{"unresolved" => 0}} =
                Transaction.snapshot(fn -> InboxCounts.read("synthetic-extra-300") end)
 
@@ -1604,18 +1618,81 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             [%{"sender_id" => sender, "message_id" => id, "score" => 0.9}], accepted)
         end)
 
-        engine = BounceDecision.evaluate_due(engine, sample.accepted_at + count + 86_400_000)
+        due = sample.accepted_at + count + 86_400_000
+        engine = BounceDecision.evaluate_due(engine, due)
         assert %{high: ^count, entries: entries} = engine.advisory_feeds[scope]
         first = Map.fetch!(entries, 1)
         last = Map.fetch!(entries, count)
         {:ok, engine, _} = BounceDecision.advisory_ack(engine, sample.origin, sample.session_handle, first["advisory_id"])
+
+        {engine, fixture} =
+          if count > 1 do
+            retain_ordered_advisories(engine, scope, first, last, due)
+          else
+            {engine, %{scope: scope, first: first, count: count}}
+          end
+
         assert BounceDecision.valid_state?(engine)
-        {engine, %{scope: scope, first: first, last: last, count: count}}
+        {engine, fixture}
       end)
 
       {:ok, store} = Store.commit(store, {engine, touched}, %{person: person, actor: "fixture", action: "synthetic_advisory"})
       :ok = Store.close(store)
       fixture
+    end
+
+    defp retain_ordered_advisories(engine, {person, origin, _} = scope, first, last, due) do
+      alias AttentionServer.{BounceDecision, Engine}
+
+      first_key = {person, first["sender_id"], first["message_id"]}
+      record = Map.fetch!(engine.messages, first_key)
+      assert BounceDecision.fully_bounced?(record)
+
+      # Model retained history with a notice that predates the full-bounce
+      # marker. Current revision writes refuse a fully bounced message.
+      first = Map.put(first, "decided_at_rev", 7)
+      engine = put_in(engine.advisory_feeds[scope].entries[1], first)
+      engine = Engine.put_message(engine, first_key, Map.delete(record, "full_bounced_at_ms"))
+
+      revise = %{
+        "type" => "conversation_revise",
+        "op_id" => "36000000-0000-4000-8001-000000000001",
+        "sender_id" => first["sender_id"],
+        "message_id" => first["message_id"],
+        "base_revision" => 1,
+        "message" => Map.merge(record.message, %{
+          "sender_id" => first["sender_id"],
+          "message_id" => first["message_id"],
+          "body" => "The retained request changed."
+        })
+      }
+
+      revised_at = due + 1
+      {engine, {:ok, _}} = Engine.request_command(engine, origin, revise, revised_at)
+      assert engine.bounce_revisions[first_key].current_substantive_revision == 2
+      engine = BounceDecision.record_scores(engine, person, [
+        %{"sender_id" => first["sender_id"], "message_id" => first["message_id"], "score" => 0.9}
+      ], revised_at)
+
+      later_due = revised_at + 86_400_000
+      engine = BounceDecision.evaluate_due(engine, later_due)
+      %{high: high, entries: entries} = engine.advisory_feeds[scope]
+      later = Map.fetch!(entries, high)
+      assert high == last["advisory_seq"] + 1
+      assert later["sender_id"] == first["sender_id"] and later["message_id"] == first["message_id"]
+      assert later["request_revision"] == 2
+      refute Map.has_key?(later, "decided_at_rev")
+
+      withdraw = %{
+        "type" => "conversation_withdraw",
+        "op_id" => "36000000-0000-4000-8001-000000000002",
+        "sender_id" => last["sender_id"],
+        "message_id" => last["message_id"]
+      }
+
+      {engine, {:ok, _}} = Engine.request_command(engine, origin, withdraw, later_due + 1)
+      assert engine.messages[{person, last["sender_id"], last["message_id"]}].terminal.state == "retracted"
+      {engine, %{scope: scope, first: first, later: later, withdrawn: last, count: high}}
     end
 
     defp verify_advisory_projection_resume(db, identity, bundle, manifest, fixture) do
@@ -1659,24 +1736,85 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end)
     end
 
-    defp verify_indexed_advisories(db, identity, %{scope: {person, origin, _} = scope, first: first, last: last}) do
-      assert last["advisory_seq"] > 256
-      first_receipts = MapSet.new([first["advisory_id"]])
-      assert {:ok, %{entries: [^first], receipts: ^first_receipts}} =
-        AdvisoryPositions.read_staged(db, identity, scope, first["sender_id"], first["message_id"])
-      assert {:ok, %{entries: [^last], receipts: receipts}} =
-        AdvisoryPositions.read_staged(db, identity, scope, last["sender_id"], last["message_id"])
-      assert MapSet.size(receipts) == 0
+    defp verify_indexed_advisories(db, identity, fixture) do
+      alias AttentionServer.AgentAPI.Advisories
+      alias AttentionServer.ClientAPI.Resources
+
+      %{scope: {person, origin, handle} = scope, first: first, later: later,
+        withdrawn: withdrawn, source_engine: source_engine} = fixture
+      assert first["advisory_seq"] == 1
+      assert later["advisory_seq"] > 256
+
+      for {entry, entries, delivered, outcomes} <- [
+            {first, [first, later], [first["advisory_id"]], [
+              {first["advisory_id"], 1, true, true, first["decided_at_rev"]},
+              {later["advisory_id"], 2, false, false, 0}
+            ]},
+            {withdrawn, [withdrawn], [], [{withdrawn["advisory_id"], 1, false, true, 0}]}
+          ] do
+        sender = entry["sender_id"]
+        message = entry["message_id"]
+        key = {person, sender, message}
+        receipts = MapSet.new(delivered)
+
+        assert {:ok, %{entries: ^entries, receipts: ^receipts}} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, message)
+
+        item = Resources.item_id(Map.fetch!(source_engine.messages, key))
+        assert {:ok, imported} =
+          Transaction.snapshot(fn -> render_imported_advisories(scope, key, item, entries, receipts) end)
+
+        expected = Advisories.for_message(source_engine, {person, origin}, key)
+        assert Enum.map(expected, fn notice ->
+          {notice["advisory_id"], notice["request_revision"], notice["delivered"], notice["moot"],
+            notice["decided_at_rev"]}
+        end) == outcomes
+
+        assert JSON.encode!(imported) == JSON.encode!(expected)
+      end
+
       for {scope, sender, message} <- [
             {scope, first["sender_id"], "synthetic-no-advisory"},
             {scope, "app:other", first["message_id"]},
             {{person, origin, "other-handle"}, first["sender_id"], first["message_id"]},
-            {{person, "other-origin", elem(scope, 2)}, first["sender_id"], first["message_id"]}
+            {{person, "other-origin", handle}, first["sender_id"], first["message_id"]}
           ] do
         assert {:ok, %{entries: [], receipts: receipts}} =
           AdvisoryPositions.read_staged(db, identity, scope, sender, message)
         assert MapSet.size(receipts) == 0
       end
+    end
+
+    defp render_imported_advisories({person, origin, _} = scope, key, item, entries, receipts) do
+      alias AttentionServer.{Engine, RouteBIndex}
+      alias AttentionServer.AgentAPI.Advisories
+      alias AttentionServer.Repository.Postgres.{BounceContext, EntryViews, Items}
+
+      assert {:ok, ^key, record} = Items.agent_item({person, origin}, item)
+      assert :ok = EntryViews.ready(person, item)
+      assert {:ok, %{rows: [[body]]}} =
+        Transaction.query("""
+        SELECT body FROM harklight.compatibility_facts
+        WHERE family='bounce_revisions' AND address=$1
+        """, [Attributes.key({:row, :bounce_revisions, key})])
+      assert {:ok, %{current_substantive_revision: current} = state} = Attributes.decode(body)
+      assert current == record.revision
+      assert {:ok, discussed?} = BounceContext.discussed(key)
+
+      index = Enum.reduce(entries, %{RouteBIndex.new() | agent_feed?: true}, fn entry, acc ->
+        RouteBIndex.put_advisory(acc, key, entry["advisory_seq"])
+      end)
+      entries = Map.new(entries, &{&1["advisory_seq"], &1})
+
+      engine = %Engine{
+        messages: %{key => record},
+        advisory_feeds: %{scope => %{entries: entries, receipts: receipts}},
+        bounce_revisions: %{key => state},
+        bounce_discussed_messages: if(discussed?, do: MapSet.new([key]), else: MapSet.new()),
+        route_b_index: index
+      }
+
+      {:ok, Advisories.for_message(engine, {person, origin}, key)}
     end
 
     defp verify_feeds(db, bundle, manifest) do
