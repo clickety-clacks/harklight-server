@@ -10,10 +10,16 @@ mode = System.fetch_env!("HARKLIGHT_FIXTURE_MODE")
   if mode == "seed" do
     {CompatibilityScenarios.fixture(root), nil}
   else
-    {:ok, %{"schema" => 2, "seed" => "compatibility-v2"} = manifest} =
-      JSON.decode_line(File.read!(Path.join(root, "manifest.json")) <> "\n")
+    case JSON.decode_line(File.read!(Path.join(root, "manifest.json")) <> "\n") do
+      {:ok, %{"schema" => 2, "seed" => "compatibility-v2"} = manifest} ->
+        {CompatibilityScenarios.open_fixture(root, manifest["clock_ms"]), manifest}
 
-    {CompatibilityScenarios.open_fixture(root, manifest["clock_ms"]), manifest}
+      {:ok, %{"schema" => 1}} ->
+        raise "verification requires schema 2; seed a fresh baseline with this fixture version"
+
+      _ ->
+        raise "invalid compatibility manifest; expected schema 2 with seed compatibility-v2"
+    end
   end
 
 {:ok, relay} = CompatibilityScenarios.start(fixture)
