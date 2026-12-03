@@ -12,6 +12,15 @@ if [[ $# -gt 0 ]]; then dist_dir=$1; fi
 mkdir -p "$dist_dir"
 dist_dir="$(cd "$dist_dir" && pwd)"
 export MIX_ENV=prod ATTENTION_SERVER_ENABLE=0
+# Hybrid TLS needs OTP 28.3+ compiled against OpenSSL 3.5+; checking the
+# linked library version alone misses older crypto NIF build headers.
+erl -noshell -eval '
+  application:ensure_all_started(ssl),
+  case lists:member(x25519mlkem768, ssl:groups()) of
+    true -> halt(0);
+    false -> io:format(standard_error, "Build requires OTP 28.3+ compiled against OpenSSL 3.5+ for hybrid TLS~n", []), halt(1)
+  end.'
+
 mix deps.get --only prod
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
@@ -53,9 +62,11 @@ done
   printf 'source_status=%s\n' "$(git status --porcelain)"
   printf 'build_system=%s\n' "$(uname -srvmo)"
   mix --version
+  erl -noshell -eval 'io:format("crypto_library=~p~n", [crypto:info_lib()]), halt().'
   printf 'native_dependencies\n'
   ldd "$stage/$name"/erts-*/bin/beam.smp
   ldd "$stage/$name"/lib/exqlite-*/priv/sqlite3_nif.so
+  ldd "$stage/$name"/lib/crypto-*/priv/lib/crypto.so
 } > "$stage/$name/BUILD_INFO"
 epoch="$(git show -s --format=%ct HEAD)"
 tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \

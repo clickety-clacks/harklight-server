@@ -146,10 +146,16 @@ defmodule AttentionServer.PushRelayClient do
     %{uri: uri, prefix: prefix, cacerts: cacerts} = config
     scheme = if uri.scheme == "https", do: :https, else: :http
 
-    options = [mode: :passive, timeout: @connect_timeout]
+    options = [
+      mode: :passive,
+      timeout: @connect_timeout,
+      transport_opts: [supported_groups: AttentionServer.TLS.groups()]
+    ]
 
     options =
-      if cacerts, do: Keyword.put(options, :transport_opts, cacerts: cacerts), else: options
+      if cacerts,
+        do: Keyword.update!(options, :transport_opts, &Keyword.put(&1, :cacerts, cacerts)),
+        else: options
 
     headers = [{"content-type", "application/json"} | headers]
     encoded = JSON.encode!(body)

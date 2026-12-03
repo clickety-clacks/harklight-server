@@ -42,6 +42,7 @@ defmodule AttentionServer.ClientAPI.Listener do
           handler_module: HTTP2FeedHandler,
           transport_options: [
             versions: [:"tlsv1.3"],
+            supported_groups: AttentionServer.TLS.groups(),
             verify: :verify_peer,
             verify_fun: EnrolledLeafVerify.client_api(relay),
             fail_if_no_peer_cert: true,
