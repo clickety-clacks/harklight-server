@@ -1848,9 +1848,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert {:ok, expected} = JSON.decode_line(old.resp_body <> "\n")
             assert {:ok, observed} = JSON.decode_line(new.resp_body <> "\n")
             assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
-            assert {true, expected} = pop_in(expected["features"]["progress_dismissal"])
             refute Map.has_key?(observed["features"], "bulk_seen")
-            refute Map.has_key?(observed["features"], "progress_dismissal")
+            assert observed["features"]["progress_dismissal"] == true
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
             assert observed["server"] == %{"id" => "fixture"}
