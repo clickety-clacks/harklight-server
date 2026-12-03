@@ -55,8 +55,9 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          true <- exact_selected_entries?(items, entries),
          view = %{algorithm: "jev-set", basis: "selected", entries: entries},
          :ok <- check_prior(prior, render_ranks(engine, person, keys, view, replies)),
-         ^keys <- Resources.rank_unit_keys(prior) do
-      InboxRanks.verify_order(query, person, prior)
+         ^keys <- Resources.rank_unit_keys(prior),
+         :ok <- InboxRanks.verify_order(query, person, prior) do
+      {:ok, %{engine: engine, ranks: prior, keys: keys}}
     else
       {:error, _} = error -> error
       _ -> {:error, :rank_projection_unavailable}

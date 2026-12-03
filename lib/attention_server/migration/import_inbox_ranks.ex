@@ -119,7 +119,7 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
 
     with {:ok, entries} <- decode_selected(payload),
          :ok <- selected_person(query, address, person),
-         :ok <- BaselineRanks.verify_selected(query, person, entries) do
+         {:ok, _verified} <- BaselineRanks.verify_selected(query, person, entries) do
       {:ok, {@selected_family, address, Attributes.encode([source, generation, payload])}}
     else
       :skip -> :skip

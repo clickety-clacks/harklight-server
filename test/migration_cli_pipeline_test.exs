@@ -8,6 +8,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     alias AttentionServer.Migration.{CLI, ImportPipeline}
 
     @selected_person "synthetic-selected-rank"
+    @selected_reader "synthetic-selected-reader"
+    @selected_sender "app:fixture-selected"
     @stale_selected_person "synthetic-stale-selected-rank"
     @unsupported_selected_person "synthetic-unsupported-selected-rank"
 
@@ -156,6 +158,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_device_reads(fixture, history, shared_profiles, group_views, device_views, uri.port, password)
         verify_rank_basis(hidden_entry, hd(history["people"]))
         verify_hidden_entry(hidden_entry)
+        verify_imported_selected_seen(source, selected)
         verify_mixed_seen(fixture, seen_fixture, fallback)
       after
         Enum.each(previous, fn {key, value} ->
@@ -170,8 +173,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp seed_selected_ranks(relay) do
       person = @selected_person
       device = "synthetic-selected-device"
-      reader = "synthetic-selected-reader"
-      sender = "app:fixture-selected"
+      reader = @selected_reader
+      sender = @selected_sender
       for id <- [person, @stale_selected_person, @unsupported_selected_person] do
         assert :ok = Relay.setup_person(relay, id)
       end
@@ -189,26 +192,30 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         reply
       end
 
-      for {id, at} <- [{"root", 1}, {"sibling", 2}] do
+      for {id, at, thread} <- [{"root", 1, "selected"}, {"outside", 2, nil}, {"sibling", 3, "selected"}] do
+        message = %{
+          "sender_id" => sender, "message_id" => id, "title" => "Synthetic #{id}",
+          "created_at" => at, "message_type" => "fyi",
+          "answer_ui" => AttentionServer.Message.seen_descriptor()
+        }
+        message = if thread, do: Map.put(message, "thread", thread), else: message
+
         request.(device, %{
           "type" => "forward",
           "session_handle" => "b56d74ed-0747-445a-841e-d629c86ef189",
-          "message" => %{
-            "sender_id" => sender, "message_id" => id, "title" => "Synthetic #{id}",
-            "created_at" => at, "thread" => "selected"
-          }
+          "message" => message
         }, Integer.to_string(at))
       end
 
       item = %{"sender_id" => sender, "message_id" => "root", "request_revision" => 1}
       event = request.(reader, Map.merge(item, %{
         "type" => "discussion", "text" => "Synthetic question"
-      }), "3")
+      }), "4")
 
       request.(device, Map.merge(item, %{
         "type" => "conversation_reply", "in_reply_to" => String.to_integer(event["event_id"]),
         "text" => "Synthetic reply"
-      }), "4")
+      }), "5")
     end
 
     defp seed_mixed_seen(fixture, relay, opts) do
@@ -410,6 +417,125 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         SELECT terminal FROM harklight.messages
         WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
         """, [person, sender, id])
+    end
+
+    defp verify_imported_selected_seen(source, %{generation: generation, entries: entries}) do
+      alias AttentionServer.{Engine, Placement}
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Migration.ImportInboxRanks
+      alias AttentionServer.Repository.Postgres.{
+        Attributes, BaselineRanks, InboxCounts, InboxRanks, OrdinarySeen, Transaction
+      }
+
+      person = @selected_person
+      person_address = Attributes.key(person)
+      key = {person, @selected_sender, "root"}
+      operation = "b56d74ed-0747-445a-841e-d629c86ef186"
+      expected = selected_seen_oracle(source, key, operation, entries)
+      actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
+      query = &Transaction.query/2
+
+      assert {:error, :selected_seen_fixture} = Transaction.run([], fn _ ->
+        assert {:ok, %{rows: [[source_digest, body]]}} = query.("""
+          SELECT imported.source_sha256, selected.body
+          FROM harklight.import_state AS imported
+          JOIN harklight.compatibility_facts AS selected
+            ON selected.family=$1 AND selected.address=$2
+          WHERE imported.singleton AND imported.phase='validated'
+          """, [ImportInboxRanks.selected_family(), person_address])
+        assert {:ok, [^source_digest, ^generation, payload]} = Attributes.decode(body)
+        assert {1, ^entries} = :erlang.binary_to_term(payload, [:safe])
+        assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(person)
+        assert {:ok, %{engine: before, ranks: prior, keys: keys}} =
+                 BaselineRanks.verify_selected(query, person, entries)
+
+        # The callback is only supplied by this rollback fixture.
+        project = fn %{key: ^key, epoch: epoch}, terminal, _entry, at ->
+          assert terminal == expected.terminal
+          after_answer = Engine.put_message(before, key, %{before.messages[key] | terminal: terminal})
+          {items, replies} = Placement.ranking_projection(after_answer, person)
+          retained = Placement.place("jev-set", items, entries, nil)
+          assert retained == expected.retained
+          view = %{algorithm: "jev-set", basis: "selected"}
+          {shown, ^retained} = Placement.client_view(after_answer, person, view, retained, replies)
+          ranks = Resources.ranks(after_answer, person, shown, keys)
+          assert ranks == expected.ranks
+
+          assert {:ok, head} = Transaction.lock_stream({person, ""}, epoch)
+          InboxRanks.replace(person, after_answer, prior, ranks, head, at)
+        end
+
+        assert {:ok, :marked} =
+                 OrdinarySeen.answer(person, expected.item, 1, actor, operation, expected.terminal.at, project)
+        assert {:ok, :already_seen} =
+                 OrdinarySeen.answer(person, expected.item, 1, actor, operation, expected.terminal.at, project)
+        assert {:ok, %{keys: actual_keys}} =
+                 BaselineRanks.verify_selected(query, person, expected.retained)
+        assert actual_keys == Resources.rank_unit_keys(expected.ranks)
+        assert {:ok, expected.counts} == InboxCounts.read(person)
+        assert {:error, :rank_projection_unavailable} =
+                 BaselineRanks.verify_selected(query, person, entries)
+        {:error, :selected_seen_fixture}
+      end)
+
+      assert {:ok, :ok} = Transaction.snapshot(fn ->
+        assert {:ok, _} = BaselineRanks.verify_selected(query, person, entries)
+        assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(person)
+        {:ok, :ok}
+      end)
+    end
+
+    defp selected_seen_oracle(source, {person, sender, external} = key, operation, entries) do
+      alias AttentionServer.{ChangeLog, Engine, Message, Placement, Store}
+      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+
+      copy = Path.join(Path.dirname(source), "selected-seen-oracle.sqlite3")
+      File.cp!(source, copy)
+      File.cp_r!(source <> ".uploads", copy <> ".uploads")
+      assert {:ok, store} = Store.open_relay(copy)
+
+      try do
+        assert {:ok, store} = Store.enable_change_log(store)
+        record = store.engine.messages[key]
+        assert :eligible = BulkSeen.eligible(record, 1)
+        assert :answer = BulkSeen.operation(record)
+        assert {:ok, keys} = ChangeLog.rank_keys(store, person)
+        assert {:ok, before, false} = ChangeLog.rank_page(store, person, nil, 10)
+
+        item = Resources.item_id(record)
+        sibling = Resources.item_id(store.engine.messages[{person, sender, "sibling"}])
+        outside = Resources.item_id(store.engine.messages[{person, sender, "outside"}])
+        assert Enum.map(before, &elem(&1, 0)) == [item, sibling, outside]
+
+        %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
+        command = %{"type" => "answer", "sender_id" => sender, "message_id" => external,
+          "request_revision" => 1, "answer" => value, "answer_path" => "choice", "op_id" => operation}
+        {engine, {:ok, _}, touched} = Engine.with_touches(store.engine, fn engine ->
+          Engine.request_command(engine, @selected_reader, command, record.accepted_at + 1_000)
+        end)
+        assert {:ok, answered} = Store.commit(store, {engine, touched},
+          %{person: person, actor: @selected_reader, action: "fixture_seen"})
+        assert answered.version > store.version
+        terminal = answered.engine.messages[key].terminal
+        assert %{state: "answered", answer: ^value} = terminal
+
+        {items, replies} = Placement.ranking_projection(answered.engine, person)
+        retained = Placement.place("jev-set", items, entries, nil)
+        view = %{algorithm: "jev-set", basis: "selected"}
+        {shown, ^retained} = Placement.client_view(answered.engine, person, view, retained, replies)
+        ranks = Resources.ranks(answered.engine, person, shown, keys)
+        assert {:ok, _, _} = ChangeLog.put_ranks(answered, person, ranks, nil, {:jev_selected, retained})
+        # Mirror the Relay's retry-marker cleanup after a successful rank write.
+        answered = update_in(answered.change_log_touched, &MapSet.delete(&1, person))
+        assert {:ok, after_page, false} = ChangeLog.rank_page(answered, person, nil, 10)
+        assert Enum.map(after_page, &elem(&1, 0)) == [outside, sibling, item]
+        assert ranks[item]["section"] == "resolved"
+
+        %{item: item, terminal: terminal, retained: retained, ranks: ranks,
+          counts: Resources.counts(answered.engine, person)}
+      after
+        Store.close(store)
+      end
     end
 
     defp install_source_seen_failure(relay, event) do
@@ -1009,7 +1135,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       person = @selected_person
       {items, replies} = Placement.ranking_projection(store.engine, person)
       assert Enum.any?(items, &(tuple_size(&1.identity) == 3))
-      entries = Enum.map(items, &Placement.entry(Map.put(&1, :score, 0.75)))
+      order = %{"root" => 0, "outside" => 1, "sibling" => 2}
+      entries =
+        items
+        |> Enum.sort_by(fn item ->
+          if tuple_size(item.identity) == 3, do: 3, else: Map.fetch!(order, elem(item.identity, 1))
+        end)
+        |> Enum.map(&Placement.entry(Map.put(&1, :score, 0.75)))
       {engine, score_changes, touched} = Engine.with_touches(store.engine, fn engine ->
         assert {:ok, engine} = Engine.set_algorithm_choice(engine, person, "jev-set")
         Engine.retain_reply_scores(engine, person, entries)
