@@ -1015,11 +1015,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_advisory_append_invalidation(db, identity, bundle, staging, advisory)
         assert {:error, :legacy_advisory_projection} = Postgrex.transaction(db, fn tx ->
           assert {:ok, _} = ImportSession.query(tx,
-            "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
-            [AdvisoryPositions.fact_families()])
-          assert {:ok, %{num_rows: 2}} = ImportSession.query(tx,
-            "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family=ANY($2::text[])",
-            [identity.id, AdvisoryPositions.checkpoint_families()])
+            "DELETE FROM harklight.compatibility_facts WHERE family='legacy_advisory_scope_highs'", [])
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family='legacy-advisory-scope-highs/v1'",
+            [identity.id])
           assert {:ok, ^report} = ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :legacy_advisory_projection)
         end, timeout: 300_000)
@@ -1720,12 +1719,17 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         next
       end)
 
+      [{_, _}, {other_scope, _}] = targets
+      engine =
+        put_in(engine.advisory_feeds[other_scope], %{high: 0, entries: %{}, receipts: MapSet.new()})
+        |> AttentionServer.Engine.touch_fact({:advisory, other_scope, :high})
+
       {engine, targets}
     end
 
     defp verify_advisory_projection_resume(db, identity, bundle, manifest, fixture) do
       %{scope: scope, first: entry, count: count} = fixture
-      [positions, ready] = AdvisoryPositions.fact_families()
+      [positions, ready, coverage] = AdvisoryPositions.fact_families()
 
       assert :ok = AdvisoryPositions.verify(db, identity, bundle, manifest)
       assert {:ok, _} = ImportSession.query(db, """
@@ -1754,6 +1758,25 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert :ok = AdvisoryPositions.run(db, identity, bundle)
       assert :ok = AdvisoryPositions.run(db, identity, bundle)
       assert :ok = AdvisoryPositions.verify(db, identity, bundle, manifest)
+
+      assert {:error, :fixture_scope_high_corruption} = Postgrex.transaction(db, fn tx ->
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [coverage, Attributes.key(scope)])
+        assert {:error, :advisory_scope_high_mismatch} =
+          AdvisoryPositions.verify(tx, identity, bundle, manifest)
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "INSERT INTO harklight.compatibility_facts VALUES ($1,$2,$3)",
+          [coverage, Attributes.key(scope), Attributes.encode(count + 1)])
+        assert {:error, :advisory_scope_high_mismatch} =
+          AdvisoryPositions.verify(tx, identity, bundle, manifest)
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "DELETE FROM harklight.import_checkpoints WHERE import_id=$1 AND family='legacy-advisory-scope-highs/v1'",
+          [identity.id])
+        assert {:error, :advisory_scope_high_mismatch} =
+          AdvisoryPositions.verify(tx, identity, bundle, manifest)
+        Postgrex.rollback(tx, :fixture_scope_high_corruption)
+      end)
 
       assert {:error, :fixture_advisory_corruption} = Postgrex.transaction(db, fn tx ->
         assert {:ok, %{num_rows: ^count}} = ImportSession.query(tx,
@@ -1801,15 +1824,21 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert JSON.encode!(imported) == JSON.encode!(expected)
       end
 
-      for {scope, sender, message} <- [
-            {scope, first["sender_id"], "synthetic-no-advisory"},
-            {scope, "app:other", first["message_id"]},
-            {{person, origin, "other-handle"}, first["sender_id"], first["message_id"]},
-            {{person, "other-origin", handle}, first["sender_id"], first["message_id"]}
+      for {sender, message} <- [
+            {first["sender_id"], "synthetic-no-advisory"},
+            {"app:other", first["message_id"]}
           ] do
         assert {:ok, %{entries: [], receipts: receipts}} =
           AdvisoryPositions.read_staged(db, identity, scope, sender, message)
         assert MapSet.size(receipts) == 0
+      end
+
+      for {scope, sender, message} <- [
+            {{person, origin, "other-handle"}, first["sender_id"], first["message_id"]},
+            {{person, "other-origin", handle}, first["sender_id"], first["message_id"]}
+          ] do
+        assert {:error, :advisory_positions_unavailable} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, message)
       end
     end
 
@@ -1881,11 +1910,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
         assert [[0, nil]] = fixture_advisory_state(db, other_scope, position)
         assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, other_scope, sender, other_target)
-        # The unguarded sealed reader still sees its old prefix. The fixture
-        # coverage check prevents treating this as a current empty result.
-        assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
-        receipts = MapSet.new([first["advisory_id"]])
-        assert {:ok, %{entries: [^first, ^later], receipts: ^receipts}} =
+        assert {:error, :advisory_positions_unavailable} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+        assert {:error, :advisory_positions_unavailable} =
           AdvisoryPositions.read_staged(db, identity, scope, sender, first["message_id"])
 
         assert {:ok, ^manifest, ^seal} = Bundle.verify(bundle)
@@ -1966,7 +1993,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
         assert {:ok, ^empty} = read_fixture_indexed_advisories(db, other_scope, sender, target, 0)
         assert {:ok, ^empty} = read_fixture_indexed_advisories(db, other_scope, sender, other_target, 0)
-        assert {:ok, ^empty} = AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+        assert {:error, :advisory_positions_unavailable} =
+          AdvisoryPositions.read_staged(db, identity, scope, sender, target)
         verify_seal.()
       after
         assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
@@ -1992,7 +2020,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         case fixture_advisory_coverage(tx, scope) do
           {:ok, high} ->
             prefix = fixture_advisory_prefix(scope, sender, message)
-            [family, _] = AdvisoryPositions.fact_families()
+            [family | _] = AdvisoryPositions.fact_families()
             assert {:ok, %{rows: locators}} = ImportSession.query(tx, """
               SELECT address,body,false AS overlay FROM harklight.compatibility_facts
               WHERE family=$1 AND address BETWEEN $2 AND $3

@@ -489,11 +489,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           assert {:ok, [], false, 8} = Streams.person_page(person, 8, 20)
           assert {:ok, [], false, 12} = Streams.agent_page({person, origin}, 12, 20, nil, true)
           if legacy? do
-            assert {:ok, %{rows: [[3, false]]}} = Transaction.query("""
-              SELECT high, EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
-                WHERE person_id=$1 AND position>3)
-              FROM harklight.allocation_highs WHERE person_id=$1 AND kind='advisory_feed'
-              """, [person])
+            prior_high = Attributes.encode(3)
+            assert {:ok, %{rows: [[3, false, ^prior_high, false]]}} = Transaction.query("""
+              SELECT high,
+                EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
+                  WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=4),
+                (SELECT body FROM harklight.compatibility_facts
+                  WHERE family='advisory_feeds' AND address=$4),
+                EXISTS (SELECT 1 FROM harklight.compatibility_facts
+                  WHERE family='advisory_feeds' AND address=$5)
+              FROM harklight.allocation_highs
+              WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+              """, [person, origin, handle, Attributes.key({:advisory, route, :high}),
+                Attributes.key({:advisory, route, {:entry, 4}})])
 
             assert {:error, :unmatched_origin_fixture} =
               Transaction.run([], fn _ ->

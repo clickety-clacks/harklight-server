@@ -6,14 +6,16 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
 
   @positions "legacy_advisory_item_positions"
   @ready "legacy_advisory_item_positions_ready"
+  @scope_highs "legacy_advisory_scope_highs"
   @entries_checkpoint "legacy-advisory-item-positions/entries/v1"
   @ready_checkpoint "legacy-advisory-item-positions/ready/v1"
+  @scope_highs_checkpoint "legacy-advisory-scope-highs/v1"
   @empty %{ordinal: 0, digest: :crypto.hash(:sha256, <<>>)}
   @max_position 9_223_372_036_854_775_807
   @limit 256
 
-  def fact_families, do: [@positions, @ready]
-  def checkpoint_families, do: [@entries_checkpoint, @ready_checkpoint]
+  def fact_families, do: [@positions, @ready, @scope_highs]
+  def checkpoint_families, do: [@entries_checkpoint, @ready_checkpoint, @scope_highs_checkpoint]
 
   def run(db, identity, root) do
     file = Path.join(root, "records.frames")
@@ -30,6 +32,16 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
              &entry?/1,
              &write_entries/2
            ),
+         {:ok, _} <-
+           ImportRows.run(
+             db,
+             identity,
+             @scope_highs_checkpoint,
+             file,
+             manifest.data.records,
+             &scope_high?/1,
+             &write_scope_highs/2
+           ),
          {:ok, ^manifest, ^seal} <- Bundle.verify(root) do
       publish_ready(db, identity, entries)
     else
@@ -39,6 +51,12 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
   end
 
   def verify(db, identity, root, manifest) do
+    with :ok <- verify_positions(db, identity, root, manifest) do
+      verify_scope_highs(db, identity, root, manifest)
+    end
+  end
+
+  defp verify_positions(db, identity, root, manifest) do
     with {:ok, checkpoints} <- checkpoints(db, identity.id),
          {:ok, ready} <- ready_row(db, identity.id),
          {:ok, %{rows: [[positions, markers]]}} <-
@@ -75,8 +93,8 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
     end
   end
 
-  # This snapshot is for sealed staged imports. Runtime appends do not
-  # maintain this projection, so the Agent reader must keep its current path.
+  # A committed append advances the normalized high and invalidates this
+  # sealed coverage. The comparison and the lookup share one snapshot.
   def read_staged(
         db,
         %{id: id, source: source, schema: schema} = identity,
@@ -105,6 +123,7 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
            {:ok, ready} <- ready_row(tx, id),
            entries = entry_checkpoint(checkpoints),
            :ok <- verify_ready(identity, entries, checkpoints, ready),
+           :ok <- current_scope(tx, id, scope),
            {:ok, facts} <- read_item(tx, scope, sender, message) do
         facts
       else
@@ -116,6 +135,110 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
 
   defp entry?({{:advisory, _, {:entry, _}}, _}), do: true
   defp entry?(_), do: false
+
+  defp scope_high?({{:advisory, _, :high}, _}), do: true
+  defp scope_high?(_), do: false
+
+  defp write_scope_highs(db, rows) do
+    Enum.reduce_while(rows, :ok, fn {{:advisory, scope, :high}, high}, _ ->
+      with :ok <- matching_scope_high(db, scope, high),
+           :ok <- put_fact(db, @scope_highs, Attributes.key(scope), Attributes.encode(high)) do
+        {:cont, :ok}
+      else
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp verify_scope_highs(db, identity, root, manifest) do
+    with {:ok, checkpoint} <- scope_high_checkpoint(db, identity.id),
+         {:ok, %{rows: [[count]]}} <-
+           ImportSession.query(db,
+             "SELECT count(*) FROM harklight.compatibility_facts WHERE family=$1",
+             [@scope_highs]) do
+      case checkpoint do
+        nil when count == 0 ->
+          :ok
+
+        %{ordinal: ^count} when count > 0 ->
+          with {:ok, ready} when not is_nil(ready) <- ready_row(db, identity.id),
+               {:ok, ^checkpoint} <-
+                 Frames.fold(Path.join(root, "records.frames"), manifest.data.records, @empty,
+                   &verify_scope_high(db, &1, &2)) do
+            :ok
+          else
+            {:error, _} = error -> error
+            _ -> {:error, :advisory_scope_high_mismatch}
+          end
+
+        _ ->
+          {:error, :advisory_scope_high_mismatch}
+      end
+    end
+  end
+
+  defp verify_scope_high(db, {{:advisory, scope, :high}, high} = row, checkpoint) do
+    with {:ok, ^high} <- sealed_scope_high(db, scope),
+         :ok <- matching_scope_high(db, scope, high) do
+      {:ok, ImportSession.advance(checkpoint, [row])}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :advisory_scope_high_mismatch}
+    end
+  end
+
+  defp verify_scope_high(_db, _row, checkpoint), do: {:ok, checkpoint}
+
+  defp current_scope(db, id, scope) do
+    with {:ok, %{ordinal: count}} when count > 0 <- scope_high_checkpoint(db, id),
+         {:ok, high} when is_integer(high) <- sealed_scope_high(db, scope),
+         :ok <- matching_scope_high(db, scope, high) do
+      :ok
+    else
+      {:error, :advisory_scope_high_mismatch} -> {:error, :advisory_positions_unavailable}
+      {:error, _} = error -> error
+      _ -> {:error, :advisory_positions_unavailable}
+    end
+  end
+
+  defp scope_high_checkpoint(db, id) do
+    case ImportSession.query(db, """
+           SELECT last_ordinal,cumulative_sha256 FROM harklight.import_checkpoints
+           WHERE import_id=$1 AND family=$2
+           """, [id, @scope_highs_checkpoint]) do
+      {:ok, %{rows: [[ordinal, digest]]}} -> {:ok, %{ordinal: ordinal, digest: digest}}
+      {:ok, %{rows: []}} -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp sealed_scope_high(db, scope) do
+    case ImportSession.query(db, """
+           SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2
+           """, [@scope_highs, Attributes.key(scope)]) do
+      {:ok, %{rows: [[body]]}} ->
+        case Attributes.decode(body) do
+          {:ok, high} when high in 0..@max_position -> {:ok, high}
+          _ -> {:error, :advisory_scope_high_mismatch}
+        end
+
+      {:ok, %{rows: []}} -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp matching_scope_high(db, {person, origin, handle}, high) when high in 0..@max_position do
+    case ImportSession.query(db, """
+           SELECT high FROM harklight.allocation_highs
+           WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+           """, [person, origin, handle]) do
+      {:ok, %{rows: [[^high]]}} -> :ok
+      {:ok, _} -> {:error, :advisory_scope_high_mismatch}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp matching_scope_high(_db, _scope, _high), do: {:error, :advisory_scope_high_mismatch}
 
   defp position(
          {{:advisory, {_, _, handle} = scope, {:entry, position}},
@@ -247,7 +370,7 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
              WHERE import_id=$1 AND family=ANY($2::text[])
              ORDER BY family
              """,
-             [id, checkpoint_families()]
+             [id, [@entries_checkpoint, @ready_checkpoint]]
            ) do
       {:ok, rows}
     end
