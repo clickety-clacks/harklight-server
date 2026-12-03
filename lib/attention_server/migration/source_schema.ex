@@ -20,6 +20,7 @@ defmodule AttentionServer.Migration.SourceSchema do
     "client_ranks" => ~w(person_id item_id rank_key rank_json),
     "client_resource_created" => ~w(person_id resource_id created_at_ms),
     "client_resource_revs" => ~w(person_id resource_id rev),
+    "client_selected_ranks" => ~w(person_id generation entries),
     "client_staged_file_owners" => ~w(file_id owner_key),
     "client_staged_files" => ~w(file_id person_id name content_type size sha256 at_ms),
     "harklight_app_receipts" =>

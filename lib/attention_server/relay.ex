@@ -2892,6 +2892,9 @@ defmodule AttentionServer.Relay do
             case view do
               %{algorithm: "baseline", basis: "selected"} -> :baseline
               %{algorithm: "jev-set", basis: "fallback"} -> :jev_fallback
+              %{algorithm: "jev-set", basis: "selected", engine_entries: entries} ->
+                {:jev_selected, entries}
+
               _ -> nil
             end
 
