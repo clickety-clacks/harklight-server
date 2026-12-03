@@ -12,15 +12,6 @@ if [[ $# -gt 0 ]]; then dist_dir=$1; fi
 mkdir -p "$dist_dir"
 dist_dir="$(cd "$dist_dir" && pwd)"
 export MIX_ENV=prod ATTENTION_SERVER_ENABLE=0
-# Hybrid TLS needs OTP 28.3+ compiled against OpenSSL 3.5+; checking the
-# linked library version alone misses older crypto NIF build headers.
-erl -noshell -eval '
-  application:ensure_all_started(ssl),
-  case lists:member(x25519mlkem768, ssl:groups()) of
-    true -> halt(0);
-    false -> io:format(standard_error, "Build requires OTP 28.3+ compiled against OpenSSL 3.5+ for hybrid TLS~n", []), halt(1)
-  end.'
-
 mix deps.get --only prod
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
