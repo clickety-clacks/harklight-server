@@ -32,7 +32,7 @@ usage: harklight-postgres COMMAND [options]
   status                 report the configured database, service and connection
   migrate [--resume DIR] copy the stopped FORMAT32 store into the empty PostgreSQL database,
                          validate it and stage identity material; never activates
-  backup ARCHIVE         write one archive: database dump, state directory and checksums
+  backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
 
 options:
@@ -1001,6 +1001,29 @@ PY
 
 # ------------------------------------------------------- backup / restore
 
+format32_recovery() {
+  local helper here
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/format32-recovery.py" ]]; then
+    helper="$here/../libexec/format32-recovery.py"
+  else
+    helper="$here/postgres/format32-recovery.py"
+  fi
+  [[ -f "$helper" ]] || fail "the FORMAT32 backup component is missing from this package"
+  python3 -I "$helper" "$@" --root "$root" --state "$state" --unit-dir "$unit_dir"
+}
+
+do_format32_backup() {
+  local out=$1 refs
+  ((!online)) || fail "a FORMAT32 backup requires the Server stopped; --online is not supported"
+  refs="$(external_refs)" || exit 1
+  printf '%s' "$refs" | python3 -I -c 'import json,sys
+print(json.dumps([line.split("\t",1)[1] for line in sys.stdin.read().splitlines() if "\t" in line]))' |
+    format32_recovery backup "$out" || fail "FORMAT32 backup incomplete; keep the Server stopped and retry the same archive path"
+  note "FORMAT32 backup verified: $out. The Server remains stopped with a persistent migration hold."
+  note "Keep the recovery journal in ROOT/migration. The archive contains the original recovery metadata; no PostgreSQL setup is needed."
+}
+
 guard_server_stopped() {
   if ((!online)) && server_running; then
     fail "Harklight Server is running; stop it first so the database and state files match (or pass --online to accept an inconsistent copy)"
@@ -1061,6 +1084,10 @@ do_backup() {
   local out=${positional[0]:-}
   [[ -n "$out" ]] || fail "usage: harklight-postgres backup ARCHIVE"
   [[ "$out" = /* ]] || out="$PWD/$out"
+  if [[ ! -f "$env_file" ]]; then
+    do_format32_backup "$out"
+    return
+  fi
   [[ ! -e "$out" ]] || fail "$out already exists; a backup is never overwritten"
   find_pg_bin
   require_tools pg_dump psql
@@ -1110,6 +1137,15 @@ do_backup() {
 do_restore() {
   local archive=${positional[0]:-}
   [[ -n "$archive" && -f "$archive" ]] || fail "usage: harklight-postgres restore ARCHIVE"
+  if tar -tf "$archive" | grep -Fx 'MANIFEST.json' >/dev/null; then
+    ((!online)) || fail "a FORMAT32 restore requires the Server stopped; --online is not supported"
+    local restore_options=()
+    if ((replace)); then restore_options+=(--replace); fi
+    format32_recovery restore "$archive" "${restore_options[@]}" ||
+      fail "FORMAT32 restore incomplete or refused; keep the Server stopped and preserve the journal"
+    note "FORMAT32 installation restored and verified. The Server is still stopped; its migration hold was removed."
+    return
+  fi
   find_pg_bin
   require_tools pg_restore psql
   load_config

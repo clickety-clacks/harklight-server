@@ -1,10 +1,12 @@
 # Stopped FORMAT32 backup archive implementation
 
 The packaged `libexec/format32-backup.py` is an internal installer component.
-It is not a migration or live restore command. This slice does not change the
-operator's `harklight-postgres backup` or `restore` commands, start a service,
-or make the PostgreSQL migration ready. Those commands will use this component
-once the stopped-source hold and journaled recovery sequence are integrated.
+It is not a migration or live restore command. `format32-recovery.py` calls it
+from `harklight-postgres backup` and `restore` for pre-PostgreSQL installations.
+That wrapper observes the stopped service and source, holds service startup
+persistently, records the original installation, and journals restored paths.
+It never starts a service or makes the PostgreSQL migration ready. Recovery of
+an existing PostgreSQL destination and the full migration driver remain separate.
 
 The caller must first establish the durable Server hold and prove the source
 is stopped. The helper accepts an explicit private JSON plan, with
