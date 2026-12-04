@@ -31,7 +31,7 @@ usage: harklight-postgres COMMAND [options]
   verify-roles           check the runtime role cannot own, alter or truncate anything
   status                 report the configured database, service and connection
   migrate [--resume DIR] copy the stopped FORMAT32 store into the empty PostgreSQL database,
-                         validate it and stage identity material; never activates
+                         validate, prepare ranks and stage identity material; never activates
   backup ARCHIVE         write one archive: database dump, state directory and checksums
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
 
@@ -672,9 +672,9 @@ do_status() {
 # ----------------------------------------------------------- migrate
 
 json_field() {
-  python3 -I -c 'import json,sys
-d = json.loads(sys.argv[1]); v = d.get(sys.argv[2])
-print("" if v is None else v)' "$1" "$2"
+  printf '%s' "$1" | python3 -I -c 'import json,sys
+d = json.load(sys.stdin); v = d.get(sys.argv[1])
+print("" if v is None else v)' "$2"
 }
 
 migrate_failed() {
@@ -719,8 +719,70 @@ migration_step() {
     *)
       [[ "$(json_field "$out" contract_version 2>/dev/null || true)" == 1 ]] || migrate_failed "$step (unexpected output)" "$work_dir" ;;
   esac
-  printf '%s\n' "$out" > "$work_dir/$step.json"
+  migration_save "$work_dir/$step.json" "$out"
   printf '%s' "$out"
+}
+
+# Publish reports and stage markers before the next irreversible stage. In
+# particular, preparation must never precede durable validation evidence.
+migration_save() {
+  printf '%s' "$2" | python3 -I -c '
+import os, sys
+path, text = sys.argv[1], sys.stdin.read()
+tmp = path + ".partial"
+with open(tmp, "w") as f:
+    os.chmod(tmp, 0o600)
+    f.write(text + "\n")
+    f.flush(); os.fsync(f.fileno())
+os.replace(tmp, path)
+fd = os.open(os.path.dirname(path), os.O_RDONLY)
+try: os.fsync(fd)
+finally: os.close(fd)
+' "$1" || migrate_failed "saving migration progress" "$work_dir"
+}
+
+# Status is read-only even after preparation, unlike validate. Bind the live
+# destination and preparation report to the saved validation and pinned receipt.
+verify_migration_stage() {
+  python3 -I - "$work_dir" "$1" <<'PY_STAGE' || migrate_failed "migration stage identity or preparation report" "$work_dir"
+import json, re, sys
+work, stage = sys.argv[1:]
+def read(name):
+    with open(work + "/" + name) as f: return json.load(f)
+def require(ok):
+    if not ok: raise ValueError("migration stage mismatch")
+try:
+    receipt, validated, status = read("receipt.json"), read("validate.json"), read("status.json")
+    require(receipt.get("contract_version") == 1)
+    for field in ("import_id", "source_sha256", "schema_sha256"):
+        require(isinstance(receipt.get(field), str) and bool(receipt[field]))
+        require(validated.get(field) == status.get(field) == receipt[field])
+    for field in ("source_sha256", "schema_sha256", "validation_sha256"):
+        require(isinstance(validated.get(field), str) and re.fullmatch("[0-9a-f]{64}", validated[field]))
+    for doc, command in ((validated, "validate"), (status, "status")):
+        require(doc.get("contract_version") == 1 and doc.get("command") == command)
+        require(doc.get("phase") == "validated")
+    require(status.get("validation_sha256") == validated["validation_sha256"])
+    if stage == "prepared":
+        prepared = read("prepare-bulk-seen.json")
+        require(prepared.get("contract_version") == 1 and prepared.get("command") == "prepare-bulk-seen")
+        require(prepared.get("phase") == "validated")
+        for field in ("import_id", "source_sha256", "schema_sha256", "validation_sha256"):
+            require(prepared.get(field) == validated[field])
+        accounts = prepared.get("report", {}).get("bulk_seen_preparation")
+        require(isinstance(accounts, list))
+        seen = set()
+        for row in accounts:
+            account = row.get("account")
+            require(isinstance(account, str) and account and account not in seen)
+            seen.add(account)
+            require(row.get("outcome") in ("verified", "reconciled"))
+            require(type(row.get("order_changed")) is bool)
+            require(row["outcome"] != "verified" or not row["order_changed"])
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    sys.stderr.write("harklight-postgres: saved validation, destination or preparation report is inconsistent or incomplete\n")
+    sys.exit(1)
+PY_STAGE
 }
 
 # Verify the importer's staged identity material against its COMPLETE.json and
@@ -829,7 +891,7 @@ require_importer() {
 import json, sys
 try:
     d = json.loads(sys.argv[1])
-    need = {"export", "verify", "import", "status", "validate"}
+    need = {"export", "verify", "import", "status", "validate", "prepare-bulk-seen"}
     ok = (d.get("contract_version") == 1 and d.get("command") == "capabilities"
           and d.get("migration_ready") is True and need <= set(d.get("commands", [])))
 except Exception:
@@ -988,14 +1050,25 @@ PY
     out="$(migration_step validate validate --bundle "$bundle" --receipt "$receipt")"
     validation_sha="$(json_field "$out" validation_sha256)"
     [[ "$validation_sha" =~ ^[0-9a-f]{64}$ ]] || migrate_failed "validate (no validation digest)" "$work_dir"
-    : > "$work_dir/done.validate"
+    migration_step status status --receipt "$receipt" >/dev/null
+    verify_migration_stage validated
+    migration_save "$work_dir/done.validate" '{}'
     note "validation passed ($validation_sha)"
   fi
+  # Always use status on resume: after preparation starts, import/validate
+  # intentionally refuse. Repeat preparation to recover a lost response or a
+  # partially prepared account set; never treat a local marker as proof.
+  migration_step status status --receipt "$receipt" >/dev/null
+  verify_migration_stage validated
+  migration_step prepare-bulk-seen prepare-bulk-seen --bundle "$bundle" --receipt "$receipt" >/dev/null
+  verify_migration_stage prepared
+  confirm_source >/dev/null
+  note "Bulk Seen preparation passed; account outcomes: $work_dir/prepare-bulk-seen.json"
   "$0" apply-grants --root "$root" --state "$state" --pg-bin "$pg_bin" >/dev/null || migrate_failed "apply-grants" "$work_dir"
   "$0" verify-roles --root "$root" --state "$state" --pg-bin "$pg_bin" >/dev/null || migrate_failed "verify-roles" "$work_dir"
   if ! out="$(install_material)"; then material_failed; fi
   note "identity material verified: $out"
-  note "The destination is imported and validated. It has NOT been activated; server.env was not changed and Harklight Server was not started."
+  note "The destination is imported, validated and prepared. It has NOT been activated; server.env was not changed and Harklight Server was not started."
   note "Activation is not part of this command and is not available yet."
 }
 
