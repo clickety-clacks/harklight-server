@@ -45,6 +45,47 @@ class ToolchainPinTests(unittest.TestCase):
                                 )
 
 
+class BuildInfoTests(unittest.TestCase):
+    def test_build_script_metadata_is_accepted_by_publish_parser(self):
+        script = (HELPER_PATH.parents[2] / "scripts" / "build-package.sh").read_text()
+        # Execute the script's actual metadata writer, isolating external tool
+        # output so this exercises the package/publisher contract without a build.
+        metadata_writer = "{\n" + script.split("\n{\n", 1)[1].split("\nepoch=", 1)[0]
+        tool_outputs = r"""
+set -euo pipefail
+stage=$1
+name=package
+version=0.2.39
+mix() {
+  printf 'Erlang/OTP 27 [erts-15.2.6] [64-bit]\n\nMix 1.19.5 (compiled with Erlang/OTP 27)\n'
+}
+erl() {
+  printf 'crypto_library=[{<<"OpenSSL">>,805306576,<<"OpenSSL 3.0.13">>}]\n'
+}
+git() {
+  if [ "$1" = rev-parse ]; then printf '%040d\n' 1; fi
+}
+uname() { printf 'Linux x86_64\n'; }
+ldd() { printf 'libcrypto.so.3 => /lib/libcrypto.so.3\n'; }
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "package"
+            package.mkdir()
+            subprocess.run(
+                ["bash", "-c", tool_outputs + metadata_writer, "build-info-test", directory],
+                check=True,
+                capture_output=True,
+            )
+            build_info = (package / "BUILD_INFO").read_bytes()
+
+        self.assertIn(b"crypto_library=", build_info)
+        self.assertIn(b"libcrypto.so.3", build_info)
+        self.assertEqual(
+            HELPER.toolchain_identity(HELPER.build_toolchain_lines(build_info), "BUILD_INFO"),
+            ("27", "15.2.6", "Mix 1.19.5 (compiled with Erlang/OTP 27)"),
+        )
+
+
 class RehearsalRecordTests(unittest.TestCase):
     def test_prose_does_not_add_a_rehearsal_field(self):
         annotation = "Release notes\nrehearsal is not needed for this format\nrehearsal: not-required\n"
