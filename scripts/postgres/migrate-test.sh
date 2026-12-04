@@ -171,7 +171,7 @@ ok "failed validation leaves the destination loading, server.env unchanged, back
 
 # A lost setup acknowledgement must reuse the owned cluster, not replace it.
 setup_id="$("$pg_bin/pg_controldata" "$root/postgres/data" | sed -n 's/^Database system identifier: *//p')"
-rm "$wd/done.setup"
+rm "$wd/done.setup" "$FAKE_DIR/failed.validate"
 expect_fail "resume recovers a lost setup response without replacing the cluster" "migrate --resume" "$tool" migrate "${args[@]}" --resume "$wd"
 [[ "$("$pg_bin/pg_controldata" "$root/postgres/data" | sed -n 's/^Database system identifier: *//p')" == "$setup_id" ]] || bad "resume replaced the owned cluster"
 cp "$root/postgres/.setup-owner.json" "$scratch/owner.keep"
