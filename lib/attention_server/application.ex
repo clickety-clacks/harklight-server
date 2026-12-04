@@ -11,12 +11,13 @@ defmodule AttentionServer.Application do
     registry = {Registry, keys: :duplicate, name: AttentionServer.ChangeLog.Registry}
 
     children =
-      case Application.get_env(:attention_server, :server) do
-        nil ->
-          [registry]
-
-        opts when is_list(opts) ->
-          [registry, {AttentionServer.Server, opts}]
+      if Application.get_env(:attention_server, :postgres_server, false) do
+        [registry, {AttentionServer.PostgresServer, []}]
+      else
+        case Application.get_env(:attention_server, :server) do
+          nil -> [registry]
+          opts when is_list(opts) -> [registry, {AttentionServer.Server, opts}]
+        end
       end
 
     # See https://hexdocs.pm/elixir/Supervisor.html

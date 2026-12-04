@@ -97,6 +97,132 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok
     end
 
+    test "PostgreSQL listener serves enabled groups and refuses revoked devices on open and new connections" do
+      alias AttentionServer.{ClientAPI, DeviceIdentity, JSON, TLSFixtures}
+      alias AttentionServer.Repository.Postgres.Certificates
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      TLSFixtures.make_self_signed_client!(certs, "postgres-device")
+
+      certificate = TLSFixtures.certificate_der!(certs, "postgres-device")
+      assert {:ok, key} = DeviceIdentity.from_certificate(certificate)
+      person = "postgres-device-listener"
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'device', 1)",
+                 [key, person]
+               )
+
+      # The shared test database may already have an auth generation installed.
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.sender_grants (principal_key, pattern) VALUES ($1, 'app:listener-fixture')",
+                 [key]
+               )
+
+      assert {:ok, ^person, :device} = Certificates.resolve(key, :self_hosted)
+
+      assert {:ok, _} =
+               Transaction.query("INSERT INTO harklight.organizations (id) VALUES ('listener-org')", [])
+
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.organization_members VALUES ('listener-org', $1)",
+                 [person]
+               )
+
+      assert {:ok, _} =
+               Transaction.query(
+                 """
+                 INSERT INTO harklight.groups (id, organization_id, manager_id, name)
+                 VALUES ('listener-group', 'listener-org', $1, 'Listener Group')
+                 """,
+                 [person]
+               )
+
+      listener =
+        start_supervised!(
+          {ClientAPI.Listener,
+           repository: :postgres,
+           deployment_mode: :self_hosted,
+           shared_messages: true,
+           groups: true,
+           certfile: Path.join(certs, "server.pem"),
+           keyfile: Path.join(certs, "server.key"),
+           cacertfile: Path.join(certs, "ca.pem")}
+        )
+
+      port = ClientAPI.Listener.port(listener)
+      request = "GET /v2/unknown HTTP/1.1\r\nHost: relay.test\r\n\r\n"
+      assert {:ok, socket} = connect_postgres_device(port, certs)
+      groups = "GET /v2/groups HTTP/1.1\r\nHost: relay.test\r\nHarklight-Features: shared_messages,groups\r\n\r\n"
+      assert {200, _, body} = postgres_device_request(socket, groups)
+      assert {:ok, %{"groups" => [%{"name" => "Listener Group"}]}} = JSON.decode_line(body <> "\n")
+      assert {404, _, _} = postgres_device_request(socket, request)
+
+      assert {:ok, _} =
+               Transaction.query("UPDATE harklight.principals SET revoked = true WHERE key = $1", [key])
+
+      assert {401, %{"connection" => "close"}, body} = postgres_device_request(socket, request)
+      assert {:ok, %{"error" => "unauthorized"}} = JSON.decode_line(body <> "\n")
+      assert {:error, :closed} = :ssl.recv(socket, 0, 3_000)
+
+      case connect_postgres_device(port, certs) do
+        {:error, reason} ->
+          refute reason == :timeout
+
+        {:ok, socket} ->
+          # TLS 1.3 can report a late server alert on the first read.
+          _ = :ssl.send(socket, request)
+          assert {:error, reason} = :ssl.recv(socket, 0, 3_000)
+          refute reason == :timeout
+          :ssl.close(socket)
+      end
+    end
+
+    defp postgres_device_request(socket, request) do
+      assert :ok = :ssl.setopts(socket, packet: :http_bin)
+      assert :ok = :ssl.send(socket, request)
+      assert {:ok, {:http_response, {1, 1}, status, _}} = :ssl.recv(socket, 0, 3_000)
+      headers = postgres_device_headers(socket, %{})
+      retained = Map.take(headers, ["connection"])
+      assert :ok = :ssl.setopts(socket, packet: :raw)
+      assert {:ok, body} = :ssl.recv(socket, String.to_integer(headers["content-length"]), 3_000)
+      {status, retained, body}
+    end
+
+    defp postgres_device_headers(socket, headers) do
+      case :ssl.recv(socket, 0, 3_000) do
+        {:ok, {:http_header, _, name, _, value}} ->
+          postgres_device_headers(socket, Map.put(headers, String.downcase(to_string(name)), value))
+
+        {:ok, :http_eoh} ->
+          headers
+      end
+    end
+
+    defp connect_postgres_device(port, certs) do
+      :ssl.connect(
+        {127, 0, 0, 1},
+        port,
+        [
+          versions: [:"tlsv1.3"],
+          verify: :verify_peer,
+          cacertfile: Path.join(certs, "ca.pem") |> String.to_charlist(),
+          certfile: Path.join(certs, "postgres-device.pem") |> String.to_charlist(),
+          keyfile: Path.join(certs, "postgres-device.key") |> String.to_charlist(),
+          server_name_indication: ~c"relay.test",
+          active: false,
+          mode: :binary
+        ],
+        3_000
+      )
+    end
+
     test "shared bulk Seen commits the FORMAT32 event, recipient state, and scoped stream changes" do
       alias AttentionServer.{ChangeLog, Engine, SharedMessages}
       alias AttentionServer.Repository.Postgres.{SharedSeen, Streams}
