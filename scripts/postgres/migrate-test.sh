@@ -76,41 +76,57 @@ export PATH="$scratch/shim:$PATH"
 calls() { tr '\n' ' ' < "$FAKE_DIR/calls.log"; }
 : > "$FAKE_DIR/calls.log"
 
-expect_fail "migrate refuses when the importer is missing" "is not available" "$tool" migrate "${args[@]}" --migration-bin "$scratch/missing"
-# The shipped importer today: status answers a missing receipt but nothing is ready.
-printf '#!/bin/sh\ncase "$1" in status) echo "Migration refused: receipt_missing" >&2 ;; *) echo "Migration refused: invalid_arguments" >&2 ;; esac\nexit 2\n' > "$scratch/statusonly"; chmod +x "$scratch/statusonly"
-expect_fail "a status that answers for a missing receipt does not authorize migration" "does not report that the migration pipeline is ready" \
-  "$tool" migrate "${args[@]}" --migration-bin "$scratch/statusonly"
+# Build a synthetic package containing the contract double. The real staging
+# and verification path is used, but this is not a real importer rehearsal.
+"$tool" backup "$backup" "${args[@]}" >/dev/null
+export FAKE_SCHEMA_DIR="$(cd "$here/../../priv/postgres" && pwd)"
+package="$scratch/harklight-server-0.2.39-linux-x86_64"
+mkdir -p "$package/bin"
+printf 'product=Harklight Server\nversion=0.2.39\nsource_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsource_status=\n' > "$package/BUILD_INFO"
+printf 'synthetic guide\n' > "$package/SELF_HOST.md"
+cp "$fake" "$package/bin/harklight-migration"
+for name in attention_server harklight; do
+  printf '#!/bin/sh\nexit 97\n' > "$package/bin/$name"; chmod 755 "$package/bin/$name"
+done
+cp "$tool" "$package/bin/harklight-postgres"
+mkdir "$package/libexec"
+cp "$here/format32-backup.py" "$here/format32-recovery.py" "$here/stage-package.py" "$package/libexec/"
+candidate_archive="$scratch/candidate.tar.gz"
+tar -czf "$candidate_archive" -C "$scratch" "${package##*/}"
+"$tool" stage-package "$candidate_archive" "${args[@]}" --sha256 "$(sha256sum "$candidate_archive" | cut -d' ' -f1)" \
+  --source-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --version 0.2.39 > "$scratch/stage.json"
+candidate_receipt="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["receipt"])' "$scratch/stage.json")"
+args+=(--candidate "$candidate_receipt")
+staged_package="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["package"])' "$candidate_receipt")"
+expect_fail "migration refuses an unstaged command" "run migration with the staged package command" "$tool" migrate "${args[@]}"
+tool="$staged_package/bin/harklight-postgres"
+expect_fail "migrate refuses a missing candidate receipt" "could not be verified" "$tool" migrate "${args[@]}" --candidate "$scratch/missing"
+expect_fail "an importer refusal does not authorize migration" "does not report that the migration pipeline is ready" \
+  env FAKE_CAPABILITIES=refused "$tool" migrate "${args[@]}"
 expect_fail "migrate refuses an importer that reports migration_ready false" "does not report that the migration pipeline is ready" \
-  env FAKE_READY=false "$tool" migrate "${args[@]}" --migration-bin "$fake"
-printf '#!/bin/sh\necho "{\\"contract_version\\":1,\\"command\\":\\"capabilities\\",\\"commands\\":[\\"export\\",\\"verify\\",\\"status\\"],\\"migration_ready\\":true}"\n' > "$scratch/partial"; chmod +x "$scratch/partial"
+  env FAKE_READY=false "$tool" migrate "${args[@]}"
 expect_fail "migrate refuses an importer missing a pipeline command" "does not report that the migration pipeline is ready" \
-  "$tool" migrate "${args[@]}" --migration-bin "$scratch/partial"
-cat > "$scratch/no-preparation" <<'SH'
-#!/bin/sh
-echo '{"contract_version":1,"command":"capabilities","commands":["export","verify","import","status","validate"],"migration_ready":true}'
-SH
-chmod +x "$scratch/no-preparation"
+  env FAKE_CAPABILITIES=partial "$tool" migrate "${args[@]}"
 expect_fail "migrate requires preparation capability before creating work" "does not report that the migration pipeline is ready" \
-  "$tool" migrate "${args[@]}" --migration-bin "$scratch/no-preparation"
+  env FAKE_CAPABILITIES=no-preparation "$tool" migrate "${args[@]}"
 [[ -z "$(workdirs)" ]] || bad "an unavailable importer left a work directory"
 
 for st in "active 123" "failed 123" "activating 0"; do
   echo "$st" > "$UNIT_STATE"
-  expect_fail "migrate refuses a Server not proven stopped ($st)" "not proven stopped" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+  expect_fail "migrate refuses a Server not proven stopped ($st)" "not proven stopped" "$tool" migrate "${args[@]}"
 done
 echo "inactive 0" > "$UNIT_STATE"
 expect_fail "migrate refuses a Server unit that is not loaded, even though it looks inactive" "not a loaded unit" \
-  env LOAD_STATE=not-found "$tool" migrate "${args[@]}" --migration-bin "$fake"
+  env LOAD_STATE=not-found "$tool" migrate "${args[@]}"
 SAVE_PATH="$PATH"; export PATH="/usr/bin:/bin"; command -v systemctl >/dev/null && NOSYS=0 || NOSYS=1
 if [[ "$NOSYS" == 1 ]]; then
-  expect_fail "migrate refuses when it cannot observe the Server at all" "cannot prove" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+  expect_fail "migrate refuses when it cannot observe the Server at all" "cannot prove" "$tool" migrate "${args[@]}"
 fi
 export PATH="$SAVE_PATH"
 [[ -z "$(workdirs)" ]] || bad "a refused migration created a work directory"
 
 printf 'wal' > "$state/relay.sqlite3-wal"
-expect_fail "migrate refuses an un-checkpointed store" "not checkpointed" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+expect_fail "migrate refuses an un-checkpointed store" "not checkpointed" "$tool" migrate "${args[@]}"
 rm "$state/relay.sqlite3-wal"
 
 # An external path the backup cannot capture stops the migration before export.
@@ -118,24 +134,34 @@ cp "$state/server.env" "$scratch/server.env.keep"
 printf 'export HK_TEST_DIR=%q\n' "$scratch/ext" >> "$state/server.env"
 expect_fail "backup refuses an external configured path it cannot capture" "backup cannot capture" "$tool" backup "$backup" "${args[@]}"
 [[ "$(calls)" != *export* ]] || bad "export ran despite an incomplete material map"
-rm -rf "$root"/migration; cp "$scratch/server.env.keep" "$state/server.env"; : > "$FAKE_DIR/calls.log"
+cp "$scratch/server.env.keep" "$state/server.env"; : > "$FAKE_DIR/calls.log"
 before_env="$(envsha)"
 
 # The genuine archive and hold precede every PostgreSQL setup side effect.
-expect_fail "migration refuses a missing original archive before setup" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+mv "$backup" "$scratch/backup.keep"
+expect_fail "migration refuses a missing original archive before setup" "could not be verified" "$tool" migrate "${args[@]}"
 [[ ! -e "$root/postgres" && ! -e "$state/postgres.env" && ! -e "$root/postgres-setup.json" ]] || bad "setup ran before backup"
-"$tool" backup "$backup" "${args[@]}" >/dev/null
+mv "$scratch/backup.keep" "$backup"
 [[ -f "$unit_dir/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "source not persistently held"
 cp "$backup" "$scratch/backup.keep"
 printf damage >> "$backup"
-expect_fail "migration refuses damaged backup before setup" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+expect_fail "migration refuses damaged backup before setup" "could not be verified" "$tool" migrate "${args[@]}"
 [[ ! -e "$root/postgres" ]] || bad "setup ran with corrupt backup"
 mv "$scratch/backup.keep" "$backup"
 ok "verified original archive and service hold precede setup"
 
+# Drift in staged executable bytes is refused before any importer or setup work.
+staged_importer="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["package"])' "$candidate_receipt")/bin/harklight-migration"
+cp "$staged_importer" "$scratch/importer.keep"
+printf '\n# changed bytes\n' >> "$staged_importer"
+: > "$FAKE_DIR/calls.log"
+expect_fail "migrate refuses staged importer drift before executing it" "candidate_stage_changed" "$tool" migrate "${args[@]}"
+[[ -z "$(calls)" && ! -e "$root/postgres" ]] || bad "unverified candidate executed or setup started"
+cp "$scratch/importer.keep" "$staged_importer"
+
 # A failure after import leaves everything recoverable and activates nothing.
 export FAKE_FAIL_AT=validate
-expect_fail "migrate stops at a failed validation with resume guidance" "migrate --resume" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+expect_fail "migrate stops at a failed validation with resume guidance" "migrate --resume" "$tool" migrate "${args[@]}"
 wd="$(workdirs | head -n 1)"; wd="${wd%/}"
 [[ "$(m -c 'select phase from harklight.import_state')" == loading ]] || bad "phase moved on after a failed validate"
 [[ "$(envsha)" == "$before_env" ]] || bad "failure edited server.env"
@@ -146,20 +172,29 @@ ok "failed validation leaves the destination loading, server.env unchanged, back
 # A lost setup acknowledgement must reuse the owned cluster, not replace it.
 setup_id="$("$pg_bin/pg_controldata" "$root/postgres/data" | sed -n 's/^Database system identifier: *//p')"
 rm "$wd/done.setup"
-expect_fail "resume recovers a lost setup response without replacing the cluster" "migrate --resume" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume recovers a lost setup response without replacing the cluster" "migrate --resume" "$tool" migrate "${args[@]}" --resume "$wd"
 [[ "$("$pg_bin/pg_controldata" "$root/postgres/data" | sed -n 's/^Database system identifier: *//p')" == "$setup_id" ]] || bad "resume replaced the owned cluster"
 cp "$root/postgres/.setup-owner.json" "$scratch/owner.keep"
 printf '{}\n' > "$root/postgres/.setup-owner.json"
-expect_fail "resume refuses another setup identity" "setup identity differs" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses another setup identity" "setup identity differs" "$tool" migrate "${args[@]}" --resume "$wd"
 mv "$scratch/owner.keep" "$root/postgres/.setup-owner.json"
 cp "$backup" "$scratch/backup.keep"
 printf damage >> "$backup"
-expect_fail "resume refuses changed original archive" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses changed original archive" "could not be verified" "$tool" migrate "${args[@]}" --resume "$wd"
 mv "$scratch/backup.keep" "$backup"
+
+cp "$candidate_archive" "$scratch/candidate.keep"
+printf drift >> "$candidate_archive"
+expect_fail "resume refuses candidate archive drift" "candidate_archive_mismatch" "$tool" migrate "${args[@]}" --resume "$wd"
+mv "$scratch/candidate.keep" "$candidate_archive"
+cp "$staged_importer" "$scratch/importer.keep"
+printf '\n# changed after import\n' >> "$staged_importer"
+expect_fail "resume refuses staged candidate drift" "candidate_stage_changed" "$tool" migrate "${args[@]}" --resume "$wd"
+cp "$scratch/importer.keep" "$staged_importer"
 
 # The importer's retry exit (75) preserves everything and never advances to grants or material.
 export FAKE_RETRY_AT=validate; unset FAKE_FAIL_AT
-set +e; "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd" 2>"$scratch/retry.err"; rc=$?; set -e
+set +e; "$tool" migrate "${args[@]}" --resume "$wd" 2>"$scratch/retry.err"; rc=$?; set -e
 [[ "$rc" == 75 ]] || bad "exit 75 from the importer was not preserved (got $rc)"
 grep -q 'validation_retry_required' "$scratch/retry.err" && grep -q 'migrate --resume' "$scratch/retry.err" || bad "retry guidance missing"
 [[ ! -e "$wd/done.validate" && "$(m -c 'select phase from harklight.import_state')" == loading ]] || bad "retry advanced the migration"
@@ -171,14 +206,14 @@ ok "importer exit 75 is preserved: nothing advances, nothing is lost, same-comma
 # A changed source, or one held open by a writer, is refused on resume before any importer call.
 cp "$state/relay.sqlite3" "$scratch/sqlite.keep"; echo more >> "$state/relay.sqlite3"
 : > "$FAKE_DIR/calls.log"
-expect_fail "resume refuses a source whose main file changed" "backup_source_changed" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a source whose main file changed" "backup_source_changed" "$tool" migrate "${args[@]}" --resume "$wd"
 cp "$scratch/sqlite.keep" "$state/relay.sqlite3"
 printf 'shm' > "$state/relay.sqlite3-shm"
-expect_fail "resume refuses a source that gained a SHM file" "backup_source_changed" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a source that gained a SHM file" "backup_source_changed" "$tool" migrate "${args[@]}" --resume "$wd"
 rm "$state/relay.sqlite3-shm"
 ( exec 7<"$state/relay.sqlite3"; sleep 20 ) & holder=$!
 sleep 1
-expect_fail "resume refuses a source held open by a running process" "source_store_open" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a source held open by a running process" "source_store_open" "$tool" migrate "${args[@]}" --resume "$wd"
 kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
 [[ "$(calls)" == "capabilities capabilities capabilities " || "$(calls)" == "capabilities capabilities " ]] || [[ "$(calls)" != *import* ]] || bad "importer ran against a changed source"
 
@@ -186,7 +221,7 @@ kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
 # Save validation before entering preparation; reject invalid output before grants.
 : > "$FAKE_DIR/calls.log"
 expect_fail "lost preparation response preserves the validation boundary" "migrate --resume" \
-  env FAKE_LOST_PREPARATION=1 "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  env FAKE_LOST_PREPARATION=1 "$tool" migrate "${args[@]}" --resume "$wd"
 [[ -e "$FAKE_DIR/prepared" && -e "$wd/done.validate" && -s "$wd/validate.json" ]] || bad "validation evidence was not saved before preparation"
 [[ "$(calls)" == "capabilities import validate status status prepare-bulk-seen " ]] || bad "validation/preparation call order: $(calls)"
 [[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == f ]] || bad "grants applied after a lost preparation response"
@@ -194,13 +229,13 @@ validation_sum="$(sha256sum "$wd/validate.json")"
 for broken in phase digest; do
   : > "$FAKE_DIR/calls.log"
   expect_fail "resume refuses changed live validation $broken" "inconsistent or incomplete" \
-    env FAKE_BAD_STATUS="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+    env FAKE_BAD_STATUS="$broken" "$tool" migrate "${args[@]}" --resume "$wd"
   [[ "$(calls)" == "capabilities status " ]] || bad "continued past bad status: $(calls)"
 done
 for broken in unavailable duplicate malformed verified_changed identity digest; do
   : > "$FAKE_DIR/calls.log"
   expect_fail "resume refuses preparation $broken" "inconsistent or incomplete" \
-    env FAKE_BAD_PREPARATION="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+    env FAKE_BAD_PREPARATION="$broken" "$tool" migrate "${args[@]}" --resume "$wd"
   [[ "$(calls)" == "capabilities status prepare-bulk-seen " ]] || bad "resume re-entered import or validate: $(calls)"
   [[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == f ]] || bad "grants applied for incomplete preparation"
 done
@@ -211,7 +246,7 @@ p = sys.argv[1]; d = json.load(open(p)); d["import_id"] = "foreign"
 with open(p, "w") as f: json.dump(d, f)
 PY_RECEIPT
 expect_fail "resume refuses saved validation bound to a different receipt" "inconsistent or incomplete" \
-  "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  "$tool" migrate "${args[@]}" --resume "$wd"
 cp "$scratch/receipt.keep" "$wd/receipt.json"
 [[ "$(sha256sum "$wd/validate.json")" == "$validation_sum" ]] || bad "resume replaced validation evidence"
 ok "failed preparation retains pinned validation and applies no grants"
@@ -220,7 +255,7 @@ ok "failed preparation retains pinned validation and applies no grants"
 sums="$(sha256sum "$backup")"
 rm "$scratch/ext/server.key"   # the verified staged copy must put it back
 : > "$FAKE_DIR/calls.log"
-"$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd" >"$scratch/resume.out"
+"$tool" migrate "${args[@]}" --resume "$wd" >"$scratch/resume.out"
 [[ "$(calls)" == "capabilities status prepare-bulk-seen " ]] || bad "unexpected resume call order: $(calls)"
 [[ "$(m -c 'select phase from harklight.import_state')" == validated ]] || bad "migrate must leave the destination validated, not active"
 [[ ! -e "$wd/done.activate" && "$(sha256sum "$backup")" == "$sums" && "$(envsha)" == "$before_env" ]] || bad "backup or server.env changed"
@@ -253,38 +288,38 @@ ok "material map names server.env, person-id, tls and owner files and external k
 
 # Resume with the Server not proven stopped runs nothing.
 echo "failed 123" > "$UNIT_STATE"; : > "$FAKE_DIR/calls.log"
-expect_fail "resume refuses a Server not proven stopped" "not proven stopped" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a Server not proven stopped" "not proven stopped" "$tool" migrate "${args[@]}" --resume "$wd"
 [[ "$(calls)" == "capabilities " ]] || bad "importer commands ran with the Server not proven stopped: $(calls)"
 echo "inactive 0" > "$UNIT_STATE"
 expect_fail "resume refuses a Server unit that is not loaded" "not a loaded unit" \
-  env LOAD_STATE=not-found "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  env LOAD_STATE=not-found "$tool" migrate "${args[@]}" --resume "$wd"
 
 # Material that fails verification blocks activation.
 staged="$wd/staging/root/server.env"
 cp "$staged" "$scratch/staged.keep"; echo tampered >> "$staged"
-expect_fail "resume refuses staged material whose hash differs" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses staged material whose hash differs" "could not be verified" "$tool" migrate "${args[@]}" --resume "$wd"
 [[ "$(m -c 'select phase from harklight.import_state')" == validated ]] || bad "activated despite bad material"
 cp "$scratch/staged.keep" "$staged"
 cp "$wd/staging/COMPLETE.json" "$scratch/complete.keep"; echo ' ' >> "$wd/staging/COMPLETE.json"
-expect_fail "resume refuses a COMPLETE.json that does not match its digest" "does not match its recorded digest" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a COMPLETE.json that does not match its digest" "does not match its recorded digest" "$tool" migrate "${args[@]}" --resume "$wd"
 cp "$scratch/complete.keep" "$wd/staging/COMPLETE.json"
 echo changed > "$scratch/ext/server.key"; chmod 600 "$scratch/ext/server.key"
-expect_fail "material install never overwrites a differing file" "was not overwritten" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "material install never overwrites a differing file" "was not overwritten" "$tool" migrate "${args[@]}" --resume "$wd"
 printf 'synthetic external key\n' > "$scratch/ext/server.key"; chmod 644 "$scratch/ext/server.key"
-expect_fail "material install refuses an identical file that is not private" "not private" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "material install refuses an identical file that is not private" "not private" "$tool" migrate "${args[@]}" --resume "$wd"
 chmod 600 "$scratch/ext/server.key"
 chmod 644 "$staged"
-expect_fail "material install refuses staged files that are not private" "is not private" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "material install refuses staged files that are not private" "is not private" "$tool" migrate "${args[@]}" --resume "$wd"
 chmod 600 "$staged"
 chmod 755 "$wd/staging"
-expect_fail "material install refuses a staging directory that is not private" "is not private" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "material install refuses a staging directory that is not private" "is not private" "$tool" migrate "${args[@]}" --resume "$wd"
 chmod 700 "$wd/staging"
 nested="$(dirname -- "$(find "$wd/staging/root" -type f | grep external | head -n 1)")"
 chmod 755 "$nested"
-expect_fail "material install refuses a nested staging directory that is not private" "is not private" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "material install refuses a nested staging directory that is not private" "is not private" "$tool" migrate "${args[@]}" --resume "$wd"
 chmod 700 "$nested"
 chmod 644 "$wd/staging/COMPLETE.json"
-expect_fail "material install refuses a COMPLETE.json that is not private" "is not private" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "material install refuses a COMPLETE.json that is not private" "is not private" "$tool" migrate "${args[@]}" --resume "$wd"
 chmod 600 "$wd/staging/COMPLETE.json"
 [[ "$(m -c 'select phase from harklight.import_state')" == validated ]] || bad "activated despite material problems"
 ok "material problems are refused and the destination stays validated"
@@ -296,5 +331,5 @@ if q "update harklight.import_state set phase = 'active'" >/dev/null 2>&1; then 
 ok "runtime role can read but not change the import state; nothing in this slice activates it"
 
 grep -q activate "$FAKE_DIR/calls.log" && bad "activate was called" || true
-expect_fail "migrate refuses a destination that already holds data" "empty, unpublished destination" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+expect_fail "migrate refuses a destination that already holds data" "empty, unpublished destination" "$tool" migrate "${args[@]}"
 printf 'all %d checks passed\n' "$pass"

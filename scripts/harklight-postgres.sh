@@ -32,7 +32,8 @@ usage: harklight-postgres COMMAND [options]
   verify-roles           check the runtime role cannot own, alter or truncate anything
   status                 report the configured database, service and connection
   stage-package ARCHIVE verify and stage an isolated candidate without selecting or running it
-  migrate --backup FILE  verify the original backup, create local PostgreSQL, copy the stopped store,
+  migrate --candidate FILE --backup FILE
+                         verify the staged candidate and original backup, create local PostgreSQL, copy the stopped store,
   migrate --resume DIR   resume the same owned destination and original backup,
                          validate, prepare ranks and stage identity material; never activates
   backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
@@ -55,7 +56,7 @@ options:
   --source-commit SHA    with stage-package: expected BUILD_INFO commit
   --version VERSION     with stage-package: expected BUILD_INFO version
   --backup FILE          with migrate or stage-package: verified stopped FORMAT32 archive made before setup
-  --migration-bin PATH   with migrate: the importer executable (default: harklight-migration beside this command)
+  --candidate FILE       with migrate: verified stage-package candidate.json receipt
 EOF
   exit 2
 }
@@ -87,6 +88,8 @@ online=0
 replace=0
 resume_dir=""
 migration_bin=""
+candidate_receipt=""
+candidate_binding=""
 original_backup=""
 candidate_sha="" candidate_commit="" candidate_version=""
 positional=()
@@ -111,7 +114,7 @@ while (($#)); do
     --source-commit) candidate_commit=${2:?}; shift 2 ;;
     --version) candidate_version=${2:?}; shift 2 ;;
     --backup) original_backup=${2:?}; shift 2 ;;
-    --migration-bin) migration_bin=${2:?}; shift 2 ;;
+    --candidate) candidate_receipt=${2:?}; shift 2 ;;
     -h|--help) usage ;;
     --*) fail "unknown option $1" ;;
     *) positional+=("$1"); shift ;;
@@ -1100,12 +1103,31 @@ confirm_source() {
 }
 
 migrate_setup() {
-  local self_dir
-  self_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
-  migration_bin="${migration_bin:-$self_dir/harklight-migration}"
-  require_importer
   [[ -f "$state/relay.sqlite3" ]] || fail "no FORMAT32 store at $state/relay.sqlite3"
   require_stopped
+  if [[ -s "$state/relay.sqlite3-wal" || -s "$state/relay.sqlite3-journal" ]]; then
+    fail "the stopped store is not checkpointed; start the current release once and stop it cleanly, then retry"
+  fi
+  local saved
+  if [[ -n "$resume_dir" ]]; then
+    [[ -f "$resume_dir/candidate.json" ]] || fail "migration has no pinned candidate receipt; preserve it"
+    saved="$(cat "$resume_dir/candidate.json")"
+    [[ -z "$candidate_receipt" || "$candidate_receipt" == "$(json_field "$saved" receipt)" ]] || fail "candidate receipt differs from this migration"
+    candidate_receipt="$(json_field "$saved" receipt)"
+  fi
+  [[ -n "$candidate_receipt" && "$candidate_receipt" = /* ]] || fail "migrate requires --candidate with the absolute stage-package receipt path"
+  candidate_binding="$(package_helper --verify-receipt "$candidate_receipt")" || fail "the staged candidate or original backup could not be verified"
+  [[ -z "$resume_dir" || "$candidate_binding" == "$saved" ]] || fail "candidate identity differs from this migration"
+  local candidate_backup
+  candidate_backup="$(printf '%s' "$candidate_binding" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["backup"]["archive"])')"
+  [[ -z "$original_backup" || "$original_backup" == "$candidate_backup" ]] || fail "candidate and migration name different original backups"
+  original_backup="$candidate_backup"
+  local selected_package
+  selected_package="$(json_field "$candidate_binding" package)"
+  [[ "$(readlink -f -- "$0")" == "$selected_package/bin/harklight-postgres" ]] ||
+    fail "run migration with the staged package command: $selected_package/bin/harklight-postgres"
+  migration_bin="$selected_package/bin/harklight-migration"
+  require_importer
 }
 
 migrate_connect() {
@@ -1156,6 +1178,7 @@ fd=os.open(sys.argv[1],os.O_RDONLY)
 try: os.fsync(fd)
 finally: os.close(fd)' "$root/migration"
     migration_save "$work_dir/migration.json" "$admission"
+    migration_save "$work_dir/candidate.json" "$candidate_binding"
     migration_save "$work_dir/setup-options.json" "$(python3 -I -c 'import json,sys
 print(json.dumps(dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[1:]))))' "$pg_bin" "$port" "$use_service" "$min_free_mb")"
     fp="$(source_fingerprint)" || fail "cannot fingerprint stopped source"
@@ -1270,15 +1293,20 @@ format32_recovery() {
   python3 -I "$helper" "$@" --root "$root" --state "$state" --unit-dir "$unit_dir"
 }
 
-do_stage_package() {
-  local package="${positional[0]:-}" helper here
-  [[ -n "$package" && -n "$original_backup" && -n "$candidate_sha" && -n "$candidate_commit" && -n "$candidate_version" ]] ||
-    fail "stage-package requires ARCHIVE, --backup, --sha256, --source-commit and --version"
+package_helper() {
+  local helper here
   here="$(cd -- "$(dirname -- "$0")" && pwd)"
   if [[ -f "$here/../libexec/stage-package.py" ]]; then helper="$here/../libexec/stage-package.py"
   else helper="$here/postgres/stage-package.py"; fi
-  python3 -I "$helper" --root "$root" --state "$state" --unit-dir "$unit_dir" --backup "$original_backup" \
-    --package "$package" --sha256 "$candidate_sha" --source-commit "$candidate_commit" --version "$candidate_version"
+  python3 -I "$helper" --root "$root" --state "$state" --unit-dir "$unit_dir" "$@"
+}
+
+do_stage_package() {
+  local package="${positional[0]:-}"
+  [[ -n "$package" && -n "$original_backup" && -n "$candidate_sha" && -n "$candidate_commit" && -n "$candidate_version" ]] ||
+    fail "stage-package requires ARCHIVE, --backup, --sha256, --source-commit and --version"
+  package_helper --backup "$original_backup" --package "$package" --sha256 "$candidate_sha" \
+    --source-commit "$candidate_commit" --version "$candidate_version"
 }
 
 do_format32_backup() {

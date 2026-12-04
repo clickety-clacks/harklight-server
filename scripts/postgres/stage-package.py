@@ -2,6 +2,7 @@
 """Stage verified migration package bytes while the original installation is held."""
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -79,7 +80,8 @@ def stage(root, state, unit_dir, backup, package, sha256, commit, version):
             os.replace(extracted, target)
             archive.sync_dir(work)
         recovery.verify_backup(root, state, unit_dir, backup)
-        result = {**intent, "phase": "staged", "package": str(target)}
+        result = {**intent, "phase": "staged", "package": str(target),
+                  "package_inventory_sha256": hashlib.sha256(archive.json_bytes(expected)).hexdigest()}
         recovery.save(work / "candidate.json", result)
         return {**result, "receipt": str(work / "candidate.json")}
     finally:
@@ -87,15 +89,43 @@ def stage(root, state, unit_dir, backup, package, sha256, commit, version):
         archive.sync_dir(work)
 
 
+def verify_receipt(receipt, root, state, unit_dir):
+    receipt = Path(receipt).absolute()
+    saved = recovery.read(receipt)
+    require(saved["contract_version"] == 1 and saved["phase"] == "staged", "candidate_receipt_invalid")
+    candidate = saved["candidate"]
+    root = Path(root).absolute()
+    work = root / "migration" / ("candidate-" + candidate["archive_sha256"])
+    require(receipt == work / "candidate.json" and saved["package"] == str(work / "package"),
+            "candidate_receipt_destination_mismatch")
+    original = saved["backup"]
+    admission = recovery.verify_backup(root, state, unit_dir, original["archive"])
+    require(admission == original, "candidate_backup_identity_mismatch")
+    expected_intent = {k: saved[k] for k in ("contract_version", "backup", "archive", "candidate")}
+    require(recovery.read(work / "intent.json") == expected_intent, "candidate_stage_identity_mismatch")
+    require(archive.file_digest(saved["archive"]) == candidate["archive_sha256"], "candidate_archive_mismatch")
+    target = work / "package"
+    metadata(target, candidate["version"], candidate["source_commit"])
+    actual = hashlib.sha256(archive.json_bytes(archive.inventory([target]))).hexdigest()
+    require(actual == saved["package_inventory_sha256"], "candidate_stage_changed")
+    return {**saved, "receipt": str(receipt)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("root", "state", "unit-dir", "backup", "package", "sha256", "source-commit", "version"):
+    for name in ("root", "state", "unit-dir"):
         parser.add_argument("--" + name, required=True)
+    for name in ("backup", "package", "sha256", "source-commit", "version", "verify-receipt"):
+        parser.add_argument("--" + name)
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        result = stage(args.root, args.state, args.unit_dir, args.backup, args.package,
-                       args.sha256, args.source_commit, args.version)
+        if args.verify_receipt:
+            result = verify_receipt(args.verify_receipt, args.root, args.state, args.unit_dir)
+        else:
+            require(all((args.backup, args.package, args.sha256, args.source_commit, args.version)), "candidate_arguments_missing")
+            result = stage(args.root, args.state, args.unit_dir, args.backup, args.package,
+                           args.sha256, args.source_commit, args.version)
         print(json.dumps(result, sort_keys=True))
     except archive.Refusal as error:
         sys.stderr.write("stage-package: " + str(error) + "; original installation remains selected and held\n")

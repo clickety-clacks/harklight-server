@@ -16,6 +16,11 @@ vsha=$(printf 'c%.0s' {1..64})
 arg() { local k=$1; shift; while (($#)); do if [[ "$1" == "$k" ]]; then printf '%s' "$2"; return; fi; shift; done; }
 case "$cmd" in
   capabilities)
+    case "${FAKE_CAPABILITIES:-}" in
+      refused) fail invalid_arguments ;;
+      partial) echo '{"contract_version":1,"command":"capabilities","commands":["export","verify","status"],"migration_ready":true}'; exit 0 ;;
+      no-preparation) echo '{"contract_version":1,"command":"capabilities","commands":["export","verify","import","status","validate"],"migration_ready":true}'; exit 0 ;;
+    esac
     printf '{"contract_version":1,"command":"capabilities","commands":["export","verify","import","status","validate","prepare-bulk-seen","activate"],"migration_ready":%s}\n' "${FAKE_READY:-true}" ;;
   export)
     out="$(arg --output "$@")"; [[ ! -e "$out" ]] || fail "output_exists"
@@ -33,7 +38,7 @@ PY
     [[ ! -e "$FAKE_DIR/prepared" ]] || fail "import_rank_preparation_started"
     [[ -f "$(arg --bundle "$@")/MANIFEST" && -d "$(dirname -- "$(arg --receipt "$@")")" ]] || fail "bad_args"
     if [[ "$(m -c "select count(*) from pg_namespace where nspname = 'harklight'")" == 0 ]]; then
-      for f in "$(dirname -- "$0")"/../../priv/postgres/*.sql; do m -f "$f" >/dev/null; done
+      for f in "${FAKE_SCHEMA_DIR:-$(dirname -- "$0")/../../priv/postgres}"/*.sql; do m -f "$f" >/dev/null; done
     fi
     if [[ "$(m -c "select count(*) from harklight.import_state")" == 0 ]]; then
       m -c "insert into harklight.import_state(import_id, source_sha256, schema_sha256, phase) values ('imp-1', decode(repeat('aa',32),'hex'), decode(repeat('bb',32),'hex'), 'loading')" >/dev/null

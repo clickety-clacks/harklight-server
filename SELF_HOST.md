@@ -748,7 +748,13 @@ on the complete reviewed isolated implementation.
 
     systemctl --user stop harklight-server
     "$PACKAGE/bin/harklight-postgres" backup "$BACKUP"
-    "$PACKAGE/bin/harklight-postgres" migrate --backup "$BACKUP"
+    "$CANDIDATE_PACKAGE/bin/harklight-postgres" migrate --candidate "$CANDIDATE_RECEIPT" --backup "$BACKUP"
+
+Set `CANDIDATE_PACKAGE` and `CANDIDATE_RECEIPT` to the package and receipt paths
+returned by `stage-package`. Run migration from that staged package; the command
+refuses an unselected tool path or a missing, changed or mismatched candidate.
+Its importer comes only from that verified package. The former arbitrary
+`--migration-bin` option is not supported.
 
 `migrate` is the installer's side of the stopped-store migration. The packaged
 `bin/harklight-migration` implements export, verify, import, status, validate
@@ -789,9 +795,11 @@ Automated rollback of an owned PostgreSQL destination is still being integrated;
 keep that destination and its archive intact. Rolling back to the old stack is only valid before
 PostgreSQL has accepted new writes.
 
-The private work directory retains the original `migration.json` backup binding,
+The private work directory retains a pinned `candidate.json` (original staging
+receipt, archive, package inventory and build identity), the original `migration.json` backup binding,
 `setup.json` ownership receipt, `receipt.json`, `validate.json`,
-`status.json` and `prepare-bulk-seen.json`. Validation reports and the
+`status.json` and `prepare-bulk-seen.json`. On resume the same staged package and candidate archive are rechecked without
+restaging or switching packages. Validation reports and the
 `done.validate` boundary are saved durably before preparation starts. On resume,
 read-only status must match the saved import, source, pinned schema and validation
 digest. Once that boundary exists, resume skips import and validate: both refuse

@@ -74,6 +74,23 @@ class StageTest(unittest.TestCase):
         self.assertFalse((self.root / "postgres").exists())
         self.assertFalse((target.parent / "unpublished").exists())
 
+    def test_read_only_receipt_verification_refuses_drift_and_wrong_install(self):
+        self.backup()
+        self.candidate()
+        first = self.run_stage()
+        before = stage.archive.inventory([self.root])
+        self.assertEqual(stage.verify_receipt(first["receipt"], self.root, self.state, self.unit_dir), first)
+        self.assertEqual(stage.archive.inventory([self.root]), before)
+        changed = Path(first["package"]) / "bin" / "harklight-migration"
+        original = changed.read_bytes()
+        changed.write_bytes(b"changed")
+        with self.assertRaisesRegex(stage.archive.Refusal, "candidate_stage_changed"):
+            stage.verify_receipt(first["receipt"], self.root, self.state, self.unit_dir)
+        changed.write_bytes(original)
+        self.assertEqual(stage.verify_receipt(first["receipt"], self.root, self.state, self.unit_dir), first)
+        with self.assertRaisesRegex(stage.archive.Refusal, "candidate_receipt_destination_mismatch"):
+            stage.verify_receipt(first["receipt"], self.base / "other", self.state, self.unit_dir)
+
     def test_lost_stage_reply_rechecks_published_candidate(self):
         self.backup()
         self.candidate()
