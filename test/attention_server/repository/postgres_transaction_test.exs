@@ -1280,7 +1280,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     test "due defaults match FORMAT32 for Seen, no-comment and certificate comment commands" do
-      alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
+      alias AttentionServer.{ChangeLog, DeviceIdentity, Engine, JSON, Message, Placement, TLSFixtures}
       alias AttentionServer.ClientAPI.{BulkSeen, Resources}
       alias AttentionServer.Migration.ImportAnswers
       alias AttentionServer.Repository.Postgres.{Certificates, InboxCounts, InboxRanks, OrdinarySeen, SeenAnswer, Streams}
@@ -1290,11 +1290,15 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       op = "5ec69f15-ad3b-4e00-9dff-7c52f2920db1"
       answer = %{"acknowledgment" => "seen"}
       comment = "Synthetic certificate comment after the deadline"
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      certificate = TLSFixtures.certificate_der!(certs, "a2")
+      assert {:ok, legacy_device} = DeviceIdentity.from_certificate(certificate)
 
       for kind <- [:seen, :answer, :no_comment, :certificate_comment] do
         person = "seen-default-person-#{kind}"
         origin = "seen-default-origin-#{kind}"
-        device = "seen-default-reader-#{kind}"
+        device = if kind == :no_comment, do: legacy_device, else: "seen-default-reader-#{kind}"
         id = "seen-default-item-#{kind}"
         sender = "app:synthetic"
         key = {person, sender, id}
@@ -1418,6 +1422,22 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
           [family, address, body])
 
+        if kind == :no_comment do
+          {items, replies} = Placement.ranking_projection(expected, person)
+          view = Placement.baseline_view(items)
+          {visible, _} = Placement.client_view(expected, person, view, view.entries, replies)
+          ranks = Resources.ranks(expected, person, visible, Resources.rank_unit_keys(%{item => rank}))
+
+          verify_retained_default_capture(certificate, actor, item, at, %{
+            outcome: outcome,
+            terminal: expected_terminal,
+            entry: expected_entry,
+            resource: ChangeLog.item_resource(key),
+            ranks: ranks,
+            origin: origin
+          })
+        end
+
         engine_receipts = fn ->
           Transaction.query("SELECT address, body FROM harklight.compatibility_facts WHERE family='receipts' ORDER BY address", [])
         end
@@ -1466,6 +1486,127 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert {:ok, [%{kind: "message", resource_id: ^resource, rev: 1}], false, 1} =
           Streams.agent_page({person, origin}, 0, 20, nil, true)
       end
+    end
+
+    defp verify_retained_default_capture(certificate, actor, item, at, expected) do
+      alias AttentionServer.JSON
+      alias AttentionServer.ClientAPI.{Auth, Errors, Idempotency, Writes}
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, SeenAnswer, Streams}
+      alias AttentionServer.Store.AuthSchema
+
+      %{person: person, key: device} = actor
+      %{origin: origin, resource: resource, terminal: terminal, entry: entry, ranks: ranks} = expected
+      key = "3ea27a82-8dcc-4b3a-84fa-f5f149c301fb"
+      revision = 1
+      digest =
+        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => revision})
+        |> Base.decode16!(case: :lower)
+
+      request_id = "original-default-request"
+      original = JSON.encode!(%{"error" => "already_answered", "retryable" => false, "request_id" => request_id})
+      conn =
+        Plug.Test.conn(:post, "/v2/items/#{item}/answer")
+        |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+        |> Plug.Conn.assign(:client_api_request_id, request_id)
+
+      body_address = Base.encode16(Attributes.key({person, key}), case: :lower)
+      no_projection = fn _ -> flunk("an original response must not be reprojected") end
+      snapshot = fn ->
+        Transaction.snapshot(fn ->
+          rows =
+            for table <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries
+                            stream_heads stream_changes stream_resource_revisions operation_receipts jobs) do
+              column = if table == "people", do: "id", else: "person_id"
+              assert {:ok, %{rows: rows}} = Transaction.query(
+                "SELECT to_jsonb(row) FROM harklight.#{table} AS row WHERE #{column}=$1 ORDER BY 1", [person])
+              rows
+            end
+
+          assert {:ok, %{rows: facts}} = Transaction.query(
+            "SELECT family,address,body FROM harklight.compatibility_facts ORDER BY family,address", [])
+          {:ok, {rows, facts}}
+        end)
+      end
+
+      assert {:ok, _} = before = snapshot.()
+
+      run = fn fail? ->
+        Transaction.run([], fn _ ->
+          # Keep this fixture's legacy enrollment local to each rollback.
+          put_certificate_fact("harklight_auth_schema", 1, [1, AuthSchema.supported_generation(), 0])
+          put_certificate_fact("harklight_migration_roster", device, [device, person, "legacy"])
+          assert {:ok, %{person: ^person, key: ^device, kind: :device} = principal} =
+            Auth.device(conn, {:postgres, :self_hosted})
+          assert {:ok, %{key: {^person, sender, external}, record: %{terminal: nil} = record}, :retained} =
+            SeenAnswer.lock_certificate_target(principal, :self_hosted, item)
+          assert {:ok, nil} = Operations.lookup_person_client(person, key, digest, at, no_projection)
+          assert {:ok, %{"type" => "answer_no_comment", "request_revision" => ^revision} = command} =
+            Writes.recipient_answer_frame(record, key, sender, external, revision, :no_comment)
+
+          if fail? do
+            assert {:ok, _} = Transaction.query("""
+              ALTER TABLE harklight.compatibility_facts ADD CONSTRAINT refuse_retained_answer_body
+              CHECK (family <> 'harklight_app_receipts' OR address <> decode('#{body_address}', 'hex')) NOT VALID
+              """, [])
+          end
+
+          write = fn ->
+            assert {:ok, expected.outcome} == SeenAnswer.sweep_no_comment_default(item, principal, command, at)
+            assert {:ok, %{rows: [[stored]]}} = Transaction.query(
+              "SELECT terminal FROM harklight.messages WHERE person_id=$1 AND message_id=$2", [person, external])
+            assert {:ok, ^terminal} = Attributes.decode(stored)
+            assert {:ok, %{rows: [[stored]]}} = Transaction.query(
+              "SELECT body FROM harklight.origin_feed_entries WHERE person_id=$1 AND origin_key=$2 AND position=1",
+              [person, origin])
+            assert {:ok, ^entry} = Attributes.decode(stored)
+            assert {:ok, %{"unresolved" => 0}} = InboxCounts.read(person)
+            assert :ok = InboxRanks.verify_order(&Transaction.query/2, person, ranks)
+            expected_rank =
+              for {^item, rank} <- ranks, do: [Attributes.encode([person, item, rank["key"], JSON.encode!(rank)])]
+            assert {:ok, %{rows: ^expected_rank}} = Transaction.query(
+              "SELECT body FROM harklight.compatibility_facts WHERE family='client_ranks' AND address=$1",
+              [Attributes.key({person, item})])
+            assert {:ok, [%{kind: "counts"}, %{kind: "item", resource_id: ^resource}], false, 7} =
+              Streams.person_page(person, 4, 20)
+            assert {:ok, [%{kind: "message", resource_id: ^resource}], false, 1} =
+              Streams.agent_page({person, origin}, 0, 20, nil, true)
+
+            assert %{status: 409, resp_body: ^original} = Errors.send_error(conn, "already_answered")
+            assert {:ok, body} = JSON.decode_line(original <> "\n")
+            {:ok, 409, body}
+          end
+
+          # Reuse the retained storage primitive inside this certificate fixture.
+          case Operations.execute_native_client({person, key}, digest, at, write, no_projection) do
+            {:ok, {409, body, false}} ->
+              assert %{status: 409, resp_body: ^original} = first = Writes.respond(conn, {:ok, 409, body, false})
+              assert [] = Plug.Conn.get_resp_header(first, "idempotent-replayed")
+              assert {:ok, {409, {:encoded_json, ^original} = encoded, true}} =
+                Operations.execute_native_client({person, key}, digest, at,
+                  fn -> flunk("replay must not settle the default again") end, no_projection)
+              replay_conn = Plug.Conn.put_resp_header(conn, "request-id", "retry-default-request")
+              assert %{status: 409, resp_body: ^original} = replay = Writes.respond(replay_conn, {:ok, 409, encoded, true})
+              assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+              assert ["retry-default-request"] = Plug.Conn.get_resp_header(replay, "request-id")
+              assert {:ok, %{rows: [["harklight_app_receipts", 409, true, nil]]}} = Transaction.query("""
+                SELECT namespace,status,original_response,expires_at_ms FROM harklight.operation_receipts
+                WHERE person_id=$1 AND operation_key=$2
+                """, [person, key])
+              assert {:ok, %{rows: []}} = Transaction.query(
+                "SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1",
+                [Attributes.key({:row, :receipts, {person, device, key}})])
+              {:error, :rollback_retained_answer_control}
+
+            {:error, _} = error -> error
+          end
+        end)
+      end
+
+      assert {:error, %Postgrex.Error{postgres: %{code: :check_violation, constraint: "refuse_retained_answer_body"}}} =
+        run.(true)
+      assert snapshot.() == before
+      assert {:error, :rollback_retained_answer_control} = run.(false)
+      assert snapshot.() == before
     end
 
     @tag :tmp_dir
