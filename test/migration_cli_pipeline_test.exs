@@ -193,7 +193,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_hidden_entry(hidden_entry)
         verify_mixed_seen(fixture, seen_fixture, fallback)
         verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory)
-        verify_selected_settings_change(selected, fallback)
+        {sibling, origin} = verify_selected_settings_change(selected, fallback)
+        # Commit only after the stopped-history validation and parity assertions.
+        verify_committed_certificate_comment(sibling, origin)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -317,6 +319,84 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         InstanceSettings.save(authority, {"jev-set", "", @selected_jev_model}, at + 3)
       assert {:ok, %{entries: :jev_fallback, revision: 3}} =
         with_selected_fixture_lock(fn _ -> SelectedRankView.state(person) end)
+
+      {sibling, origin}
+    end
+
+    defp verify_committed_certificate_comment(item, origin) do
+      alias AttentionServer.ClientAPI.Idempotency
+      alias AttentionServer.Repository.Postgres.{Attributes, Items, SeenAnswer, Transaction}
+
+      person = @selected_person
+      reader = @selected_reader
+      actor = %{kind: :device, person: person, key: reader}
+      key = "3cc06ae5-9182-4ee4-8769-17efbab3d5a4"
+      text = "Synthetic committed certificate answer"
+      at = 2_000_000_000_010
+      answer = fn comment ->
+        Transaction.run([], fn _ ->
+          SeenAnswer.apply_certificate_comment(actor, :self_hosted, item, 1, comment, key, at)
+        end)
+      end
+
+      person_head = postgres_head(person, "")
+      origin_head = postgres_head(person, origin)
+
+      Repo.checkout(fn ->
+        assert {:ok, %{rows: [[writer_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+        assert {:ok, {200, response, false}} = answer.(text)
+
+        observer = Task.async(fn ->
+          Repo.checkout(fn ->
+            assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+            refute reader_pid == writer_pid
+
+            digest =
+              Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1, "comment" => text})
+              |> Base.decode16!(case: :lower)
+
+            assert {:ok, %{rows: [[^digest, 200, receipt, false]]}} = Transaction.query("""
+              SELECT digest,status,response,original_response FROM harklight.operation_receipts
+              WHERE person_id=$1 AND origin_key='' AND namespace='client_idempotency' AND operation_key=$2
+              """, [person, key])
+            assert {:ok, %{"item_id" => ^item}} = Attributes.decode(receipt)
+
+            assert {:ok, {^person, @selected_sender, "sibling"},
+                    %{terminal: %{state: "answered", answer: ^text, actor: ^reader, op_id: ^key, seq: seq}}} =
+              Items.recipient_item(person, item)
+            assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+              SELECT body FROM harklight.origin_feed_entries WHERE person_id=$1 AND origin_key=$2
+              ORDER BY position DESC LIMIT 1
+              """, [person, origin])
+            assert {:ok, %{"kind" => "terminal", "message_id" => "sibling",
+                           "terminal_seq" => ^seq, "answer" => ^text}} = Attributes.decode(body)
+            assert {:ok, %{"section" => "resolved"}} =
+              JSON.decode_line(Map.fetch!(selected_settings_ranks(person, [item]), item) <> "\n")
+            assert postgres_head(person, "") > person_head
+            assert postgres_head(person, origin) > origin_head
+
+            committed = selected_seen_rows()
+            assert {:ok, {200, ^response, true}} = answer.(text)
+            assert {:error, :idempotency_conflict} = answer.("Different committed intent")
+            assert selected_seen_rows() == committed
+
+            assert {:ok, %{num_rows: 1}} = Transaction.query("""
+              UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2
+              """, [person, reader])
+            try do
+              assert {:error, :unauthorized} = answer.(text)
+              assert selected_seen_rows() == committed
+            after
+              assert {:ok, %{num_rows: 1}} = Transaction.query("""
+                UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2
+                """, [person, reader])
+            end
+            :ok
+          end)
+        end)
+
+        assert :ok = Task.await(observer, 30_000)
+      end)
     end
 
     defp selected_settings_ranks(person, items) do
