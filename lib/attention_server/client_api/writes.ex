@@ -1505,34 +1505,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp frame(engine, principal, key, {:answer, item_id, revision, value}) do
     with {:ok, {_person, sender, message_id}, record} <-
            RecipientItems.fetch(engine, principal.person, item_id) do
-      cond do
-        not answerable?(record) ->
-          {:ok, answer_frame(key, sender, message_id, revision, nil)}
-
-        revision != record.revision ->
-          {:error, :stale_request}
-
-        true ->
-          with {:ok, stored} <- stored_answer(record, value) do
-            case stored do
-              :no_comment ->
-                {:ok,
-                 %{
-                   "type" => "answer_no_comment",
-                   "request_id" => message_id,
-                   "request_revision" => revision
-                 }}
-
-              {:answer, answer} ->
-                frame =
-                  key
-                  |> answer_frame(sender, message_id, revision, answer)
-                  |> Map.put("answer_path", answer_path(value))
-
-                {:ok, put_answer_note(frame, value)}
-            end
-          end
-      end
+      recipient_answer_frame(record, key, sender, message_id, revision, value)
     end
   end
 
@@ -1626,6 +1599,38 @@ defmodule AttentionServer.ClientAPI.Writes do
       "request_revision" => revision,
       "answer" => answer
     }
+  end
+
+  @doc false
+  def recipient_answer_frame(record, key, sender, message_id, revision, value) do
+    cond do
+      not answerable?(record) ->
+        {:ok, answer_frame(key, sender, message_id, revision, nil)}
+
+      revision != record.revision ->
+        {:error, :stale_request}
+
+      true ->
+        with {:ok, stored} <- stored_answer(record, value) do
+          case stored do
+            :no_comment ->
+              {:ok,
+               %{
+                 "type" => "answer_no_comment",
+                 "request_id" => message_id,
+                 "request_revision" => revision
+               }}
+
+            {:answer, answer} ->
+              frame =
+                key
+                |> answer_frame(sender, message_id, revision, answer)
+                |> Map.put("answer_path", answer_path(value))
+
+              {:ok, put_answer_note(frame, value)}
+          end
+        end
+    end
   end
 
   # An item is answerable while it has no terminal state, exactly today's

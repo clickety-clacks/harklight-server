@@ -1,8 +1,8 @@
 defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Conversation, Engine, JSON, Message}
-  alias AttentionServer.ClientAPI.BulkSeen
+  alias AttentionServer.{AgentChangeLog, ChangeLog, Conversation, Engine, JSON}
+  alias AttentionServer.ClientAPI.{BulkSeen, Writes}
   alias AttentionServer.Migration.ImportAnswers
 
   alias AttentionServer.Repository.Postgres.{
@@ -20,22 +20,33 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   # also owns the derived projections; propagate any projection error so that
   # allocation, terminal state, and receipts are rolled back with them.
   def persist(
-        %{key: {person, sender, message_id}, record: record} = row,
-        %{kind: :device, key: actor_key} = actor,
+        %{key: {_, sender, message_id}, record: record} = row,
+        %{kind: :device} = actor,
         op,
         at,
         project
       ) do
-    %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
+    with {:ok, frame} <-
+           Writes.recipient_answer_frame(
+             record,
+             op,
+             sender,
+             message_id,
+             record.revision,
+             {:choice, "seen"}
+           ),
+         {:ok, _seq} <- persist_frame(row, actor, frame, at, project) do
+      {:ok, :marked}
+    end
+  end
 
-    frame = %{
-      "sender_id" => sender,
-      "message_id" => message_id,
-      "request_revision" => record.revision,
-      "answer" => value,
-      "answer_path" => "choice"
-    }
-
+  defp persist_frame(
+         %{key: {person, _, _}} = row,
+         %{key: actor_key} = actor,
+         %{"type" => "answer", "op_id" => op} = frame,
+         at,
+         project
+       ) do
     build = &Engine.terminal_record(frame, true, actor, op, &1, at)
 
     follow = fn _row, terminal ->
@@ -44,7 +55,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
                semantic: JSON.canonical(Engine.terminal_semantic(frame, true)),
                reply: %{"seq" => terminal.seq}
              }),
-           do: {:ok, :marked}
+           do: {:ok, terminal.seq}
     end
 
     commit(row, build, follow, at, project)
