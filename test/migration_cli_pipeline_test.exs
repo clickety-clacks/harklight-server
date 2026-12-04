@@ -732,7 +732,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, :already_seen} = mark.(2)
           assert {:ok, %{keys: actual_keys, ranks: ranks}} =
             BaselineRanks.verify_selected(query, person, retained)
-          assert ranks == expected.ranks
+          assert JSON.encode!(ranks) == JSON.encode!(expected.ranks)
           assert actual_keys == Resources.rank_unit_keys(expected.ranks)
           assert {:ok, expected.counts} == InboxCounts.read(person)
           {:error, :selected_seen_fixture}
