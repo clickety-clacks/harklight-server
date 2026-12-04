@@ -59,6 +59,8 @@ class RecoveryTest(unittest.TestCase):
             if (self.dropins / recovery.HOLD).exists():
                 self.assertEqual((self.dropins / recovery.HOLD).read_bytes(), recovery.HOLD_BYTES)
             return ""
+        if args[:2] == ('show', recovery.CANDIDATE_UNIT):
+            return 'LoadState=not-found\nActiveState=inactive\nMainPID=0\nFragmentPath='
         self.assertEqual(args[:2], ("show", recovery.UNIT))
         return "\n".join(["LoadState=loaded", "ActiveState=" + ("active" if self.active else "inactive"),
                           "MainPID=" + ("123" if self.active else "0"), "FragmentPath=" + str(self.unit),
@@ -66,6 +68,66 @@ class RecoveryTest(unittest.TestCase):
 
     def backup(self):
         return recovery.backup(self.root, self.state, self.unit_dir, self.archive, [str(self.external)])
+
+    def publication_fixture(self):
+        migration = self.base / 'publication'
+        migration.mkdir()
+        identity = dict(contract_version=1, import_id='synthetic', source_sha256='a' * 64,
+                        schema_sha256='b' * 64, validation_sha256='c' * 64)
+        recovery.save(migration / 'receipt.json', {k: v for k, v in identity.items() if k != 'validation_sha256'})
+        recovery.save(migration / 'validate.json', dict(identity, command='validate', phase='validated'))
+        prospective = dict(identity, command='prepare-serve', phase='validated', schema_version=7,
+            serve_validation_sha256='d' * 64, installed_material_sha256='e' * 64,
+            server_identity_sha256='f' * 64, applicable_accounts=0, runtime_role='harklight', serve_mode='isolated')
+        recovery.save(migration / 'prepare-serve.json', prospective)
+        return migration, prospective, dict(prospective, command='serve-status', phase='active')
+
+    def test_active_restore_uses_expected_publication_even_when_activation_reply_was_lost(self):
+        migration, prospective, active = self.publication_fixture()
+        expected = {k: v for k, v in prospective.items() if k not in ('command', 'phase')}
+        self.assertEqual(recovery.publication_expected(migration, active), expected)
+        self.assertFalse((migration / 'activation.json').exists())
+        recovery.save(migration / 'activation.json', dict(active, command='activate'))
+        self.assertEqual(recovery.publication_expected(migration, active), expected)
+        for key in expected:
+            changed = dict(active)
+            changed[key] = changed[key] + 1 if type(changed[key]) is int else changed[key] + 'x'
+            with self.subTest(key=key), self.assertRaises(recovery.archive.Refusal):
+                recovery.publication_expected(migration, changed)
+
+    def test_missing_expected_and_validated_after_saved_activation_are_refused(self):
+        migration, prospective, active = self.publication_fixture()
+        (migration / 'prepare-serve.json').unlink()
+        with self.assertRaises(recovery.archive.Refusal):
+            recovery.publication_expected(migration, active)
+        recovery.save(migration / 'prepare-serve.json', prospective)
+        validated = {k: active[k] for k in ('contract_version', 'import_id', 'source_sha256', 'schema_sha256', 'validation_sha256')}
+        validated.update(command='serve-status', phase='validated')
+        recovery.publication_expected(migration, validated)
+        recovery.save(migration / 'activation.json', active)
+        with self.assertRaises(recovery.archive.Refusal):
+            recovery.publication_expected(migration, validated)
+
+    def test_any_candidate_unit_or_admission_evidence_blocks_restore(self):
+        migration = self.base / 'candidate-check'
+        migration.mkdir()
+        recovery.candidate_unserved(self.unit_dir, migration)
+        for name in ('serve-identity.json', 'attempts', 'ready.json'):
+            path = migration / name
+            path.write_text('synthetic admission evidence')
+            with self.subTest(name=name), self.assertRaisesRegex(recovery.archive.Refusal, 'serve_attempt'):
+                recovery.candidate_unserved(self.unit_dir, migration)
+            path.unlink()
+        unit = self.unit_dir / recovery.CANDIDATE_UNIT
+        unit.write_text('even a stopped installed unit is ambiguous without cutoff')
+        with self.assertRaisesRegex(recovery.archive.Refusal, 'candidate_service'):
+            recovery.candidate_unserved(self.unit_dir, migration)
+        unit.unlink()
+        for observed in ('LoadState=loaded\nActiveState=inactive\nMainPID=0\nFragmentPath=',
+                         'LoadState=not-found\nActiveState=inactive\nMainPID=123\nFragmentPath=',
+                         'LoadState=not-found\nActiveState=active\nMainPID=0\nFragmentPath='):
+            with patch.object(recovery, 'systemctl', return_value=observed), self.assertRaisesRegex(recovery.archive.Refusal, 'candidate_stop'):
+                recovery.candidate_unserved(self.unit_dir, migration)
 
     def restore(self):
         return recovery.restore(self.root, self.state, self.unit_dir, self.archive, True)

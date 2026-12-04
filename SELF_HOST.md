@@ -868,11 +868,19 @@ stopped on success or refusal. Owned partial initialization and empty clusters
 are preserved in the recovery directory, including after a lost setup reply.
 An absent import receipt alone is never proof that the cluster is empty.
 
-This slice refuses ambiguous setup ownership, active imports, any recorded serve attempt,
-a changed selected package or service, and any possibly-served cutoff. Preserve
-such destinations for repair; do not remove those records to force rollback.
-Recovery of a fully prepared but never admitted active publication is still
-being integrated with the runtime serve-status contract. Once a destination
+An active publication can be restored before the cutoff only when the real
+runtime `serve-status` matches every field of the previously synced
+`prepare-serve.json`. A lost activation reply does not require inventing a new
+expected digest. The restore command independently checks the owned local
+cluster's import and publication, proves the candidate unit absent and stopped,
+then stops PostgreSQL and preserves its bytes before restoring the single
+original archive. Interrupted quarantine resumes from that exact saved proof
+without restarting the destination or recomputing preparation.
+
+Ambiguous setup ownership, missing or mismatched prospective publication, any
+candidate unit or recorded invocation/serve attempt, changed original package
+selection or service, and every possibly-served cutoff remain refused. Preserve
+such destinations for repair; do not remove records to force rollback. Once a destination
 may have admitted a client, recovery must preserve it and repair forward, even
 if startup never returned success.
 

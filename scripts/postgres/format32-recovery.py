@@ -20,6 +20,7 @@ require = archive.require
 UNIT = "harklight-server.service"
 HOLD = "99-harklight-migration-hold.conf"
 HOLD_BYTES = b"[Service]\nExecCondition=/usr/bin/false\nRestart=no\n"
+CANDIDATE_UNIT = "harklight-migration-candidate.service"
 
 
 def save(path, value):
@@ -398,11 +399,74 @@ def inspect_unclaimed_setup(pgroot, setup, unit_dir):
             destination_stop(stop_setup, data, unit_dir)
 
 
-def retire_destination(root, state, unit_dir, original, work):
-    """Quarantine owned unserved import or unclaimed setup; never discard its bytes.
+def candidate_unserved(unit_dir, migration):
+    """A missing cutoff cannot make a previously startable unit safe to restore."""
+    require(not os.path.lexists(unit_dir / CANDIDATE_UNIT)
+            and not os.path.lexists(unit_dir / (CANDIDATE_UNIT + '.d')),
+            'candidate_service_preserve_for_repair')
+    require(not any((migration / name).exists() for name in
+                    ('serve-identity.json', 'attempts', 'ready.json', 'activate.json', 'done.activate')),
+            'serve_attempt_preserve_for_repair')
+    fields = dict(line.split('=', 1) for line in systemctl('show', CANDIDATE_UNIT,
+                  '--property=LoadState,ActiveState,MainPID,FragmentPath').splitlines())
+    require(fields.get('LoadState') == 'not-found' and fields.get('ActiveState') == 'inactive'
+            and fields.get('MainPID') == '0' and fields.get('FragmentPath') == '',
+            'candidate_stop_unproven_preserve_for_repair')
 
-    Active publication recovery will use the reviewed runtime serve-status
-    interface. Until integrated here, active or ambiguous state stays refused.
+
+def publication_expected(migration, status):
+    spec = importlib.util.spec_from_file_location('restore_handoff', Path(__file__).with_name('serve-handoff.py'))
+    handoff = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(handoff)
+    try:
+        expected = handoff.prepared(migration)
+        if status.get('phase') == 'active':
+            require(handoff.publication(migration, status, {'serve-status'}, 'active') == expected,
+                    'destination_active_publication_mismatch')
+            if (migration / 'activation.json').exists():
+                require(handoff.publication(migration, handoff.read(migration / 'activation.json'),
+                                             {'activate', 'serve-status'}, 'active') == expected,
+                        'destination_saved_activation_mismatch')
+        else:
+            require(status.get('phase') == 'validated' and status.get('command') == 'serve-status'
+                    and set(status) == handoff.BASE | handoff.META
+                    and all(status[k] == v for k, v in handoff.base(migration).items())
+                    and not (migration / 'activation.json').exists(),
+                    'destination_publication_missing_preserve_for_repair')
+        return expected
+    except handoff.Refusal:
+        raise archive.Refusal('destination_publication_identity_mismatch') from None
+
+
+def runtime_publication_status(migration, package, state, setup):
+    # Use the real runtime-role command before any other database observation
+    # when activation might have committed. Check the generated local target;
+    # neither password bytes nor connection configuration are printed.
+    script = '''set -ae
+source "$1"
+python3 -c 'import os,sys,urllib.parse
+u=urllib.parse.urlsplit(os.environ["ATTENTION_SERVER_POSTGRES_URL"])
+assert u.hostname in ("localhost","127.0.0.1") and u.port==int(sys.argv[1])
+assert u.username=="harklight" and u.path=="/harklight" and u.password is None' "$4"
+exec timeout --signal=TERM --kill-after=10s 60s "$2" serve-status --receipt "$3"
+'''
+    env = {k: v for k, v in os.environ.items() if not k.startswith(
+        ('HARKLIGHT_MIGRATOR_', 'ATTENTION_SERVER_POSTGRES_', 'PG'))}
+    result = subprocess.run(['bash', '--noprofile', '--norc', '-c', script, 'restore-serve-status',
+        str(state / 'postgres.env'), str(package / 'bin/harklight-migration'),
+        str(migration / 'receipt.json'), str(setup['port'])],
+        env=env, capture_output=True, text=True, timeout=75)
+    require(result.returncode == 0, 'destination_runtime_status_unavailable')
+    status = json.loads(result.stdout)
+    expected = publication_expected(migration, status)
+    return status, expected
+
+
+def retire_destination(root, state, unit_dir, original, work):
+    """Quarantine owned unserved import or unclaimed setup; never discard bytes.
+
+    Active publication requires its previously pinned prospective identity and
+    positive absence of candidate admission, independently of a lost reply.
     """
     pgroot = root / "postgres"
     record = work / "destination-restore.json"
@@ -412,9 +476,7 @@ def retire_destination(root, state, unit_dir, original, work):
     require((unit_dir / (UNIT + ".d") / HOLD).read_bytes() == HOLD_BYTES, "service_hold_missing")
     migration = root / "migration" / ("convert-" + original["operation_id"])
     require((migration / "migration.json").is_file(), "postgres_recovery_requires_migration_journal")
-    require(not any((migration / name).exists() for name in
-                    ("runtime.env", "activate.json", "done.activate", "ready.json")),
-            "serve_attempt_preserve_for_repair")
+    candidate_unserved(unit_dir, migration)
     binding = read(migration / "migration.json")
     require(all(binding.get(k) == original[k] for k in
                 ("operation_id", "archive", "archive_sha256", "root", "state", "unit_dir")),
@@ -432,6 +494,11 @@ def retire_destination(root, state, unit_dir, original, work):
         saved = read(record)
         require(saved["backup"] == binding, "destination_backup_identity_mismatch")
         setup = saved["setup"]
+        require(saved["status"].get("phase") != "active" or saved.get("publication") is not None,
+                "destination_saved_publication_missing")
+        if saved.get('publication') is not None:
+            require(publication_expected(migration, saved['status']) == saved['publication'],
+                    'destination_saved_publication_mismatch')
     else:
         setup = read(root / "postgres-setup.json")
         completed = (migration / "setup.json").is_file()
@@ -463,20 +530,24 @@ def retire_destination(root, state, unit_dir, original, work):
                 paths.append(path)
             elif completed and setup["service"]:
                 require(False, "postgres_service_changed")
+        publication = None
         if completed:
             receipt = read(migration / "receipt.json")
             # This is the genuine packaged read-only command with the setup's
             # generated migrator environment, not SQL or a caller-supplied status.
-            result = subprocess.run(["bash", "--noprofile", "--norc", "-c",
-                'set -a; source "$1"; exec "$2" status --receipt "$3"', "restore-status",
-                str(pgroot / "migrator.env"), str(package / "bin" / "harklight-migration"),
-                str(migration / "receipt.json")], capture_output=True, text=True, timeout=60)
-            require(result.returncode == 0, "destination_status_unavailable")
-            status = json.loads(result.stdout)
-            require(status.get("contract_version") == 1 and status.get("command") == "status"
-                    and status.get("phase") in ("loading", "validated")
-                    and all(status.get(k) == receipt[k] for k in ("import_id", "source_sha256", "schema_sha256")),
-                    "active_or_foreign_destination_preserve_for_repair")
+            if any((migration / name).exists() for name in ('prepare-serve.json', 'activation.json', 'runtime.env', 'runtime-config.json')):
+                status, publication = runtime_publication_status(migration, package, state, setup)
+            else:
+                result = subprocess.run(["bash", "--noprofile", "--norc", "-c",
+                    'set -a; source "$1"; exec timeout --signal=TERM --kill-after=10s 60s "$2" status --receipt "$3"', "restore-status",
+                    str(pgroot / "migrator.env"), str(package / "bin" / "harklight-migration"),
+                    str(migration / "receipt.json")], capture_output=True, text=True, timeout=75)
+                require(result.returncode == 0, "destination_status_unavailable")
+                status = json.loads(result.stdout)
+                require(status.get("contract_version") == 1 and status.get("command") == "status"
+                        and status.get("phase") in ("loading", "validated")
+                        and all(status.get(k) == receipt[k] for k in ("import_id", "source_sha256", "schema_sha256")),
+                        "active_or_foreign_destination_preserve_for_repair")
             # Prove that the status belongs to this owned cluster, independently of
             # the TCP connection settings. The local admin is peer-authenticated.
             query = """SELECT json_build_object('data',current_setting('data_directory'),
@@ -492,10 +563,27 @@ def retire_destination(root, state, unit_dir, original, work):
             require(local["data"] == str(pgroot / "data") and isinstance(local["import"], dict)
                     and local["import"] == {k: status.get(k) for k in local["import"]},
                     "destination_local_status_mismatch")
+            if status['phase'] == 'active':
+                proof_query = """SELECT json_build_object('schema_version',schema_version,
+                  'serve_validation_sha256',encode(serve_validation_sha256,'hex'),
+                  'installed_material_sha256',encode(installed_material_sha256,'hex'),
+                  'server_identity_sha256',encode(server_identity_sha256,'hex'),
+                  'applicable_accounts',applicable_accounts,'runtime_role',runtime_role,'serve_mode',serve_mode)
+                  FROM harklight.serve_publication"""
+                result = subprocess.run([str(Path(setup['pg_bin']) / 'psql'), '--no-psqlrc', '-qtA',
+                    '-v', 'ON_ERROR_STOP=1', '-h', str(pgroot / 'run'), '-p', str(setup['port']),
+                    '-U', 'harklight_admin', '-d', 'harklight', '-c', proof_query],
+                    capture_output=True, text=True, timeout=30)
+                require(result.returncode == 0, 'destination_local_publication_unavailable')
+                proof = json.loads(result.stdout)
+                keys = {'schema_version', 'serve_validation_sha256', 'installed_material_sha256',
+                        'server_identity_sha256', 'applicable_accounts', 'runtime_role', 'serve_mode'}
+                require(isinstance(proof, dict) and set(proof) == keys
+                        and proof == {k: publication[k] for k in keys}, 'destination_local_publication_mismatch')
         else:
             inspect_unclaimed_setup(pgroot, setup, unit_dir)
             status = {"phase": "unclaimed-setup"}
-        saved = {"backup": binding, "setup": setup, "status": status, "phase": "stopping",
+        saved = {"backup": binding, "setup": setup, "status": status, "publication": publication, "phase": "stopping",
                  "paths": [{"path": str(p), "saved": str(work / ("destination-" + str(i)))}
                            for i, p in enumerate(paths)]}
         save(record, saved)
@@ -517,6 +605,7 @@ def retire_destination(root, state, unit_dir, original, work):
     stop_setup = dict(setup, service=setup["service"] and (unit_dir / "harklight-postgres.service").exists())
     destination_stop(stop_setup, storage / "data", unit_dir)
     stopped()
+    candidate_unserved(unit_dir, migration)
     if setup["service"] and (unit_dir / "harklight-postgres.service").exists():
         systemctl("disable", "harklight-postgres.service")
     for item in saved["paths"]:

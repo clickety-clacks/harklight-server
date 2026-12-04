@@ -76,6 +76,8 @@ certs = source / 'certs'
 material = {'server.env': str(source / 'server.env'), 'person-id': str(source / 'person-id'),
             'owner/identity.pem': str(certs / 'expired.pem'), 'owner/identity.key': str(certs / 'expired.key')}
 material.update({f'tls/{name}': str(certs / name) for name in ('server.pem', 'server.key', 'ca.pem', 'ca.key')})
+for destination in material.values():
+    Path(destination).chmod(0o600)
 material_file = root / 'material-map.json'
 material_file.write_text(json.dumps(material))
 backup = root / 'backup'

@@ -68,6 +68,8 @@ cat > "$scratch/shim/systemctl" <<'SH'
 #!/bin/sh
 read state pid < "$UNIT_STATE"
 case "$*" in
+  *harklight-migration-candidate.service*)
+    printf 'LoadState=not-found\nActiveState=inactive\nMainPID=0\nFragmentPath=\n' ;;
   *LoadState,ActiveState,MainPID,FragmentPath,UnitFileState*)
     printf 'LoadState=%s\nActiveState=%s\nMainPID=%s\nFragmentPath=%s/systemd/user/harklight-server.service\nUnitFileState=enabled\n' "${LOAD_STATE:-loaded}" "$state" "$pid" "$XDG_CONFIG_HOME" ;;
   *is-active*) [ "$state" = active ] ;;
