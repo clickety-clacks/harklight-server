@@ -19,6 +19,13 @@ cleanup() {
     echo "FAIL - private PostgreSQL remains running; scratch retained" >&2
     exit 1
   fi
+  chmod 700 "$scratch/ext" 2>/dev/null || true
+  while IFS= read -r preserved; do
+    if "$pg_bin/pg_ctl" -D "$preserved" status >/dev/null 2>&1; then
+      echo "FAIL - preserved PostgreSQL remains running; scratch retained" >&2
+      exit 1
+    fi
+  done < <(find "$root/migration" -path '*/destination-0/data' -type d 2>/dev/null)
   rm -rf -- "$scratch"
   echo "cleanup verified: private PostgreSQL stopped and scratch removed"
   exit "$rc"
@@ -368,4 +375,45 @@ ok "runtime role can read but not change the import state; nothing in this slice
 
 grep -q activate "$FAKE_DIR/calls.log" && bad "activate was called" || true
 expect_fail "migrate refuses a destination that already holds data" "empty, unpublished destination" "$tool" migrate "${args[@]}"
+
+# The same supported restore command owns rollback of this stopped, unpublished
+# cluster. These remain contract-double import tests, not the real rehearsal.
+printf '{"possibly_served":true}\n' > "$wd/serve-identity.json"
+expect_fail "restore refuses the possibly-served cutoff" "possibly_served_restore_refused" \
+  "$tool" restore "$backup" "${args[@]}" --replace
+[[ -d "$root/postgres/data" ]] || bad "cutoff refusal removed the destination"
+rm "$wd/serve-identity.json"
+m -c "update harklight.import_state set phase='active'" >/dev/null
+expect_fail "active destination without cutoff is preserved" "active_or_foreign_destination_preserve_for_repair" \
+  "$tool" restore "$backup" "${args[@]}" --replace
+[[ -d "$root/postgres/data" ]] || bad "active refusal removed the destination"
+m -c "update harklight.import_state set phase='validated'" >/dev/null
+cp "$root/postgres/.setup-owner.json" "$scratch/owner.keep"
+python3 - "$root/postgres/.setup-owner.json" <<'PY_OWNER'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d["operation_id"]="foreign"
+with open(p,"w") as f: json.dump(d,f)
+PY_OWNER
+expect_fail "restore refuses an unowned cluster" "destination_setup_identity_mismatch" \
+  "$tool" restore "$backup" "${args[@]}" --replace
+cp "$scratch/owner.keep" "$root/postgres/.setup-owner.json"
+
+# Force a real filesystem failure after PostgreSQL has been stopped and moved.
+# Resume must use the saved owned destination without reconnecting or restarting.
+printf 'changed external bytes\n' > "$scratch/ext/server.key"
+chmod 500 "$scratch/ext"
+expect_fail "interrupted restore keeps the old service held and destination bytes" "recovery_io_or_observation_failed" \
+  "$tool" restore "$backup" "${args[@]}" --replace
+chmod 700 "$scratch/ext"
+retired="$(find "$root/migration" -path '*/destination-0/data' -type d)"
+[[ -n "$retired" && ! -e "$root/postgres" ]] || bad "owned destination was not quarantined"
+set +e; "$pg_bin/pg_ctl" -D "$retired" status >/dev/null 2>&1; stopped_rc=$?; set -e
+[[ "$stopped_rc" == 3 && ! -e "$retired/postmaster.pid" ]] || bad "quarantined PostgreSQL remains running"
+[[ -f "$XDG_CONFIG_HOME/systemd/user/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "failed restore cleared the source hold"
+"$tool" restore "$backup" "${args[@]}" --replace >/dev/null
+[[ ! -e "$state/postgres.env" && ! -e "$root/postgres-setup.json" && -d "$retired" ]] || bad "restore lost destination bytes or retained PostgreSQL configuration"
+[[ "$(envsha)" == "$before_env" && "$(cat "$scratch/ext/server.key")" == 'synthetic external key' ]] || bad "original configuration or external bytes not restored"
+[[ ! -e "$XDG_CONFIG_HOME/systemd/user/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "verified original remains held"
+[[ "$(sha256sum "$backup")" == "$sums" ]] || bad "restore modified the single original archive"
+ok "single restore resumes after destination quarantine, preserves PG bytes and restores the held original"
 printf 'all %d checks passed\n' "$pass"

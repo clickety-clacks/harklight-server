@@ -2,6 +2,7 @@
 """Installer backup/restore for an existing, stopped FORMAT32 installation."""
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -77,7 +78,7 @@ def source_seal(state, required=True):
 def helper_state(root, state, unit_dir, restoring=False):
     root, state, unit_dir = (Path(p).absolute() for p in (root, state, unit_dir))
     require(root.is_dir() and (restoring or state.is_dir()), "installation_missing")
-    require(not (root / "postgres").exists() and not (state / "postgres.env").exists(),
+    require(restoring or (not (root / "postgres").exists() and not (state / "postgres.env").exists()),
             "postgres_recovery_requires_migration_journal")
     return root, state, unit_dir
 
@@ -282,6 +283,155 @@ def remove_copy(path):
         shutil.rmtree(path)
 
 
+def destination_stop(setup, data, unit_dir):
+    """Use the recorded toolchain and independently observe both supervisors."""
+    if setup["service"]:
+        systemctl("stop", "harklight-postgres.service")
+        fields = dict(line.split("=", 1) for line in systemctl(
+            "show", "harklight-postgres.service", "--property=ActiveState,MainPID").splitlines())
+        require(fields.get("ActiveState") in ("inactive", "failed") and fields.get("MainPID") == "0",
+                "postgres_stop_unproven")
+    ctl = str(Path(setup["pg_bin"]) / "pg_ctl")
+    result = subprocess.run([ctl, "-D", str(data), "status"], capture_output=True, timeout=15)
+    if result.returncode == 0:
+        result = subprocess.run([ctl, "-D", str(data), "-m", "fast", "-w", "-t", "30", "stop"],
+                                capture_output=True, timeout=40)
+        require(result.returncode == 0, "postgres_stop_unproven")
+    result = subprocess.run([ctl, "-D", str(data), "status"], capture_output=True, timeout=15)
+    require(result.returncode == 3 and not (data / "postmaster.pid").exists(), "postgres_stop_unproven")
+
+
+def retire_destination(root, state, unit_dir, original, work):
+    """Quarantine a completed owned, unserved import; never discard its bytes.
+
+    Active publication recovery will use the reviewed runtime serve-status
+    interface. Until integrated here, active or ambiguous state stays refused.
+    """
+    pgroot = root / "postgres"
+    record = work / "destination-restore.json"
+    if not (pgroot.exists() or (state / "postgres.env").exists() or record.exists()):
+        return
+    require((unit_dir / (UNIT + ".d") / HOLD).read_bytes() == HOLD_BYTES, "service_hold_missing")
+    migration = root / "migration" / ("convert-" + original["operation_id"])
+    require((migration / "migration.json").is_file(), "postgres_recovery_requires_migration_journal")
+    require(not any((migration / name).exists() for name in
+                    ("runtime.env", "activate.json", "done.activate", "ready.json")),
+            "serve_attempt_preserve_for_repair")
+    binding = read(migration / "migration.json")
+    require(all(binding.get(k) == original[k] for k in
+                ("operation_id", "archive", "archive_sha256", "root", "state", "unit_dir")),
+            "destination_backup_identity_mismatch")
+    observed = stopped()
+    require(observed["FragmentPath"] == str(unit_dir / UNIT), "server_unit_changed")
+    manifest = archive.verify(original["archive"], original["archive_sha256"])
+    for i, capture in enumerate(manifest["plan"]["captures"]):
+        if capture["name"] == "service-unit":
+            prefix = "payload/" + str(i)
+            require(matches(Path(capture["path"]), [r for r in manifest["inventory"]
+                    if r["member"] == prefix or r["member"].startswith(prefix + "/")]),
+                    "changed_service_preserve_for_repair")
+    if record.exists():
+        saved = read(record)
+        require(saved["backup"] == binding, "destination_backup_identity_mismatch")
+        setup = saved["setup"]
+    else:
+        require((migration / "setup.json").is_file(), "incomplete_setup_preserve_for_repair")
+        setup = read(root / "postgres-setup.json")
+        require(setup == read(migration / "setup.json") and setup["phase"] == "complete",
+                "destination_setup_identity_mismatch")
+        require(setup["root"] == str(root) and setup["state"] == str(state)
+                and setup["unit_dir"] == str(unit_dir) and setup["uid"] == os.getuid()
+                and setup["gid"] == os.getgid(), "destination_setup_identity_mismatch")
+        require(read(pgroot / ".setup-owner.json")["operation_id"] == setup["operation_id"],
+                "destination_setup_identity_mismatch")
+        require(not pgroot.is_symlink() and not (pgroot / "data").is_symlink(),
+                "destination_setup_identity_mismatch")
+        candidate = read(migration / "candidate.json")
+        require(candidate["backup"] == binding, "destination_candidate_identity_mismatch")
+        package = root / "migration" / ("candidate-" + candidate["candidate"]["archive_sha256"]) / "package"
+        require(candidate["package"] == str(package) and
+                hashlib.sha256(archive.json_bytes(archive.inventory([package]))).hexdigest()
+                == candidate["package_inventory_sha256"], "candidate_stage_changed")
+        receipt = read(migration / "receipt.json")
+        # This is the genuine packaged read-only command with the setup's
+        # generated migrator environment, not SQL or a caller-supplied status.
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-c",
+            'set -a; source "$1"; exec "$2" status --receipt "$3"', "restore-status",
+            str(pgroot / "migrator.env"), str(package / "bin" / "harklight-migration"),
+            str(migration / "receipt.json")], capture_output=True, text=True, timeout=60)
+        require(result.returncode == 0, "destination_status_unavailable")
+        status = json.loads(result.stdout)
+        require(status.get("contract_version") == 1 and status.get("command") == "status"
+                and status.get("phase") in ("loading", "validated")
+                and all(status.get(k) == receipt[k] for k in ("import_id", "source_sha256", "schema_sha256")),
+                "active_or_foreign_destination_preserve_for_repair")
+        # Prove that the status belongs to this owned cluster, independently of
+        # the TCP connection settings. The local admin is peer-authenticated.
+        query = """SELECT json_build_object('data',current_setting('data_directory'),
+          'import',(SELECT json_build_object('import_id',import_id,'phase',phase,
+          'source_sha256',encode(source_sha256,'hex'),'schema_sha256',encode(schema_sha256,'hex'),
+          'validation_sha256',encode(manifest_sha256,'hex')) FROM harklight.import_state WHERE singleton))"""
+        result = subprocess.run([str(Path(setup["pg_bin"]) / "psql"), "--no-psqlrc", "-qtA",
+            "-v", "ON_ERROR_STOP=1", "-h", str(pgroot / "run"), "-p", str(setup["port"]),
+            "-U", "harklight_admin", "-d", "harklight", "-c", query],
+            capture_output=True, text=True, timeout=30)
+        require(result.returncode == 0, "destination_local_status_unavailable")
+        local = json.loads(result.stdout)
+        require(local["data"] == str(pgroot / "data") and isinstance(local["import"], dict)
+                and local["import"] == {k: status.get(k) for k in local["import"]},
+                "destination_local_status_mismatch")
+        paths = [pgroot, root / "postgres-setup.json"]
+        if setup["service"]:
+            for path, field in ((unit_dir / "harklight-postgres.service", "unit_sha256"),
+                                (unit_dir / (UNIT + ".d") / "postgres.conf", "dropin_sha256")):
+                require(archive.file_digest(path) == setup[field], "postgres_service_changed")
+                paths.append(path)
+        saved = {"backup": binding, "setup": setup, "status": status, "phase": "stopping",
+                 "paths": [{"path": str(p), "saved": str(work / ("destination-" + str(i)))}
+                           for i, p in enumerate(paths)]}
+        save(record, saved)
+    if setup["service"]:
+        for path, field in ((unit_dir / "harklight-postgres.service", "unit_sha256"),
+                            (unit_dir / (UNIT + ".d") / "postgres.conf", "dropin_sha256")):
+            if path.exists():
+                require(archive.file_digest(path) == setup[field], "postgres_service_changed")
+    # Persist a separate inhibition before stopping an automatically restarted
+    # PostgreSQL service. It stays through any interrupted quarantine.
+    pg_hold = unit_dir / "harklight-postgres.service.d" / HOLD
+    if setup["service"] and saved["phase"] != "retired":
+        pg_hold.parent.mkdir(mode=0o700, exist_ok=True)
+        if pg_hold.exists():
+            require(pg_hold.read_bytes() == HOLD_BYTES, "postgres_hold_conflict")
+        else:
+            with open(pg_hold, "xb") as out:
+                out.write(HOLD_BYTES); out.flush(); os.fsync(out.fileno())
+            archive.sync_dir(pg_hold.parent); archive.sync_dir(unit_dir)
+        systemctl("daemon-reload")
+    storage = pgroot if pgroot.exists() else Path(saved["paths"][0]["saved"])
+    require(storage.is_dir() and read(storage / ".setup-owner.json")["operation_id"] == setup["operation_id"],
+            "destination_setup_identity_mismatch")
+    # After the unit has been removed, pg_ctl still independently proves the
+    # quarantined data directory has no postmaster.
+    stop_setup = dict(setup, service=setup["service"] and (unit_dir / "harklight-postgres.service").exists())
+    destination_stop(stop_setup, storage / "data", unit_dir)
+    stopped()
+    if setup["service"] and (unit_dir / "harklight-postgres.service").exists():
+        systemctl("disable", "harklight-postgres.service")
+    for item in saved["paths"]:
+        source, target = Path(item["path"]), Path(item["saved"])
+        require(not (source.exists() and target.exists()), "destination_quarantine_ambiguous")
+        if source.exists():
+            os.rename(source, target)
+            archive.sync_dir(source.parent); archive.sync_dir(target.parent)
+        require(target.exists(), "destination_quarantine_missing")
+    if setup["service"] and pg_hold.exists():
+        require(pg_hold.read_bytes() == HOLD_BYTES, "postgres_hold_conflict")
+        pg_hold.unlink(); archive.sync_dir(pg_hold.parent)
+        systemctl("daemon-reload")
+    saved["phase"] = "retired"
+    save(record, saved)
+
+
 def restore(root, state, unit_dir, output, replace):
     root, state, unit_dir = helper_state(root, state, unit_dir, restoring=True)
     output = Path(output).absolute()
@@ -327,6 +477,7 @@ def restore(root, state, unit_dir, output, replace):
     if not stage.exists():
         archive.stage(output, original["archive_sha256"], stage)
     require(read(stage / "MANIFEST.json") == manifest, "restore_stage_mismatch")
+    retire_destination(root, state, unit_dir, original, work)
     for index, capture in enumerate(captures):
         path = Path(capture["path"])
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

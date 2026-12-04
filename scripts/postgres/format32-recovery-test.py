@@ -215,6 +215,19 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue((self.dropins / recovery.HOLD).exists())
         self.assertEqual(unexpected.read_text(), "candidate configuration")
 
+    def test_destination_stop_refuses_unproven_supervisor_or_postmaster(self):
+        setup = {"service": 1, "pg_bin": "/synthetic/pg"}
+        with patch.object(recovery, "systemctl", side_effect=["", "ActiveState=active\nMainPID=123"]), \
+                patch.object(recovery.subprocess, "run") as run:
+            with self.assertRaisesRegex(recovery.archive.Refusal, "postgres_stop_unproven"):
+                recovery.destination_stop(setup, self.base / "data", self.unit_dir)
+            run.assert_not_called()
+        setup["service"] = 0
+        with patch.object(recovery.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]):
+            with self.assertRaisesRegex(recovery.archive.Refusal, "postgres_stop_unproven"):
+                recovery.destination_stop(setup, self.base / "data", self.unit_dir)
+
     def test_installer_commands_select_format32_without_postgres_programs(self):
         # The real shell entrypoint and filesystem are used. This service
         # observation double does not establish systemd or rehearsal readiness.

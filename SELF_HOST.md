@@ -791,9 +791,23 @@ fails, keep the old Server stopped, fix the cause and run
 pins the original archive and setup identity; a lost setup reply reuses that
 owned setup and never replaces a populated destination. Old work directories
 without this backup-before-setup identity are refused rather than adopted.
-Automated rollback of an owned PostgreSQL destination is still being integrated;
-keep that destination and its archive intact. Rolling back to the old stack is only valid before
-PostgreSQL has accepted new writes.
+For a completed owned setup with a loading or validated import, use the same
+`harklight-postgres restore ORIGINAL_ARCHIVE --replace` command and original
+`--root` and `--state` options. It checks the migration, package and cluster
+identity, stops PostgreSQL, and preserves its bytes under the original backup's
+private recovery directory before restoring the original package, configuration,
+state and external files. It never starts either Server. A restore interrupted
+after that move resumes with the same command; keep its journal and every
+preserved directory intact. The original service hold is removed only after the
+entire original installation is restored and verified.
+
+This slice refuses incomplete setup, active imports, any recorded serve attempt,
+a changed selected package or service, and any possibly-served cutoff. Preserve
+such destinations for repair; do not remove those records to force rollback.
+Recovery of a fully prepared but never admitted active publication is still
+being integrated with the runtime serve-status contract. Once a destination
+may have admitted a client, recovery must preserve it and repair forward, even
+if startup never returned success.
 
 The private work directory retains a pinned `candidate.json` (original staging
 receipt, archive, package inventory and build identity), the original `migration.json` backup binding,
