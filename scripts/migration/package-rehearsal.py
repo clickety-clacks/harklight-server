@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -204,3 +205,120 @@ report = {'result': 'pass', 'scope': 'packaged-staged-import-and-format32-rollba
                      'PostgreSQL client-history parity is a separate gate']}
 (root / 'safe-report.json').write_text(json.dumps(report, indent=2) + '\n')
 print(json.dumps(report))
+
+# Separate packaged startup smoke on the disposable, already-prepared target.
+# The invocation IDs are synthetic. This does not exercise the installer unit
+# or replace the actual three-client rehearsal.
+runtime_password = root / 'runtime-password'
+runtime_password.write_text('synthetic-runtime-password')
+env.update(ATTENTION_SERVER_STORE_BACKEND='postgres',
+           ATTENTION_SERVER_POSTGRES_URL=f'postgres://harklight@127.0.0.1:{url.port}/migration_package',
+           ATTENTION_SERVER_POSTGRES_PASSWORD_FILE=str(runtime_password))
+# Compose the real publication-driver fault/recovery component before startup.
+# It applies supported grants and installs verified material, with no manual SQL
+# publication or synthetic active response. Its scope stays component-only.
+component = subprocess.run(['timeout', '--signal=TERM', '--kill-after=30s', '12m',
+    sys.executable, '-I', '-B', str(Path(__file__).with_name('publication-component.py')),
+    str(package), str(root)], env=env, capture_output=True, timeout=750)
+(root / 'publication-component.stdout').write_bytes(component.stdout)
+(root / 'publication-component.stderr').write_bytes(component.stderr)
+assert component.returncode == 0, 'publication component failed; private logs retained'
+
+
+
+def durable_json(path, value):
+    temporary = path.with_suffix('.new')
+    with temporary.open('x') as f:
+        json.dump(value, f)
+        f.flush()
+        os.fsync(f.fileno())
+    temporary.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+active = command('serve-status', [cli, 'serve-status', '--receipt', receipt])
+assert active['phase'] == 'active'
+publication = {key: value for key, value in active.items() if key not in ('command', 'phase')}
+prospective = json.loads((root / 'prepare-serve.json').read_text())
+assert publication == {key: value for key, value in prospective.items() if key not in ('command', 'phase')}
+
+candidate = {'source_commit': commit, 'version': next(line.split('=', 1)[1] for line in build.splitlines()
+              if line.startswith('version=')), 'archive_sha256': digest(Path(sys.argv[3]))}
+identity_file = root / 'serve-identity.json'
+identity = {'contract_version': 1, 'possibly_served': True, 'publication': publication, 'candidate': candidate}
+durable_json(identity_file, identity)
+ready_file = root / 'ready.json'
+
+
+def startup(invocation_id, cutoff):
+    durable_json(identity_file, cutoff)
+    with socket.socket() as device, socket.socket() as web:
+        device.bind(('127.0.0.1', 0))
+        web.bind(('127.0.0.1', 0))
+        device_port = device.getsockname()[1]
+        web_port = web.getsockname()[1]
+    runtime = {key: value for key, value in env.items() if not key.startswith('HARKLIGHT_MIGRATOR_')}
+    runtime.update(ATTENTION_SERVER_ENABLE='1', ATTENTION_SERVER_POSTGRES_SERVE_MODE='isolated',
+                   ATTENTION_SERVER_POSTGRES_IDENTITY_FILE=str(identity_file),
+                   ATTENTION_SERVER_POSTGRES_READY_FILE=str(ready_file), INVOCATION_ID=invocation_id,
+                   ATTENTION_SERVER_PORT=str(device_port), ATTENTION_SERVER_DASHBOARD_PORT=str(web_port),
+                   ATTENTION_SERVER_CERTFILE=material['tls/server.pem'],
+                   ATTENTION_SERVER_KEYFILE=material['tls/server.key'],
+                   ATTENTION_SERVER_CACERTFILE=material['tls/ca.pem'],
+                   ATTENTION_SERVER_PUBLIC_BASE_URL=f'https://relay.test:{web_port}',
+                   ATTENTION_SERVER_APNS_KEY_PATH=str(root / 'unused-provider-key'),
+                   ATTENTION_SERVER_APNS_KEY_ID='synthetic-key',
+                   ATTENTION_SERVER_APNS_TEAM_ID='synthetic-team',
+                   ATTENTION_SERVER_PUSH_RELAY_URL='https://127.0.0.1:9')
+
+    def check(port, expected, client=False):
+        certificate = ['--cert', str(certs / 'a2.pem'), '--key', str(certs / 'a2.key')] if client else []
+        result = subprocess.run(['curl', '--silent', '--show-error', '--noproxy', '*', '--max-time', '10',
+            '--resolve', f'relay.test:{port}:127.0.0.1', '--cacert', material['tls/ca.pem'],
+            *certificate, '--output', os.devnull, '--write-out', '%{http_code}',
+            f'https://relay.test:{port}/v2/me'], capture_output=True, timeout=12)
+        assert result.returncode == 0 and result.stdout == str(expected).encode(), 'packaged TLS request failed'
+
+    with (root / f'serve-{invocation_id}.log').open('wb') as log:
+        server = subprocess.Popen([str(package / 'bin/attention_server'), 'start'], env=runtime,
+                                  stdout=log, stderr=log, start_new_session=True)
+        try:
+            if cutoff != identity:
+                assert server.wait(timeout=30) != 0
+                assert not ready_file.exists()
+                return
+
+            deadline = time.monotonic() + 45
+            expected = {'contract_version': 1, 'backend': 'postgres', 'pid': server.pid,
+                        'invocation_id': invocation_id, 'publication': publication, 'candidate': candidate}
+            while True:
+                assert server.poll() is None, 'packaged Server exited before readiness'
+                if ready_file.exists() and json.loads(ready_file.read_text()) == expected:
+                    break
+                assert time.monotonic() < deadline, 'packaged Server readiness timed out'
+                time.sleep(0.1)
+            check(device_port, 200, client=True)
+            check(web_port, 401)
+        finally:
+            if server.poll() is None:
+                os.killpg(server.pid, signal.SIGTERM)
+                try:
+                    server.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(server.pid, signal.SIGKILL)
+                    server.wait(timeout=15)
+
+
+startup('1' * 32, dict(identity, candidate=dict(candidate, source_commit='0' * 40)))
+startup('4' * 32, dict(identity, publication=dict(publication, serve_validation_sha256='0' * 64)))
+startup('2' * 32, identity)
+ready_file.write_text(json.dumps({'invocation_id': '2' * 32}))
+startup('3' * 32, identity)
+assert inventory(source) == original and inventory(backup) == original
+print(json.dumps({'result': 'pass', 'scope': 'packaged-postgres-startup-and-restart',
+                  'source_commit': commit, 'device_me': 200, 'unsigned_web_me': 401,
+                  'synthetic_systemd_invocations': True}))

@@ -2,7 +2,7 @@ defmodule AttentionServer.Repository.Postgres.ServePublication do
   @moduledoc false
 
   alias AttentionServer.Migration.ImportReceipt
-  alias AttentionServer.Repository.Postgres.{Attributes, Schema, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, RuntimeRole, Schema, Transaction}
 
   @state """
   SELECT i.import_id, i.source_sha256, i.schema_sha256, i.manifest_sha256, i.phase,
@@ -39,6 +39,41 @@ defmodule AttentionServer.Repository.Postgres.ServePublication do
       _ ->
         {:error, :serve_publication_unavailable}
     end
+  end
+
+  def runtime_state do
+    schema_digest = Schema.digest()
+
+    with :ok <- RuntimeRole.verify(),
+         :ok <- Transaction.verify_schema(),
+         {:ok, %{identity: %{schema: ^schema_digest}, validation: validation} = state}
+         when is_binary(validation) <- state() do
+      case state do
+        %{phase: "validated", proof: nil} -> {:ok, state}
+        %{phase: "active", proof: proof} when is_map(proof) -> {:ok, state}
+        _ -> {:error, :serve_publication_mismatch}
+      end
+    else
+      {:ok, _} -> {:error, :serve_identity_mismatch}
+      error -> error
+    end
+  end
+
+  def verify_active(expected) do
+    Transaction.snapshot(fn ->
+      case runtime_state() do
+        {:ok, %{phase: "active", proof: proof} = state} ->
+          if document(state, proof) === expected,
+            do: {:ok, :ready},
+            else: {:error, :serve_publication_mismatch}
+
+        {:ok, _} ->
+          {:error, :postgres_not_active}
+
+        {:error, _} = error ->
+          error
+      end
+    end)
   end
 
   defp stored_proof([nil, nil, nil, nil, nil, nil, nil, nil], _server_identity),
