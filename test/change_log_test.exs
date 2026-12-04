@@ -993,14 +993,15 @@ defmodule AttentionServer.ChangeLogTest do
                  ChangeLog.put_ranks(store, "A", ranks, nil, {:jev_selected, initial})
 
         assert {:ok, [[^generation, first_payload]]} = selected_rank_rows(store.db, "A")
-        assert {1, ^initial} = :erlang.binary_to_term(first_payload, [:safe])
+        assert {2, ^head, connection, ^initial} = :erlang.binary_to_term(first_payload, [:safe])
+        assert byte_size(connection) == 32
         assert {:ok, page, false} = ChangeLog.rank_page(store, "A", nil, 10)
 
         assert {:ok, ^head, cache} =
                  ChangeLog.put_ranks(store, "A", ranks, cache, {:jev_selected, revised})
 
         assert {:ok, [[^generation, payload]]} = selected_rank_rows(store.db, "A")
-        assert {1, ^revised} = :erlang.binary_to_term(payload, [:safe])
+        assert {2, ^head, ^connection, ^revised} = :erlang.binary_to_term(payload, [:safe])
         assert {:ok, ^page, false} = ChangeLog.rank_page(store, "A", nil, 10)
         assert {:ok, ^keys} = ChangeLog.rank_keys(store, "A")
 
@@ -1056,7 +1057,7 @@ defmodule AttentionServer.ChangeLogTest do
                {:ok, [row | rows]}
              end)
 
-    assert {1, []} = :erlang.binary_to_term(empty_payload, [:safe])
+    assert {2, _head, _connection, []} = :erlang.binary_to_term(empty_payload, [:safe])
     assert File.read!(ctx.path) == source
 
     older = Path.join(ctx.dir, "older.sqlite3")

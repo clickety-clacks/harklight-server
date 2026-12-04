@@ -1,16 +1,25 @@
 defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   @moduledoc false
 
-  alias AttentionServer.{Engine, JSON, Placement}
+  alias AttentionServer.{Engine, JSON, Placement, RouteBIndex}
   alias AttentionServer.ClientAPI.Resources
-  alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks, Repo, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{
+    Attributes,
+    InboxRanks,
+    ReplyScores,
+    Repo,
+    SelectedRankView,
+    Settings,
+    Transaction
+  }
 
   @page_size 256
   @message_fields ~w(message_type progress urgency by_when alarm thread)
   @item_page """
   SELECT recipient.item_id, message.sender_id, message.message_id, message.accepted_position,
          message.free_order, message.revision, message.terminal, message.attributes,
-         current_revision.body, original.body, read_position.position
+         current_revision.body, original.body, read_position.position,
+         message.origin_key, message.session_handle
   FROM harklight.message_recipients AS recipient
   JOIN harklight.messages AS message
     ON message.id = recipient.message_id AND message.person_id = recipient.person_id
@@ -45,7 +54,113 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          do: refresh(row, terminal, entry, at, basis)
   end
 
-  def remove(row, at), do: reproject(row, :bounced, :baseline, at)
+  def refresh_current(row, terminal, _entry, at),
+    do: reproject(row, {:answered, terminal}, :current, at)
+
+  def remove(row, at), do: reproject(row, :bounced, :current, at)
+
+  def reconfigure(person, old_choice, new_choice, heads, at) do
+    with {:ok, state} <- SelectedRankView.state(person),
+         {:ok, previous_view} <- current_view(:current, old_choice, person),
+         {:ok, next_basis, next_view} <- settings_view(new_choice),
+         {:ok, engine, prior, keys} <- rank_snapshot(&Transaction.query/2, person, true),
+         :ok <- verify_current_ranks(engine, person, previous_view, prior, keys),
+         ^keys <- Resources.rank_unit_keys(prior),
+         {:ok, _} <- rebuild(person, state, next_basis, next_view, engine, prior, keys, heads, at) do
+      :ok
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  # Rebuilding can replace an unverified placement, but still needs the
+  # stored rank rows, keys and index to agree before changing them.
+  def prepare_import(person, choice, heads, at) do
+    with {:ok, state} <- SelectedRankView.state(person),
+         {:ok, basis, build_view} <- settings_view(choice),
+         :ok <- InboxRanks.source_ready(person),
+         {:ok, engine, prior, keys} <- rank_snapshot(&Transaction.query/2, person, true),
+         :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior),
+         ^keys <- Resources.rank_unit_keys(prior) do
+      case verified_import_view(person, choice, engine, prior, keys) do
+        :ok ->
+          {:ok, %{"outcome" => "verified", "order_changed" => false}}
+
+        {:error, :rank_projection_unavailable} ->
+          with {:ok, changed?} <- rebuild(person, state, basis, build_view, engine, prior, keys, heads, at),
+            do: {:ok, %{"outcome" => "reconciled", "order_changed" => changed?}}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp verified_import_view(person, choice, engine, prior, keys) do
+    with {:ok, view} <- current_view(:current, choice, person),
+         true <- is_map(view) or Enum.all?(engine.reply_group_history, fn {_, history} -> map_size(history.scores) == 0 end) do
+      verify_current_ranks(engine, person, view, prior, keys)
+    else
+      false -> {:error, :rank_projection_unavailable}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp rebuild(person, state, basis, build_view, engine, prior, keys, heads, at) do
+    {items, replies} = Placement.ranking_projection(engine, person)
+    placement = build_view.(items)
+    {scored, changed} = Engine.retain_reply_scores(engine, person, placement.entries)
+    ranks = render_ranks(scored, person, keys, placement, replies)
+
+    with {:ok, head} <- ReplyScores.persist_settings(engine, scored, person, changed, heads, at),
+         :ok <- InboxRanks.replace(person, scored, prior, ranks, head, at),
+         :ok <- SelectedRankView.record_basis(state, basis) do
+      {:ok, rank_ids(prior) != rank_ids(ranks)}
+    end
+  end
+
+  defp rank_ids(ranks) do
+    ranks |> Enum.sort_by(fn {_id, rank} -> rank["key"] end) |> Enum.map(&elem(&1, 0))
+  end
+
+  defp verify_current_ranks(engine, person, %{entries: entries}, prior, keys) do
+    {items, replies} = Placement.ranking_projection(engine, person)
+    view = %{algorithm: "jev-set", basis: "selected", entries: entries}
+
+    with true <- exact_selected_entries?(items, entries),
+         :ok <- check_prior(prior, render_ranks(engine, person, keys, view, replies)),
+         :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior) do
+      :ok
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp verify_current_ranks(engine, person, view, prior, keys),
+    do: check_prior(prior, rank(engine, person, keys, view))
+
+  defp settings_view("baseline"), do: {:ok, :baseline, &Placement.baseline_view/1}
+  defp settings_view("jev-set"), do: {:ok, :jev_fallback, &Placement.fallback_view/1}
+  defp settings_view(_), do: {:error, :rank_projection_unavailable}
+
+  def verify_fallback(query, person) do
+    with {:ok, %{rows: [[body]]}} <-
+           query.("SELECT settings FROM harklight.people WHERE id=$1", [person]),
+         {:ok, %{algorithm_choices: "jev-set"}} <- Attributes.decode(body),
+         {:ok, engine, prior, keys} <- rank_snapshot(query, person, false),
+         :ok <- check_prior(prior, rank(engine, person, keys, &Placement.fallback_view/1)),
+         ^keys <- Resources.rank_unit_keys(prior) do
+      InboxRanks.verify_order(query, person, prior)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
 
   # Used by the stopped importer with its checked-out connection. This compares
   # a retained selected order without making it available to Seen writes.
@@ -68,18 +183,17 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     scope = {person, ""}
 
     with true <- Repo.in_transaction?(),
-         {:ok, %{attributes: settings}} <- Settings.for_person(person),
-         {:ok, view} <- known_view(basis, Map.get(settings, :algorithm_choices, "baseline")),
          {:ok, head} <- Transaction.lock_stream(scope, epoch),
+         {:ok, %{attributes: settings}} <- Settings.for_person(person),
+         {:ok, view} <- current_view(basis, Map.get(settings, :algorithm_choices, "baseline"), person),
          :ok <- InboxRanks.source_ready(person),
          :ok <- InboxRanks.require_order(person),
-         {:ok, next, prior, keys} <- rank_snapshot(&Transaction.query/2, person, false),
+         {:ok, next, prior, keys} <-
+           rank_snapshot(&Transaction.query/2, person, is_map(view)),
          {:ok, prior_record} <- before_record(next.messages[key], transition),
          previous = Engine.put_message(next, key, prior_record),
-         :ok <- check_prior(prior, rank(previous, person, keys, view)),
          ^keys <- Resources.rank_unit_keys(prior),
-         ranks = rank(next, person, keys, view),
-         :ok <- InboxRanks.replace(person, next, prior, ranks, head, at) do
+         :ok <- replace(key, view, previous, next, prior, keys, head, at) do
       :ok
     else
       false -> {:error, :transaction_required}
@@ -87,6 +201,50 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
       _ -> {:error, :rank_projection_unavailable}
     end
   end
+
+  defp replace({person, _, _} = key, %{entries: entries} = view, previous, next, prior, keys, head, at) do
+    {items, replies} = Placement.ranking_projection(next, person)
+    selected = %{algorithm: "jev-set", basis: "selected", entries: entries}
+
+    with :ok <- verify_current_ranks(previous, person, view, prior, keys),
+         retained = Placement.place("jev-set", items, entries, nil),
+         {scored, changed} = Engine.retain_reply_scores(next, person, retained),
+         {:ok, head} <- ReplyScores.persist(next, scored, key, changed, head, at),
+         ranks = render_ranks(scored, person, keys, %{selected | entries: retained}, replies),
+         :ok <- InboxRanks.replace(person, scored, prior, ranks, head, at),
+         :ok <- SelectedRankView.replace(view, retained) do
+      :ok
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp replace({person, _, _}, view, previous, next, prior, keys, head, at) do
+    with :ok <- check_prior(prior, rank(previous, person, keys, view)) do
+      InboxRanks.replace(person, next, prior, rank(next, person, keys, view), head, at)
+    end
+  end
+
+  defp current_view(:current, "baseline", _person), do: known_view(:baseline, "baseline")
+
+  defp current_view(:current, "jev-set", person) do
+    case SelectedRankView.state(person) do
+      {:ok, %{entries: entries} = view} when is_list(entries) -> {:ok, view}
+      {:ok, %{entries: :jev_fallback}} -> known_view(:jev_fallback, "jev-set")
+
+      {:ok, %{revision: 0, entries: nil}} ->
+        with {:ok, :jev_fallback} <- InboxRanks.verified_basis(person) do
+          known_view(:jev_fallback, "jev-set")
+        else
+          _ -> {:error, :rank_projection_unavailable}
+        end
+
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp current_view(basis, choice, _person), do: known_view(basis, choice)
 
   defp rank_snapshot(query, person, selected?) do
     with {:ok, items} <- pages(query, @item_page, person, "", &decode_item(person, &1)),
@@ -181,7 +339,9 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          attrs,
          body,
          original,
-         read
+         read,
+         origin,
+         session
        ])
        when is_integer(seq) and seq > 0 do
     with {:ok, message} when is_map(message) <- Attributes.decode(body),
@@ -201,6 +361,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
           free_order: order,
           revision: revision,
           terminal: terminal,
+          origin: origin,
+          session_handle: session,
           message: Map.take(message, @message_fields),
           revisions: %{1 => Map.take(first, ["thread"])}
         })
@@ -253,7 +415,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          events: events,
          conversation_events: Map.new(replies),
          chat_read_positions: positions,
-         reply_group_history: history
+         reply_group_history: history,
+         route_b_index: %{RouteBIndex.new() | agent_feed?: selected?}
        })}
     end
   end

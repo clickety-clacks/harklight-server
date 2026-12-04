@@ -19,6 +19,7 @@ defmodule AttentionServer.ChangeLog do
   """
 
   alias AttentionServer.{Engine, JSON}
+  alias AttentionServer.Placement.JevSet
   import AttentionServer.ChangeLog.SQLite, only: [all: 3, one: 3, run: 3]
 
   alias Exqlite.Sqlite3
@@ -1249,15 +1250,15 @@ defmodule AttentionServer.ChangeLog do
   def put_ranks(store, person, ranks, cache, basis \\ nil)
 
   def put_ranks(
-        %AttentionServer.Store{change_log: true, version: generation} = store,
+        %AttentionServer.Store{change_log: true, version: generation, engine: engine} = store,
         person,
         ranks,
         cache,
         {:jev_selected, entries}
       )
       when is_map(ranks) and is_list(entries) do
-    payload = :erlang.term_to_binary({1, entries}, [:deterministic, {:minor_version, 2}])
-    put_stored_ranks(store, person, ranks, cache, {nil, [generation, payload]})
+    connection = JevSet.connection_digest(engine.jev_endpoint, engine.jev_model)
+    put_stored_ranks(store, person, ranks, cache, {:selected, generation, connection, entries})
   end
 
   def put_ranks(
@@ -1275,7 +1276,8 @@ defmodule AttentionServer.ChangeLog do
   def put_ranks(%AttentionServer.Store{}, _person, _ranks, _cache, _basis), do: {:error, :disabled}
 
   defp put_stored_ranks(%AttentionServer.Store{db: db, engine: engine}, person, ranks, cache, provenance) do
-    with {:ok, prior} <- prior_ranks(db, person, cache) do
+    with {:ok, prior} <- prior_ranks(db, person, cache),
+         {:ok, current_head} <- head(db, engine, person) do
       changed = for {id, rank} <- ranks, not same_rank?(Map.get(prior.ranks, id), rank), do: id
       dropped = for {id, _} <- prior.ranks, not Map.has_key?(ranks, id), do: id
       changed_ranks = Map.take(ranks, changed)
@@ -1283,18 +1285,19 @@ defmodule AttentionServer.ChangeLog do
       {unit_keys, changed_units, dropped_units} =
         rank_unit_changes(prior, ranks, changed_ranks, changed ++ dropped, cache)
 
-      next_cache = %{ranks: ranks, units: unit_keys, ranked?: true, provenance: provenance}
+      current_provenance = rank_provenance(provenance, current_head)
+      next_cache = %{ranks: ranks, units: unit_keys, ranked?: true, provenance: current_provenance}
 
       if changed == [] and dropped == [] and map_size(changed_units) == 0 and
-           dropped_units == [] and prior.ranked? and Map.get(prior, :provenance) == provenance do
-        with {:ok, head} <- head(db, engine, person), do: {:ok, head, next_cache}
+           dropped_units == [] and prior.ranked? and Map.get(prior, :provenance) == current_provenance do
+        {:ok, current_head, next_cache}
       else
         # A person's first stored ranking is what reads computed until now, so
         # it changes no item and writes no row.
         items =
           if prior.ranked?, do: rank_changed_items(engine, person, changed ++ dropped), else: []
 
-        with {:ok, head} <-
+        with {:ok, head, stored_provenance} <-
                write_stored_ranks(db, engine, person, %{
                  items: items,
                  ranks: changed_ranks,
@@ -1304,7 +1307,7 @@ defmodule AttentionServer.ChangeLog do
                  dropped_units: dropped_units,
                  provenance: provenance
                }),
-             do: {:ok, head, next_cache}
+             do: {:ok, head, %{next_cache | provenance: stored_provenance}}
       end
     end
   end
@@ -1503,21 +1506,29 @@ defmodule AttentionServer.ChangeLog do
            :ok <- store_rank_keys(db, person, change.units, change.dropped_units),
            :ok <-
              run(db, "INSERT OR IGNORE INTO client_rank_state (person_id) VALUES (?)", [person]),
-           :ok <- store_rank_provenance(db, person, change.provenance),
+           provenance = rank_provenance(change.provenance, head),
+           :ok <- store_rank_provenance(db, person, provenance),
            :ok <- Sqlite3.execute(db, "COMMIT") do
-        {:ok, head, head > previous_head}
+        {:ok, head, provenance, head > previous_head}
       end
 
     case result do
-      {:ok, head, appended?} ->
+      {:ok, head, provenance, appended?} ->
         if appended?, do: notify(%{person => head})
-        {:ok, head}
+        {:ok, head, provenance}
 
       error ->
         _ = Sqlite3.execute(db, "ROLLBACK")
         error
     end
   end
+
+  defp rank_provenance({:selected, generation, connection, entries}, head) do
+    payload = :erlang.term_to_binary({2, head, connection, entries}, [:deterministic, {:minor_version, 2}])
+    {nil, [generation, payload]}
+  end
+
+  defp rank_provenance(provenance, _head), do: provenance
 
   defp store_rank_provenance(db, person, {basis, selected}) do
     with :ok <- store_rank_basis(db, person, basis), do: store_selected_ranks(db, person, selected)

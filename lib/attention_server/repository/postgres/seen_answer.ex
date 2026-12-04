@@ -1,8 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   @moduledoc false
 
-  alias AttentionServer.{ChangeLog, Conversation, Engine, JSON, Message}
-  alias AttentionServer.AgentAPI.Advisories
+  alias AttentionServer.{AgentChangeLog, ChangeLog, Conversation, Engine, JSON, Message}
   alias AttentionServer.ClientAPI.BulkSeen
   alias AttentionServer.Migration.ImportAnswers
 
@@ -48,7 +47,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
            do: {:ok, :marked}
     end
 
-    commit(row, :typed, build, follow, at, project)
+    commit(row, build, follow, at, project)
   end
 
   # FORMAT32 sweeps the default after eligibility but before the admitted
@@ -68,23 +67,23 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
           end
       end
 
-    commit(row, :default, build, follow, at, &BaselineRanks.refresh/4)
+    commit(row, build, follow, at, &BaselineRanks.refresh_current/4)
   end
 
-  defp commit(%{key: {person, _, _} = key, record: record} = row, kind, build, follow, at, project) do
+  defp commit(%{key: {person, _, _} = key, record: record} = row, build, follow, at, project) do
     with true <- Repo.in_transaction?(),
          {:ok, heads} <- OrdinarySeen.lock_streams(row),
-         {:ok, advisories} <- supported_advisories(kind, row),
+         {:ok, advisory_context} <- advisory_context(row),
          {:ok, seq} <- next_accepted(person),
          terminal = build.(seq),
-         :ok <- unchanged_advisories(advisories, key, record, terminal),
+         notices = advisory_changes(advisory_context, key, record, terminal, at),
          {:ok, entry} <- origin_entry(person, record, key, terminal),
          :ok <- put_terminal(row, terminal),
          :ok <- insert_fact(:events, {person, seq}, lifecycle(key, entry)),
          {:ok, outcome} <- follow.(row, terminal),
          :ok <- InboxCounts.decrement(person),
          {:ok, settings_changed?} <- queue_push_hints(person, seq, at),
-         :ok <- append_changes(row, heads, settings_changed?, at),
+         :ok <- append_changes(row, heads, settings_changed?, notices, at),
          :ok <- project.(row, terminal, entry, at) do
       {:ok, outcome}
     else
@@ -93,42 +92,16 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     end
   end
 
-  defp supported_advisories(:typed, %{key: {person, _, _} = key, record: record, sub: sub}) do
-    scope = {person, record.origin}
-
+  defp advisory_context(%{key: {person, _, _} = key, record: record, sub: sub}) do
     with notices when is_map(notices) <- Map.get(record, "item_advisories", %{}),
          true <- Enum.all?(notices, fn {_, notice} ->
            match?(%{"request_revision" => revision} when is_integer(revision) and revision > 0, notice)
          end),
-         {:ok, facts} <- AgentMessage.advisory_facts(scope, key, record),
-         false <- Map.has_key?(facts, :advisory_feeds),
-         true <- map_size(notices) == 0 or current_revision?(facts, key, record.revision, sub),
-         engine = struct!(Engine, Map.put(facts, :messages, %{key => record})),
-         rendered = Advisories.for_message(engine, scope, key),
-         true <- Enum.all?(rendered, &(&1["moot"] == true)) do
-      {:ok, {scope, engine, rendered}}
+         {:ok, facts} <- AgentMessage.advisory_facts({person, record.origin}, key, record),
+         true <- map_size(facts) == 0 or current_revision?(facts, key, record.revision, sub) do
+      {:ok, struct!(Engine, Map.put(facts, :messages, %{key => record}))}
     else
       _ -> {:error, :advisory_projection_unavailable}
-    end
-  end
-
-  defp supported_advisories(:default, %{key: {person, _, _}, record: record}) do
-    case Map.get(record, "item_advisories", %{}) do
-      advisories when is_map(advisories) and map_size(advisories) == 0 ->
-        case Transaction.query(
-               """
-               SELECT EXISTS (SELECT 1 FROM harklight.advisory_feed_entries
-                 WHERE person_id = $1 AND origin_key = $2 AND session_handle = $3)
-               """,
-               [person, record.origin, record.session_handle]
-             ) do
-          {:ok, %{rows: [[false]]}} -> {:ok, nil}
-          {:ok, %{rows: [[true]]}} -> {:error, :advisory_projection_unavailable}
-          {:error, _} = error -> error
-        end
-
-      _ ->
-        {:error, :advisory_projection_unavailable}
     end
   end
 
@@ -139,14 +112,13 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     )
   end
 
-  defp unchanged_advisories(nil, _key, _record, _terminal), do: :ok
+  defp advisory_changes(engine, {person, _, _} = key, record, terminal, at) do
+    next = put_in(engine.messages[key], %{record | terminal: terminal})
+    changed = %{messages: [key], entries: [], bounce: [], opened: []}
 
-  defp unchanged_advisories({scope, engine, expected}, key, record, terminal) do
-    engine = put_in(engine.messages[key], %{record | terminal: terminal})
-
-    if Advisories.for_message(engine, scope, key) == expected,
-      do: :ok,
-      else: {:error, :advisory_projection_unavailable}
+    for {:advisory, resource, session} <-
+          Map.get(AgentChangeLog.changes(engine, next, changed), {person, record.origin}, []),
+        do: change("advisory", resource, session, at)
   end
 
   defp next_accepted(person) do
@@ -304,7 +276,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   defp decode_cursor(nil), do: {:ok, 0}
   defp decode_cursor(body), do: Attributes.decode(body)
 
-  defp append_changes(%{key: {person, _, _} = key, record: record}, heads, settings?, at) do
+  defp append_changes(%{key: {person, _, _} = key, record: record}, heads, settings?, notices, at) do
     resource = ChangeLog.item_resource(key)
     changes = [change("item", resource, nil, at), change("counts", "counts", nil, at)]
 
@@ -316,7 +288,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     message = change("message", resource, record.session_handle, at)
 
     with {:ok, _} <- Transaction.append(%{person_scope => heads.person}, person_scope, changes),
-         {:ok, _} <- Transaction.append(%{agent_scope => heads.agent}, agent_scope, [message]) do
+         {:ok, _} <- Transaction.append(%{agent_scope => heads.agent}, agent_scope, [message | notices]) do
       :ok
     end
   end

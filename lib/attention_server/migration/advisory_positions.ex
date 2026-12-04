@@ -2,7 +2,7 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
   @moduledoc false
 
   alias AttentionServer.Migration.{Bundle, Frames, ImportRows, ImportSession}
-  alias AttentionServer.Repository.Postgres.Attributes
+  alias AttentionServer.Repository.Postgres.{Attributes, LegacyAdvisoryEntry}
 
   @positions "legacy_advisory_item_positions"
   @ready "legacy_advisory_item_positions_ready"
@@ -16,6 +16,42 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
 
   def fact_families, do: [@positions, @ready, @scope_highs]
   def checkpoint_families, do: [@entries_checkpoint, @ready_checkpoint, @scope_highs_checkpoint]
+  def positions_family, do: @positions
+
+  # The validated import seals these families and the scope-high checkpoint.
+  # Runtime appends must leave the prefix evidence untouched.
+  def sealed_prefix(query, scope) do
+    case query.(
+           """
+           SELECT imported.import_id, imported.source_sha256, imported.schema_sha256,
+                  scope_high.body, ready.address, ready.body
+           FROM harklight.import_state AS imported
+           JOIN harklight.import_checkpoints AS checkpoint
+             ON checkpoint.import_id=imported.import_id AND checkpoint.family=$1
+           JOIN harklight.compatibility_facts AS scope_high
+             ON scope_high.family=$2 AND scope_high.address=$3
+           JOIN harklight.compatibility_facts AS ready ON ready.family=$4
+           WHERE imported.singleton AND imported.phase IN ('validated','active')
+             AND imported.manifest_sha256 IS NOT NULL AND checkpoint.last_ordinal > 0
+           """,
+           [@scope_highs_checkpoint, @scope_highs, Attributes.key(scope), @ready]
+         ) do
+      {:ok, %{rows: [[id, source, schema, high_body, address, ready_body]]}} ->
+        with true <- address == Attributes.key(id),
+             {:ok, {^source, ^schema, %{ordinal: count, digest: digest}}} <-
+               Attributes.decode(ready_body),
+             true <- is_integer(count) and count >= 0 and is_binary(digest) and byte_size(digest) == 32,
+             {:ok, high} when high in 0..@max_position <- Attributes.decode(high_body) do
+          {:ok, high}
+        else
+          _ -> {:error, :advisory_positions_unavailable}
+        end
+
+      {:ok, %{rows: []}} -> {:ok, nil}
+      {:error, _} = error -> error
+      _ -> {:error, :advisory_positions_unavailable}
+    end
+  end
 
   def run(db, identity, root) do
     file = Path.join(root, "records.frames")
@@ -240,29 +276,8 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
 
   defp matching_scope_high(_db, _scope, _high), do: {:error, :advisory_scope_high_mismatch}
 
-  defp position(
-         {{:advisory, {_, _, handle} = scope, {:entry, position}},
-          %{
-            "kind" => "advisory",
-            "session_handle" => entry_handle,
-            "advisory_seq" => sequence,
-            "sender_id" => sender,
-            "message_id" => message,
-            "advisory_id" => id,
-            "request_revision" => revision
-          }}
-       )
-       when position in 1..@max_position and entry_handle === handle and sequence === position and
-              is_binary(sender) and is_binary(message) and is_binary(id) and
-              is_integer(revision) and revision > 0 do
-    key = prefix(scope, sender, message)
-    {:ok, <<key::binary, position::64>>, Attributes.encode({scope, sender, message, position})}
-  end
-
-  defp position(_), do: {:error, :advisory_position_fact_mismatch}
-
-  defp prefix(scope, sender, message),
-    do: :crypto.hash(:sha256, Attributes.key({scope, sender, message}))
+  defp position({{:advisory, scope, {:entry, position}}, entry}),
+    do: LegacyAdvisoryEntry.locator(scope, position, entry)
 
   defp write_entries(db, rows) do
     Enum.reduce_while(rows, :ok, fn {{:advisory, scope, {:entry, seq}}, entry} = row, :ok ->
@@ -411,7 +426,7 @@ defmodule AttentionServer.Migration.AdvisoryPositions do
   end
 
   defp read_item(db, {person, origin, handle} = scope, sender, message) do
-    key = prefix(scope, sender, message)
+    key = LegacyAdvisoryEntry.prefix(scope, sender, message)
 
     with {:ok, %{rows: rows}} <-
            ImportSession.query(

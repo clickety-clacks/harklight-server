@@ -348,13 +348,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       accepted = 1_794_900_000_000
       at = accepted + 86_400_000
       actor = %{kind: :device, person: person, key: device}
+      item_advisory_id = "75f55f81-f2cf-4745-ae07-1417c9c591d3"
       notice = %{
-        "advisory_id" => "75f55f81-f2cf-4745-ae07-1417c9c591d3",
+        "advisory_id" => item_advisory_id,
         "advisory_type" => "soft_bounce",
         "delivered" => true,
-        "request_revision" => 1,
+        "request_revision" => 2,
         "decided_at_rev" => 5
       }
+      retained_id = "ce58e07f-a971-4277-9651-bbacdb850361"
+      retained = Map.merge(notice, %{
+        "kind" => "advisory", "session_handle" => handle, "advisory_seq" => 1,
+        "sender_id" => sender, "message_id" => answer, "advisory_id" => retained_id
+      })
 
       assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
       assert {:ok, _} = Transaction.query("""
@@ -369,8 +375,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           support: %{"advisory_v1" => true, "unsupported_reason" => nil}})])
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.allocation_highs VALUES
-          ($1,'','','accepted',2), ($1,$2,'','origin_feed',1), ($1,$2,$3,'advisory_feed',0)
+          ($1,'','','accepted',2), ($1,$2,'','origin_feed',1), ($1,$2,$3,'advisory_feed',1)
         """, [person, origin, handle])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.advisory_feed_entries VALUES ($1,$2,$3,1,$4)",
+        [person, origin, handle, Attributes.encode(retained)])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.advisory_feed_receipts VALUES ($1,$2,$3,$4)",
+        [person, origin, handle, retained_id])
       assert {:ok, _} = Transaction.query(
         "INSERT INTO harklight.origin_feed_entries VALUES ($1,$2,$3,1,$4)",
         [person, origin, handle, Attributes.encode(%{"kind" => "revision", "author" => "origin",
@@ -379,7 +391,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         INSERT INTO harklight.stream_heads (person_id, origin_key, head, seed_revision)
         VALUES ($1,'',4,4), ($1,$2,5,5)
         """, [person, origin])
-      put_certificate_fact("advisory_feeds", {:advisory, session, :high}, 0)
+      put_certificate_fact("advisory_feeds", {:advisory, session, :high}, 1)
 
       records =
         Map.new([{marker, 1, %{"message_type" => "fyi"}, %{}},
@@ -433,12 +445,15 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert {:ok, %{"message" => %{"advisories" => notices}}} =
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
-      assert [%{"moot" => true, "delivered" => true}] = Enum.map(notices, &Map.take(&1, ["moot", "delivered"]))
+      assert [^retained_id, ^item_advisory_id] = Enum.map(notices, & &1["advisory_id"])
+      assert Enum.all?(notices, &match?(%{"moot" => false, "delivered" => true}, &1))
+      put_bulk_seen_preparation(person)
+      assert AttentionServer.Migration.PrepareBulkSeen.available?(person)
 
       # Incomplete session coverage keeps the existing refusal, before any writes.
       assert {:error, :coverage_fixture} = Transaction.run([], fn _ ->
         assert {:ok, _} = Transaction.query("""
-          UPDATE harklight.allocation_highs SET high=1
+          UPDATE harklight.allocation_highs SET high=2
           WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
           """, [person, origin, handle])
         assert {:error, :advisory_projection_unavailable} =
@@ -476,7 +491,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert {:ok, %{rows: [[true, false]]}} = Transaction.query("""
           SELECT $2 = ANY(pg_blocking_pids($1)),
                  EXISTS (SELECT 1 FROM pg_locks WHERE pid=$1 AND relation IN
-                   ('harklight.advisory_feed_entries'::regclass, 'harklight.allocation_highs'::regclass))
+                   ('harklight.advisory_feed_entries'::regclass, 'harklight.allocation_highs'::regclass)
+                   AND (locktype = 'tuple' OR mode IN ('RowExclusiveLock', 'ShareUpdateExclusiveLock',
+                     'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')))
           """, [answer_pid, marker_pid])
       after
         send(mark_task.pid, release)
@@ -487,15 +504,72 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:ok, %{"unresolved" => 0}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
       assert {:ok, {[{"i2", _}], false}} =
         Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
-      assert {:ok, %{"message" => %{"terminal" => %{"state" => "answered"}, "advisories" => ^notices}}} =
+      moot_notices = Enum.map(notices, &Map.put(&1, "moot", true))
+      assert {:ok, %{"message" => %{"terminal" => %{"state" => "answered"}, "advisories" => ^moot_notices}}} =
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
-      assert {:ok, %{advisory_feeds: %{^session => %{high: 1, entries: %{1 => legacy}}}}} =
+      assert {:ok, %{advisory_feeds: %{^session => %{high: 2, entries: %{2 => legacy}}}}} =
         Transaction.snapshot(fn -> LegacyAdvisories.facts(session, marker_key) end)
       assert legacy["message_id"] == marker
       assert legacy["decided_at_rev"] == 5
-      assert {:ok, [%{kind: "message"}, %{kind: "advisory"}, %{kind: "message", resource_id: resource}], false, 8} =
+      assert {:ok, locator_address, _} =
+        AttentionServer.Repository.Postgres.LegacyAdvisoryEntry.locator(session, 2, legacy)
+      assert {:ok, %{rows: [[coverage, locator]]}} =
+        Transaction.query("""
+        SELECT coverage.body, locator.body FROM harklight.compatibility_facts AS coverage
+        CROSS JOIN harklight.compatibility_facts AS locator
+        WHERE coverage.family='runtime_legacy_advisory_coverage' AND coverage.address=$1
+          AND locator.family='runtime_legacy_advisory_positions' AND locator.address=$2
+        """, [Attributes.key(session), locator_address])
+      assert {:ok, {0, 2}} = Attributes.decode(coverage)
+      assert {:ok, {^session, ^sender, ^marker, 2}} = Attributes.decode(locator)
+      assert {:ok, [%{kind: "message"}, %{kind: "advisory"}, %{kind: "message", resource_id: resource} | updates], false, 10} =
         Streams.agent_page(scope, 5, 10, handle, false)
       assert resource == ChangeLog.item_resource(answer_key)
+      assert Enum.map(updates, &{&1.kind, &1.resource_id}) |> Enum.sort() ==
+               [{"advisory", "advisory:" <> retained_id},
+                {"advisory", "item-advisory:" <> item_advisory_id <> ":" <> resource}]
+    end
+
+    test "an unindexed large advisory session refuses rows beyond its declared high" do
+      alias AttentionServer.Repository.Postgres.{LegacyAdvisories, LegacyAdvisoryIndex}
+
+      person = "legacy-advisory-high-fixture"
+      origin = person <> "-origin"
+      handle = "2cc72429-6960-46ac-8dd7-79666adaad49"
+      sender = "app:synthetic"
+      scope = {person, origin, handle}
+      target = {person, sender, "target"}
+      entries = for position <- 1..259 do
+        %{"kind" => "advisory", "session_handle" => handle, "advisory_seq" => position,
+          "advisory_id" => "notice-#{position}", "sender_id" => sender,
+          "message_id" => if(position == 258, do: "target", else: "other"),
+          "request_revision" => 1}
+      end
+      entry = Enum.at(entries, 257)
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.principals (key,person_id,kind,revision) VALUES ($1,$2,'device',1)", [origin, person])
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.allocation_highs VALUES ($1,$2,$3,'advisory_feed',257)", Tuple.to_list(scope))
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.advisory_feed_entries
+        SELECT $1,$2,$3,ordinality,body FROM unnest($4::jsonb[]) WITH ORDINALITY AS entries(body, ordinality)
+        """, Tuple.to_list(scope) ++ [Enum.map(Enum.take(entries, 258), &Attributes.encode/1)])
+
+      read = fn -> Transaction.snapshot(fn -> LegacyAdvisories.facts(scope, target) end) end
+      assert {:error, :advisory_positions_unavailable} = read.()
+
+      assert {:ok, _} = Transaction.query("""
+        UPDATE harklight.allocation_highs SET high=258
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+        """, Tuple.to_list(scope))
+      assert {:ok, %{advisory_feeds: %{^scope => %{high: 258, entries: %{258 => ^entry}}}}} = read.()
+
+      assert {:error, :advisory_positions_unavailable} = Transaction.run([{person, ""}, {person, origin}], fn _ ->
+        assert {:ok, _} = Transaction.query("INSERT INTO harklight.advisory_feed_entries VALUES ($1,$2,$3,259,$4)",
+          Tuple.to_list(scope) ++ [Attributes.encode(List.last(entries))])
+        LegacyAdvisoryIndex.append(scope, 257, entry)
+      end)
+      assert {:ok, %{advisory_feeds: %{^scope => %{high: 258, entries: %{258 => ^entry}}}}} = read.()
     end
 
     test "due ordinary Seen preserves soft-bounce visibility and atomically removes a full bounce" do
@@ -1222,9 +1296,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     @tag :tmp_dir
-    test "staged Bulk Seen matches mixed FORMAT32 batch results and rechecks each device row", %{tmp_dir: dir} do
+    test "routed PostgreSQL Bulk Seen matches FORMAT32 and rechecks device authority", %{tmp_dir: dir} do
       alias AttentionServer.{BrowserAuth, DeviceIdentity, DeviceProof, JSON, Relay, TLSFixtures}
-      alias AttentionServer.ClientAPI.{Auth, Context, Resources, Router, Writes}
+      alias AttentionServer.ClientAPI.{Auth, Resources, Router}
       alias AttentionServer.Repository.Postgres.{BulkSeen, Identities}
       alias AttentionServer.Store.AuthSchema
 
@@ -1284,6 +1358,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       bearer = BrowserAuth.new_secret()
       hash = bearer |> DeviceProof.digest() |> Base.decode16!(case: :lower)
+      put_certificate_fact("client_rank_state", person, [person])
+      put_certificate_fact(AttentionServer.Repository.Postgres.InboxRanks.state_family(), person, true)
+      put_bulk_seen_preparation(person)
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.auth_sessions
           (token_hash, person_id, principal_key, kind, principal_revision, attributes)
@@ -1304,37 +1381,38 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         request.(items) |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
       end
       flags = %{shared_messages: false, groups: false}
-      ctx = %Context{relay: nil, principal: nil, request_id: "fixture", shared_features: flags}
       certificate_auth = {:certificate, :self_hosted}
-      pg = fn conn, auth -> Writes.post_postgres_bulk_seen(conn, ctx, auth) end
       old = Router.init(relay: relay, auth: :device)
-      inactive = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      postgres = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      web = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, nil},
+        deployment_mode: :self_hosted)
       capability = %{shared?: false, groups?: false}
       op = "11d1330f-d551-4e38-b0c1-8169df661da3"
 
       with_pg_auth_generation(AuthSchema.supported_generation(), fn ->
-        assert %{status: 404} = Router.call(certificate.([row.("i1", 1)]), inactive)
         malformed = [row.("i1", 1), row.("i2", 0)]
-        for response <- [Router.call(certificate.(malformed), old), pg.(certificate.(malformed), certificate_auth)] do
+        for opts <- [old, postgres] do
+          response = Router.call(certificate.(malformed), opts)
           assert %{status: 400, resp_body: validation} = response
           assert {:ok, %{"error" => "invalid_field", "field" => "items", "retryable" => false}} =
             JSON.decode_line(validation <> "\n")
         end
-        assert %{status: 401} = pg.(request.([]), certificate_auth)
+        assert %{status: 401} = Router.call(request.([]), postgres)
         assert %{status: 403, assigns: %{client_api_error: "forbidden"}} =
-          pg.(bearer_request.([row.("i2", 1)]), :web)
+          Router.call(bearer_request.([row.("i2", 1)]), web)
 
-        mixed = [row.("i1", 2), row.("shared_missing", 1), row.("i1", 1), row.("i1", 1)]
+        mixed = [row.("i1", 2), row.("shared_missing", 1), row.("i" <> <<0>> <> "absent", 1),
+                 row.("i1", 1), row.("i1", 1)]
         assert %{status: 200, resp_body: outcomes} = Router.call(certificate.(mixed), old)
-        assert %{status: 200, resp_body: ^outcomes} = pg.(certificate.(mixed), certificate_auth)
+        assert %{status: 200, resp_body: ^outcomes} = Router.call(certificate.(mixed), postgres)
         assert {:ok, %{"results" => results}} = JSON.decode_line(outcomes <> "\n")
-        assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible marked already_seen)
+        assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible ineligible marked already_seen)
 
         assert {:ok, admitted} = Auth.device(certificate.([]), {:postgres, :self_hosted})
         assert {:ok, _} = Transaction.query(
           "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
         assert %{status: 403, assigns: %{client_api_error: "account_paused"}} =
-          pg.(certificate.([row.("i2", 1)]), certificate_auth)
+          Router.call(certificate.([row.("i2", 1)]), postgres)
         assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
 
         assert {:ok, _} = Transaction.query(
@@ -1342,7 +1420,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert {:ok, _} = Transaction.query(
           "UPDATE harklight.principals SET revoked=true WHERE key=$1", [device])
         assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
-        assert %{status: 401} = pg.(certificate.([row.("i2", 1)]), certificate_auth)
+        assert %{status: 401} = rejected = Router.call(certificate.([row.("i2", 1)]), postgres)
+        assert Plug.Conn.get_resp_header(rejected, "connection") == ["close"]
 
         update_session = fn pending ->
           assert {:ok, _} = Transaction.query(
@@ -1354,8 +1433,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         update_session.(true)
         assert :ineligible = BulkSeen.run_row(admitted_native, :web, "i2", 1, capability, flags, op, 5)
         update_session.(false)
-        assert %{status: 200, resp_body: response} = pg.(bearer_request.([row.("i2", 1)]), :web)
+        assert %{status: 200, resp_body: response} = Router.call(bearer_request.([row.("i2", 1)]), web)
         assert {:ok, %{"results" => [%{"outcome" => "marked"}]}} = JSON.decode_line(response <> "\n")
+
+        me = Plug.Test.conn(:get, "/v2/me") |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
+        assert %{status: 200, resp_body: body} = Router.call(me, web)
+        assert {:ok, %{"features" => %{"bulk_seen" => true}}} = JSON.decode_line(body <> "\n")
       end)
     end
 
@@ -1899,6 +1982,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     @tag :tmp_dir
     test "a FORMAT32 browser cookie keeps its principal after projection to PostgreSQL", %{tmp_dir: dir} do
       alias AttentionServer.DashboardBrowserSession
+      alias AttentionServer.JSON
       alias AttentionServer.ClientAPI.{Auth, Router}
       alias AttentionServer.Repository.{CommittedRead, Postgres.Identities}
 
@@ -1913,6 +1997,15 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       postgres_opts = Router.init(relay: relay, auth: {:browser, Identities, nil})
       assert %{status: 200, resp_body: body} = Router.call(conn, sqlite_opts)
       assert %{status: 200, resp_body: ^body} = Router.call(conn, postgres_opts)
+
+      postgres_web = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, nil},
+        deployment_mode: :saas)
+      assert %{status: 200, resp_body: postgres_body} = Router.call(conn, postgres_web)
+      assert {:ok, %{"features" => features}} = JSON.decode_line(postgres_body <> "\n")
+      refute Map.has_key?(features, "bulk_seen")
+
+      bulk = browser_request(:post, "/v2/items/seen", cookie)
+      assert %{status: 403, assigns: %{client_api_error: "forbidden"}} = Router.call(bulk, postgres_web)
 
       assert {:ok, ^person, ^revision} = CommittedRead.execute(:postgres, {:owner_identity, key})
       assert {:ok, ^revision} = CommittedRead.execute(:postgres, {:owner_revision, person, key})
@@ -3109,8 +3202,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           if new.status == 200 do
             assert {:ok, expected} = JSON.decode_line(old.resp_body <> "\n")
             assert {:ok, observed} = JSON.decode_line(new.resp_body <> "\n")
-            assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
-            refute Map.has_key?(observed["features"], "bulk_seen")
+            assert observed["features"]["bulk_seen"] == true
             assert observed["features"]["progress_dismissal"] == true
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
@@ -3190,6 +3282,13 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                  """,
                  [hash, person, device, Attributes.encode(%{pending: pending?})]
                )
+    end
+
+    defp put_bulk_seen_preparation(person) do
+      assert {:ok, %{rows: [[import_id, source, digest]]}} = Transaction.query(
+        "SELECT import_id, source_sha256, manifest_sha256 FROM harklight.import_state WHERE singleton", [])
+      put_certificate_fact(AttentionServer.Migration.PrepareBulkSeen.family(), person,
+        {{import_id, source, digest}, %{"outcome" => "verified", "order_changed" => false}})
     end
 
     defp put_certificate_fact(family, key, row) do

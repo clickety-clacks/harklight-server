@@ -8,6 +8,7 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
     BaselineRanks,
     BounceContext,
     InboxCounts,
+    LegacyAdvisoryIndex,
     OrdinarySeen,
     Transaction
   }
@@ -142,7 +143,8 @@ defmodule AttentionServer.Repository.Postgres.SeenMarker do
              [person, origin, handle, position, Attributes.encode(entry)]
            ),
          :ok <- put_advisory_high(route, position),
-         :ok <- insert_fact("advisory_feeds", {:advisory, route, {:entry, position}}, entry) do
+         :ok <- insert_fact("advisory_feeds", {:advisory, route, {:entry, position}}, entry),
+         :ok <- LegacyAdvisoryIndex.append(route, high, entry) do
       {:ok, [change("advisory", "advisory:" <> id, handle, at)]}
     else
       {:error, _} = error -> error

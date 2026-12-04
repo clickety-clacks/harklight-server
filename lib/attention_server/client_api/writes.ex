@@ -101,7 +101,8 @@ defmodule AttentionServer.ClientAPI.Writes do
       with {:ok, principal} <- bulk_seen_authority(conn, auth),
            :ok <- Settings.check_active(principal.person),
            :ok <- device_only(principal),
-           false <- principal.pending do
+           false <- principal.pending,
+           :ok <- postgres_bulk_seen_ready(principal.person) do
         {:ok, principal}
       else
         true -> {:error, :forbidden}
@@ -124,6 +125,10 @@ defmodule AttentionServer.ClientAPI.Writes do
       {:error, _} ->
         Errors.send_error(conn, "retry_later")
     end
+  end
+
+  defp postgres_bulk_seen_ready(person) do
+    if AttentionServer.Migration.PrepareBulkSeen.available?(person), do: :ok, else: {:error, :retry_later}
   end
 
   defp bulk_seen_authority(conn, {:certificate, mode}), do: Auth.device(conn, {:postgres, mode})
