@@ -112,6 +112,9 @@ jobs:
       - name: Candidate package staging (controlled service observations)
         run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/stage-package-test.py
 
+      - name: Installed material receipt and filesystem recovery
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/installed-material-test.py
+
       - name: Backup, restore and refusal self-test
         run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 

@@ -113,6 +113,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         "owner/identity.pem" => Path.join(certs, "expired.pem"), "owner/identity.key" => Path.join(certs, "expired.key"),
         "tls/server.pem" => Path.join(certs, "server.pem"), "tls/server.key" => Path.join(certs, "server.key"),
         "tls/ca.pem" => Path.join(certs, "ca.pem"), "tls/ca.key" => Path.join(certs, "ca.key")}
+      # Installed identity material must be usable by the service account.
+      Enum.each(material, fn {_path, file} -> File.chmod!(file, 0o600) end)
       map = Path.join(root, "material-map.json")
       File.write!(map, JSON.encode!(material))
       source = Path.join(fixture.root, "relay.sqlite3")
@@ -166,6 +168,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         saved_report = Path.join(root, "installer-validate.json")
         File.write!(saved_report, JSON.encode!(validated))
         assert {"", 0} = System.cmd("python3", ["-I", "scripts/postgres/validation-report.py", saved_report])
+        {material_log, 0} = System.cmd("python3", ["-I", "-B", "scripts/postgres/installed-material.py",
+          saved_report, map, root, "install"])
+        assert material_log =~ "receipt verified and durable"
+        installed_path = Path.join(root, "installed-material.json")
+        assert {:ok, installed} = JSON.decode_line(File.read!(installed_path) <> "\n")
+        assert installed == Map.merge(Map.take(validated,
+          ~w(contract_version import_id source_sha256 schema_sha256 validation_sha256)), %{
+          "material_manifest_sha256" => validated["material"]["manifest_sha256"],
+          "files" => material |> Enum.sort() |> Enum.map(fn {path, destination} ->
+            %{"path" => path, "destination" => destination}
+          end)})
+        assert Bitwise.band(File.stat!(installed_path).mode, 0o777) == 0o600
+
         assert {:ok, ^validated} = CLI.run(["validate" | args])
         assert {:ok, %{"phase" => "validated"}} = CLI.run(["status", "--receipt", receipt])
         assert {:ok, resumed} = CLI.run(["import" | args])

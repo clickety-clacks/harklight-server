@@ -950,90 +950,15 @@ PY_STAGE
 # Verify the importer's staged identity material against its COMPLETE.json and
 # install only the listed files at their mapped locations. Fail closed.
 install_material() {
-  python3 -I - "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" "${1:-install}" <<'PY' || return 1
-import hashlib, json, os, shutil, sys
-vpath, mpath, work = sys.argv[1:4]
-verify_only = sys.argv[4] == "verify-only"
-def die(msg):
-    sys.stderr.write("harklight-postgres: material check failed: " + msg + "\n"); sys.exit(1)
-def sha(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-v = json.load(open(vpath)); mapping = json.load(open(mpath))
-mat = v.get("material")
-if not isinstance(mat, dict) or not all(k in mat for k in ("root", "manifest_sha256", "files")):
-    die("validate output has no complete material section")
-root = os.path.realpath(mat["root"]); parent = os.path.dirname(root)
-if os.path.commonpath([os.path.realpath(work), root]) != os.path.realpath(work):
-    die("staging root is outside the migration work directory")
-def private(path, what):
-    if os.stat(path).st_mode & 0o077:
-        die(what + " is not private (mode " + oct(os.stat(path).st_mode & 0o777) + "): " + path)
-d = root
-while True:
-    private(d, "a staging directory")
-    if d == os.path.realpath(work):
-        break
-    d = os.path.dirname(d)
-for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: die("cannot read the staging tree: " + str(e))):
-    private(dirpath, "a staging directory")
-    for n in dirnames:
-        private(os.path.join(dirpath, n), "a staging directory")
-complete = os.path.join(parent, "COMPLETE.json")
-if os.path.isfile(complete):
-    private(complete, "COMPLETE.json")
-if not os.path.isfile(complete) or sha(complete) != mat["manifest_sha256"]:
-    die("COMPLETE.json is missing or does not match its recorded digest")
-c = json.load(open(complete))
-if c.get("files") != mat["files"]:
-    die("COMPLETE.json inventory differs from the saved report")
-for k in ("import_id", "source_sha256", "schema_sha256"):
-    if c.get(k) != v.get(k):
-        die("COMPLETE.json identity differs from the validated import (" + k + ")")
-listed = {}
-for f in mat["files"]:
-    rel = f.get("path", "")
-    if not rel or rel.startswith("/") or "//" in rel or ".." in rel.split("/"):
-        die("unsafe staged path " + repr(rel))
-    src = os.path.realpath(os.path.join(root, rel))
-    if os.path.commonpath([root, src]) != root or not os.path.isfile(src):
-        die("staged file missing or outside the staging root: " + rel)
-    private(src, "a staged file")
-    if os.path.getsize(src) != f.get("size") or sha(src) != f.get("sha256"):
-        die("staged file length or hash differs: " + rel)
-    listed[rel] = src
-if len(listed) != len(mat["files"]):
-    die("duplicate material path")
-actual = {os.path.relpath(os.path.join(d, f), root) for d, _, files in os.walk(root) for f in files}
-if actual != set(listed):
-    die("staged tree differs from the complete material inventory")
-missing = sorted(set(mapping) - set(listed))
-if missing:
-    die("required material was not staged: " + ", ".join(missing))
-extra = sorted(set(listed) - set(mapping))
-if extra:
-    die("staged files outside the export map: " + ", ".join(extra))
-if verify_only:
-    sys.exit(0)
-plan = []
-for rel, src in sorted(listed.items()):
-    dest = mapping[rel]
-    if os.path.exists(dest):
-        if sha(dest) != sha(src):
-            die("the existing file differs from the verified staged copy and was not overwritten: " + dest)
-        if os.stat(dest).st_mode & 0o077:
-            die("the existing identity file is identical but not private (mode " + oct(os.stat(dest).st_mode & 0o777) + "); fix its mode and resume: " + dest)
-        continue
-    plan.append((src, dest))
-for src, dest in plan:
-    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
-    tmp = dest + ".hk-install"
-    shutil.copyfile(src, tmp); os.chmod(tmp, 0o600); os.replace(tmp, dest)
-print("installed %d file(s); %d already identical" % (len(plan), len(listed) - len(plan)))
-PY
+  local here helper
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/installed-material.py" ]]; then
+    helper="$here/../libexec/installed-material.py"
+  else
+    helper="$here/postgres/installed-material.py"
+  fi
+  [[ -f "$helper" ]] || fail "the installed material component is missing from this package"
+  python3 -I -B "$helper" "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" "${1:-install}"
 }
 
 # Sync the entry for every ancestor as well as the work directory. A report

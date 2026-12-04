@@ -791,6 +791,18 @@ fails, keep the old Server stopped, fix the cause and run
 pins the original archive and setup identity; a lost setup reply reuses that
 owned setup and never replaces a populated destination. Old work directories
 without this backup-before-setup identity are refused rather than adopted.
+
+After restoring verified identity material, the installer saves private
+`installed-material.json` beside the original validation result. It records the
+exact import and validation identity, material manifest hash, and one original
+path/destination binding per file. File bytes, permissions and service ownership
+are checked and synced before the receipt is published. Repeating migration
+verifies that receipt and the existing files; it does not silently reinstall
+missing material or overwrite configuration. Preserve the receipt on an error.
+This receipt is only an input to the reviewed serve handoff: `prepare-serve`
+must independently verify every destination against the sealed export's material
+provenance. It does not itself activate the database or establish readiness.
+
 For a completed owned setup with a loading or validated import, use the same
 `harklight-postgres restore ORIGINAL_ARCHIVE --replace` command and original
 `--root` and `--state` options. It checks the migration, package and cluster

@@ -98,7 +98,7 @@ for name in attention_server harklight; do
 done
 cp "$tool" "$package/bin/harklight-postgres"
 mkdir "$package/libexec"
-cp "$here/format32-backup.py" "$here/format32-recovery.py" "$here/stage-package.py" "$here/validation-report.py" "$package/libexec/"
+cp "$here/format32-backup.py" "$here/format32-recovery.py" "$here/stage-package.py" "$here/validation-report.py" "$here/installed-material.py" "$package/libexec/"
 candidate_archive="$scratch/candidate.tar.gz"
 tar -czf "$candidate_archive" -C "$scratch" "${package##*/}"
 "$tool" stage-package "$candidate_archive" "${args[@]}" --sha256 "$(sha256sum "$candidate_archive" | cut -d' ' -f1)" \
@@ -303,10 +303,20 @@ d = json.load(open(p + "/prepare-bulk-seen.json"))
 assert d["report"]["bulk_seen_preparation"] == [
     {"account": "person", "outcome": "reconciled", "order_changed": True},
     {"account": "other", "outcome": "verified", "order_changed": False}]
-for name in ("validate.json", "status.json", "prepare-bulk-seen.json", "done.validate"):
+for name in ("validate.json", "status.json", "prepare-bulk-seen.json", "done.validate", "installed-material.json"):
     assert stat.S_IMODE(os.stat(p + "/" + name).st_mode) == 0o600
     assert not os.path.exists(p + "/" + name + ".partial")
 PY_PREP
+python3 - "$wd" <<'PY_MATERIAL_RECEIPT' || bad "installed material receipt"
+import json, os, sys
+root=sys.argv[1]
+v=json.load(open(root + '/validate.json'))
+m=json.load(open(root + '/material-map.json'))
+r=json.load(open(root + '/installed-material.json'))
+assert r == dict({k:v[k] for k in ('contract_version','import_id','source_sha256','schema_sha256','validation_sha256')},
+    material_manifest_sha256=v['material']['manifest_sha256'],
+    files=[dict(path=k,destination=m[k]) for k in sorted(m)])
+PY_MATERIAL_RECEIPT
 ok "resume repeats preparation, preserves reports and installs material without activating"
 
 python3 - "$wd/material-map.json" "$state" "$scratch/ext/server.key" <<'PY' || bad "material map"
