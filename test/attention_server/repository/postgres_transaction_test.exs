@@ -447,6 +447,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
       assert [^retained_id, ^item_advisory_id] = Enum.map(notices, & &1["advisory_id"])
       assert Enum.all?(notices, &match?(%{"moot" => false, "delivered" => true}, &1))
+      put_bulk_seen_preparation(person)
+      assert AttentionServer.Migration.PrepareBulkSeen.available?(person)
 
       # Incomplete session coverage keeps the existing refusal, before any writes.
       assert {:error, :coverage_fixture} = Transaction.run([], fn _ ->
@@ -489,7 +491,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert {:ok, %{rows: [[true, false]]}} = Transaction.query("""
           SELECT $2 = ANY(pg_blocking_pids($1)),
                  EXISTS (SELECT 1 FROM pg_locks WHERE pid=$1 AND relation IN
-                   ('harklight.advisory_feed_entries'::regclass, 'harklight.allocation_highs'::regclass))
+                   ('harklight.advisory_feed_entries'::regclass, 'harklight.allocation_highs'::regclass)
+                   AND (locktype = 'tuple' OR mode IN ('RowExclusiveLock', 'ShareUpdateExclusiveLock',
+                     'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')))
           """, [answer_pid, marker_pid])
       after
         send(mark_task.pid, release)
@@ -1292,9 +1296,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     @tag :tmp_dir
-    test "staged Bulk Seen matches mixed FORMAT32 batch results and rechecks each device row", %{tmp_dir: dir} do
+    test "routed PostgreSQL Bulk Seen matches FORMAT32 and rechecks device authority", %{tmp_dir: dir} do
       alias AttentionServer.{BrowserAuth, DeviceIdentity, DeviceProof, JSON, Relay, TLSFixtures}
-      alias AttentionServer.ClientAPI.{Auth, Context, Resources, Router, Writes}
+      alias AttentionServer.ClientAPI.{Auth, Resources, Router}
       alias AttentionServer.Repository.Postgres.{BulkSeen, Identities}
       alias AttentionServer.Store.AuthSchema
 
@@ -1354,6 +1358,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       bearer = BrowserAuth.new_secret()
       hash = bearer |> DeviceProof.digest() |> Base.decode16!(case: :lower)
+      put_certificate_fact("client_rank_state", person, [person])
+      put_certificate_fact(AttentionServer.Repository.Postgres.InboxRanks.state_family(), person, true)
+      put_bulk_seen_preparation(person)
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.auth_sessions
           (token_hash, person_id, principal_key, kind, principal_revision, attributes)
@@ -1374,37 +1381,38 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         request.(items) |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
       end
       flags = %{shared_messages: false, groups: false}
-      ctx = %Context{relay: nil, principal: nil, request_id: "fixture", shared_features: flags}
       certificate_auth = {:certificate, :self_hosted}
-      pg = fn conn, auth -> Writes.post_postgres_bulk_seen(conn, ctx, auth) end
       old = Router.init(relay: relay, auth: :device)
-      inactive = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      postgres = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      web = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, nil},
+        deployment_mode: :self_hosted)
       capability = %{shared?: false, groups?: false}
       op = "11d1330f-d551-4e38-b0c1-8169df661da3"
 
       with_pg_auth_generation(AuthSchema.supported_generation(), fn ->
-        assert %{status: 404} = Router.call(certificate.([row.("i1", 1)]), inactive)
         malformed = [row.("i1", 1), row.("i2", 0)]
-        for response <- [Router.call(certificate.(malformed), old), pg.(certificate.(malformed), certificate_auth)] do
+        for opts <- [old, postgres] do
+          response = Router.call(certificate.(malformed), opts)
           assert %{status: 400, resp_body: validation} = response
           assert {:ok, %{"error" => "invalid_field", "field" => "items", "retryable" => false}} =
             JSON.decode_line(validation <> "\n")
         end
-        assert %{status: 401} = pg.(request.([]), certificate_auth)
+        assert %{status: 401} = Router.call(request.([]), postgres)
         assert %{status: 403, assigns: %{client_api_error: "forbidden"}} =
-          pg.(bearer_request.([row.("i2", 1)]), :web)
+          Router.call(bearer_request.([row.("i2", 1)]), web)
 
-        mixed = [row.("i1", 2), row.("shared_missing", 1), row.("i1", 1), row.("i1", 1)]
+        mixed = [row.("i1", 2), row.("shared_missing", 1), row.("i" <> <<0>> <> "absent", 1),
+                 row.("i1", 1), row.("i1", 1)]
         assert %{status: 200, resp_body: outcomes} = Router.call(certificate.(mixed), old)
-        assert %{status: 200, resp_body: ^outcomes} = pg.(certificate.(mixed), certificate_auth)
+        assert %{status: 200, resp_body: ^outcomes} = Router.call(certificate.(mixed), postgres)
         assert {:ok, %{"results" => results}} = JSON.decode_line(outcomes <> "\n")
-        assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible marked already_seen)
+        assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible ineligible marked already_seen)
 
         assert {:ok, admitted} = Auth.device(certificate.([]), {:postgres, :self_hosted})
         assert {:ok, _} = Transaction.query(
           "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
         assert %{status: 403, assigns: %{client_api_error: "account_paused"}} =
-          pg.(certificate.([row.("i2", 1)]), certificate_auth)
+          Router.call(certificate.([row.("i2", 1)]), postgres)
         assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
 
         assert {:ok, _} = Transaction.query(
@@ -1412,7 +1420,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert {:ok, _} = Transaction.query(
           "UPDATE harklight.principals SET revoked=true WHERE key=$1", [device])
         assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
-        assert %{status: 401} = pg.(certificate.([row.("i2", 1)]), certificate_auth)
+        assert %{status: 401} = rejected = Router.call(certificate.([row.("i2", 1)]), postgres)
+        assert Plug.Conn.get_resp_header(rejected, "connection") == ["close"]
 
         update_session = fn pending ->
           assert {:ok, _} = Transaction.query(
@@ -1424,8 +1433,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         update_session.(true)
         assert :ineligible = BulkSeen.run_row(admitted_native, :web, "i2", 1, capability, flags, op, 5)
         update_session.(false)
-        assert %{status: 200, resp_body: response} = pg.(bearer_request.([row.("i2", 1)]), :web)
+        assert %{status: 200, resp_body: response} = Router.call(bearer_request.([row.("i2", 1)]), web)
         assert {:ok, %{"results" => [%{"outcome" => "marked"}]}} = JSON.decode_line(response <> "\n")
+
+        me = Plug.Test.conn(:get, "/v2/me") |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
+        assert %{status: 200, resp_body: body} = Router.call(me, web)
+        assert {:ok, %{"features" => %{"bulk_seen" => true}}} = JSON.decode_line(body <> "\n")
       end)
     end
 
@@ -1969,6 +1982,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     @tag :tmp_dir
     test "a FORMAT32 browser cookie keeps its principal after projection to PostgreSQL", %{tmp_dir: dir} do
       alias AttentionServer.DashboardBrowserSession
+      alias AttentionServer.JSON
       alias AttentionServer.ClientAPI.{Auth, Router}
       alias AttentionServer.Repository.{CommittedRead, Postgres.Identities}
 
@@ -1983,6 +1997,15 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       postgres_opts = Router.init(relay: relay, auth: {:browser, Identities, nil})
       assert %{status: 200, resp_body: body} = Router.call(conn, sqlite_opts)
       assert %{status: 200, resp_body: ^body} = Router.call(conn, postgres_opts)
+
+      postgres_web = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, nil},
+        deployment_mode: :saas)
+      assert %{status: 200, resp_body: postgres_body} = Router.call(conn, postgres_web)
+      assert {:ok, %{"features" => features}} = JSON.decode_line(postgres_body <> "\n")
+      refute Map.has_key?(features, "bulk_seen")
+
+      bulk = browser_request(:post, "/v2/items/seen", cookie)
+      assert %{status: 403, assigns: %{client_api_error: "forbidden"}} = Router.call(bulk, postgres_web)
 
       assert {:ok, ^person, ^revision} = CommittedRead.execute(:postgres, {:owner_identity, key})
       assert {:ok, ^revision} = CommittedRead.execute(:postgres, {:owner_revision, person, key})
@@ -3179,8 +3202,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           if new.status == 200 do
             assert {:ok, expected} = JSON.decode_line(old.resp_body <> "\n")
             assert {:ok, observed} = JSON.decode_line(new.resp_body <> "\n")
-            assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
-            refute Map.has_key?(observed["features"], "bulk_seen")
+            assert observed["features"]["bulk_seen"] == true
             assert observed["features"]["progress_dismissal"] == true
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
@@ -3260,6 +3282,13 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                  """,
                  [hash, person, device, Attributes.encode(%{pending: pending?})]
                )
+    end
+
+    defp put_bulk_seen_preparation(person) do
+      assert {:ok, %{rows: [[import_id, source, digest]]}} = Transaction.query(
+        "SELECT import_id, source_sha256, manifest_sha256 FROM harklight.import_state WHERE singleton", [])
+      put_certificate_fact(AttentionServer.Migration.PrepareBulkSeen.family(), person,
+        {{import_id, source, digest}, %{"outcome" => "verified", "order_changed" => false}})
     end
 
     defp put_certificate_fact(family, key, row) do

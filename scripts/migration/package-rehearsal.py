@@ -173,6 +173,12 @@ assert command('validate-repeat', [cli, 'validate', *args]) == validated
 resumed = command('lost-response-retry', [cli, 'import', *args])
 assert resumed['phase'] == 'validated' and resumed['validation_sha256'] == validated['validation_sha256']
 assert command('status', [cli, 'status', '--receipt', receipt])['phase'] == 'validated'
+prepared = command('prepare-bulk-seen', [cli, 'prepare-bulk-seen', *args])
+assert prepared['phase'] == 'validated' and prepared['validation_sha256'] == validated['validation_sha256']
+accounts = prepared['report']['bulk_seen_preparation']
+assert any(row['account'] == baseline['people'][0] and row['outcome'] in ('verified', 'reconciled')
+           for row in accounts)
+assert command('prepare-bulk-seen-repeat', [cli, 'prepare-bulk-seen', *args]) == prepared
 assert inventory(source) == original and inventory(backup) == original
 # Reopen only a new restored copy, keeping the backup and captured source intact.
 restored = root / 'restored'

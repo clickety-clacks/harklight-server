@@ -1467,8 +1467,10 @@ defmodule AttentionServer.PrioritizationTest do
              )
 
     assert generation == state.store.version
-    assert {1, state.priority_views["person-a"].engine_entries} ==
-             :erlang.binary_to_term(captured, [:safe])
+    assert {:ok, head} = ChangeLog.head(state.store, "person-a")
+    connection = Placement.JevSet.connection_digest(state.store.engine.jev_endpoint, state.store.engine.jev_model)
+    assert {2, ^head, ^connection, entries} = :erlang.binary_to_term(captured, [:safe])
+    assert entries == state.priority_views["person-a"].engine_entries
 
     assert state.priority_jobs == %{}
     assert state.priority_queued == %{}
