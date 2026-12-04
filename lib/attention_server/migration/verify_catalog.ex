@@ -25,6 +25,7 @@ defmodule AttentionServer.Migration.VerifyCatalog do
          :ok <- relations(db),
          :ok <- versions(db),
          :ok <- families(db),
+         :ok <- empty_serve_publication(db),
          {:ok, counts} <- table_counts(db),
          true <- Enum.all?(@empty, &(Map.fetch!(counts, &1) == 0)),
          {:ok, ^manifest, ^summary} <- Bundle.verify(bundle) do
@@ -37,7 +38,7 @@ defmodule AttentionServer.Migration.VerifyCatalog do
   end
 
   defp relations(db) do
-    expected = Enum.map(@tables, &[&1, "r"])
+    expected = Enum.map(Enum.sort(["serve_publication" | @tables]), &[&1, "r"])
     case ImportSession.query(db, """
       SELECT c.relname::text,c.relkind::text FROM pg_class c
       JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -47,6 +48,15 @@ defmodule AttentionServer.Migration.VerifyCatalog do
       {:ok, %{rows: ^expected}} -> :ok
       {:error, _} = error -> error
       _ -> {:error, :catalog_relation_coverage_mismatch}
+    end
+  end
+
+  # This lifecycle receipt belongs to activation, outside the sealed v1 counts.
+  defp empty_serve_publication(db) do
+    case ImportSession.query(db, "SELECT 1 FROM harklight.serve_publication LIMIT 1", []) do
+      {:ok, %{rows: []}} -> :ok
+      {:ok, _} -> {:error, :catalog_serve_publication_present}
+      {:error, _} = error -> error
     end
   end
 
