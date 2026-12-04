@@ -659,7 +659,6 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_mixed_seen(fixture, %{shared: [first, blocked]} = seen, fallback) do
-      alias AttentionServer.ClientAPI.{Context, Writes}
       alias AttentionServer.Repository.Postgres.Transaction
 
       # Its history matches the verified export. Keep the source sealed
@@ -668,9 +667,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       File.cp_r!(fixture.root, copy)
       {:ok, relay} = CompatibilityScenarios.start(%{fixture | root: copy})
       old = Router.init(relay: relay, auth: :device)
-      ctx = %Context{relay: nil, principal: nil, request_id: "fixture",
-        shared_features: %{shared_messages: true, groups: true}}
-      mode = {:certificate, :self_hosted}
+      postgres = Router.init(relay: nil, repository: :postgres, auth: :device,
+        deployment_mode: :self_hosted, shared_messages: true, groups: true)
       request = fn ->
         items = for item <- [first.item, blocked.item, seen.ordinary_item, first.item, seen.ordinary_item],
           do: %{"item_id" => item, "request_revision" => 1}
@@ -685,7 +683,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert :ok = install_target_seen_failure(blocked.id)
         try do
           assert %{status: 200, resp_body: expected} = Router.call(request.(), old)
-          assert %{status: 200, resp_body: ^expected} = Writes.post_postgres_bulk_seen(request.(), ctx, mode)
+          assert %{status: 200, resp_body: ^expected} = Router.call(request.(), postgres)
           assert {:ok, %{"results" => rows}} = JSON.decode_line(expected <> "\n")
           assert Enum.map(rows, & &1["outcome"]) == ~w(marked retryable marked already_seen already_seen)
           verify_mixed_seen_state(relay, seen, false)
@@ -697,7 +695,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end
 
         assert %{status: 200, resp_body: expected} = Router.call(request.(), old)
-        assert %{status: 200, resp_body: ^expected} = Writes.post_postgres_bulk_seen(request.(), ctx, mode)
+        assert %{status: 200, resp_body: ^expected} = Router.call(request.(), postgres)
         assert {:ok, %{"results" => rows}} = JSON.decode_line(expected <> "\n")
         assert Enum.map(rows, & &1["outcome"]) == ~w(already_seen marked already_seen already_seen already_seen)
         verify_mixed_seen_state(relay, seen, true)
@@ -2158,8 +2156,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp assert_device_me_parity(expected, observed) do
-      assert {true, expected} = pop_in(expected["features"]["bulk_seen"])
-      refute Map.has_key?(observed["features"], "bulk_seen")
+      assert observed["features"]["bulk_seen"] == true
       assert observed["features"]["progress_dismissal"] == true
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
