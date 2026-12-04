@@ -1942,140 +1942,82 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_indexed_advisory_append(db, identity, fixture, appended, verify_seal) do
-      %{scope: scope, count: high, first: first, later: later,
+      alias AttentionServer.Repository.Postgres.{LegacyAdvisories, LegacyAdvisoryEntry, LegacyAdvisoryIndex}
+
+      %{scope: {person, origin, handle} = scope, count: high, first: first, later: later,
         targets: [{_, target}, {other_scope, other_target}]} = fixture
       sender = first["sender_id"]
       position = appended["advisory_seq"]
       body = Attributes.encode(appended)
-      address = fixture_advisory_prefix(scope, sender, target) <> <<position::64>>
-      locator = Attributes.encode({scope, sender, target, position})
+      assert {:ok, address, locator} = LegacyAdvisoryEntry.locator(scope, position, appended)
       empty = %{entries: [], receipts: MapSet.new()}
       original = %{entries: [first, later], receipts: MapSet.new([first["advisory_id"]])}
 
-      assert {:ok, _} = ImportSession.query(db, """
-        CREATE TEMP TABLE fixture_advisory_locators (
-          address bytea PRIMARY KEY, body jsonb NOT NULL
-        ) ON COMMIT PRESERVE ROWS
-        """, [])
-
-      assert {:ok, ^empty} = read_fixture_indexed_advisories(db, scope, sender, target, high)
-      assert {:ok, ^original} = read_fixture_indexed_advisories(db, scope, sender, first["message_id"], high)
-
-      publish = fn tx ->
-        assert {:ok, ^high} = fixture_advisory_coverage(tx, scope)
-        append_fixture_advisory(tx, scope, high, position, body)
-        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
-          "INSERT INTO pg_temp.fixture_advisory_locators (address,body) VALUES ($1,$2)", [address, locator])
-        set_fixture_coverage_high(tx, scope, high, position)
+      read = fn {person, _, _} = scope, message ->
+        Transaction.snapshot(fn ->
+          with {:ok, facts} <- LegacyAdvisories.facts(scope, {person, sender, message}) do
+            feed = get_in(facts, [:advisory_feeds, scope])
+            entries = if feed, do: Enum.map(Enum.sort(feed.entries), &elem(&1, 1)), else: []
+            receipts = if feed, do: feed.receipts, else: MapSet.new()
+            {:ok, %{entries: entries, receipts: receipts}}
+          end
+        end)
       end
 
-      assert {:error, :fixture_indexed_append_rollback} = Postgrex.transaction(db, fn tx ->
-        :ok = publish.(tx)
-        Postgrex.rollback(tx, :fixture_indexed_append_rollback)
+      assert {:ok, ^empty} = read.(scope, target)
+      assert {:ok, ^original} = read.(scope, first["message_id"])
+
+      streams = [{person, ""}, {person, origin}]
+      publish = fn _heads ->
+        assert {:ok, %{num_rows: 1}} = Transaction.query("""
+          UPDATE harklight.allocation_highs SET high=$5
+          WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed' AND high=$4
+          """, [person, origin, handle, high, position])
+        assert {:ok, %{num_rows: 1}} = Transaction.query("""
+          INSERT INTO harklight.advisory_feed_entries (person_id,origin_key,session_handle,position,body)
+          VALUES ($1,$2,$3,$4,$5)
+          """, [person, origin, handle, position, body])
+        assert :ok = LegacyAdvisoryIndex.append(scope, high, appended)
+        {:ok, :published}
+      end
+
+      assert {:error, :fixture_indexed_append_rollback} = Transaction.run(streams, fn heads ->
+        assert {:ok, :published} = publish.(heads)
+        {:error, :fixture_indexed_append_rollback}
       end)
       assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
-      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
-      assert {:ok, %{rows: []}} = ImportSession.query(db,
-        "SELECT address FROM pg_temp.fixture_advisory_locators", [])
-      assert {:ok, ^empty} = read_fixture_indexed_advisories(db, scope, sender, target, high)
+      assert {:ok, ^empty} = read.(scope, target)
 
-      assert {:ok, :ok} = Postgrex.transaction(db, publish)
+      assert {:ok, :published} = Transaction.run(streams, publish)
       try do
         assert [[^position, ^body]] = fixture_advisory_state(db, scope, position)
-        assert {:ok, ^position} = fixture_advisory_coverage(db, scope)
-        assert {:ok, %{rows: [[^address, ^locator]]}} = ImportSession.query(db,
-          "SELECT address,body FROM pg_temp.fixture_advisory_locators", [])
-        assert {:ok, %{entries: [^appended], receipts: receipts}} =
-          read_fixture_indexed_advisories(db, scope, sender, target, high)
+        assert {:ok, %{rows: [[^locator]]}} = ImportSession.query(db, """
+          SELECT body FROM harklight.compatibility_facts
+          WHERE family='runtime_legacy_advisory_positions' AND address=$1
+          """, [address])
+        assert {:ok, %{entries: [^appended], receipts: receipts}} = read.(scope, target)
         assert MapSet.size(receipts) == 0
-        assert {:ok, ^original} =
-          read_fixture_indexed_advisories(db, scope, sender, first["message_id"], high)
-        assert {:ok, 0} = fixture_advisory_coverage(db, other_scope)
-        assert {:ok, ^empty} = read_fixture_indexed_advisories(db, other_scope, sender, target, 0)
-        assert {:ok, ^empty} = read_fixture_indexed_advisories(db, other_scope, sender, other_target, 0)
+        assert {:ok, ^original} = read.(scope, first["message_id"])
+        assert {:ok, ^empty} = read.(other_scope, target)
+        assert {:ok, ^empty} = read.(other_scope, other_target)
         assert {:error, :advisory_positions_unavailable} =
           AdvisoryPositions.read_staged(db, identity, scope, sender, target)
         verify_seal.()
       after
         assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
-          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
-            "DELETE FROM pg_temp.fixture_advisory_locators WHERE address=$1 AND body=$2", [address, locator])
+          assert {:ok, %{num_rows: 2}} = ImportSession.query(tx, """
+            DELETE FROM harklight.compatibility_facts
+            WHERE (family='runtime_legacy_advisory_positions' AND address=$1)
+               OR (family='runtime_legacy_advisory_coverage' AND address=$2)
+            """, [address, Attributes.key(scope)])
           restore_fixture_advisory(tx, scope, high, position, body)
-          set_fixture_coverage_high(tx, scope, position, high)
         end)
       end
 
       assert [[^high, nil]] = fixture_advisory_state(db, scope, position)
-      assert {:ok, ^high} = fixture_advisory_coverage(db, scope)
-      assert {:ok, ^empty} = read_fixture_indexed_advisories(db, scope, sender, target, high)
-      assert {:ok, ^original} = read_fixture_indexed_advisories(db, scope, sender, first["message_id"], high)
+      assert {:ok, ^empty} = read.(scope, target)
+      assert {:ok, ^original} = read.(scope, first["message_id"])
       verify_seal.()
-    end
-
-    defp read_fixture_indexed_advisories(db, {person, origin, handle} = scope, sender, message, sealed_high) do
-      Postgrex.transaction(db, fn tx ->
-        assert {:ok, _} = ImportSession.query(tx,
-          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", [])
-
-        case fixture_advisory_coverage(tx, scope) do
-          {:ok, high} ->
-            prefix = fixture_advisory_prefix(scope, sender, message)
-            [family | _] = AdvisoryPositions.fact_families()
-            assert {:ok, %{rows: locators}} = ImportSession.query(tx, """
-              SELECT address,body,false AS overlay FROM harklight.compatibility_facts
-              WHERE family=$1 AND address BETWEEN $2 AND $3
-              UNION ALL
-              SELECT address,body,true AS overlay FROM pg_temp.fixture_advisory_locators
-              WHERE address BETWEEN $2 AND $3
-              ORDER BY address LIMIT 257
-              """, [family, prefix <> <<1::64>>, prefix <> <<9_223_372_036_854_775_807::64>>])
-            assert length(locators) <= 256
-
-            positions = Enum.map(locators, fn [address, body, overlay] ->
-              assert {:ok, {^scope, ^sender, ^message, position}} = Attributes.decode(body)
-              assert is_integer(position) and position >= 1 and position <= high
-              assert address == prefix <> <<position::64>>
-              assert overlay == (position > sealed_high)
-              position
-            end)
-            assert positions == Enum.uniq(positions)
-            scope_params = [person, origin, handle]
-            assert {:ok, %{rows: rows}} = ImportSession.query(tx, """
-              SELECT position,body FROM harklight.advisory_feed_entries
-              WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position=ANY($4::bigint[])
-              ORDER BY position
-              """, scope_params ++ [positions])
-            assert Enum.map(rows, &hd/1) == positions
-
-            entries = Enum.map(rows, fn [position, body] ->
-              assert {:ok, %{"kind" => "advisory", "session_handle" => ^handle,
-                "advisory_seq" => ^position, "sender_id" => ^sender, "message_id" => ^message,
-                "advisory_id" => id, "request_revision" => revision} = entry} = Attributes.decode(body)
-              assert is_binary(id) and is_integer(revision) and revision > 0
-              entry
-            end)
-            ids = Enum.map(entries, & &1["advisory_id"])
-            assert {:ok, %{rows: receipts}} = ImportSession.query(tx, """
-              SELECT advisory_id FROM harklight.advisory_feed_receipts
-              WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND advisory_id=ANY($4::text[])
-              """, scope_params ++ [ids])
-            %{entries: entries, receipts: MapSet.new(receipts, &hd/1)}
-
-          {:error, reason} ->
-            Postgrex.rollback(tx, reason)
-        end
-      end)
-    end
-
-    defp fixture_advisory_prefix(scope, sender, message),
-      do: :crypto.hash(:sha256, Attributes.key({scope, sender, message}))
-
-    defp set_fixture_coverage_high(db, scope, previous, next) do
-      assert {:ok, %{num_rows: 1}} = ImportSession.query(db, """
-        UPDATE pg_temp.fixture_advisory_coverage SET high=$5
-        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND valid AND high=$4
-        """, Tuple.to_list(scope) ++ [previous, next])
-      :ok
     end
 
     defp append_and_invalidate_advisory(db, scope, high, position, body) do

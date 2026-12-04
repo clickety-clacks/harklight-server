@@ -2,7 +2,7 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisories do
   @moduledoc false
 
   alias AttentionServer.RouteBIndex
-  alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, LegacyAdvisoryIndex, Transaction}
 
   # The feed has a session index. A complete bounded session is needed to
   # distinguish no advisories for this item from an incomplete projection.
@@ -29,7 +29,7 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisories do
              """,
              [person, origin, handle, @session_limit]
            ),
-         {:ok, entries, high} <- entries(rows, key, handle),
+         {:ok, entries, high} <- entries(rows, scope, key),
          {:ok, receipts} <- receipts(scope, entries) do
       if map_size(entries) == 0 do
         {:ok, %{}}
@@ -46,9 +46,15 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisories do
     end
   end
 
-  defp entries([[nil, nil, high]], _key, _handle) when high in [nil, 0], do: {:ok, %{}, 0}
+  defp entries([[nil, nil, high]], _scope, _key) when high in [nil, 0], do: {:ok, %{}, 0}
 
-  defp entries([[_, _, high] | _] = rows, {_, sender, message}, handle)
+  defp entries([[nil, nil, high]], scope, {_, sender, message})
+       when is_integer(high) and high > @session_limit do
+    with {:ok, entries} <- LegacyAdvisoryIndex.entries(scope, sender, message, high),
+         do: {:ok, entries, high}
+  end
+
+  defp entries([[_, _, high] | _] = rows, {_, _, handle}, {_, sender, message})
        when high in 1..@session_limit and length(rows) == high do
     Enum.reduce_while(Enum.with_index(rows, 1), {:ok, %{}, high}, fn
       {[position, body, ^high], position}, {:ok, entries, ^high} ->

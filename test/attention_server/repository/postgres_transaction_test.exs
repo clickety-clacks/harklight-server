@@ -493,6 +493,17 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         Transaction.snapshot(fn -> LegacyAdvisories.facts(session, marker_key) end)
       assert legacy["message_id"] == marker
       assert legacy["decided_at_rev"] == 5
+      assert {:ok, locator_address, _} =
+        AttentionServer.Repository.Postgres.LegacyAdvisoryEntry.locator(session, 1, legacy)
+      assert {:ok, %{rows: [[coverage, locator]]}} =
+        Transaction.query("""
+        SELECT coverage.body, locator.body FROM harklight.compatibility_facts AS coverage
+        CROSS JOIN harklight.compatibility_facts AS locator
+        WHERE coverage.family='runtime_legacy_advisory_coverage' AND coverage.address=$1
+          AND locator.family='runtime_legacy_advisory_positions' AND locator.address=$2
+        """, [Attributes.key(session), locator_address])
+      assert {:ok, {0, 1}} = Attributes.decode(coverage)
+      assert {:ok, {^session, ^sender, ^marker, 1}} = Attributes.decode(locator)
       assert {:ok, [%{kind: "message"}, %{kind: "advisory"}, %{kind: "message", resource_id: resource}], false, 8} =
         Streams.agent_page(scope, 5, 10, handle, false)
       assert resource == ChangeLog.item_resource(answer_key)
