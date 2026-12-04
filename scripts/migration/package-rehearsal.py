@@ -111,9 +111,9 @@ container = os.environ['HARKLIGHT_REHEARSAL_PG_CONTAINER']
 assert re.fullmatch(r'[a-f0-9]{12,64}', container)
 
 
-def sql(statement):
+def sql(statement, *, user='harklight_migrator'):
     result = subprocess.run(['docker', 'exec', container, 'psql', '-X', '-At', '-v',
-        'ON_ERROR_STOP=1', '-U', 'harklight_migrator', '-d', 'migration_package', '-c', statement],
+        'ON_ERROR_STOP=1', '-U', user, '-d', 'migration_package', '-c', statement],
         capture_output=True, timeout=20)
     if result.returncode:
         (root / 'interruption-sql.stderr').write_bytes(result.stderr)
@@ -254,7 +254,24 @@ durable_json(identity_file, identity)
 ready_file = root / 'ready.json'
 
 
-def startup(invocation_id, cutoff):
+def replace_fixture_publication_digest(previous, replacement):
+    assert all(re.fullmatch(r'[a-f0-9]{64}', value) for value in (previous, replacement))
+    # A restored fixture can have a different immutable publication. Model
+    # that replacement in one transaction with the named trigger restored
+    # before any runtime connection can observe the different digest.
+    updated = sql(f"""BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        ALTER TABLE harklight.serve_publication DISABLE TRIGGER serve_publication_transition;
+        UPDATE harklight.serve_publication
+        SET serve_validation_sha256 = decode('{replacement}', 'hex')
+        WHERE singleton AND serve_validation_sha256 = decode('{previous}', 'hex')
+        RETURNING encode(serve_validation_sha256, 'hex');
+        ALTER TABLE harklight.serve_publication ENABLE TRIGGER serve_publication_transition;
+        COMMIT;""")
+    assert replacement in updated.splitlines(), 'expected one fixture publication replacement'
+
+
+def startup(invocation_id, cutoff, *, verify_reconnect=False):
     durable_json(identity_file, cutoff)
     with socket.socket() as device, socket.socket() as web:
         device.bind(('127.0.0.1', 0))
@@ -303,6 +320,25 @@ def startup(invocation_id, cutoff):
                 time.sleep(0.1)
             check(device_port, 200, client=True)
             check(web_port, 401)
+            if verify_reconnect:
+                # Simulate a different restored publication before recycling
+                # every runtime socket. The old server must withdraw readiness.
+                original_digest = publication['serve_validation_sha256']
+                different_digest = ('0' if original_digest[0] != '0' else '1') + original_digest[1:]
+                replace_fixture_publication_digest(original_digest, different_digest)
+                try:
+                    closed = sql("""SELECT pg_terminate_backend(pid, 5000)
+                        FROM pg_stat_activity
+                        WHERE datname = current_database() AND usename = 'harklight'""", user='fixture')
+                    assert closed.splitlines() and all(row == 't' for row in closed.splitlines())
+                    server.wait(timeout=30)
+                    assert not ready_file.exists()
+                    for port in (device_port, web_port):
+                        with socket.socket() as probe:
+                            probe.settimeout(1)
+                            assert probe.connect_ex(('127.0.0.1', port)) != 0
+                finally:
+                    replace_fixture_publication_digest(different_digest, original_digest)
         finally:
             if server.poll() is None:
                 os.killpg(server.pid, signal.SIGTERM)
@@ -313,12 +349,14 @@ def startup(invocation_id, cutoff):
                     server.wait(timeout=15)
 
 
+ready_file.write_text(json.dumps({'invocation_id': '0' * 32}))
 startup('1' * 32, dict(identity, candidate=dict(candidate, source_commit='0' * 40)))
+ready_file.write_text(json.dumps({'invocation_id': '0' * 32}))
 startup('4' * 32, dict(identity, publication=dict(publication, serve_validation_sha256='0' * 64)))
 startup('2' * 32, identity)
 ready_file.write_text(json.dumps({'invocation_id': '2' * 32}))
-startup('3' * 32, identity)
+startup('3' * 32, identity, verify_reconnect=True)
 assert inventory(source) == original and inventory(backup) == original
 print(json.dumps({'result': 'pass', 'scope': 'packaged-postgres-startup-and-restart',
                   'source_commit': commit, 'device_me': 200, 'unsigned_web_me': 401,
-                  'synthetic_systemd_invocations': True}))
+                  'mismatched_reconnect_refused': True, 'synthetic_systemd_invocations': True}))

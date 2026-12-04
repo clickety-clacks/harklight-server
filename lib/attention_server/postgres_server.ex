@@ -12,8 +12,7 @@ defmodule AttentionServer.PostgresServer do
     build_info = Path.expand("../../BUILD_INFO", Application.app_dir(:attention_server))
 
     with {:ok, plan} <- Handoff.load(env, build_info),
-         {:ok, device, web} <- listeners(env),
-         :ok <- Handoff.invalidate(plan) do
+         {:ok, device, web} <- listener_options(env) do
       Supervisor.start_link(__MODULE__, {plan, device, web})
     end
   end
@@ -21,7 +20,7 @@ defmodule AttentionServer.PostgresServer do
   @impl true
   def init({plan, device, web}) do
     children = [
-      %{id: :postgres_pool, start: {Pool, :start_serving, [plan.publication]}, type: :supervisor},
+      %{id: :postgres_pool, start: {Pool, :start_serving, [plan.publication]}, shutdown: :infinity},
       Supervisor.child_spec({ClientAPI.Listener, device}, id: :client_api),
       Supervisor.child_spec({Bandit, web}, id: :web_listener),
       Supervisor.child_spec({Handoff, plan}, id: :startup_acknowledgement)
@@ -32,7 +31,8 @@ defmodule AttentionServer.PostgresServer do
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 0)
   end
 
-  defp listeners(env) do
+  @doc false
+  def listener_options(env) do
     with "self_hosted" <- Map.get(env, "ATTENTION_SERVER_DEPLOYMENT_MODE", "self_hosted"),
          {:ok, device_port} <- port(env["ATTENTION_SERVER_PORT"]),
          {:ok, web_port} <- port(env["ATTENTION_SERVER_DASHBOARD_PORT"]),
@@ -68,7 +68,10 @@ defmodule AttentionServer.PostgresServer do
         certfile: tls.web_cert,
         keyfile: tls.web_key,
         plug: {ClientAPI.Router, [relay: nil, auth: {:browser, Identities, origin}] ++ router},
-        thousand_island_options: [handler_module: HTTP2FeedHandler],
+        thousand_island_options: [
+          handler_module: HTTP2FeedHandler,
+          transport_options: [supported_groups: AttentionServer.TLS.groups()]
+        ],
         startup_log: false
       ]
 

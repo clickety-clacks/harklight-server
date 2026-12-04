@@ -7,11 +7,15 @@ defmodule AttentionServer.PostgresServer.Handoff do
   alias AttentionServer.JSON
 
   def load(env, build_info) do
-    with "isolated" <- env["ATTENTION_SERVER_POSTGRES_SERVE_MODE"],
-         {:ok, owner} <- service_owner(),
-         {:ok, identity} <- identity(env["ATTENTION_SERVER_POSTGRES_IDENTITY_FILE"], owner),
-         :ok <- verify_build(build_info, identity.candidate),
-         {:ok, ready_file, invocation} <- acknowledgement_path(env, identity.path, owner) do
+    identity_path = env["ATTENTION_SERVER_POSTGRES_IDENTITY_FILE"]
+
+    with {:ok, owner} <- service_owner(),
+         {:ok, ready_file} <- acknowledgement_path(env, identity_path, owner),
+         :ok <- invalidate(ready_file),
+         {:ok, invocation} <- invocation(env, ready_file),
+         "isolated" <- env["ATTENTION_SERVER_POSTGRES_SERVE_MODE"],
+         {:ok, identity} <- identity(identity_path, owner),
+         :ok <- verify_build(build_info, identity.candidate) do
       {:ok, Map.merge(identity, %{ready_file: ready_file, invocation: invocation})}
     else
       {:error, _} = error -> error
@@ -19,13 +23,20 @@ defmodule AttentionServer.PostgresServer.Handoff do
     end
   end
 
-  def invalidate(%{ready_file: nil}), do: :ok
+  defp invalidate(nil), do: :ok
 
-  def invalidate(%{ready_file: path}) do
-    case File.rm(path) do
+  defp invalidate(path) do
+    case remove_ready(path) do
       :ok -> :ok
-      {:error, :enoent} -> :ok
       {:error, _} -> {:error, :postgres_ready_file_unavailable}
+    end
+  end
+
+  defp remove_ready(path) do
+    case File.rm(path) do
+      :ok -> sync_directory(Path.dirname(path))
+      {:error, :enoent} -> :ok
+      error -> error
     end
   end
 
@@ -55,7 +66,7 @@ defmodule AttentionServer.PostgresServer.Handoff do
 
   @impl true
   def terminate(_reason, {path, bytes}) do
-    if File.read(path) == {:ok, bytes}, do: File.rm(path)
+    if File.read(path) == {:ok, bytes}, do: remove_ready(path)
     :ok
   end
 
@@ -104,15 +115,14 @@ defmodule AttentionServer.PostgresServer.Handoff do
   defp acknowledgement_path(env, identity_path, owner) do
     case env["ATTENTION_SERVER_POSTGRES_READY_FILE"] do
       nil ->
-        {:ok, nil, nil}
+        {:ok, nil}
 
       "/" <> _ = path ->
         path = Path.expand(path)
-        invocation = env["INVOCATION_ID"]
 
-        with true <- path != identity_path and hex?(invocation, 32),
+        with true <- path != expanded_path(identity_path),
              :ok <- private_path(Path.dirname(path), :directory, 0o700, owner) do
-          {:ok, path, invocation}
+          {:ok, path}
         else
           _ -> {:error, :postgres_ready_file_unavailable}
         end
@@ -120,6 +130,16 @@ defmodule AttentionServer.PostgresServer.Handoff do
       _ ->
         {:error, :postgres_ready_file_unavailable}
     end
+  end
+
+  defp expanded_path(path) when is_binary(path), do: Path.expand(path)
+  defp expanded_path(_), do: nil
+
+  defp invocation(_env, nil), do: {:ok, nil}
+
+  defp invocation(env, _path) do
+    id = env["INVOCATION_ID"]
+    if hex?(id, 32), do: {:ok, id}, else: {:error, :postgres_ready_file_unavailable}
   end
 
   defp publish(path, bytes) do
@@ -140,12 +160,28 @@ defmodule AttentionServer.PostgresServer.Handoff do
       case result do
         :ok ->
           case File.rename(temporary, path) do
-            :ok -> :ok
-            error -> discard(temporary, error)
+            :ok ->
+              case sync_directory(Path.dirname(path)) do
+                :ok -> :ok
+                error -> discard(path, error)
+              end
+
+            error ->
+              discard(temporary, error)
           end
 
         error ->
           discard(temporary, error)
+      end
+    end
+  end
+
+  defp sync_directory(path) do
+    with {:ok, directory} <- :file.open(String.to_charlist(path), [:read, :raw, :directory]) do
+      try do
+        :file.sync(directory)
+      after
+        :file.close(directory)
       end
     end
   end
