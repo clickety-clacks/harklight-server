@@ -22,6 +22,94 @@ defmodule AttentionServer.Repository.Postgres.ReplyScores do
     end
   end
 
+  # Settings may affect replies from multiple origins. All participating
+  # stream heads must be present in the caller's already locked set.
+  def persist_settings(before, after_scores, person, changed, heads, at) do
+    current = after_scores.reply_group_history
+    previous = before.reply_group_history
+    scope = {person, ""}
+    head = Map.fetch!(heads, scope)
+
+    with {:ok, entries} <- settings_entries(after_scores, person, changed),
+         :ok <- write_histories(previous, current),
+         {:ok, head} <- publish_settings(after_scores, scope, entries, heads, head, at) do
+      {:ok, head}
+    end
+  end
+
+  defp settings_entries(engine, person, changed) do
+    changed
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.reduce_while({:ok, []}, fn
+      {^person, position} = entry, {:ok, entries} ->
+        with %{key: key, payload: %{"kind" => "reply", "author" => "origin"}} <-
+               Map.get(engine.conversation_events, entry),
+             %{origin: origin, session_handle: session} = record <- Map.get(engine.messages, key) do
+          {:cont, {:ok, [{position, key, record, {person, origin}, session} | entries]}}
+        else
+          _ -> {:halt, {:error, :rank_projection_unavailable}}
+        end
+
+      _, _ ->
+        {:halt, {:error, :rank_projection_unavailable}}
+    end)
+    |> case do
+      {:ok, entries} -> {:ok, Enum.reverse(entries)}
+      error -> error
+    end
+  end
+
+  defp write_histories(previous, current) do
+    changed = Map.keys(previous) ++ Map.keys(current)
+
+    Enum.reduce_while(Enum.uniq(changed), :ok, fn key, :ok ->
+      case write_history(key, Map.get(previous, key), Map.get(current, key)) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp publish_settings(_engine, _scope, [], _heads, head, _at), do: {:ok, head}
+
+  defp publish_settings(engine, {person, ""} = scope, entries, heads, head, at) do
+    person_changes = Enum.map(entries, fn {position, _, _, _, _} -> change(position, nil, at) end)
+    agent_changes = Enum.group_by(entries, &elem(&1, 3), fn {position, _, _, _, session} ->
+      change(position, session, at)
+    end)
+
+    with {:ok, next_head} <- Transaction.append(heads, scope, person_changes),
+         :ok <- publish_agent_entries(agent_changes, heads),
+         :ok <- update_settings_entries(engine, person, entries, head) do
+      {:ok, next_head}
+    end
+  end
+
+  defp publish_agent_entries(agent_changes, heads) do
+    agent_changes
+    |> Enum.sort()
+    |> Enum.reduce_while(:ok, fn {scope, entries}, :ok ->
+      case Transaction.append(heads, scope, entries) do
+        {:ok, _} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp update_settings_entries(engine, person, entries, head) do
+    Enum.reduce_while(Enum.with_index(entries, head + 1), :ok, fn
+      {{position, key, record, _, _}, rev}, :ok ->
+        item = Resources.item_id(record)
+        priority = ReplyPriority.project(engine, key, position, record)
+
+        case EntryViews.refresh_reply_priority(person, item, position, priority, rev) do
+          :ok -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+    end)
+  end
+
   defp positions(engine, {person, _, _} = key, changed) do
     if Enum.all?(changed, fn {entry_person, _} = entry ->
          entry_person == person and

@@ -59,6 +59,47 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
   def remove(row, at), do: reproject(row, :bounced, :current, at)
 
+  def reconfigure(person, old_choice, new_choice, heads, at) do
+    with {:ok, state} <- SelectedRankView.state(person),
+         {:ok, previous_view} <- current_view(:current, old_choice, person),
+         {:ok, next_basis, next_view} <- settings_view(new_choice),
+         {:ok, engine, prior, keys} <- rank_snapshot(&Transaction.query/2, person, true),
+         :ok <- verify_current_ranks(engine, person, previous_view, prior, keys),
+         ^keys <- Resources.rank_unit_keys(prior),
+         {items, replies} = Placement.ranking_projection(engine, person),
+         placement = next_view.(items),
+         {scored, changed} = Engine.retain_reply_scores(engine, person, placement.entries),
+         {:ok, head} <- ReplyScores.persist_settings(engine, scored, person, changed, heads, at),
+         ranks = render_ranks(scored, person, keys, placement, replies),
+         :ok <- InboxRanks.replace(person, scored, prior, ranks, head, at),
+         :ok <- SelectedRankView.record_basis(state, next_basis) do
+      :ok
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp verify_current_ranks(engine, person, %{entries: entries}, prior, keys) do
+    {items, replies} = Placement.ranking_projection(engine, person)
+    view = %{algorithm: "jev-set", basis: "selected", entries: entries}
+
+    with true <- exact_selected_entries?(items, entries),
+         :ok <- check_prior(prior, render_ranks(engine, person, keys, view, replies)),
+         :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior) do
+      :ok
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp verify_current_ranks(engine, person, view, prior, keys),
+    do: check_prior(prior, rank(engine, person, keys, view))
+
+  defp settings_view("baseline"), do: {:ok, :baseline, &Placement.baseline_view/1}
+  defp settings_view("jev-set"), do: {:ok, :jev_fallback, &Placement.fallback_view/1}
+
   # Used by the stopped importer with its checked-out connection. This compares
   # a retained selected order without making it available to Seen writes.
   def verify_selected(query, person, entries) do
@@ -100,13 +141,10 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   end
 
   defp replace({person, _, _} = key, %{entries: entries} = view, previous, next, prior, keys, head, at) do
-    {previous_items, previous_replies} = Placement.ranking_projection(previous, person)
     {items, replies} = Placement.ranking_projection(next, person)
     selected = %{algorithm: "jev-set", basis: "selected", entries: entries}
 
-    with true <- exact_selected_entries?(previous_items, entries),
-         :ok <- check_prior(prior, render_ranks(previous, person, keys, selected, previous_replies)),
-         :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior),
+    with :ok <- verify_current_ranks(previous, person, view, prior, keys),
          retained = Placement.place("jev-set", items, entries, nil),
          {scored, changed} = Engine.retain_reply_scores(next, person, retained),
          {:ok, head} <- ReplyScores.persist(next, scored, key, changed, head, at),
@@ -129,9 +167,17 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   defp current_view(:current, "baseline", _person), do: known_view(:baseline, "baseline")
 
   defp current_view(:current, "jev-set", person) do
-    case InboxRanks.verified_basis(person) do
-      {:ok, :jev_fallback} -> known_view(:jev_fallback, "jev-set")
-      {:error, :rank_projection_unavailable} -> SelectedRankView.read(person)
+    case SelectedRankView.state(person) do
+      {:ok, %{entries: entries} = view} when is_list(entries) -> {:ok, view}
+      {:ok, %{entries: :jev_fallback}} -> known_view(:jev_fallback, "jev-set")
+
+      {:ok, %{revision: 0, entries: nil}} ->
+        with {:ok, :jev_fallback} <- InboxRanks.verified_basis(person) do
+          known_view(:jev_fallback, "jev-set")
+        else
+          _ -> {:error, :rank_projection_unavailable}
+        end
+
       _ -> {:error, :rank_projection_unavailable}
     end
   end

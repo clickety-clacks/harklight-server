@@ -172,6 +172,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_hidden_entry(hidden_entry)
         verify_mixed_seen(fixture, seen_fixture, fallback)
         verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory)
+        verify_selected_settings_change(selected)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -180,6 +181,62 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert File.read!(source) == original
       assert {:ok, ^manifest, ^sealed_digest} = AttentionServer.Migration.Bundle.verify(bundle)
       assert {:ok, _} = CLI.run(["verify", bundle])
+    end
+
+    defp verify_selected_settings_change(%{entries: entries}) do
+      alias AttentionServer.{Engine, Placement}
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.Postgres.{
+        Attributes, BaselineRanks, EntryViews, InstanceSettings, SelectedRankView, Transaction
+      }
+
+      person = @selected_person
+      owner = "synthetic-selected-owner"
+      key = {person, @selected_sender, "root"}
+      authority = %{person: person, key: owner, configured_owner_person: person, deployment_mode: :self_hosted}
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.principals (key,person_id,kind,revision) VALUES ($1,$2,'owner',1)
+        """, [owner, person])
+      assert {:ok, {item, expected}} = with_selected_fixture_lock(fn _ ->
+        assert {:ok, %{engine: engine, keys: keys}} =
+          BaselineRanks.verify_selected(&Transaction.query/2, person, entries)
+        {items, replies} = Placement.ranking_projection(engine, person)
+        placement = Placement.fallback_view(items)
+        {scored, [_ | _]} = Engine.retain_reply_scores(engine, person, placement.entries)
+        {shown, _} = Placement.client_view(scored, person, placement, placement.entries, replies)
+        {:ok, {Resources.item_id(scored.messages[key]), Resources.ranks(scored, person, shown, keys)}}
+      end)
+
+      endpoint = "https://fixture.example.test/compose"
+      assert {:ok, %{algorithm_id: "jev-set"}} =
+        InstanceSettings.save(authority, {"jev-set", endpoint, "fixture-model"}, 2_000_000_000_000)
+      assert {:ok, :ok} = with_selected_fixture_lock(fn _ ->
+        assert {:ok, %{entries: :jev_fallback, revision: 1}} = SelectedRankView.state(person)
+        assert {:error, :rank_projection_unavailable} = SelectedRankView.read(person)
+        assert {:ok, %{"entries" => public}} = EntryViews.page(person, item, nil, {:ok, 20})
+        assert %{"priority" => priority} =
+          Enum.find(public, &(&1["kind"] == "reply" and &1["author"] == "origin"))
+        assert priority == %{"level" => "normal"}
+        ids = Map.keys(expected)
+        addresses = Enum.map(ids, &Attributes.key({person, &1}))
+        assert {:ok, %{rows: rows}} = Transaction.query("""
+          SELECT body FROM harklight.compatibility_facts
+          WHERE family='client_ranks' AND address=ANY($1::bytea[])
+          """, [addresses])
+        actual = Map.new(rows, fn [body] ->
+          assert {:ok, [^person, id, _key, json]} = Attributes.decode(body)
+          {id, json}
+        end)
+        assert actual == Map.new(expected, fn {id, rank} -> {id, JSON.encode!(rank)} end)
+        {:ok, :ok}
+      end)
+
+      assert {:ok, %{algorithm_id: "baseline"}} =
+        InstanceSettings.save(authority, {"baseline", endpoint, "fixture-model"}, 2_000_000_000_001)
+      assert {:ok, %{algorithm_id: "jev-set"}} =
+        InstanceSettings.save(authority, {"jev-set", endpoint, "fixture-model"}, 2_000_000_000_002)
+      assert {:ok, %{entries: :jev_fallback, revision: 3}} =
+        with_selected_fixture_lock(fn _ -> SelectedRankView.state(person) end)
     end
 
     defp seed_legacy_advisory(path, origin) do
