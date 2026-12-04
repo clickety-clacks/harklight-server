@@ -71,10 +71,12 @@ for rel in sorted(json.load(open(bundle + "/material-map.json"))):
     dst = os.path.join(stage, "root", rel); os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst)
     d = open(dst, "rb").read()
     files.append({"path": rel, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()})
-if bad == "drop" and files:
-    files.pop()
 complete = {"import_id": "imp-1", "source_sha256": "a" * 64, "schema_sha256": "b" * 64, "files": files}
 cp = os.path.join(stage, "COMPLETE.json"); json.dump(complete, open(cp, "w"))
+# Keep the saved comparison and immutable validation digest unchanged.
+# Remove actual staged bytes so the installer reaches its inventory check.
+if bad == "drop" and files:
+    os.unlink(os.path.join(stage, "root", files[0]["path"]))
 print(json.dumps({"root": os.path.join(stage, "root"), "manifest_sha256": hashlib.sha256(open(cp, "rb").read()).hexdigest(), "files": files}))
 PY
 )"
