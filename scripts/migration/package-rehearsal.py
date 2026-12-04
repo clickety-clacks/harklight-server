@@ -259,6 +259,23 @@ durable_json(identity_file, identity)
 ready_file = root / 'ready.json'
 
 
+def replace_fixture_publication_digest(previous, replacement):
+    assert all(re.fullmatch(r'[a-f0-9]{64}', value) for value in (previous, replacement))
+    # A restored fixture can have a different immutable publication. Model
+    # that replacement in one transaction with the named trigger restored
+    # before any runtime connection can observe the different digest.
+    updated = sql(f"""BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        ALTER TABLE harklight.serve_publication DISABLE TRIGGER serve_publication_transition;
+        UPDATE harklight.serve_publication
+        SET serve_validation_sha256 = decode('{replacement}', 'hex')
+        WHERE singleton AND serve_validation_sha256 = decode('{previous}', 'hex')
+        RETURNING encode(serve_validation_sha256, 'hex');
+        ALTER TABLE harklight.serve_publication ENABLE TRIGGER serve_publication_transition;
+        COMMIT;""")
+    assert replacement in updated.splitlines(), 'expected one fixture publication replacement'
+
+
 def startup(invocation_id, cutoff, *, verify_reconnect=False):
     durable_json(identity_file, cutoff)
     with socket.socket() as device, socket.socket() as web:
@@ -311,8 +328,9 @@ def startup(invocation_id, cutoff, *, verify_reconnect=False):
             if verify_reconnect:
                 # Simulate a different restored publication before recycling
                 # every runtime socket. The old server must withdraw readiness.
-                sql("""UPDATE harklight.serve_publication
-                    SET serve_validation_sha256 = decode(repeat('01', 32), 'hex')""")
+                original_digest = publication['serve_validation_sha256']
+                different_digest = ('0' if original_digest[0] != '0' else '1') + original_digest[1:]
+                replace_fixture_publication_digest(original_digest, different_digest)
                 try:
                     closed = sql("""SELECT pg_terminate_backend(pid, 5000)
                         FROM pg_stat_activity
@@ -325,8 +343,7 @@ def startup(invocation_id, cutoff, *, verify_reconnect=False):
                             probe.settimeout(1)
                             assert probe.connect_ex(('127.0.0.1', port)) != 0
                 finally:
-                    sql(f"""UPDATE harklight.serve_publication
-                        SET serve_validation_sha256 = decode('{publication["serve_validation_sha256"]}', 'hex')""")
+                    replace_fixture_publication_digest(different_digest, original_digest)
         finally:
             if server.poll() is None:
                 os.killpg(server.pid, signal.SIGTERM)
