@@ -87,6 +87,39 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
 
   def lock_target(_, _), do: {:error, :not_found}
 
+  # The item lookup and the engine request ID bind different things. The
+  # request ID must identify exactly one visible ordinary item for this person.
+  def lock_no_comment_target(person, item, request_id) do
+    with {:ok, %{key: {^person, _, ^request_id}} = row} <- lock_target(person, item),
+         {:ok, %{rows: candidates}} <- Transaction.query(
+           """
+           SELECT recipient.item_id, recipient.attributes
+           FROM harklight.messages AS message
+           JOIN harklight.message_recipients AS recipient
+             ON recipient.person_id = message.person_id AND recipient.message_id = message.id
+           WHERE message.person_id = $1 AND message.kind = 'ordinary' AND message.message_id = $2
+           """,
+           [person, request_id]
+         ),
+         {:ok, [^item]} <- visible_candidates(candidates) do
+      {:ok, row}
+    else
+      {:ok, _} -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp visible_candidates(candidates) do
+    Enum.reduce_while(candidates, {:ok, []}, fn [item, attributes], {:ok, visible} ->
+      case Items.recipient_attributes(attributes) do
+        {:ok, _} when visible == [] -> {:cont, {:ok, [item]}}
+        {:ok, _} -> {:halt, {:error, :not_found}}
+        {:error, :not_found} -> {:cont, {:ok, visible}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
   defp eligible_item(person, "i" <> _ = item, revision, transition) do
     with {:ok, row} <- lock_target(person, item),
          :eligible <- BulkSeen.eligible(row.record, revision),

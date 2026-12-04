@@ -69,6 +69,38 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     end
   end
 
+  # The client receipt wraps this operation. The engine frame carries no
+  # operation ID and creates no separate engine success receipt.
+  def persist_no_comment(
+        item,
+        %{person: person, kind: kind, key: actor_key} = actor,
+        %{"type" => "answer_no_comment", "request_id" => request_id, "request_revision" => revision} = frame,
+        at
+      )
+      when kind in [:device, :browser] and is_binary(actor_key) and is_binary(request_id) and
+             request_id != "" and is_integer(revision) and revision > 0 and map_size(frame) == 3 do
+    with {:ok, row} <- OrdinarySeen.lock_no_comment_target(person, item, request_id),
+         false <- Engine.due_default?(row.record, at) do
+      case Engine.no_comment_decision(row.record, row.key, actor, revision) do
+        :commit ->
+          build = &Engine.no_comment_terminal(actor, nil, &1, at)
+          follow = fn _row, terminal ->
+            {:ok, %{"seq" => terminal.seq, "terminal_kind" => "no_comment"}}
+          end
+
+          commit(row, build, follow, at, &BaselineRanks.refresh_current/4)
+
+        {:duplicate, reply} -> {:ok, reply}
+        {:error, reason, field, terminal} -> {:error, {reason, field, terminal}}
+      end
+    else
+      true -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  def persist_no_comment(_, _, _, _), do: {:error, :unsupported}
+
   defp explicit_answer_scope(
          %{key: {person, sender, message}, record: %{terminal: nil, revision: revision} = record},
          %{person: person, kind: kind, key: key},

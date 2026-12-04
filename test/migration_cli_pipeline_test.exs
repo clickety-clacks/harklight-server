@@ -1049,6 +1049,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_selected_bounce_reply_scores(key, expected.item, replacement, expected.terminal.at)
         verify_imported_explicit_answer(source, key, replacement, state, :comment)
         verify_imported_explicit_answer(source, key, replacement, state, :due_default)
+        verify_imported_explicit_answer(source, key, replacement, state, :no_comment)
 
         assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
           assert {:ok, %{revision: 1, entries: ^replacement} = view} = SelectedRankView.read(person)
@@ -1076,7 +1077,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       op = "b56d74ed-0747-445a-841e-d629c86ef188"
       text = "Synthetic explicit answer"
-      expected = selected_seen_oracle(source, key, op, entries, "explicit-#{mode}", {mode, text})
+      answer = if mode == :no_comment, do: :no_comment, else: {mode, text}
+      expected = selected_seen_oracle(source, key, op, entries, "explicit-#{mode}", answer)
       item = expected.item
       at = expected.terminal.at
       actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
@@ -1134,6 +1136,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
               WHERE person_id=$1 AND origin_key=$2 AND position=$3
               """, [person, row.record.origin, position])
             assert {:ok, ^delivery} = Attributes.decode(body)
+
+          :no_comment ->
+            verify_no_comment_receipt(actor, item, no_comment, op, at, expected, project)
         end
         assert {:ok, %{record: %{terminal: terminal}}} = OrdinarySeen.lock_target(person, item)
         assert terminal == expected.terminal
@@ -1152,6 +1157,65 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end)
 
       assert selected_seen_rows() == before
+    end
+
+    defp verify_no_comment_receipt(actor, item, frame, op, at, expected, project) do
+      alias AttentionServer.ClientAPI.Idempotency
+      alias AttentionServer.Repository.Postgres.{Attributes, Operations, SeenAnswer, Transaction}
+
+      person = actor.person
+      assert {:error, :not_found} =
+        SeenAnswer.persist_no_comment(item, %{actor | person: @stale_selected_person}, frame, at)
+      assert {:error, :not_found} =
+        SeenAnswer.persist_no_comment(item, actor, %{frame | "request_id" => "unbound"}, at)
+      assert {:error, {"stale_revision", "request_revision", %{"current_revision" => 1}}} =
+        SeenAnswer.persist_no_comment(item, actor, %{frame | "request_revision" => 2}, at)
+
+      # Only this disposable transaction changes the sibling's external ID.
+      # Both visible items now match an unqualified request ID.
+      assert {:ok, %{rows: [[id]]}} = Transaction.query("""
+        UPDATE harklight.messages SET sender_id='app:ambiguous', message_id=$3
+        WHERE person_id=$1 AND sender_id=$2 AND message_id='sibling' AND kind='ordinary'
+        RETURNING id
+        """, [person, @selected_sender, frame["request_id"]])
+      assert {:error, :not_found} = SeenAnswer.persist_no_comment(item, actor, frame, at)
+      assert {:ok, %{num_rows: 1}} = Transaction.query("""
+        UPDATE harklight.messages SET sender_id=$2, message_id='sibling' WHERE id=$1
+        """, [id, @selected_sender])
+
+      seq = expected.terminal.seq
+      path = ["items", item, "answer"]
+      digest = Idempotency.digest("POST", path, %{"request_revision" => 1}) |> Base.decode16!(case: :lower)
+      changed = Idempotency.digest("POST", path, %{"request_revision" => 2}) |> Base.decode16!(case: :lower)
+      scope = {person, "", op}
+
+      write = fn ->
+        assert {:ok, %{"seq" => ^seq, "terminal_kind" => "no_comment"}} =
+          SeenAnswer.persist_no_comment(item, actor, frame, at)
+        {:ok, 200, %{"item_id" => item}}
+      end
+
+      assert {:ok, {200, body, false}} = Operations.execute_client(scope, digest, at, write, project)
+      assert {:ok, {200, ^body, true}} =
+        Operations.execute_client(scope, digest, at, fn -> flunk("the completed key must replay") end, project)
+      assert {:error, :idempotency_conflict} =
+        Operations.execute_client(scope, changed, at, fn -> flunk("a changed request must conflict") end, project)
+
+      assert {:ok, %{"seq" => ^seq, "terminal_kind" => "no_comment", "duplicate" => true}} =
+        SeenAnswer.persist_no_comment(item, actor, frame, at)
+      assert {:error, {"closed", nil, terminal}} =
+        SeenAnswer.persist_no_comment(item, %{actor | key: "synthetic-selected-device"}, frame, at)
+      assert terminal == expected.refused_terminal
+      assert {:ok, %{rows: []}} = Transaction.query("""
+        SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1
+        """, [Attributes.key({:row, :receipts, {person, actor.key, op}})])
+
+      {position, delivery} = expected.origin_entry
+      assert {:ok, %{rows: [[stored]]}} = Transaction.query("""
+        SELECT body FROM harklight.origin_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND position=$3
+        """, [person, "synthetic-selected-device", position])
+      assert {:ok, ^delivery} = Attributes.decode(stored)
     end
 
     defp verify_selected_cas_refusal(actor, item, operation, at, before) do
@@ -1304,18 +1368,21 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, ^keys} = ChangeLog.rank_keys(store, person)
         assert {:ok, ^before, false} = ChangeLog.rank_page(store, person, nil, 10)
 
-        {path, value} =
+        {command, value} =
           case answer do
+            :no_comment ->
+              {%{"type" => "answer_no_comment", "request_id" => external, "request_revision" => 1}, nil}
+
             :seen ->
               %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
-              {"choice", value}
+              {%{"type" => "answer", "sender_id" => sender, "message_id" => external,
+                "request_revision" => 1, "answer" => value, "answer_path" => "choice", "op_id" => operation}, value}
 
             {mode, text} when mode in [:comment, :due_default] ->
-              {"comment", text}
+              {%{"type" => "answer", "sender_id" => sender, "message_id" => external,
+                "request_revision" => 1, "answer" => text, "answer_path" => "comment", "op_id" => operation}, text}
           end
 
-        command = %{"type" => "answer", "sender_id" => sender, "message_id" => external,
-          "request_revision" => 1, "answer" => value, "answer_path" => path, "op_id" => operation}
         at = if match?({:due_default, _}, answer), do: @selected_default_at, else: record.accepted_at + 1_000
         {engine, response, touched} = Engine.with_touches(store.engine, fn engine ->
           Engine.request_command(engine, @selected_reader, command, at)
@@ -1330,6 +1397,15 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
               assert {:error, "closed", nil, snapshot} = response
               assert %{state: "answered", by: "default", actor_kind: :server, op_id: nil} = terminal
               refute Map.has_key?(answered.engine.receipts, {person, @selected_reader, operation})
+              snapshot
+
+            :no_comment ->
+              assert {:ok, %{"seq" => seq, "terminal_kind" => "no_comment"}} = response
+              assert %{seq: ^seq, kind: "no_comment", answer_present: false, op_id: nil} = terminal
+              assert {^engine, {:ok, %{"seq" => ^seq, "duplicate" => true}}} =
+                Engine.request_command(engine, @selected_reader, command, at)
+              assert {^engine, {:error, "closed", nil, snapshot}} =
+                Engine.request_command(engine, "synthetic-selected-device", command, at)
               snapshot
 
             _ ->
@@ -1356,13 +1432,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           refused_terminal: refused_terminal}
 
         case answer do
-          {mode, _} when mode in [:comment, :due_default] ->
+          :seen -> result
+
+          _ ->
             assert {:ok, %{"terminal" => terminal}} =
               AgentResources.message(%{store: answered}, {person, record.origin}, key)
             %{high: position, entries: feed} = answered.engine.origin_feeds[{person, record.origin}]
             Map.merge(result, %{agent_terminal: terminal, origin_entry: {position, Map.fetch!(feed, position)}})
-
-          :seen -> result
         end
       after
         Store.close(store)
