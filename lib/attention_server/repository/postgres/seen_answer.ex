@@ -68,7 +68,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
           end
       end
 
-    commit(row, :default, build, follow, at, &BaselineRanks.refresh/4)
+    commit(row, :default, build, follow, at, &BaselineRanks.refresh_current/4)
   end
 
   defp commit(%{key: {person, _, _} = key, record: record} = row, kind, build, follow, at, project) do

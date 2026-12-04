@@ -653,11 +653,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_imported_selected_seen(source, %{generation: generation, entries: entries}, replacement) do
-      alias AttentionServer.{Engine, Placement}
       alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Migration.ImportInboxRanks
       alias AttentionServer.Repository.Postgres.{
-        Attributes, BaselineRanks, InboxCounts, InboxRanks, OrdinarySeen, Transaction
+        Attributes, BaselineRanks, InboxCounts, InboxRanks, OrdinarySeen, SelectedRankView, Transaction
       }
 
       person = @selected_person
@@ -673,116 +672,86 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
       query = &Transaction.query/2
 
-      Repo.checkout(fn ->
-        assert {:ok, _} = query.("""
-          CREATE TEMP TABLE fixture_selected_view (
-            person_id text PRIMARY KEY,
-            revision bigint NOT NULL,
-            entries jsonb
-          ) ON COMMIT PRESERVE ROWS
-          """, [])
+      assert {:ok, %{rows: [[source_digest, body]]}} = query.("""
+        SELECT imported.source_sha256, selected.body
+        FROM harklight.import_state AS imported
+        JOIN harklight.compatibility_facts AS selected
+          ON selected.family=$1 AND selected.address=$2
+        WHERE imported.singleton AND imported.phase='validated'
+        """, [ImportInboxRanks.selected_family(), person_address])
+      assert {:ok, [^source_digest, ^generation, payload]} = Attributes.decode(body)
+      assert {1, ^entries} = :erlang.binary_to_term(payload, [:safe])
 
-        try do
-          assert {:ok, %{rows: [[source_digest, body]]}} = query.("""
-            SELECT imported.source_sha256, selected.body
-            FROM harklight.import_state AS imported
-            JOIN harklight.compatibility_facts AS selected
-              ON selected.family=$1 AND selected.address=$2
-            WHERE imported.singleton AND imported.phase='validated'
-            """, [ImportInboxRanks.selected_family(), person_address])
-          assert {:ok, [^source_digest, ^generation, payload]} = Attributes.decode(body)
-          assert {1, ^entries} = :erlang.binary_to_term(payload, [:safe])
+      assert {:ok, {head, prior, keys, seed}} = with_selected_fixture_lock(fn head ->
+        assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(person)
+        assert {:ok, %{revision: 0, entries: ^entries} = seed} = SelectedRankView.read(person)
+        assert {:ok, %{ranks: prior, keys: keys}} =
+          BaselineRanks.verify_selected(query, person, entries)
+        {:ok, {head, prior, keys, seed}}
+      end)
 
-          assert {:ok, {head, prior, keys}} = with_selected_fixture_lock(fn head ->
-            assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(person)
-            assert {:ok, %{ranks: prior, keys: keys}} =
-              BaselineRanks.verify_selected(query, person, entries)
-            assert {:ok, %{num_rows: 1}} = query.(
-              "INSERT INTO pg_temp.fixture_selected_view VALUES ($1,1,$2)",
-              [person, Attributes.encode(entries)])
-            {:ok, {head, prior, keys}}
-          end)
+      try do
+        assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
+          assert {:ok, %{ranks: ^prior, keys: ^keys}} =
+            BaselineRanks.verify_selected(query, person, replacement)
+          with :ok <- SelectedRankView.replace(seed, replacement), do: {:ok, :ok}
+        end)
 
-          assert {:ok, 2} = with_selected_fixture_lock(fn ^head ->
-            assert {:ok, ^entries} = read_fixture_selected_view(1)
-            assert {:ok, %{ranks: ^prior, keys: ^keys}} =
-              BaselineRanks.verify_selected(query, person, replacement)
-            write_fixture_selected_view(1, Attributes.encode(replacement))
-          end)
+        assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
+          assert {:error, :rank_projection_unavailable} = SelectedRankView.replace(seed, entries)
+          assert {:ok, %{revision: 1, entries: ^replacement}} = SelectedRankView.read(person)
+          assert {:ok, %{ranks: ^prior, keys: ^keys}} =
+            BaselineRanks.verify_selected(query, person, replacement)
+          {:ok, :ok}
+        end)
 
-          # The stored rows and stream head still describe the same public
-          # layout even though the current retained order has changed.
-          assert {:ok, before} = with_selected_fixture_lock(fn ^head ->
-            assert {:ok, ^replacement} = read_fixture_selected_view(2)
-            assert {:ok, %{engine: before, ranks: ^prior, keys: ^keys}} =
-              BaselineRanks.verify_selected(query, person, replacement)
-            {:ok, before}
-          end)
+        state = selected_seen_rows()
+        mark = fn revision ->
+          project = fn %{key: ^key, id: message_id} = row, terminal, entry, at ->
+            assert terminal == expected.terminal
+            assert {:ok, %{rows: [[encoded]]}} =
+              query.("SELECT terminal FROM harklight.messages WHERE id=$1", [message_id])
+            assert {:ok, ^terminal} = Attributes.decode(encoded)
 
-          state = selected_seen_rows()
-          mark = fn revision ->
-            project = fn %{key: ^key, epoch: epoch, id: message_id}, terminal, _entry, at ->
-              assert terminal == expected.terminal
-              assert {:ok, %{rows: [[encoded]]}} =
-                query.("SELECT terminal FROM harklight.messages WHERE id=$1", [message_id])
-              assert {:ok, ^terminal} = Attributes.decode(encoded)
-              assert {:ok, rank_head} = Transaction.lock_stream({person, ""}, epoch)
-
-              with {:ok, current} <- read_fixture_selected_view(revision) do
-                after_answer = Engine.put_message(before, key, %{before.messages[key] | terminal: terminal})
-                {items, replies} = Placement.ranking_projection(after_answer, person)
-                retained = Placement.place("jev-set", items, current, nil)
-                assert retained == expected.retained
-                view = %{algorithm: "jev-set", basis: "selected"}
-                {shown, ^retained} = Placement.client_view(after_answer, person, view, retained, replies)
-                ranks = Resources.ranks(after_answer, person, shown, keys)
-                assert ranks == expected.ranks
-                InboxRanks.replace(person, after_answer, prior, ranks, rank_head, at)
-              end
+            case SelectedRankView.read(person) do
+              {:ok, %{revision: ^revision}} -> BaselineRanks.refresh_current(row, terminal, entry, at)
+              {:ok, _} -> {:error, :stale_selected_revision}
+              error -> error
             end
-
-            OrdinarySeen.answer(person, expected.item, 1, actor, operation, expected.terminal.at, project)
           end
-
-          assert {:error, :stale_selected_revision} = Transaction.run([], fn _ -> mark.(1) end)
-          assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
-            assert {:ok, ^replacement} = read_fixture_selected_view(2)
-            assert selected_seen_rows() == state
-            {:ok, :ok}
-          end)
-
-          assert {:error, :selected_seen_fixture} = Transaction.run([], fn _ ->
-            assert {:ok, :marked} = mark.(2)
-            assert {:ok, :already_seen} = mark.(2)
-            assert {:ok, %{keys: actual_keys}} =
-              BaselineRanks.verify_selected(query, person, expected.retained)
-            assert actual_keys == Resources.rank_unit_keys(expected.ranks)
-            assert {:ok, expected.counts} == InboxCounts.read(person)
-            assert {:error, :rank_projection_unavailable} =
-              BaselineRanks.verify_selected(query, person, replacement)
-            assert {:ok, 3} = write_fixture_selected_view(2, nil)
-            {:error, :selected_seen_fixture}
-          end)
-
-          assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
-            assert {:ok, ^replacement} = read_fixture_selected_view(2)
-            assert selected_seen_rows() == state
-            assert {:ok, %{ranks: ^prior, keys: ^keys}} =
-              BaselineRanks.verify_selected(query, person, entries)
-            assert {:error, :rank_projection_unavailable} = InboxRanks.verified_basis(person)
-            {:ok, :ok}
-          end)
-
-          assert {:ok, 3} = with_selected_fixture_lock(fn ^head ->
-            write_fixture_selected_view(2, nil)
-          end)
-          assert {:error, :selected_view_unavailable} = with_selected_fixture_lock(fn ^head ->
-            read_fixture_selected_view(3)
-          end)
-        after
-          assert {:ok, _} = query.("DROP TABLE pg_temp.fixture_selected_view", [])
+          OrdinarySeen.answer(person, expected.item, 1, actor, operation, expected.terminal.at, project)
         end
-      end, timeout: 30_000)
+
+        assert {:error, :stale_selected_revision} = Transaction.run([], fn _ -> mark.(0) end)
+        assert selected_seen_rows() == state
+
+        assert {:error, :selected_seen_fixture} = Transaction.run([], fn _ ->
+          assert {:ok, :marked} = mark.(1)
+          retained = expected.retained
+          assert {:ok, %{revision: 2, entries: ^retained}} = SelectedRankView.read(person)
+          assert {:ok, :already_seen} = mark.(2)
+          assert {:ok, %{keys: actual_keys, ranks: ranks}} =
+            BaselineRanks.verify_selected(query, person, retained)
+          assert ranks == expected.ranks
+          assert actual_keys == Resources.rank_unit_keys(expected.ranks)
+          assert {:ok, expected.counts} == InboxCounts.read(person)
+          {:error, :selected_seen_fixture}
+        end)
+
+        assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
+          assert {:ok, %{revision: 1, entries: ^replacement} = view} = SelectedRankView.read(person)
+          assert selected_seen_rows() == state
+          with :ok <- SelectedRankView.replace(view, nil), do: {:ok, :ok}
+        end)
+        assert {:error, :rank_projection_unavailable} = with_selected_fixture_lock(fn ^head ->
+          SelectedRankView.read(person)
+        end)
+      after
+        assert {:ok, _} = query.("""
+          DELETE FROM harklight.compatibility_facts
+          WHERE family='runtime_selected_rank_view' AND address=$1
+          """, [person_address])
+      end
     end
 
     defp selected_seen_rows do
@@ -1122,30 +1091,6 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       scope = {@selected_person, ""}
       Transaction.run([scope], fn heads -> operation.(Map.fetch!(heads, scope)) end)
-    end
-
-    defp read_fixture_selected_view(revision) do
-      alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
-
-      assert {:ok, %{rows: rows}} = Transaction.query(
-        "SELECT entries FROM pg_temp.fixture_selected_view WHERE person_id=$1 AND revision=$2",
-        [@selected_person, revision])
-
-      case rows do
-        [] -> {:error, :stale_selected_revision}
-        [[nil]] -> {:error, :selected_view_unavailable}
-        [[body]] -> Attributes.decode(body)
-      end
-    end
-
-    defp write_fixture_selected_view(revision, body) do
-      alias AttentionServer.Repository.Postgres.Transaction
-
-      assert {:ok, %{rows: [[next]]}} = Transaction.query("""
-        UPDATE pg_temp.fixture_selected_view SET revision=revision+1, entries=$3
-        WHERE person_id=$1 AND revision=$2 RETURNING revision
-        """, [@selected_person, revision, body])
-      {:ok, next}
     end
 
     defp verify_empty_rank_extension(tx, identity, root) do

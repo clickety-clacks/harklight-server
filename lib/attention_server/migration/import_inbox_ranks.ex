@@ -3,11 +3,10 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
 
   alias AttentionServer.JSON
   alias AttentionServer.Migration.{Bundle, Frames, ImportRows, ImportSession}
-  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, InboxRanks}
+  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, InboxRanks, SelectedRankView}
 
   @basis_table "client_rank_basis"
   @selected_table "client_selected_ranks"
-  @selected_family "ordinary_inbox_selected_rank"
 
   def run(db, identity, root) do
     with {:ok, manifest, summary} <- Bundle.verify(root),
@@ -25,7 +24,7 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
     [InboxRanks.basis_family(), selected_family() | Enum.map(projections(), &elem(&1, 1))]
   end
 
-  def selected_family, do: @selected_family
+  def selected_family, do: SelectedRankView.source_family()
 
   def checkpoint_families do
     Enum.map([@basis_table, @selected_table | Enum.map(projections(), &elem(&1, 0))], &checkpoint_family/1)
@@ -108,7 +107,7 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
 
   defp selected_projection(identity, manifest) do
     generation = get_in(manifest, [:source, :anchor, :generation])
-    {@selected_table, @selected_family, &selected_fact(&1, &2, generation, identity.source)}
+    {@selected_table, selected_family(), &selected_fact(&1, &2, generation, identity.source)}
   end
 
   defp selected_fact(db, [person, generation, payload], generation, source)
@@ -117,10 +116,10 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
     query = &ImportSession.query(db, &1, &2)
     address = Attributes.key(person)
 
-    with {:ok, entries} <- decode_selected(payload),
+    with {:ok, entries} <- SelectedRankView.decode_source(payload),
          :ok <- selected_person(query, address, person),
          {:ok, _verified} <- BaselineRanks.verify_selected(query, person, entries) do
-      {:ok, {@selected_family, address, Attributes.encode([source, generation, payload])}}
+      {:ok, {selected_family(), address, Attributes.encode([source, generation, payload])}}
     else
       :skip -> :skip
       {:error, :rank_projection_unavailable} -> :skip
@@ -129,15 +128,6 @@ defmodule AttentionServer.Migration.ImportInboxRanks do
   end
 
   defp selected_fact(_db, _row, _generation, _source), do: :skip
-
-  defp decode_selected(payload) do
-    case :erlang.binary_to_term(payload, [:safe, :used]) do
-      {{1, entries}, used} when is_list(entries) and used == byte_size(payload) -> {:ok, entries}
-      _ -> :skip
-    end
-  rescue
-    ArgumentError -> :skip
-  end
 
   defp selected_person(query, address, person) do
     ready = Attributes.encode(true)

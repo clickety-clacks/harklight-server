@@ -3,7 +3,14 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
   alias AttentionServer.{Engine, JSON, Placement}
   alias AttentionServer.ClientAPI.Resources
-  alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks, Repo, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{
+    Attributes,
+    InboxRanks,
+    Repo,
+    SelectedRankView,
+    Settings,
+    Transaction
+  }
 
   @page_size 256
   @message_fields ~w(message_type progress urgency by_when alarm thread)
@@ -45,7 +52,10 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          do: refresh(row, terminal, entry, at, basis)
   end
 
-  def remove(row, at), do: reproject(row, :bounced, :baseline, at)
+  def refresh_current(row, terminal, _entry, at),
+    do: reproject(row, {:answered, terminal}, :current, at)
+
+  def remove(row, at), do: reproject(row, :bounced, :current, at)
 
   # Used by the stopped importer with its checked-out connection. This compares
   # a retained selected order without making it available to Seen writes.
@@ -68,18 +78,17 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     scope = {person, ""}
 
     with true <- Repo.in_transaction?(),
-         {:ok, %{attributes: settings}} <- Settings.for_person(person),
-         {:ok, view} <- known_view(basis, Map.get(settings, :algorithm_choices, "baseline")),
          {:ok, head} <- Transaction.lock_stream(scope, epoch),
+         {:ok, %{attributes: settings}} <- Settings.for_person(person),
+         {:ok, view} <- current_view(basis, Map.get(settings, :algorithm_choices, "baseline"), person),
          :ok <- InboxRanks.source_ready(person),
          :ok <- InboxRanks.require_order(person),
-         {:ok, next, prior, keys} <- rank_snapshot(&Transaction.query/2, person, false),
+         {:ok, next, prior, keys} <-
+           rank_snapshot(&Transaction.query/2, person, is_map(view)),
          {:ok, prior_record} <- before_record(next.messages[key], transition),
          previous = Engine.put_message(next, key, prior_record),
-         :ok <- check_prior(prior, rank(previous, person, keys, view)),
          ^keys <- Resources.rank_unit_keys(prior),
-         ranks = rank(next, person, keys, view),
-         :ok <- InboxRanks.replace(person, next, prior, ranks, head, at) do
+         :ok <- replace(person, view, previous, next, prior, keys, head, at) do
       :ok
     else
       false -> {:error, :transaction_required}
@@ -87,6 +96,45 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
       _ -> {:error, :rank_projection_unavailable}
     end
   end
+
+  defp replace(person, %{entries: entries} = view, previous, next, prior, keys, head, at) do
+    {previous_items, previous_replies} = Placement.ranking_projection(previous, person)
+    {items, replies} = Placement.ranking_projection(next, person)
+    selected = %{algorithm: "jev-set", basis: "selected", entries: entries}
+
+    with true <- exact_selected_entries?(previous_items, entries),
+         :ok <- check_prior(prior, render_ranks(previous, person, keys, selected, previous_replies)),
+         :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior),
+         retained = Placement.place("jev-set", items, entries, nil),
+         {scored, []} <- Engine.retain_reply_scores(next, person, retained),
+         true <- scored.reply_group_history == next.reply_group_history,
+         ranks = render_ranks(scored, person, keys, %{selected | entries: retained}, replies),
+         :ok <- InboxRanks.replace(person, scored, prior, ranks, head, at),
+         :ok <- SelectedRankView.replace(view, retained) do
+      :ok
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp replace(person, view, previous, next, prior, keys, head, at) do
+    with :ok <- check_prior(prior, rank(previous, person, keys, view)) do
+      InboxRanks.replace(person, next, prior, rank(next, person, keys, view), head, at)
+    end
+  end
+
+  defp current_view(:current, "baseline", _person), do: known_view(:baseline, "baseline")
+
+  defp current_view(:current, "jev-set", person) do
+    case InboxRanks.verified_basis(person) do
+      {:ok, :jev_fallback} -> known_view(:jev_fallback, "jev-set")
+      {:error, :rank_projection_unavailable} -> SelectedRankView.read(person)
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp current_view(basis, choice, _person), do: known_view(basis, choice)
 
   defp rank_snapshot(query, person, selected?) do
     with {:ok, items} <- pages(query, @item_page, person, "", &decode_item(person, &1)),
