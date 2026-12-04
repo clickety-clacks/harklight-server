@@ -30,6 +30,7 @@ defmodule AttentionServer.HeadlessTLS do
       when is_binary(name) and is_binary(ca_file) and is_integer(port) and port in 1..65_535 do
     options = [
       versions: [:"tlsv1.3"],
+      supported_groups: AttentionServer.TLS.groups(),
       verify: :verify_peer,
       cacertfile: String.to_charlist(ca_file),
       server_name_indication: String.to_charlist(name),
@@ -135,6 +136,7 @@ defmodule AttentionServer.HeadlessTLS do
       mode: :passive,
       transport_opts: [
         versions: [:"tlsv1.3"],
+        supported_groups: AttentionServer.TLS.groups(),
         cacertfile: endpoint.ca_file,
         certfile: certificate,
         keyfile: key,

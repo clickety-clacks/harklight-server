@@ -454,8 +454,9 @@ remains false until integration and rehearsal gates pass. Activation is unavaila
 `harklight-migration capabilities` is a read-only availability probe, with no
 receipt or database access. Contract version 1 returns `commands` and
 `migration_ready`; the latter is currently false. Installers must require true
-and all of export, verify, import, status and validate before any
-migration side effect. The installer stops at validated; activation is a
+and all of export, verify, import, status, validate and prepare-bulk-seen before
+any migration side effect. The installer validates, then prepares Bulk Seen while
+the database stays in the validated phase; activation is a
 separate operation and is not part of that capability probe. A supported `status` alone is insufficient. Missing
 receipts return the stable `receipt_missing` refusal (exit 2), not an availability
 signal. The readiness flag will change only with the implemented full pipeline.
@@ -779,7 +780,12 @@ validation digest and verified `material` description.
 Rerunning import while loading resumes committed checkpoints. After validated
 publication it rechecks the complete report and returns the same validated
 identity, without reopening writes or repairing material. This recovers a lost
-validation response before an installer completion marker. Active imports refuse.
+validation response before an installer completion marker. Once
+`prepare-bulk-seen` has started, import and validate refuse with
+`import_rank_preparation_started`; the installer preserves the earlier validation
+identity and uses status plus repeatable preparation on resume. The preparation
+report carries that same validation digest and each account's outcome; it does
+not replace the sealed import report. Active imports refuse.
 Non-retryable errors remain exit 2 with a stable code; success is one contract-version-1 JSON
 object. No command starts Server, edits backend configuration, contacts providers
 or activates PostgreSQL. Capabilities lists import and validate, but

@@ -288,7 +288,11 @@ defmodule AttentionServer.APNS do
              hostname: endpoint.hostname,
              timeout: @connect_timeout,
              mode: :passive,
-             transport_opts: [verify: :verify_peer, cacerts: endpoint.cacerts]
+             transport_opts: [
+               supported_groups: AttentionServer.TLS.groups(),
+               verify: :verify_peer,
+               cacerts: endpoint.cacerts
+             ]
            ),
          {:ok, conn, ref} <-
            Mint.HTTP2.request(conn, "POST", path, headers, JSON.encode!(push.payload)),
