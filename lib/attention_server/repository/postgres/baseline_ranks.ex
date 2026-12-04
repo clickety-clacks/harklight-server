@@ -6,6 +6,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   alias AttentionServer.Repository.Postgres.{
     Attributes,
     InboxRanks,
+    ReplyScores,
     Repo,
     SelectedRankView,
     Settings,
@@ -17,7 +18,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   @item_page """
   SELECT recipient.item_id, message.sender_id, message.message_id, message.accepted_position,
          message.free_order, message.revision, message.terminal, message.attributes,
-         current_revision.body, original.body, read_position.position
+         current_revision.body, original.body, read_position.position,
+         message.origin_key, message.session_handle
   FROM harklight.message_recipients AS recipient
   JOIN harklight.messages AS message
     ON message.id = recipient.message_id AND message.person_id = recipient.person_id
@@ -88,7 +90,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          {:ok, prior_record} <- before_record(next.messages[key], transition),
          previous = Engine.put_message(next, key, prior_record),
          ^keys <- Resources.rank_unit_keys(prior),
-         :ok <- replace(person, view, previous, next, prior, keys, head, at) do
+         :ok <- replace(key, view, previous, next, prior, keys, head, at) do
       :ok
     else
       false -> {:error, :transaction_required}
@@ -97,7 +99,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     end
   end
 
-  defp replace(person, %{entries: entries} = view, previous, next, prior, keys, head, at) do
+  defp replace({person, _, _} = key, %{entries: entries} = view, previous, next, prior, keys, head, at) do
     {previous_items, previous_replies} = Placement.ranking_projection(previous, person)
     {items, replies} = Placement.ranking_projection(next, person)
     selected = %{algorithm: "jev-set", basis: "selected", entries: entries}
@@ -106,8 +108,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          :ok <- check_prior(prior, render_ranks(previous, person, keys, selected, previous_replies)),
          :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior),
          retained = Placement.place("jev-set", items, entries, nil),
-         {scored, []} <- Engine.retain_reply_scores(next, person, retained),
-         true <- scored.reply_group_history == next.reply_group_history,
+         {scored, changed} = Engine.retain_reply_scores(next, person, retained),
+         {:ok, head} <- ReplyScores.persist(next, scored, key, changed, head, at),
          ranks = render_ranks(scored, person, keys, %{selected | entries: retained}, replies),
          :ok <- InboxRanks.replace(person, scored, prior, ranks, head, at),
          :ok <- SelectedRankView.replace(view, retained) do
@@ -118,7 +120,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     end
   end
 
-  defp replace(person, view, previous, next, prior, keys, head, at) do
+  defp replace({person, _, _}, view, previous, next, prior, keys, head, at) do
     with :ok <- check_prior(prior, rank(previous, person, keys, view)) do
       InboxRanks.replace(person, next, prior, rank(next, person, keys, view), head, at)
     end
@@ -229,7 +231,9 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          attrs,
          body,
          original,
-         read
+         read,
+         origin,
+         session
        ])
        when is_integer(seq) and seq > 0 do
     with {:ok, message} when is_map(message) <- Attributes.decode(body),
@@ -249,6 +253,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
           free_order: order,
           revision: revision,
           terminal: terminal,
+          origin: origin,
+          session_handle: session,
           message: Map.take(message, @message_fields),
           revisions: %{1 => Map.take(first, ["thread"])}
         })

@@ -738,6 +738,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           {:error, :selected_seen_fixture}
         end)
 
+        verify_selected_bounce_reply_scores(key, expected.item, replacement, expected.terminal.at)
+
         assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
           assert {:ok, %{revision: 1, entries: ^replacement} = view} = SelectedRankView.read(person)
           assert selected_seen_rows() == state
@@ -752,6 +754,72 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           WHERE family='runtime_selected_rank_view' AND address=$1
           """, [person_address])
       end
+    end
+
+    defp verify_selected_bounce_reply_scores({person, sender, external} = key, item, entries, at) do
+      alias AttentionServer.{ChangeLog, Engine, Placement, ReplyPriority}
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.Postgres.{
+        Attributes, BaselineRanks, EntryViews, SelectedRankView, Streams, Transaction
+      }
+
+      person_scope = {person, ""}
+      origin = "synthetic-selected-device"
+      agent_scope = {person, origin}
+      streams = [person_scope, agent_scope]
+
+      assert {:error, :selected_bounce_fixture} = Transaction.run(streams, fn heads ->
+        assert {:ok, %{engine: engine, keys: keys}} =
+          BaselineRanks.verify_selected(&Transaction.query/2, person, entries)
+        record = Map.fetch!(engine.messages, key)
+        bumped = Map.put(record, "full_bounced_at_ms", at)
+        position = engine.reply_group_history[key].scores |> Map.keys() |> Enum.fetch!(0)
+        assert is_number(ReplyPriority.project(engine, key, position, record)["score"])
+
+        assert {:ok, %{"entries" => public}} = EntryViews.page(person, item, nil, {:ok, 20})
+        entry = Enum.find(public, &(&1["position"] == position))
+        assert [{entry_family, address, _}, _] = EntryViews.facts(person, item, [entry])
+
+        after_bounce = Engine.put_message(engine, key, bumped)
+        {items, replies} = Placement.ranking_projection(after_bounce, person)
+        retained = Placement.place("jev-set", items, entries, nil)
+        {scored, [{^person, ^position}]} = Engine.retain_reply_scores(after_bounce, person, retained)
+        view = %{algorithm: "jev-set", basis: "selected"}
+        {shown, ^retained} = Placement.client_view(scored, person, view, retained, replies)
+        ranks = Resources.ranks(scored, person, shown, keys)
+        priority = ReplyPriority.project(scored, key, position, bumped)
+        expected_history = scored.reply_group_history[key]
+
+        assert {:ok, %{rows: [[id, attrs]]}} = Transaction.query("""
+          SELECT id,attributes FROM harklight.messages
+          WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
+          """, [person, sender, external])
+        assert {:ok, attrs} = Attributes.decode(attrs)
+        assert {:ok, _} = Transaction.query("UPDATE harklight.messages SET attributes=$2 WHERE id=$1",
+          [id, Attributes.encode(Map.put(attrs, "full_bounced_at_ms", at))])
+        assert :ok = BaselineRanks.remove(%{key: key, epoch: 0}, at)
+
+        assert {:ok, %{entries: ^retained, revision: 2}} = SelectedRankView.read(person)
+        assert {:ok, %{ranks: actual}} =
+          BaselineRanks.verify_selected(&Transaction.query/2, person, retained)
+        assert JSON.encode!(actual) == JSON.encode!(ranks)
+        assert {:ok, %{rows: [[history]]}} = Transaction.query("""
+          SELECT body FROM harklight.compatibility_facts
+          WHERE family='reply_group_history' AND address=$1
+          """, [Attributes.key({:row, :reply_group_history, key})])
+        assert {:ok, ^expected_history} = Attributes.decode(history)
+
+        resource = ChangeLog.entry_resource(position)
+        assert {:ok, changes, false, _} = Streams.person_page(person, heads[person_scope], 20)
+        assert %{rev: rev} = Enum.find(changes, &(&1.kind == "entry" and &1.resource_id == resource))
+        assert {:ok, [%{kind: "entry", resource_id: ^resource}], false, _} =
+          Streams.agent_page(agent_scope, heads[agent_scope], 20, record.session_handle, false)
+        assert {:ok, %{rows: [[projected]]}} = Transaction.query("""
+          SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2
+          """, [entry_family, address])
+        assert {:ok, %{"priority" => ^priority, "rev" => ^rev}} = Attributes.decode(projected)
+        {:error, :selected_bounce_fixture}
+      end)
     end
 
     defp selected_seen_rows do
