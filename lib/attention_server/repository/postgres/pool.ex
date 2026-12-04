@@ -1,7 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.Pool do
   @moduledoc false
 
-  alias AttentionServer.Repository.Postgres.{Config, Repo, Transaction}
+  alias AttentionServer.Repository.Postgres.{Config, Repo, ServePublication, Transaction}
 
   def start_from_env(env \\ System.get_env()) do
     case Config.from_env(env) do
@@ -25,11 +25,30 @@ defmodule AttentionServer.Repository.Postgres.Pool do
     end
   end
 
-  defp start_ready(config) do
+  def start_serving(expected) do
+    with {:ok, {:postgres, config}} <- Config.from_env(System.get_env()) do
+      start_ready(config, fn -> verify_serving(expected) end)
+    else
+      {:ok, :sqlite} -> {:error, :postgres_disabled}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp verify_serving(expected) do
+    case ServePublication.verify_active(expected) do
+      {:ok, :ready} -> :ok
+      {:error, _} = error -> error
+    end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, :postgres_runtime_database_unavailable}
+  end
+
+  defp start_ready(config, verify \\ &Transaction.verify_ready/0) do
     opts = config |> Keyword.put_new(:pool_size, 4) |> Keyword.put(:name, Repo)
 
     with {:ok, pid} <- Repo.start_link(opts) do
-      case Transaction.verify_ready() do
+      case verify.() do
         :ok ->
           {:ok, pid}
 

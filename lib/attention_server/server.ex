@@ -13,6 +13,7 @@ defmodule AttentionServer.Server do
   require Logger
 
   alias AttentionServer.{
+    BrowserOrigin,
     ClientAPI,
     DashboardHTTPS,
     EnrollmentHTTPS,
@@ -499,26 +500,7 @@ defmodule AttentionServer.Server do
   end
 
   # The configured public base address, normalized to an origin, or nil when unset.
-  defp public_origin(nil), do: nil
-
-  defp public_origin(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{scheme: "https", host: host, port: port, userinfo: nil, query: nil, fragment: nil} =
-          uri
-      when is_binary(host) and is_integer(port) and port in 1..65_535 and
-             uri.path in [nil, "", "/"] ->
-        if Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}\z/, host) do
-          if port == 443, do: "https://#{host}", else: "https://#{host}:#{port}"
-        else
-          :invalid
-        end
-
-      _ ->
-        :invalid
-    end
-  end
-
-  defp public_origin(_), do: :invalid
+  defp public_origin(url), do: BrowserOrigin.normalize(url)
 
   # A hosted address is an absolute https URL or a path resolved against the
   # public base address; nil when unset.
