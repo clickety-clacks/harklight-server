@@ -109,6 +109,7 @@ defmodule AttentionServer.OwnerTLS do
       packet_size: @max_line,
       reuseaddr: true,
       versions: [:"tlsv1.3"],
+      supported_groups: AttentionServer.TLS.groups(),
       certfile: String.to_charlist(certfile),
       keyfile: String.to_charlist(keyfile),
       cacertfile: String.to_charlist(cacertfile),

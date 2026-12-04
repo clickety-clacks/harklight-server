@@ -61,8 +61,10 @@ done
   printf 'build_system=%s\n' "$(uname -srvmo)"
   mix --version
   printf 'native_dependencies\n'
+  erl -noshell -eval 'io:format("crypto_library=~p~n", [crypto:info_lib()]), halt().'
   ldd "$stage/$name"/erts-*/bin/beam.smp
   ldd "$stage/$name"/lib/exqlite-*/priv/sqlite3_nif.so
+  ldd "$stage/$name"/lib/crypto-*/priv/lib/crypto.so
 } > "$stage/$name/BUILD_INFO"
 epoch="$(git show -s --format=%ct HEAD)"
 tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
