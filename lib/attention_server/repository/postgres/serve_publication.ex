@@ -2,7 +2,7 @@ defmodule AttentionServer.Repository.Postgres.ServePublication do
   @moduledoc false
 
   alias AttentionServer.Migration.ImportReceipt
-  alias AttentionServer.Repository.Postgres.{Attributes, Schema, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, RuntimeRole, Schema, Transaction}
 
   @state """
   SELECT i.import_id, i.source_sha256, i.schema_sha256, i.manifest_sha256, i.phase,
@@ -16,9 +16,13 @@ defmodule AttentionServer.Repository.Postgres.ServePublication do
   """
 
   def state(lock? \\ false) do
+    read_state(&Transaction.query/2, lock?)
+  end
+
+  defp read_state(query, lock?) do
     sql = if lock?, do: @state <> " FOR UPDATE OF i", else: @state
 
-    case Transaction.query(sql, []) do
+    case query.(sql, []) do
       {:ok, %{rows: [[id, source, schema, validation, phase, instance, epoch, key | stored]]}} ->
         server_identity = hash({"harklight-server-identity", 1, instance, epoch, key})
 
@@ -38,6 +42,39 @@ defmodule AttentionServer.Repository.Postgres.ServePublication do
 
       _ ->
         {:error, :serve_publication_unavailable}
+    end
+  end
+
+  def runtime_state(query \\ &Transaction.query/2) do
+    schema_digest = Schema.digest()
+
+    with :ok <- RuntimeRole.verify(query),
+         :ok <- Transaction.verify_schema(query),
+         {:ok, %{identity: %{schema: ^schema_digest}, validation: validation} = state}
+         when is_binary(validation) <- read_state(query, false) do
+      case state do
+        %{phase: "validated", proof: nil} -> {:ok, state}
+        %{phase: "active", proof: proof} when is_map(proof) -> {:ok, state}
+        _ -> {:error, :serve_publication_mismatch}
+      end
+    else
+      {:ok, _} -> {:error, :serve_identity_mismatch}
+      error -> error
+    end
+  end
+
+  def verify_active(query, expected) do
+    case runtime_state(query) do
+      {:ok, %{phase: "active", proof: proof} = state} ->
+        if document(state, proof) === expected,
+          do: :ok,
+          else: {:error, :serve_publication_mismatch}
+
+      {:ok, _} ->
+        {:error, :postgres_not_active}
+
+      {:error, _} = error ->
+        error
     end
   end
 
