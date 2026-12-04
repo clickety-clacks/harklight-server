@@ -721,7 +721,12 @@ PostgreSQL has accepted new writes.
 
 The private work directory retains `receipt.json`, `validate.json`,
 `status.json` and `prepare-bulk-seen.json`. Validation reports and the
-`done.validate` boundary are saved durably before preparation starts. On resume,
+`done.validate` boundary are saved durably before preparation starts. The installer
+checks the complete comparison report against its original digest and verifies
+the entire staged material inventory before crossing that boundary. It syncs
+new work-directory entries and requires preparation results for exactly every
+account with ordinary imported messages (an empty result is valid only when
+there are none). On resume,
 read-only status must match the saved import, source, pinned schema and validation
 digest. Once that boundary exists, resume skips import and validate: both refuse
 a destination whose rank preparation has begun. It repeats preparation safely,

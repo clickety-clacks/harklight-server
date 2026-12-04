@@ -148,9 +148,33 @@ kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
 
 # A committed preparation with a lost response cannot resume through validate.
 # Save validation before entering preparation; reject invalid output before grants.
+for broken in material report comparison changed; do
+  : > "$FAKE_DIR/calls.log"
+  expect_fail "incomplete validation $broken refuses before preparation" "saved validation comparison report" \
+    env FAKE_BAD_VALIDATION="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  [[ ! -e "$FAKE_DIR/prepared" && ! -e "$wd/done.validate" && "$(calls)" != *prepare-bulk-seen* ]] || bad "incomplete validation crossed preparation boundary"
+done
+expect_fail "incomplete material inventory refuses before preparation" "could not be verified" \
+  env FAKE_BAD_MATERIAL=drop "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+[[ ! -e "$FAKE_DIR/prepared" && ! -e "$wd/done.validate" ]] || bad "incomplete material crossed preparation boundary"
 : > "$FAKE_DIR/calls.log"
 expect_fail "lost preparation response preserves the validation boundary" "migrate --resume" \
-  env FAKE_LOST_PREPARATION=1 "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  env FAKE_LOST_PREPARATION=1 strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/durable.trace" \
+    "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+python3 - "$scratch/durable.trace" "$wd" "$fake" <<'PY_SYNC' || bad "preparation preceded durable directory entries"
+import os, sys
+lines = open(sys.argv[1]).readlines()
+prepare = next(i for i, line in enumerate(lines) if 'execve(' in line and
+               sys.argv[3] in line and '"prepare-bulk-seen"' in line)
+path = os.path.abspath(sys.argv[2])
+while True:
+    assert any('fsync(' in line and '<' + path + '>' in line and '= 0' in line
+               for line in lines[:prepare]), 'unsynced migration ancestor: ' + path
+    parent = os.path.dirname(path)
+    if parent == path: break
+    path = parent
+PY_SYNC
+ok "real fsync calls preserve every directory entry before the lost preparation reply"
 [[ -e "$FAKE_DIR/prepared" && -e "$wd/done.validate" && -s "$wd/validate.json" ]] || bad "validation evidence was not saved before preparation"
 [[ "$(calls)" == "capabilities import validate status status prepare-bulk-seen " ]] || bad "validation/preparation call order: $(calls)"
 [[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == f ]] || bad "grants applied after a lost preparation response"
@@ -161,7 +185,7 @@ for broken in phase digest; do
     env FAKE_BAD_STATUS="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
   [[ "$(calls)" == "capabilities status " ]] || bad "continued past bad status: $(calls)"
 done
-for broken in unavailable duplicate malformed verified_changed identity digest; do
+for broken in unavailable duplicate malformed verified_changed identity digest omitted empty; do
   : > "$FAKE_DIR/calls.log"
   expect_fail "resume refuses preparation $broken" "inconsistent or incomplete" \
     env FAKE_BAD_PREPARATION="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
@@ -252,6 +276,16 @@ expect_fail "material install refuses a COMPLETE.json that is not private" "is n
 chmod 600 "$wd/staging/COMPLETE.json"
 [[ "$(m -c 'select phase from harklight.import_state')" == validated ]] || bad "activated despite material problems"
 ok "material problems are refused and the destination stays validated"
+
+# The exact applicability query must also accept a genuinely empty destination.
+m -c 'delete from harklight.messages' >/dev/null
+env FAKE_EMPTY_ACCOUNTS=1 "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd" >/dev/null
+python3 - "$wd/prepare-bulk-seen.json" "$wd/preparation-accounts.json" <<'PY_EMPTY' || bad "empty preparation coverage"
+import json, sys
+assert json.load(open(sys.argv[1]))["report"]["bulk_seen_preparation"] == []
+assert json.load(open(sys.argv[2])) == []
+PY_EMPTY
+ok "empty preparation report is accepted only with zero applicable destination accounts"
 
 q() { PGPASSWORD="$(< "$root/postgres/harklight.password")" "$pg_bin/psql" --no-psqlrc -qtA "postgres://harklight@127.0.0.1:$port/harklight?sslmode=disable" -c "$1"; }
 q "select phase from harklight.import_state" >/dev/null
