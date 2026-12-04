@@ -6039,7 +6039,8 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp project_terminal(record, {_, sender, id}, device) do
+  @doc false
+  def project_terminal(record, {_, sender, id}, device) do
     terminal = record.terminal
 
     frame = %{

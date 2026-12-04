@@ -43,29 +43,47 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   # Staged explicit typed answers. The caller owns the authorized, locked item
   # and the client operation reservation. No-comment and a due-default command
   # sweep have distinct receipt semantics and are not admitted through this path.
-  def persist_explicit(
-        %{key: {person, sender, message}, record: %{terminal: nil, revision: revision} = record} = row,
-        %{person: person, kind: kind, key: key} = actor,
-        %{"type" => "answer", "sender_id" => sender, "message_id" => message,
-          "request_revision" => revision, "op_id" => op, "answer" => _, "answer_path" => path} = frame,
-        at
-      )
-      when kind in [:device, :browser] and path in ["choice", "comment", "result"] do
-    with :ok <- explicit_answer_scope(record, op, at) do
-      persist_frame(row, Map.put_new(actor, :id, key), frame, at, &BaselineRanks.refresh_current/4)
+  def persist_explicit(row, actor, frame, at) do
+    with :ok <- explicit_answer_scope(row, actor, frame),
+         false <- Engine.due_default?(row.record, at) do
+      actor = Map.put_new(actor, :id, actor.key)
+      persist_frame(row, actor, frame, at, &BaselineRanks.refresh_current/4)
+    else
+      true -> {:error, :unsupported}
+      {:error, _} = error -> error
     end
   end
 
-  def persist_explicit(_, _, _, _), do: {:error, :unsupported}
+  # The caller selects this path for a fresh typed request before reserving a
+  # success receipt. A closed response still commits the server-authored default.
+  def sweep_explicit_default(row, actor, frame, at) do
+    with :ok <- explicit_answer_scope(row, actor, frame),
+         true <- Engine.due_default?(row.record, at) do
+      persist_default(row, at, fn row, terminal ->
+        record = %{row.record | terminal: terminal}
+        {:ok, {:closed, Engine.project_terminal(record, row.key, actor.key)}}
+      end)
+    else
+      false -> {:ok, :not_due}
+      {:error, _} = error -> error
+    end
+  end
 
-  defp explicit_answer_scope(record, op, at) do
+  defp explicit_answer_scope(
+         %{key: {person, sender, message}, record: %{terminal: nil, revision: revision} = record},
+         %{person: person, kind: kind, key: key},
+         %{"type" => "answer", "sender_id" => sender, "message_id" => message,
+           "request_revision" => revision, "op_id" => op, "answer" => _, "answer_path" => path}
+       )
+       when is_binary(key) and kind in [:device, :browser] and path in ["choice", "comment", "result"] do
     cond do
       not Message.uuid?(op) -> {:error, :invalid_operation}
       not BounceDecision.person_visible?(record) -> {:error, :not_found}
-      Engine.due_default?(record, at) -> {:error, :unsupported}
       true -> :ok
     end
   end
+
+  defp explicit_answer_scope(_, _, _), do: {:error, :unsupported}
 
   defp persist_frame(
          %{key: {person, _, _}} = row,
@@ -92,8 +110,6 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   # operation. A typed answer is then closed, while an open marker can
   # proceed. Both use the terminal transaction's single resource update.
   def settle_default(%{record: record} = row, actor, op, at) do
-    build = &Engine.default_terminal_record(record, &1, at)
-
     follow =
       case BulkSeen.operation(record) do
         :answer ->
@@ -105,6 +121,11 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
           end
       end
 
+    persist_default(row, at, follow)
+  end
+
+  defp persist_default(%{record: record} = row, at, follow) do
+    build = &Engine.default_terminal_record(record, &1, at)
     commit(row, build, follow, at, &BaselineRanks.refresh_current/4)
   end
 
