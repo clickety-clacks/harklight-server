@@ -5,8 +5,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     use ExUnit.Case, async: false
 
     alias AttentionServer.{CompatibilityScenarios, JSON}
-    alias AttentionServer.Migration.{CLI, Connection}
-    alias AttentionServer.Repository.Postgres.Transaction
+    alias AttentionServer.Migration.{CLI, Connection, Serve}
+    alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks, Transaction}
 
     @tag timeout: 300_000
     test "prepare seals a complete destination and active readback recovers the pinned publication" do
@@ -47,8 +47,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                ])
 
       env = fixture_env(root)
-      previous = Map.new(Map.keys(env), &{&1, System.get_env(&1)})
+      backend_selector = "ATTENTION_SERVER_STORE_BACKEND"
+      previous = Map.new([backend_selector | Map.keys(env)], &{&1, System.get_env(&1)})
       System.put_env(env)
+      System.delete_env(backend_selector)
 
       try do
         args = ["--bundle", bundle, "--receipt", receipt]
@@ -76,6 +78,23 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           args ++
             ["--validation-sha256", validation_sha, "--installed-material-receipt", material_path]
 
+        remote =
+          Map.put(
+            env,
+            "HARKLIGHT_MIGRATOR_URL",
+            "postgres://harklight_migrator@db.example.invalid/migration_serve"
+          )
+
+        assert {:error, :postgres_migrator_requires_local_target} =
+                 Serve.run(
+                   remote,
+                   "prepare-serve",
+                   bundle,
+                   receipt,
+                   validation_sha,
+                   material_path
+                 )
+
         assert {:error, :postgres_runtime_role_missing_grants} = CLI.run(status_args)
         grant_runtime!(env)
 
@@ -100,6 +119,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:error, :installed_material_mismatch} = CLI.run(["prepare-serve" | serve_args])
         File.write!(material_path, JSON.encode!(material))
 
+        verify_material_alias_refused(destinations, serve_args)
+
         assert {:ok,
                 %{
                   "phase" => "validated",
@@ -109,6 +130,18 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         assert accounts > 0
         assert digest != validation_sha
+
+        assert {:error, :postgres_migrator_requires_local_target} =
+                 Serve.run(
+                   remote,
+                   "activate",
+                   bundle,
+                   receipt,
+                   validation_sha,
+                   material_path,
+                   digest
+                 )
+
         assert {:ok, ^prospective} = CLI.run(["prepare-serve" | serve_args])
         assert {:ok, ^status} = CLI.run(status_args)
 
@@ -116,9 +149,16 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:error, :serve_publication_mismatch} = CLI.run(["activate" | wrong_args])
         assert {:ok, ^status} = CLI.run(status_args)
 
+        activate = ["activate" | serve_args ++ ["--prepared-sha256", digest]]
+        verify_stale_preparation_refused(env, ["prepare-serve" | serve_args], activate)
+        assert {:ok, ^status} = CLI.run(status_args)
+        assert {:ok, ^prospective} = CLI.run(["prepare-serve" | serve_args])
+
+        verify_phase_update_rollback(env, activate)
+        assert {:ok, ^status} = CLI.run(status_args)
+
         # Drop the activation acknowledgement and check from an independent
         # runtime login against the complete prospective publication.
-        activate = ["activate" | serve_args ++ ["--prepared-sha256", digest]]
         assert {:ok, %{"phase" => "active"}} = CLI.run(activate)
         expected = Map.drop(prospective, ["phase", "command"])
 
@@ -142,6 +182,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp fixture_material(root, fixture, person) do
       certs = Path.join(fixture.root, "certs")
+      File.mkdir!(Path.join(root, "tls"))
 
       configuration =
         Enum.map_join(
@@ -157,6 +198,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         "owner/identity.key" => Path.join(certs, "expired.key"),
         "tls/server.pem" => Path.join(certs, "server.pem"),
         "tls/server.key" => Path.join(certs, "server.key"),
+        "tls/server.csr" => private_file(root, "tls/server.csr", "synthetic auxiliary bytes"),
+        "tls/server.ext" => private_file(root, "tls/server.ext", "synthetic auxiliary bytes"),
         "tls/ca.pem" => Path.join(certs, "ca.pem"),
         "tls/ca.key" => Path.join(certs, "ca.key")
       }
@@ -174,7 +217,6 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           "postgres://harklight_migrator@127.0.0.1:#{uri.port}/migration_serve",
         "HARKLIGHT_MIGRATOR_PASSWORD_FILE" =>
           private_file(root, "migrator-password", "synthetic-cli-password"),
-        "ATTENTION_SERVER_STORE_BACKEND" => "postgres",
         "ATTENTION_SERVER_POSTGRES_URL" =>
           "postgres://harklight@127.0.0.1:#{uri.port}/migration_serve",
         "ATTENTION_SERVER_POSTGRES_PASSWORD_FILE" =>
@@ -190,9 +232,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp grant_runtime!(env) do
-      {:ok, options} = Connection.options(env)
-
-      Connection.with_repo(options, fn ->
+      with_migrator(env, fn ->
         for sql <- [
               "GRANT USAGE ON SCHEMA harklight TO harklight",
               "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA harklight TO harklight",
@@ -204,6 +244,99 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, _} = Transaction.query(sql, [])
         end
       end)
+    end
+
+    defp verify_material_alias_refused(destinations, serve_args) do
+      first = destinations["tls/server.csr"]
+      second = destinations["tls/server.ext"]
+      bytes = File.read!(second)
+      File.rm!(second)
+      File.ln!(first, second)
+
+      try do
+        assert {:error, :installed_material_mismatch} = CLI.run(["prepare-serve" | serve_args])
+      after
+        File.rm!(second)
+        File.write!(second, bytes)
+        File.chmod!(second, 0o600)
+      end
+    end
+
+    defp verify_stale_preparation_refused(env, prepare, activate) do
+      with_migrator(env, fn ->
+        assert {:ok, %{rows: [[person]]}} =
+                 Transaction.query(
+                   """
+                   SELECT person_id FROM harklight.messages WHERE kind='ordinary' ORDER BY person_id LIMIT 1
+                   """,
+                   []
+                 )
+
+        family = InboxRanks.state_family()
+        address = Attributes.key(person)
+        assert :ok = InboxRanks.require_order(person)
+        update = "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2"
+
+        assert {:ok, %{num_rows: 1}} =
+                 Transaction.query(update, [family, address, Attributes.encode(false)])
+
+        try do
+          assert {:error, :rank_projection_unavailable} = CLI.run(prepare)
+          assert {:error, :rank_projection_unavailable} = CLI.run(activate)
+        after
+          assert {:ok, %{num_rows: 1}} =
+                   Transaction.query(update, [family, address, Attributes.encode(true)])
+        end
+      end)
+    end
+
+    defp verify_phase_update_rollback(env, activate) do
+      with_migrator(env, fn ->
+        assert {:ok, _} =
+                 Transaction.query(
+                   """
+                   CREATE FUNCTION harklight.fixture_refuse_activation() RETURNS trigger LANGUAGE plpgsql AS $$
+                   BEGIN
+                     IF EXISTS (SELECT 1 FROM harklight.serve_publication WHERE import_id=NEW.import_id) THEN
+                       RETURN NULL;
+                     END IF;
+                     RETURN NEW;
+                   END;
+                   $$
+                   """,
+                   []
+                 )
+
+        assert {:ok, _} =
+                 Transaction.query(
+                   """
+                   CREATE TRIGGER fixture_refuse_activation BEFORE UPDATE OF phase ON harklight.import_state
+                   FOR EACH ROW WHEN (NEW.phase = 'active') EXECUTE FUNCTION harklight.fixture_refuse_activation()
+                   """,
+                   []
+                 )
+
+        try do
+          assert {:error, :serve_publication_failed} = CLI.run(activate)
+
+          assert {:ok, %{rows: [[0]]}} =
+                   Transaction.query("SELECT count(*) FROM harklight.serve_publication", [])
+        after
+          assert {:ok, _} =
+                   Transaction.query(
+                     "DROP TRIGGER fixture_refuse_activation ON harklight.import_state",
+                     []
+                   )
+
+          assert {:ok, _} =
+                   Transaction.query("DROP FUNCTION harklight.fixture_refuse_activation()", [])
+        end
+      end)
+    end
+
+    defp with_migrator(env, operation) do
+      {:ok, options} = Connection.options(env, :local)
+      Connection.with_repo(options, operation)
     end
   end
 end

@@ -74,18 +74,22 @@ defmodule AttentionServer.Migration.VerifyMaterial do
         length(Enum.uniq(destinations)) == length(destinations)
 
     if valid_destinations? and Enum.sort(files) == Enum.sort(public) do
-      Enum.reduce_while(expected, {:ok, []}, fn {destination, entry}, {:ok, bindings} ->
-        with :ok <- private_mode(destination, :regular, 0o600, owner),
+      Enum.reduce_while(expected, {:ok, [], MapSet.new()}, fn {destination, entry},
+                                                            {:ok, bindings, seen} ->
+        with {:ok, stat} <- private_stat(destination, :regular, 0o600, owner),
+             identity = {stat.major_device, stat.minor_device, stat.inode},
+             false <- MapSet.member?(seen, identity),
              :ok <- content(destination, entry),
              {:ok, digest} <- Base.decode16(entry["sha256"], case: :lower) do
-          {:cont, {:ok, [{entry["path"], destination, entry["size"], digest} | bindings]}}
+          binding = {entry["path"], destination, entry["size"], digest}
+          {:cont, {:ok, [binding | bindings], MapSet.put(seen, identity)}}
         else
           {:error, _} = error -> {:halt, error}
           _ -> {:halt, {:error, :installed_material_mismatch}}
         end
       end)
       |> case do
-        {:ok, bindings} -> {:ok, Enum.sort(bindings)}
+        {:ok, bindings, _seen} -> {:ok, Enum.sort(bindings)}
         error -> error
       end
     else
@@ -145,13 +149,17 @@ defmodule AttentionServer.Migration.VerifyMaterial do
       _ -> {:error, :material_content_mismatch}
     end
   end
-  defp private_mode(path, type, mode, {uid, gid}) do
+  defp private_mode(path, type, mode, owner) do
+    with {:ok, _} <- private_stat(path, type, mode, owner), do: :ok
+  end
+
+  defp private_stat(path, type, mode, {uid, gid}) do
     case File.lstat(path) do
       {:ok, stat} when stat.type == type ->
         cond do
           stat.uid != uid or stat.gid != gid -> {:error, :material_ownership_mismatch}
           (stat.mode &&& 0o777) != mode -> {:error, :material_permissions_mismatch}
-          true -> :ok
+          true -> {:ok, stat}
         end
       _ -> {:error, :material_permissions_mismatch}
     end

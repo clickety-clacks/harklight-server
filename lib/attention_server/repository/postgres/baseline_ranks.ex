@@ -100,10 +100,12 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     end
   end
 
+  # Only a ready order projection can produce a preparation digest.
   def prepared_fingerprint(person) do
     with {:ok, %{attributes: settings}} <- Settings.for_person(person, true),
          choice = Map.get(settings, :algorithm_choices, "baseline"),
          :ok <- InboxRanks.source_ready(person),
+         :ok <- InboxRanks.require_order(person),
          {:ok, engine, ranks, keys} <- rank_snapshot(&Transaction.query/2, person, true),
          :ok <- InboxRanks.verify_order(&Transaction.query/2, person, ranks),
          ^keys <- Resources.rank_unit_keys(ranks),

@@ -21,6 +21,7 @@ defmodule AttentionServer.Migration.Serve do
   def run(env, command, bundle, receipt, validation_sha, installed_receipt, prepared_sha \\ nil) do
     with {:ok, validation} <- digest(validation_sha),
          {:ok, expected} <- expected_digest(command, prepared_sha),
+         {:ok, options} <- Connection.options(env, :local),
          {:ok, identity} <- ImportReceipt.load(receipt),
          true <- identity.schema == Schema.digest(),
          {:ok, manifest, summary} <- Bundle.verify(bundle),
@@ -34,8 +35,7 @@ defmodule AttentionServer.Migration.Serve do
              receipt,
              validation_sha,
              installed_receipt
-           ),
-         {:ok, options} <- Connection.options(env) do
+           ) do
       material =
         ServePublication.hash({"harklight-installed-material", 1, material_manifest, bindings})
 
@@ -63,7 +63,7 @@ defmodule AttentionServer.Migration.Serve do
   def status(env, receipt) do
     with {:ok, identity} <- ImportReceipt.load(receipt),
          true <- identity.schema == Schema.digest(),
-         {:ok, {:postgres, options}} <- Config.from_env(env) do
+         {:ok, options} <- Config.postgres_options(env) do
       Connection.with_repo(options, fn ->
         Transaction.snapshot(fn ->
           with :ok <- RuntimeRole.verify(),

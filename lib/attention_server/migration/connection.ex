@@ -3,15 +3,14 @@ defmodule AttentionServer.Migration.Connection do
   alias AttentionServer.Repository.Postgres.Config
   alias AttentionServer.Repository.Postgres.Repo
 
-  def options(env) do
+  def options(env, target \\ :any) do
     mapped = %{
-      "ATTENTION_SERVER_STORE_BACKEND" => "postgres",
       "ATTENTION_SERVER_POSTGRES_URL" => env["HARKLIGHT_MIGRATOR_URL"],
       "ATTENTION_SERVER_POSTGRES_PASSWORD_FILE" => env["HARKLIGHT_MIGRATOR_PASSWORD_FILE"],
       "ATTENTION_SERVER_POSTGRES_CA_FILE" => env["HARKLIGHT_MIGRATOR_CA_FILE"]
     }
 
-    with {:ok, {:postgres, options}} <- Config.from_env(mapped),
+    with {:ok, options} <- Config.postgres_options(mapped, target),
          do: {:ok, Keyword.delete(options, :pool_size)}
   end
 
