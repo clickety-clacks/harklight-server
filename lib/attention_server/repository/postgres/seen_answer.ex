@@ -105,6 +105,88 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
 
   def apply_certificate_comment(_, _, _, _, _, _, _), do: {:error, :unsupported}
 
+  # Stage the recent certificate lane for a single raw, visible no-comment
+  # target. Resolve retries before the planner's revision fence or a sweep.
+  def apply_certificate_no_comment(actor, mode, item, revision, key, at)
+      when is_integer(revision) and revision > 0 and is_integer(at) do
+    with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
+         {:ok, %{key: {person, sender, external}} = row, :recent} <-
+           lock_certificate_target(actor, mode, item) do
+      digest =
+        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => revision})
+        |> Base.decode16!(case: :lower)
+
+      project = fn
+        %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
+        _ -> {:error, :receipt_unavailable}
+      end
+
+      with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
+           {:ok, command} <-
+             Writes.recipient_answer_frame(row.record, key, sender, external, revision, :no_comment),
+           {:ok, row} <- OrdinarySeen.lock_sole_no_comment_target(person, item, external) do
+        apply_fresh_certificate_no_comment(row, actor, item, command, key, digest, at, project)
+      end
+    else
+      {:ok, _row, :retained} -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  def apply_certificate_no_comment(_, _, _, _, _, _), do: {:error, :unsupported}
+
+  defp apply_fresh_certificate_no_comment(
+         %{key: {person, _, _}, record: record} = row,
+         actor,
+         item,
+         %{"type" => "answer_no_comment", "request_revision" => revision},
+         key,
+         digest,
+         at,
+         project
+       ) do
+    if Engine.due_default?(record, at) do
+      persist_closed_default(row, actor, at)
+    else
+      Operations.execute_client(
+        {person, "", key},
+        digest,
+        at,
+        fn ->
+          with {:ok, _reply} <- persist_no_comment_row(row, actor, revision, at),
+               do: {:ok, 200, %{"item_id" => item}}
+        end,
+        project
+      )
+    end
+  end
+
+  # The planner emits a qualified answer for an already answered item. Older
+  # engine receipts are outside this staged path.
+  defp apply_fresh_certificate_no_comment(
+         %{key: {person, _, _}, record: %{terminal: %{state: "answered"}} = record} = row,
+         actor,
+         _item,
+         %{"type" => "answer"},
+         key,
+         _digest,
+         _at,
+         _project
+       ) do
+    address = Attributes.key({:row, :receipts, {person, actor.key, key}})
+
+    case Transaction.query(
+           "SELECT 1 FROM harklight.compatibility_facts WHERE family = 'receipts' AND address = $1",
+           [address]
+         ) do
+      {:ok, %{rows: []}} -> {:ok, {:closed, Engine.project_terminal(record, row.key, actor.key)}}
+      {:ok, _} -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp apply_fresh_certificate_no_comment(_, _, _, _, _, _, _, _), do: {:error, :unsupported}
+
   # Staged explicit typed answers. The caller owns the authorized, locked item
   # and the client operation reservation. No-comment and a due-default command
   # sweep have distinct receipt semantics and are not admitted through this path.
@@ -159,21 +241,25 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     with {:ok, {person, request_id, revision}} <- no_comment_request(actor, frame),
          {:ok, row} <- OrdinarySeen.lock_no_comment_target(person, item, request_id),
          false <- Engine.due_default?(row.record, at) do
-      case Engine.no_comment_decision(row.record, row.key, actor, revision) do
-        :commit ->
-          build = &Engine.no_comment_terminal(actor, nil, &1, at)
-          follow = fn _row, terminal ->
-            {:ok, %{"seq" => terminal.seq, "terminal_kind" => "no_comment"}}
-          end
-
-          commit(row, build, follow, at, &BaselineRanks.refresh_current/4)
-
-        {:duplicate, reply} -> {:ok, reply}
-        {:error, reason, field, terminal} -> {:error, {reason, field, terminal}}
-      end
+      persist_no_comment_row(row, actor, revision, at)
     else
       true -> {:error, :unsupported}
       {:error, _} = error -> error
+    end
+  end
+
+  defp persist_no_comment_row(row, actor, revision, at) do
+    case Engine.no_comment_decision(row.record, row.key, actor, revision) do
+      :commit ->
+        build = &Engine.no_comment_terminal(actor, nil, &1, at)
+        follow = fn _row, terminal ->
+          {:ok, %{"seq" => terminal.seq, "terminal_kind" => "no_comment"}}
+        end
+
+        commit(row, build, follow, at, &BaselineRanks.refresh_current/4)
+
+      {:duplicate, reply} -> {:ok, reply}
+      {:error, reason, field, terminal} -> {:error, {reason, field, terminal}}
     end
   end
 
