@@ -9,10 +9,12 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     AgentMessage,
     Attributes,
     BaselineRanks,
+    Certificates,
     InboxCounts,
     OrdinarySeen,
     Repo,
     SeenMarker,
+    Settings,
     Transaction
   }
 
@@ -39,6 +41,23 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
       {:ok, :marked}
     end
   end
+
+  # Staged certificate admission. Authority, account state and the item
+  # remain locked for the caller's receipt lookup and terminal write.
+  def lock_certificate_target(%{kind: :device, person: person, key: key} = actor, mode, item)
+      when mode in [:self_hosted, :saas] and is_binary(person) and is_binary(key) and
+             is_binary(item) do
+    with true <- Repo.in_transaction?() || {:error, :transaction_required},
+         {:ok, receipt_lane} <- Certificates.lock_recipient_device(actor, mode),
+         :ok <- Settings.lock_active(person),
+         true <- not String.contains?(item, <<0>>) || {:error, :not_found},
+         {:ok, row} <- OrdinarySeen.lock_target(person, item),
+         :ok <- visible(row.record) do
+      {:ok, row, receipt_lane}
+    end
+  end
+
+  def lock_certificate_target(_, _, _), do: {:error, :unauthorized}
 
   # Staged explicit typed answers. The caller owns the authorized, locked item
   # and the client operation reservation. No-comment and a due-default command

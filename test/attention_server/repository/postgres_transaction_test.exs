@@ -1455,10 +1455,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     @tag :tmp_dir
-    test "routed PostgreSQL Bulk Seen matches FORMAT32 and rechecks device authority", %{tmp_dir: dir} do
+    test "routed Bulk Seen and staged Answer recheck PostgreSQL device authority", %{tmp_dir: dir} do
       alias AttentionServer.{BrowserAuth, DeviceIdentity, DeviceProof, JSON, Relay, TLSFixtures}
       alias AttentionServer.ClientAPI.{Auth, Resources, Router}
-      alias AttentionServer.Repository.Postgres.{BulkSeen, Identities}
+      alias AttentionServer.Repository.Postgres.{BulkSeen, Identities, SeenAnswer}
       alias AttentionServer.Store.AuthSchema
 
       certificates = TLSFixtures.create!()
@@ -1568,17 +1568,57 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible ineligible marked already_seen)
 
         assert {:ok, admitted} = Auth.device(certificate.([]), {:postgres, :self_hosted})
+        answer_target = fn actor, item ->
+          Transaction.run([], fn _ -> SeenAnswer.lock_certificate_target(actor, :self_hosted, item) end)
+        end
+
+        assert {:error, :transaction_required} =
+          SeenAnswer.lock_certificate_target(admitted, :self_hosted, "i2")
+        assert {:error, :unauthorized} = answer_target.(%{admitted | person: "synthetic-two"}, "i2")
+        assert {:error, :not_found} = answer_target.(admitted, "i" <> <<0>> <> "absent")
+
+        assert {:error, :authority_fixture} = Transaction.run([], fn _ ->
+          assert {:ok, %{key: {^person, ^sender, "seen-http-2"}}, :recent} =
+            SeenAnswer.lock_certificate_target(admitted, :self_hosted, "i2")
+
+          assert_row_locked = fn sql, id ->
+            check = Task.async(fn ->
+              Transaction.run([], fn _ -> Transaction.query(sql, [id]) end)
+            end)
+
+            assert {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} =
+              Task.await(check)
+          end
+
+          assert_row_locked.("SELECT key FROM harklight.principals WHERE key=$1 FOR UPDATE NOWAIT", device)
+          assert_row_locked.("SELECT id FROM harklight.people WHERE id=$1 FOR UPDATE NOWAIT", person)
+
+          for phase <- ["legacy", "pending"] do
+            put_certificate_fact("harklight_migration_roster", device, [device, person, phase])
+            assert {:ok, %{item: "i2"}, :retained} =
+              SeenAnswer.lock_certificate_target(admitted, :self_hosted, "i2")
+            assert {:error, :unauthorized} =
+              SeenAnswer.lock_certificate_target(admitted, :saas, "i2")
+          end
+
+          put_certificate_fact("harklight_migration_roster", device, [device, person, "activated"])
+          assert {:error, :unauthorized} =
+            SeenAnswer.lock_certificate_target(admitted, :self_hosted, "i2")
+          {:error, :authority_fixture}
+        end)
         assert {:ok, _} = Transaction.query(
           "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
         assert %{status: 403, assigns: %{client_api_error: "account_paused"}} =
           Router.call(certificate.([row.("i2", 1)]), postgres)
         assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
+        assert {:error, :account_paused} = answer_target.(admitted, "i2")
 
         assert {:ok, _} = Transaction.query(
           "UPDATE harklight.people SET delivery_state='RESTORED' WHERE id=$1", [person])
         assert {:ok, _} = Transaction.query(
           "UPDATE harklight.principals SET revoked=true WHERE key=$1", [device])
         assert :ineligible = BulkSeen.run_row(admitted, certificate_auth, "i2", 1, capability, flags, op, 5)
+        assert {:error, :unauthorized} = answer_target.(admitted, "i2")
         assert %{status: 401} = rejected = Router.call(certificate.([row.("i2", 1)]), postgres)
         assert Plug.Conn.get_resp_header(rejected, "connection") == ["close"]
 
