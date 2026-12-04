@@ -12,6 +12,7 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
     with {:ok, identity} <- ImportReceipt.open(receipt, bundle),
          {:ok, options} <- Connection.options(env),
          {:ok, _} <- Application.ensure_all_started(:ecto_sql),
+         {:ok, _} <- Application.ensure_all_started(:postgrex),
          {:ok, repo} <- Repo.start_link(Keyword.merge(options, name: nil, pool_size: 1)) do
       previous = Repo.put_dynamic_repo(repo)
 
@@ -116,21 +117,23 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
   # account has no ordinary rank-dependent operation to prepare.
   def available?(person) do
     case Transaction.query("""
-           SELECT state.import_id, state.source_sha256, state.manifest_sha256, state.phase,
+           SELECT state.import_id, state.source_sha256, state.manifest_sha256, state.phase, person.settings,
              EXISTS (SELECT 1 FROM harklight.messages WHERE person_id=$1 AND kind='ordinary')
-           FROM harklight.import_state state WHERE state.singleton
+           FROM harklight.import_state state
+           LEFT JOIN harklight.people person ON person.id=$1
+           WHERE state.singleton
            """, [person]) do
       {:ok, %{rows: []}} -> true
-      {:ok, %{rows: [[id, source, digest, phase, ordinary?]]}}
-      when phase in ["validated", "active"] and is_binary(digest) ->
-        not ordinary? or basis_available?(person, {id, source, digest})
+      {:ok, %{rows: [[id, source, digest, phase, settings, ordinary?]]}}
+      when phase in ["validated", "active"] and is_binary(digest) and is_map(settings) ->
+        not ordinary? or basis_available?(person, {id, source, digest}, settings)
       _ -> false
     end
   end
 
-  defp basis_available?(person, import) do
+  defp basis_available?(person, import, settings) do
     with {:ok, result} when is_map(result) <- recorded(person, import),
-         {:ok, %{attributes: settings}} <- Settings.for_person(person, true),
+         {:ok, settings} when is_map(settings) <- decode_settings(settings),
          :ok <- InboxRanks.source_ready(person),
          :ok <- InboxRanks.require_order(person),
          {:ok, state} <- SelectedRankView.state(person) do
@@ -147,4 +150,7 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
       _ -> false
     end
   end
+
+  defp decode_settings(settings) when settings == %{}, do: {:ok, settings}
+  defp decode_settings(settings), do: Attributes.decode(settings)
 end
