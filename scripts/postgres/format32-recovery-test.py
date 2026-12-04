@@ -2,6 +2,7 @@
 """Real filesystem recovery with controlled service observations, not serve proof."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -223,10 +224,70 @@ class RecoveryTest(unittest.TestCase):
                 recovery.destination_stop(setup, self.base / "data", self.unit_dir)
             run.assert_not_called()
         setup["service"] = 0
+        (self.base / "data").mkdir()
+        (self.base / "data" / "PG_VERSION").write_text("16")
         with patch.object(recovery.subprocess, "run", side_effect=[
                 subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]):
             with self.assertRaisesRegex(recovery.archive.Refusal, "postgres_stop_unproven"):
                 recovery.destination_stop(setup, self.base / "data", self.unit_dir)
+
+    def test_partial_init_stop_never_assumes_a_missing_version_means_stopped(self):
+        data = self.base / "data"
+        data.mkdir()
+        setup = {"service": 0, "pg_bin": "/unused"}
+        (data / "postmaster.pid").write_text("123")
+        with patch.object(recovery.subprocess, "run") as run:
+            with self.assertRaisesRegex(recovery.archive.Refusal, "postgres_stop_unproven"):
+                recovery.destination_stop(setup, data, self.unit_dir)
+            run.assert_not_called()
+
+    def partial_restore_case(self, initialized):
+        # Real archive and restore, no database process or importer double.
+        # A setup can stop before mkdir or partway through initdb.
+        self.backup()
+        original = recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+        migration = self.root / "migration" / ("convert-" + original["operation_id"])
+        migration.mkdir()
+        recovery.save(migration / "migration.json", original)
+        options = {"pg_bin": "/unused", "port": "54321", "service": "0", "min_free_mb": "0"}
+        recovery.save(migration / "setup-options.json", options)
+        candidate_package = self.root / "migration" / "candidate-fixture" / "package"
+        candidate_package.mkdir(parents=True)
+        candidate = {"backup": original, "candidate": {"archive_sha256": "fixture"},
+                     "package": str(candidate_package), "package_inventory_sha256":
+                     recovery.hashlib.sha256(recovery.archive.json_bytes(
+                         recovery.archive.inventory([candidate_package]))).hexdigest()}
+        recovery.save(migration / "candidate.json", candidate)
+        setup = dict(version=1, operation_id="setup-fixture", phase="owned" if initialized else "planned", root=str(self.root),
+                     state=str(self.state), unit_dir=str(self.unit_dir), uid=os.getuid(), gid=os.getgid(),
+                     pg_bin="/unused", port=54321, service=0)
+        pgroot = self.root / "postgres"
+        recovery.save(self.root / "postgres-setup.json", setup)
+        if initialized:
+            pgroot.mkdir()
+            recovery.save(pgroot / ".setup-owner.json", setup)
+            (pgroot / "data").mkdir()
+            (pgroot / "data" / "partial-init").write_bytes(b"interrupted initdb")
+            (pgroot / ".setup-owner.json").write_text(json.dumps(dict(setup, operation_id="other")))
+            with self.assertRaisesRegex(recovery.archive.Refusal, "destination_setup_identity_mismatch"):
+                self.restore()
+            recovery.save(pgroot / ".setup-owner.json", setup)
+        with patch.object(recovery.subprocess, "run") as run:
+            self.restore()
+            run.assert_not_called()
+        self.assertFalse(pgroot.exists())
+        preserved = list((self.root / "migration").glob("format32-*/destination-0/data/partial-init"))
+        self.assertEqual(len(preserved), 1 if initialized else 0)
+        if initialized:
+            self.assertEqual(preserved[0].read_bytes(), b"interrupted initdb")
+        self.assertFalse((self.root / "postgres-setup.json").exists())
+        self.assertFalse((self.dropins / recovery.HOLD).exists())
+
+    def test_partial_init_restore_preserves_owned_bytes(self):
+        self.partial_restore_case(True)
+
+    def test_planned_setup_restore_before_directory_creation(self):
+        self.partial_restore_case(False)
 
     def test_installer_commands_select_format32_without_postgres_programs(self):
         # The real shell entrypoint and filesystem are used. This service

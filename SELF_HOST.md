@@ -801,7 +801,15 @@ after that move resumes with the same command; keep its journal and every
 preserved directory intact. The original service hold is removed only after the
 entire original installation is restored and verified.
 
-This slice refuses incomplete setup, active imports, any recorded serve attempt,
+For interrupted setup, the same command requires the pinned setup options and
+ownership journal. If initialization finished, it briefly inspects the cluster
+through a Unix socket with TCP disabled and a 90-second process limit. It refuses
+any application objects or unexpected database, and proves the inspection process
+stopped on success or refusal. Owned partial initialization and empty clusters
+are preserved in the recovery directory, including after a lost setup reply.
+An absent import receipt alone is never proof that the cluster is empty.
+
+This slice refuses ambiguous setup ownership, active imports, any recorded serve attempt,
 a changed selected package or service, and any possibly-served cutoff. Preserve
 such destinations for repair; do not remove those records to force rollback.
 Recovery of a fully prepared but never admitted active publication is still

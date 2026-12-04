@@ -417,4 +417,60 @@ set +e; "$pg_bin/pg_ctl" -D "$retired" status >/dev/null 2>&1; stopped_rc=$?; se
 [[ ! -e "$XDG_CONFIG_HOME/systemd/user/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "verified original remains held"
 [[ "$(sha256sum "$backup")" == "$sums" ]] || bad "restore modified the single original archive"
 ok "single restore resumes after destination quarantine, preserves PG bytes and restores the held original"
+# A lost setup reply before export has no import receipt. Restore must use the
+# pinned setup and inspect the real private cluster, not infer emptiness from
+# the absent receipt. Service observations remain controlled by the shim.
+(
+  root="$scratch/partial-root"; state="$scratch/partial-state"
+  export XDG_CONFIG_HOME="$scratch/partial-config" FAKE_DIR="$scratch/partial-fake"
+  unit_dir="$XDG_CONFIG_HOME/systemd/user"
+  mkdir -p "$root/releases/original" "$state" "$unit_dir" "$FAKE_DIR"
+  chmod 700 "$root" "$state"
+  printf 'original unit\n' > "$unit_dir/harklight-server.service"
+  printf 'source_commit=original\nversion=fixture\n' > "$root/releases/original/BUILD_INFO"
+  ln -s releases/original "$root/current"
+  printf 'synthetic stopped source\n' > "$state/relay.sqlite3"
+  printf 'export ATTENTION_SERVER_ENABLE=1\n' > "$state/server.env"; chmod 600 "$state/server.env"
+  backup="$scratch/partial-original.tar"
+  args=(--root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port" --no-service --backup "$backup")
+  partial_cleanup() {
+    rc=$?
+    trap - EXIT
+    "$pg_bin/pg_ctl" -D "$root/postgres/data" -m immediate -w -t 10 stop >/dev/null 2>&1 || true
+    while IFS= read -r data; do
+      if "$pg_bin/pg_ctl" -D "$data" status >/dev/null 2>&1 || [[ -e "$data/postmaster.pid" ]]; then
+        echo "FAIL - partial setup inspection remains running" >&2; exit 1
+      fi
+    done < <(find "$root" -name PG_VERSION -printf '%h\n')
+    echo "partial setup teardown verified: all private clusters stopped"
+    exit "$rc"
+  }
+  trap partial_cleanup EXIT
+  control="$here/../harklight-postgres.sh"
+  "$control" backup "$backup" "${args[@]}" >/dev/null
+  "$control" stage-package "$candidate_archive" "${args[@]}" --sha256 "$(sha256sum "$candidate_archive" | cut -d' ' -f1)" \
+    --source-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --version 0.2.39 > "$scratch/partial-stage.json"
+  receipt="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["receipt"])' "$scratch/partial-stage.json")"
+  args+=(--candidate "$receipt")
+  tool="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["package"])' "$receipt")/bin/harklight-postgres"
+  expect_fail "stop after setup before export" "migrate --resume" env FAKE_FAIL_AT=export "$tool" migrate "${args[@]}"
+  wd="$(workdirs | head -n 1)"; wd="${wd%/}"
+  [[ ! -e "$wd/receipt.json" ]] || bad "fixture unexpectedly has an import claim"
+  rm "$wd/setup.json" "$wd/done.setup" # lost setup result before durable driver acknowledgement
+  m -c 'create table public.restore_probe(id integer)' >/dev/null
+  expect_fail "partial restore refuses application data even without a receipt" "partial_setup_contains_application_data" \
+    "$tool" restore "$backup" "${args[@]}" --replace
+  [[ -d "$root/postgres/data" && ! -e "$root/postgres/data/postmaster.pid" ]] || bad "refused inspection did not preserve and stop the cluster"
+  [[ -e "$unit_dir/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "refused inspection released source"
+  "$pg_bin/pg_ctl" -D "$root/postgres/data" -l "$root/postgres/postgres.log" -w -t 30 start >/dev/null
+  [[ "$(m -c 'select count(*) from public.restore_probe')" == 0 ]] || bad "inspection changed the application data"
+  m -c 'drop table public.restore_probe' >/dev/null
+  "$pg_bin/pg_ctl" -D "$root/postgres/data" -m fast -w -t 30 stop >/dev/null
+  "$tool" restore "$backup" "${args[@]}" --replace >/dev/null
+  [[ ! -e "$root/postgres" && ! -e "$state/postgres.env" ]] || bad "partial destination was not retired"
+  [[ -n "$(find "$root/migration" -path '*/destination-0/data/PG_VERSION' -print -quit)" ]] || bad "partial database bytes were lost"
+  [[ ! -e "$unit_dir/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "completed partial restore retained source hold"
+)
+ok "partial setup restore inspects real PostgreSQL, refuses app data, then preserves the stopped empty cluster"
+
 printf 'all %d checks passed\n' "$pass"
