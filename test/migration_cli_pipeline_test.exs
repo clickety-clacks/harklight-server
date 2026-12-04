@@ -172,8 +172,15 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           password: File.read!(password), database: "migration_cli"]
         start_supervised!({Repo, repo_options})
         assert :ok = verify_selected_freshness(bundle, receipt, stable_digest, source, selected)
+        read_opts = Router.init(relay: nil, repository: :postgres, auth: :device,
+          deployment_mode: :self_hosted, shared_messages: true, groups: true)
+        verify_device_views(fixture, read_opts, device_views)
+
         verify_bulk_seen_preparation(fixture, args, stable_digest, repo_options)
-        verify_device_reads(fixture, history, shared_profiles, group_views, device_views)
+        progress_path = "/v2/items/#{history["progress_item"]}"
+        progress_after_preparation = reopened_progress_view(fixture, progress_path)
+        prepared_views = Map.replace!(device_views, {:progress, progress_path, nil}, progress_after_preparation)
+        verify_device_reads(fixture, read_opts, history, shared_profiles, group_views, prepared_views)
         verify_rank_basis(hidden_entry, hd(history["people"]))
         verify_hidden_entry(hidden_entry)
         verify_mixed_seen(fixture, seen_fixture, fallback)
@@ -2132,11 +2139,31 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       views
     end
 
-    defp verify_device_reads(fixture, history, shared_profiles, group_views, device_views) do
+    defp reopened_progress_view(fixture, path) do
+      copy = Path.join(Path.dirname(fixture.root), "prepared-progress-oracle")
+      File.cp_r!(fixture.root, copy)
+      {:ok, relay} = CompatibilityScenarios.start(%{fixture | root: copy})
+
+      try do
+        opts = Router.init(relay: relay, auth: :device)
+        response = fixture |> device_conn(:progress, path) |> Router.call(opts)
+        assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} = group_view(response)
+        read_view(response)
+      after
+        GenServer.stop(relay)
+      end
+    end
+
+    defp verify_device_views(fixture, opts, device_views) do
+      for {{role, path, features}, expected} <- device_views do
+        conn = Router.call(device_conn(fixture, role, path, features), opts)
+        assert read_view(conn) == expected
+      end
+    end
+
+    defp verify_device_reads(fixture, opts, history, shared_profiles, group_views, device_views) do
       alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Transaction}
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
-      opts = Router.init(relay: nil, repository: :postgres, auth: :device,
-        deployment_mode: :self_hosted, shared_messages: true, groups: true)
 
       for {role, role_name} <- [{:phone, "phone"}, {:other, "other"}] do
         row = Enum.find(history["observations"], &(&1["role"] == role_name and &1["path"] == "/v2/me"))
@@ -2174,10 +2201,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                    %{"request_revision" => 1}, "3")
                |> Router.call(opts)
 
-      for {{role, path, features}, expected} <- device_views do
-        conn = Router.call(device_conn(fixture, role, path, features), opts)
-        assert read_view(conn) == expected
-      end
+      verify_device_views(fixture, opts, device_views)
 
       agent_path = "/v2/agent/messages/" <> history["item_id"]
       %{etag: [agent_etag]} = Map.fetch!(device_views, {:agent, agent_path, nil})

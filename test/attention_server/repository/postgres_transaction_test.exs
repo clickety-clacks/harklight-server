@@ -491,7 +491,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert {:ok, %{rows: [[true, false]]}} = Transaction.query("""
           SELECT $2 = ANY(pg_blocking_pids($1)),
                  EXISTS (SELECT 1 FROM pg_locks WHERE pid=$1 AND relation IN
-                   ('harklight.advisory_feed_entries'::regclass, 'harklight.allocation_highs'::regclass))
+                   ('harklight.advisory_feed_entries'::regclass, 'harklight.allocation_highs'::regclass)
+                   AND (locktype = 'tuple' OR mode IN ('RowExclusiveLock', 'ShareUpdateExclusiveLock',
+                     'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')))
           """, [answer_pid, marker_pid])
       after
         send(mark_task.pid, release)
