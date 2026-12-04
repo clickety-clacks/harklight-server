@@ -10,10 +10,10 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
 
   # Schema inspection is read-only. The installer and explicit migrations
   # own DDL independently of application startup.
-  def verify_schema do
+  def verify_schema(query \\ &query/2) do
     version = Schema.version()
 
-    case query("SELECT max(version) FROM harklight.schema_migrations", []) do
+    case query.("SELECT max(version) FROM harklight.schema_migrations", []) do
       {:ok, %{rows: [[^version]]}} -> :ok
       {:ok, _} -> {:error, :unsupported_schema}
       {:error, _} -> {:error, :schema_unavailable}
