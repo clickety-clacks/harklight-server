@@ -2,7 +2,6 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
   @moduledoc false
 
   alias AttentionServer.Repository.Postgres.{Repo, Schema}
-  alias Ecto.Adapters.SQL
 
   @max_attempts 3
   @rollback_codes [:deadlock_detected, :serialization_failure]
@@ -14,7 +13,7 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
   def verify_schema do
     version = Schema.version()
 
-    case SQL.query(Repo, "SELECT max(version) FROM harklight.schema_migrations", [], @sql_opts) do
+    case query("SELECT max(version) FROM harklight.schema_migrations", []) do
       {:ok, %{rows: [[^version]]}} -> :ok
       {:ok, _} -> {:error, :unsupported_schema}
       {:error, _} -> {:error, :schema_unavailable}
@@ -223,5 +222,6 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
     end
   end
 
-  def query(sql, params), do: SQL.query(Repo, sql, params, @sql_opts)
+  # Ecto resolves the same process-local repo for query and transaction.
+  def query(sql, params), do: Repo.query(sql, params, @sql_opts)
 end

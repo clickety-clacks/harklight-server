@@ -168,10 +168,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert resumed["material"] == validated["material"]
         assert {:ok, %{"migration_ready" => false}} = CLI.run(["capabilities"])
         assert {:error, :invalid_arguments} = CLI.run(["activate", "--receipt", receipt])
-        start_supervised!({Repo, hostname: "127.0.0.1", port: uri.port,
-          username: "harklight_migrator", password: File.read!(password), database: "migration_cli"})
+        repo_options = [hostname: "127.0.0.1", port: uri.port, username: "harklight_migrator",
+          password: File.read!(password), database: "migration_cli"]
+        start_supervised!({Repo, repo_options})
         assert :ok = verify_selected_freshness(bundle, receipt, stable_digest, source, selected)
-        verify_bulk_seen_preparation(fixture, args, stable_digest)
+        verify_bulk_seen_preparation(fixture, args, stable_digest, repo_options)
         verify_device_reads(fixture, history, shared_profiles, group_views, device_views)
         verify_rank_basis(hidden_entry, hd(history["people"]))
         verify_hidden_entry(hidden_entry)
@@ -845,7 +846,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
     end
 
-    defp verify_bulk_seen_preparation(fixture, args, stable_digest) do
+    defp verify_bulk_seen_preparation(fixture, args, stable_digest, repo_options) do
       alias AttentionServer.Migration.PrepareBulkSeen
       alias AttentionServer.Repository.Postgres.{Attributes, EntryViews, InboxRanks, SelectedRankView, Transaction}
 
@@ -864,18 +865,37 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         %{"items" => [%{"item_id" => item, "request_revision" => 1}]}, "d")
       assert %{status: 503, assigns: %{client_api_error: "retry_later"}} = Router.call(request, router)
 
+      addresses =
+        [Attributes.key(person), Attributes.key({:row, :reply_group_history, {person, @selected_sender, "root"}}) |
+          Enum.flat_map(ranks, fn {id, _key} ->
+            [Attributes.key({person, id}), Attributes.key({person, "r" <> id})]
+          end)]
+
       snapshot = fn ->
         Transaction.snapshot(fn ->
           with {:ok, page} <- InboxRanks.page(person, nil, 10),
                {:ok, entries} <- EntryViews.page(person, item, nil, {:ok, 20}),
-               {:ok, %{rows: heads}} <- Transaction.query("""
-                 SELECT origin_key,head FROM harklight.stream_heads WHERE person_id=$1 ORDER BY origin_key
-                 """, [person]) do
-            {:ok, {page, entries, heads}}
+               {:ok, %{rows: [[stored]]}} <- Transaction.query("""
+                 SELECT jsonb_build_object(
+                   'facts', (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.family, f.address)
+                     FROM harklight.compatibility_facts f WHERE f.address=ANY($2::bytea[])),
+                   'heads', (SELECT jsonb_agg(to_jsonb(h) ORDER BY h.origin_key)
+                     FROM harklight.stream_heads h WHERE h.person_id=$1),
+                   'changes', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.origin_key, c.revision)
+                     FROM harklight.stream_changes c WHERE c.person_id=$1),
+                   'revisions', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.origin_key, r.resource_kind, r.resource_id)
+                     FROM harklight.stream_resource_revisions r WHERE r.person_id=$1)
+                 )::text
+                 """, [person, addresses]) do
+            {:ok, {page, JSON.encode!(entries), stored}}
           end
         end)
       end
-      assert {:ok, before} = snapshot.()
+      assert {:ok, {_, before_entries, _} = before} = snapshot.()
+      assert {:ok, %{"entries" => entries}} = JSON.decode_line(before_entries <> "\n")
+      assert %{"priority" => %{"score" => score}} =
+        Enum.find(entries, &(&1["kind"] == "reply" and &1["author"] == "origin"))
+      assert JSON.encode!(score) == "0.75"
       address = Attributes.key(person) |> Base.encode16(case: :lower)
       assert {:ok, _} = Transaction.query("""
         ALTER TABLE harklight.compatibility_facts ADD CONSTRAINT fixture_prepare_refusal
@@ -893,16 +913,23 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           """, [])
       end
 
+      # Exercise the packaged CLI's connection setup without a named Repo.
+      stop_supervised!(Repo)
+      assert Process.whereis(Repo) == nil
       assert {:ok, %{"validation_sha256" => ^stable_digest,
         "report" => %{"bulk_seen_preparation" => accounts}} = report} = CLI.run(["prepare-bulk-seen" | args])
-      assert {:ok, {{updated, false}, %{"entries" => entries}, _heads} = after_prepare} = snapshot.()
+      start_supervised!({Repo, repo_options})
+      assert {:ok, {{updated, false}, updated_entries, _} = after_prepare} = snapshot.()
+      refute after_prepare == before
+      assert {:ok, %{"entries" => entries}} = JSON.decode_line(updated_entries <> "\n")
       order_changed? = Enum.map(ranks, &elem(&1, 0)) != Enum.map(updated, &elem(&1, 0))
       assert %{"outcome" => "reconciled", "order_changed" => ^order_changed?} =
         Enum.find(accounts, &(&1["account"] == person))
       assert %{"outcome" => "verified", "order_changed" => false} =
         Enum.find(accounts, &(&1["account"] == selected))
-      assert %{"priority" => %{"level" => "normal"}} =
+      assert %{"priority" => %{"level" => "normal"} = priority} =
         Enum.find(entries, &(&1["kind"] == "reply" and &1["author"] == "origin"))
+      refute Map.has_key?(priority, "score")
       assert {:ok, {^selected_ranks, false}} =
         Transaction.snapshot(fn -> InboxRanks.page(selected, nil, 10) end)
       assert {:ok, ^report} = CLI.run(["prepare-bulk-seen" | args])

@@ -447,6 +447,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
       assert [^retained_id, ^item_advisory_id] = Enum.map(notices, & &1["advisory_id"])
       assert Enum.all?(notices, &match?(%{"moot" => false, "delivered" => true}, &1))
+      put_bulk_seen_preparation(person)
+      assert AttentionServer.Migration.PrepareBulkSeen.available?(person)
 
       # Incomplete session coverage keeps the existing refusal, before any writes.
       assert {:error, :coverage_fixture} = Transaction.run([], fn _ ->
@@ -1354,12 +1356,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       bearer = BrowserAuth.new_secret()
       hash = bearer |> DeviceProof.digest() |> Base.decode16!(case: :lower)
-      assert {:ok, %{rows: [[import_id, source, digest]]}} = Transaction.query(
-        "SELECT import_id, source_sha256, manifest_sha256 FROM harklight.import_state WHERE singleton", [])
       put_certificate_fact("client_rank_state", person, [person])
       put_certificate_fact(AttentionServer.Repository.Postgres.InboxRanks.state_family(), person, true)
-      put_certificate_fact(AttentionServer.Migration.PrepareBulkSeen.family(), person,
-        {{import_id, source, digest}, %{"outcome" => "verified", "order_changed" => false}})
+      put_bulk_seen_preparation(person)
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.auth_sessions
           (token_hash, person_id, principal_key, kind, principal_revision, attributes)
@@ -3281,6 +3280,13 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                  """,
                  [hash, person, device, Attributes.encode(%{pending: pending?})]
                )
+    end
+
+    defp put_bulk_seen_preparation(person) do
+      assert {:ok, %{rows: [[import_id, source, digest]]}} = Transaction.query(
+        "SELECT import_id, source_sha256, manifest_sha256 FROM harklight.import_state WHERE singleton", [])
+      put_certificate_fact(AttentionServer.Migration.PrepareBulkSeen.family(), person,
+        {{import_id, source, digest}, %{"outcome" => "verified", "order_changed" => false}})
     end
 
     defp put_certificate_fact(family, key, row) do
