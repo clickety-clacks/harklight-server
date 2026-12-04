@@ -194,8 +194,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_mixed_seen(fixture, seen_fixture, fallback)
         verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory)
         {sibling, origin} = verify_selected_settings_change(selected, fallback)
-        # Commit only after the stopped-history validation and parity assertions.
+        # Commit on distinct items only after stopped-history validation and parity.
         verify_committed_certificate_comment(sibling, origin)
+        verify_committed_certificate_no_comment(origin)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -324,36 +325,71 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_committed_certificate_comment(item, origin) do
+      verify_committed_certificate_answer(item, origin, "sibling", {:comment, "Synthetic committed certificate answer"})
+    end
+
+    defp verify_committed_certificate_no_comment(origin) do
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      assert {:ok, %{rows: [[item]]}} = Transaction.query("""
+        SELECT recipient.item_id
+        FROM harklight.messages AS message
+        JOIN harklight.message_recipients AS recipient
+          ON recipient.person_id=message.person_id AND recipient.message_id=message.id
+        WHERE message.person_id=$1 AND message.sender_id=$2 AND message.message_id='outside'
+          AND message.kind='ordinary'
+        """, [@selected_person, @selected_sender])
+
+      verify_committed_certificate_answer(item, origin, "outside", :no_comment)
+    end
+
+    defp verify_committed_certificate_answer(item, origin, external, intent) do
+      alias AttentionServer.ChangeLog
       alias AttentionServer.ClientAPI.Idempotency
-      alias AttentionServer.Repository.Postgres.{Attributes, Items, SeenAnswer, Transaction}
+      alias AttentionServer.Repository.Postgres.{Attributes, Items, SeenAnswer, Streams, Transaction}
 
       person = @selected_person
       reader = @selected_reader
       actor = %{kind: :device, person: person, key: reader}
-      key = "3cc06ae5-9182-4ee4-8769-17efbab3d5a4"
-      text = "Synthetic committed certificate answer"
-      at = 2_000_000_000_010
-      answer = fn comment ->
-        Transaction.run([], fn _ ->
-          SeenAnswer.apply_certificate_comment(actor, :self_hosted, item, 1, comment, key, at)
-        end)
+
+      {key, at, body, original, changed, submit} =
+        case intent do
+          {:comment, text} ->
+            key = "3cc06ae5-9182-4ee4-8769-17efbab3d5a4"
+            write = fn comment, at ->
+              SeenAnswer.apply_certificate_comment(actor, :self_hosted, item, 1, comment, key, at)
+            end
+            {key, 2_000_000_000_010, %{"request_revision" => 1, "comment" => text}, text,
+             "Different committed intent", write}
+
+          :no_comment ->
+            key = "da9aced3-25b0-4c2e-b9fb-a0d3b6ff2901"
+            write = fn revision, at ->
+              SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, revision, key, at)
+            end
+            {key, 2_000_000_000_020, %{"request_revision" => 1}, 1, 2, write}
+        end
+
+      answer = fn value, at ->
+        Transaction.run([], fn _ -> submit.(value, at) end)
       end
+
+      digest = Idempotency.digest("POST", ["items", item, "answer"], body) |> Base.decode16!(case: :lower)
+      target = {person, @selected_sender, external}
+      assert {:ok, ^target, %{origin: ^origin, revision: 1, terminal: nil}} =
+        Items.recipient_item(person, item)
 
       person_head = postgres_head(person, "")
       origin_head = postgres_head(person, origin)
 
       Repo.checkout(fn ->
         assert {:ok, %{rows: [[writer_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
-        assert {:ok, {200, response, false}} = answer.(text)
+        assert {:ok, {200, response, false}} = answer.(original, at)
 
         observer = Task.async(fn ->
           Repo.checkout(fn ->
             assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
             refute reader_pid == writer_pid
-
-            digest =
-              Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1, "comment" => text})
-              |> Base.decode16!(case: :lower)
 
             assert {:ok, %{rows: [[^digest, 200, receipt, false]]}} = Transaction.query("""
               SELECT digest,status,response,original_response FROM harklight.operation_receipts
@@ -361,30 +397,51 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
               """, [person, key])
             assert {:ok, %{"item_id" => ^item}} = Attributes.decode(receipt)
 
-            assert {:ok, {^person, @selected_sender, "sibling"},
-                    %{terminal: %{state: "answered", answer: ^text, actor: ^reader, op_id: ^key, seq: seq}}} =
+            assert {:ok, ^target, %{terminal: %{state: "answered", actor: ^reader, seq: seq} = terminal}} =
               Items.recipient_item(person, item)
             assert {:ok, %{rows: [[body]]}} = Transaction.query("""
               SELECT body FROM harklight.origin_feed_entries WHERE person_id=$1 AND origin_key=$2
               ORDER BY position DESC LIMIT 1
               """, [person, origin])
-            assert {:ok, %{"kind" => "terminal", "message_id" => "sibling",
-                           "terminal_seq" => ^seq, "answer" => ^text}} = Attributes.decode(body)
+            assert {:ok, %{"kind" => "terminal", "message_id" => ^external,
+                           "terminal_seq" => ^seq} = entry} = Attributes.decode(body)
+
+            case intent do
+              {:comment, text} ->
+                assert %{answer: ^text, op_id: ^key} = terminal
+                assert %{"answer" => ^text} = entry
+
+              :no_comment ->
+                assert %{kind: "no_comment", answer: nil, answer_present: false, op_id: nil} = terminal
+                assert %{"terminal_kind" => "no_comment", "has_answer" => false} = entry
+                refute Map.has_key?(entry, "answer")
+                assert {:ok, %{rows: []}} = Transaction.query("""
+                  SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1
+                  """, [Attributes.key({:row, :receipts, {person, reader, key}})])
+            end
+
             assert {:ok, %{"section" => "resolved"}} =
               JSON.decode_line(Map.fetch!(selected_settings_ranks(person, [item]), item) <> "\n")
-            assert postgres_head(person, "") > person_head
-            assert postgres_head(person, origin) > origin_head
+
+            resource = ChangeLog.item_resource(target)
+            assert {:ok, person_changes, false, person_position} = Streams.person_page(person, person_head, 20)
+            assert person_position > person_head
+            assert Enum.any?(person_changes, &match?(%{kind: "item", resource_id: ^resource}, &1))
+            assert {:ok, agent_changes, false, agent_position} =
+              Streams.agent_page({person, origin}, origin_head, 20, nil, false)
+            assert agent_position > origin_head
+            assert Enum.any?(agent_changes, &match?(%{kind: "message", resource_id: ^resource}, &1))
 
             committed = selected_seen_rows()
-            assert {:ok, {200, ^response, true}} = answer.(text)
-            assert {:error, :idempotency_conflict} = answer.("Different committed intent")
+            assert {:ok, {200, ^response, true}} = answer.(original, at + 1)
+            assert {:error, :idempotency_conflict} = answer.(changed, at + 1)
             assert selected_seen_rows() == committed
 
             assert {:ok, %{num_rows: 1}} = Transaction.query("""
               UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2
               """, [person, reader])
             try do
-              assert {:error, :unauthorized} = answer.(text)
+              assert {:error, :unauthorized} = answer.(original, at + 2)
               assert selected_seen_rows() == committed
             after
               assert {:ok, %{num_rows: 1}} = Transaction.query("""
