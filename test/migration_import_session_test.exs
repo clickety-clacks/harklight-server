@@ -6,7 +6,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     alias AttentionServer.{CompatibilityScenarios, JSON, Relay}
     alias AttentionServer.Migration.{AdvisoryPositions, Bundle, Frames, ImportFacts, ImportOrganizations, ImportSession, ImportTables, SourceTables, ImportAuth, ImportStreams, ImportReceipts, ImportMessages, ImportFeeds, ImportUploads}
     alias AttentionServer.Repository.Postgres.{Attributes, Operations, Repo, Transaction}
-    alias AttentionServer.ClientAPI.{Idempotency, Writes}
+    alias AttentionServer.ClientAPI.{Auth, Idempotency, Router, Writes}
 
     @receipt_at 1_700_000_000_000
     @ordinary_entry_upload "97000000-0000-4000-8000-000000000001"
@@ -45,7 +45,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         fixture = CompatibilityScenarios.fixture(Path.join(root, "history"))
         {:ok, relay} = CompatibilityScenarios.start(fixture)
 
-        try do
+        answer_target = try do
           CompatibilityScenarios.run(relay, fixture)
           {person, %{key: owner}} = Enum.at(:sys.get_state(relay).store.engine.owners, 0)
           device = Base.encode16(:crypto.hash(:sha256, "synthetic revoked device"), case: :lower)
@@ -92,11 +92,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                    )
 
           assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
+          if epoch == 1, do: seed_original_answer_target(relay, fixture)
         after
           GenServer.stop(relay)
         end
 
         source_path = Path.join(fixture.root, "relay.sqlite3")
+        retained_answer = if answer_target, do: commit_source_original_answer(fixture, answer_target)
         advisory = seed_advisory(source_path, if(epoch == 1, do: 258, else: 1))
         seed_historical_messages(source_path)
         seed_long_conversation(source_path)
@@ -120,6 +122,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           end
         end)
         {:ok, _} = AttentionServer.Store.AuthSchema.initialize(sqlite)
+        if retained_answer do
+          # Only the conflicting recent marker is synthetic. The retained
+          # original response was committed by the FORMAT32 Answer handler.
+          assert :ok = Idempotency.save_in_transaction(
+            sqlite, retained_answer.person, retained_answer.key, retained_answer.conflicting_digest, 200,
+            %{"item_id" => retained_answer.item})
+        end
         :ok = AttentionServer.BrowserAuth.add_session(sqlite,
           :crypto.hash(:sha256, "synthetic migration browser session"),
           session_person, session_owner.key, session_owner.revision, "fixture")
@@ -135,7 +144,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             _ -> []
           end
         end)
-        active = devices |> Enum.reject(fn {_, d} -> d.revoked end) |> Enum.take(2)
+        retained_device = if retained_answer, do: retained_answer.device
+        active = devices
+          |> Enum.reject(fn {id, d} -> d.revoked or id == retained_device end)
+          |> Enum.take(2)
         [revoked] = Enum.filter(devices, fn {_, d} -> d.revoked end)
         assert length(active) == 2
         for {{id, device}, index} <- Enum.with_index(active ++ [revoked]) do
@@ -237,6 +249,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end
 
         :ok = Exqlite.Sqlite3.close(sqlite)
+        source_hash = if retained_answer, do: :crypto.hash(:sha256, File.read!(source_path))
         material = report_material(root, fixture, rows)
         bundle = Path.join(root, "export")
 
@@ -246,7 +259,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                    material: material
                  )
 
-        {:ok, manifest, _} = Bundle.verify(bundle)
+        {:ok, manifest, sealed_summary} = Bundle.verify(bundle)
         advisory =
           if epoch == 1 do
             assert {:ok, engine} = AttentionServer.Store.read_stopped_engine(Path.join(bundle, "source.sqlite3"))
@@ -700,6 +713,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           do: verify_inbox_counts(db, identity, bundle, manifest, expected_inbox_counts)
 
         verify_complete_report(db, identity, bundle, root, config, epoch, advisory)
+        if retained_answer do
+          verify_imported_original_answer(fixture, retained_answer)
+          assert :crypto.hash(:sha256, File.read!(source_path)) == source_hash
+          assert {:ok, ^manifest, ^sealed_summary} = Bundle.verify(bundle)
+        end
         # The expiry/replacement exercise intentionally changes a receipt. Run
         # it only after comparing the untouched imported state with the source.
         verify_receipt_replay(session_person, {agent_person, agent_key}, receipt_digest)
@@ -1148,6 +1166,126 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end)
       assert {:ok, ^report} = VerifyCatalog.run(db, identity, bundle)
       assert {:ok, ^before} = AttentionServer.Migration.ImportStatus.read(db, identity)
+    end
+
+    defp seed_original_answer_target(relay, fixture) do
+      alias AttentionServer.DeviceIdentity
+
+      assert {:ok, origin} = DeviceIdentity.from_certificate(fixture.ders.agent)
+      assert {:ok, device} = DeviceIdentity.from_certificate(fixture.ders.phone)
+      assert {:ok, person} = Relay.certificate_device_person(relay, device)
+
+      frame = %{
+        "v" => 1,
+        "type" => "forward",
+        "op_id" => "ae534690-5b15-4f1b-811e-72b07f701396",
+        "message" => %{
+          "sender_id" => "app:compatibility",
+          "message_id" => "synthetic-retained-answer",
+          "title" => "Synthetic retained answer",
+          "created_at" => 1
+        }
+      }
+
+      assert {:ok, line} = Relay.request_line(relay, origin, JSON.encode!(frame) <> "\n")
+      assert {:ok, %{"type" => "ok", "seq" => seq}} = JSON.decode_line(line)
+      %{person: person, device: device, item: "i#{seq}"}
+    end
+
+    defp commit_source_original_answer(fixture, %{person: person, device: device, item: item} = target) do
+      alias AttentionServer.DeviceMigration
+
+      assert {:ok, relay} = CompatibilityScenarios.start(fixture,
+        sign_in_s1: true, deployment_mode: :self_hosted, auth_migration_devices: [device])
+
+      try do
+        key = "7c07d4d8-adaa-44d4-9767-944b12b04859"
+        path = ["items", item, "answer"]
+        body = %{"request_revision" => 1}
+        conn = original_answer_request(fixture, item, key)
+        db = :sys.get_state(relay).store.db
+        assert {:ok, ^person, "legacy"} = DeviceMigration.phase(db, device)
+        assert {:ok, nil} = Idempotency.lookup_retained(db, person, key)
+
+        assert %{status: 200, resp_body: original} = response =
+          Router.call(conn, Router.init(relay: relay, deployment_mode: :self_hosted))
+        assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+        assert {:ok, %{"item" => %{"item_id" => ^item,
+          "terminal" => %{"state" => "answered", "answer" => %{"kind" => "no_comment"}}}}} =
+          JSON.decode_line(original <> "\n")
+
+        digest = Idempotency.digest("POST", path, body)
+        conflicting_digest = Idempotency.digest("POST", path, %{"request_revision" => 2})
+        assert {:ok, %{digest: ^digest, status: status, body: ^original, original_response: true}} =
+          Idempotency.lookup_retained(db, person, key)
+        assert status == response.status
+
+        Map.merge(target, %{key: key, digest: digest, conflicting_digest: conflicting_digest,
+          status: status, original: original})
+      after
+        GenServer.stop(relay)
+      end
+    end
+
+    defp verify_imported_original_answer(fixture, receipt) do
+      alias AttentionServer.Repository.Postgres.SeenAnswer
+
+      %{person: person, device: device, item: item, key: key, status: status, original: original} = receipt
+      digest = Base.decode16!(receipt.digest, case: :lower)
+      conflicting_digest = Base.decode16!(receipt.conflicting_digest, case: :lower)
+      at = System.system_time(:millisecond)
+      assert {:ok, %{rows: [[^conflicting_digest, expires, false]]}} = Transaction.query("""
+        SELECT digest, expires_at_ms, original_response FROM harklight.operation_receipts
+        WHERE person_id=$1 AND origin_key='' AND operation_key=$2 AND namespace='client_idempotency'
+        """, [person, key])
+      assert expires > at
+
+      conn = original_answer_request(fixture, item, key)
+      replay = fn key, hash ->
+        Transaction.run([], fn _ ->
+          assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
+            Auth.device(conn, {:postgres, :self_hosted})
+          assert {:ok, %{record: %{terminal: %{state: "answered", kind: "no_comment"}}}, :retained} =
+            SeenAnswer.lock_certificate_target(actor, :self_hosted, item)
+          Operations.lookup_person_client(person, key, hash, at, fn _ ->
+            flunk("an imported original response must not reproject")
+          end)
+        end)
+      end
+
+      before = original_answer_rows(person, key)
+      assert {:ok, {^status, {:encoded_json, ^original} = body, true}} = replay.(key, digest)
+      assert {:error, :idempotency_conflict} = replay.(key, conflicting_digest)
+      assert {:ok, nil} = replay.("a012a37e-a157-4c79-8d49-e143e59d611b", digest)
+      assert original_answer_rows(person, key) == before
+
+      assert %{status: ^status, resp_body: ^original} = response =
+        Writes.respond(conn, {:ok, status, body, true})
+      assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
+      assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+    end
+
+    defp original_answer_request(fixture, item, key) do
+      Plug.Test.conn(:post, "/v2/items/#{item}/answer", JSON.encode!(%{"request_revision" => 1}))
+      |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("idempotency-key", key)
+    end
+
+    defp original_answer_rows(person, key) do
+      assert {:ok, %{rows: [[retained]]}} = Transaction.query("""
+        SELECT body FROM harklight.compatibility_facts WHERE family='harklight_app_receipts' AND address=$1
+        """, [Attributes.key({person, key})])
+
+      rows = for table <- ~w(messages message_recipients answers operation_receipts allocation_highs
+                            origin_feed_entries stream_heads stream_changes stream_resource_revisions) do
+        assert {:ok, %{rows: [[snapshot]]}} = Transaction.query(
+          "SELECT jsonb_agg(to_jsonb(row) ORDER BY to_jsonb(row)) FROM harklight." <> table <>
+            " AS row WHERE person_id=$1", [person])
+        snapshot
+      end
+
+      {retained, rows}
     end
 
     defp verify_receipt_replay(person, {agent_person, agent}, hex_digest) do
