@@ -575,6 +575,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert :ok = Relay.setup_device(relay, person, device)
       assert :ok = Relay.setup_device(relay, person, reader)
       assert :ok = Relay.setup_sender(relay, device, sender)
+      assert :ok = Relay.setup_sender(relay, reader, sender)
       seed_selected_items(relay, device, reader, @selected_default_at)
     end
 
@@ -1069,10 +1070,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_imported_explicit_answer(source, {person, sender, external} = key, entries, before, mode) do
-      alias AttentionServer.ClientAPI.{Idempotency, Resources, Writes}
+      alias AttentionServer.ClientAPI.{Resources, Writes}
       alias AttentionServer.Repository.RecipientItems
       alias AttentionServer.Repository.Postgres.{
-        AgentMessage, Attributes, BaselineRanks, InboxCounts, Operations, OrdinarySeen, SeenAnswer,
+        AgentMessage, Attributes, BaselineRanks, InboxCounts, OrdinarySeen, SeenAnswer,
         SelectedRankView, Settings, Transaction
       }
 
@@ -1083,11 +1084,18 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       item = expected.item
       at = expected.terminal.at
       actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
-      body = %{"request_revision" => 1, "comment" => text}
-      path = ["items", item, "answer"]
-      digest = Idempotency.digest("POST", path, body) |> Base.decode16!(case: :lower)
-      conflict = Idempotency.digest("POST", path, %{body | "comment" => "Different answer"}) |> Base.decode16!(case: :lower)
       project = fn %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item) end
+
+      comment = fn revision, text, at ->
+        SeenAnswer.apply_certificate_comment(actor, :self_hosted, item, revision, text, op, at)
+      end
+
+      if mode == :comment do
+        assert {:error, :stale_request} = Transaction.run([], fn _ -> comment.(2, text, at) end)
+        assert {:error, :unsupported} =
+          Transaction.run([], fn _ -> comment.(1, text, @selected_default_at) end)
+        assert selected_seen_rows() == before
+      end
 
       assert {:error, :explicit_answer_fixture} = Transaction.run([], fn _ ->
         assert :ok = Settings.lock_active(person)
@@ -1104,20 +1112,20 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         case mode do
           :comment ->
-            assert {:ok, :not_due} = SeenAnswer.sweep_explicit_default(row, actor, frame, at)
-            write = fn ->
-              with {:ok, seq} <- SeenAnswer.persist_explicit(row, actor, frame, at) do
-                assert seq == expected.terminal.seq
-                {:ok, 200, %{"item_id" => item}}
-              end
-            end
+            assert {:ok, {200, item_response, false}} = comment.(1, text, at)
+            assert {:ok, ^item_response} = RecipientItems.item(:postgres, actor, item)
+            written = selected_seen_rows()
+            assert {:ok, {200, ^item_response, true}} = comment.(1, text, at)
+            assert {:error, :idempotency_conflict} = comment.(2, "Different answer", at)
+            assert selected_seen_rows() == written
 
-            scope = {person, "", op}
-            assert {:ok, {200, item_response, false}} = Operations.execute_client(scope, digest, at, write, project)
-            assert {:ok, {200, ^item_response, true}} =
-              Operations.execute_client(scope, digest, at, fn -> flunk("the completed key must replay") end, project)
-            assert {:error, :idempotency_conflict} =
-              Operations.execute_client(scope, conflict, at, fn -> flunk("a changed request must conflict") end, project)
+            assert {:ok, %{num_rows: 1}} = Transaction.query("""
+              UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2
+              """, [person, actor.key])
+            assert {:error, :unauthorized} = comment.(1, text, at)
+            assert {:ok, %{num_rows: 1}} = Transaction.query("""
+              UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2
+              """, [person, actor.key])
 
           :due_default ->
             assert {:ok, :not_due} = SeenAnswer.sweep_explicit_default(row, actor, frame, at - 1)

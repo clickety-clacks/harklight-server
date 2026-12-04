@@ -2,8 +2,9 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   @moduledoc false
 
   alias AttentionServer.{AgentChangeLog, BounceDecision, ChangeLog, Conversation, Engine, JSON, Message}
-  alias AttentionServer.ClientAPI.{BulkSeen, Writes}
+  alias AttentionServer.ClientAPI.{BulkSeen, Idempotency, Writes}
   alias AttentionServer.Migration.ImportAnswers
+  alias AttentionServer.Repository.RecipientItems
 
   alias AttentionServer.Repository.Postgres.{
     AgentMessage,
@@ -11,6 +12,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     BaselineRanks,
     Certificates,
     InboxCounts,
+    Operations,
     OrdinarySeen,
     Repo,
     SeenMarker,
@@ -58,6 +60,46 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   end
 
   def lock_certificate_target(_, _, _), do: {:error, :unauthorized}
+
+  # Stage the ordinary certificate comment writer. Resolve an existing
+  # receipt before planning a new terminal command from the locked record.
+  def apply_certificate_comment(actor, mode, item, revision, comment, key, at)
+      when is_binary(comment) and is_integer(revision) and revision > 0 and is_integer(at) do
+    with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
+         {:ok, %{key: {person, sender, external}} = row, :recent} <-
+           lock_certificate_target(actor, mode, item) do
+      digest =
+        Idempotency.digest("POST", ["items", item, "answer"], %{
+          "request_revision" => revision,
+          "comment" => comment
+        })
+        |> Base.decode16!(case: :lower)
+
+      Operations.execute_client(
+        {person, "", key},
+        digest,
+        at,
+        fn ->
+          with {:ok, frame} <-
+                 Writes.recipient_answer_frame(
+                   row.record, key, sender, external, revision, {:comment, comment}
+                 ),
+               {:ok, _seq} <- persist_explicit(row, actor, frame, at) do
+            {:ok, 200, %{"item_id" => item}}
+          end
+        end,
+        fn
+          %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
+          _ -> {:error, :receipt_unavailable}
+        end
+      )
+    else
+      {:ok, _row, :retained} -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  def apply_certificate_comment(_, _, _, _, _, _, _), do: {:error, :unsupported}
 
   # Staged explicit typed answers. The caller owns the authorized, locked item
   # and the client operation reservation. No-comment and a due-default command
