@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -76,6 +77,8 @@ certs = source / 'certs'
 material = {'server.env': str(source / 'server.env'), 'person-id': str(source / 'person-id'),
             'owner/identity.pem': str(certs / 'expired.pem'), 'owner/identity.key': str(certs / 'expired.key')}
 material.update({f'tls/{name}': str(certs / name) for name in ('server.pem', 'server.key', 'ca.pem', 'ca.key')})
+for path in material.values():
+    Path(path).chmod(0o600)
 material_file = root / 'material-map.json'
 material_file.write_text(json.dumps(material))
 backup = root / 'backup'
@@ -108,9 +111,9 @@ container = os.environ['HARKLIGHT_REHEARSAL_PG_CONTAINER']
 assert re.fullmatch(r'[a-f0-9]{12,64}', container)
 
 
-def sql(statement):
+def sql(statement, *, user='harklight_migrator'):
     result = subprocess.run(['docker', 'exec', container, 'psql', '-X', '-At', '-v',
-        'ON_ERROR_STOP=1', '-U', 'harklight_migrator', '-d', 'migration_package', '-c', statement],
+        'ON_ERROR_STOP=1', '-U', user, '-d', 'migration_package', '-c', statement],
         capture_output=True, timeout=20)
     if result.returncode:
         (root / 'interruption-sql.stderr').write_bytes(result.stderr)
@@ -202,3 +205,163 @@ report = {'result': 'pass', 'scope': 'packaged-staged-import-and-format32-rollba
                      'PostgreSQL client-history parity is a separate gate']}
 (root / 'safe-report.json').write_text(json.dumps(report, indent=2) + '\n')
 print(json.dumps(report))
+
+# Separate packaged startup smoke on the disposable, already-prepared target.
+# The invocation IDs are synthetic. This does not exercise the installer unit
+# or replace the actual three-client rehearsal.
+runtime_password = root / 'runtime-password'
+runtime_password.write_text('synthetic-runtime-password')
+env.update(ATTENTION_SERVER_STORE_BACKEND='postgres',
+           ATTENTION_SERVER_POSTGRES_URL=f'postgres://harklight@127.0.0.1:{url.port}/migration_package',
+           ATTENTION_SERVER_POSTGRES_PASSWORD_FILE=str(runtime_password))
+sql('''GRANT USAGE ON SCHEMA harklight TO harklight;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA harklight TO harklight;
+REVOKE INSERT, UPDATE, DELETE ON harklight.schema_migrations, harklight.import_state,
+  harklight.server_identity, harklight.serve_publication FROM harklight;''')
+
+
+def durable_json(path, value):
+    temporary = path.with_suffix('.new')
+    with temporary.open('x') as f:
+        json.dump(value, f)
+        f.flush()
+        os.fsync(f.fileno())
+    temporary.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+material_receipt = root / 'installed-material.json'
+material_identity = {key: validated[key] for key in
+                     ['contract_version', 'import_id', 'source_sha256', 'schema_sha256', 'validation_sha256']}
+durable_json(material_receipt, dict(material_identity,
+    material_manifest_sha256=validated['material']['manifest_sha256'],
+    files=[{'path': path, 'destination': destination} for path, destination in sorted(material.items())]))
+serve_args = [*args, '--validation-sha256', validated['validation_sha256'],
+              '--installed-material-receipt', material_receipt]
+prospective = command('prepare-serve', [cli, 'prepare-serve', *serve_args])
+assert prospective['phase'] == 'validated'
+durable_json(root / 'prepare-serve.json', prospective)
+command('activate', [cli, 'activate', *serve_args, '--prepared-sha256', prospective['serve_validation_sha256']])
+active = command('serve-status', [cli, 'serve-status', '--receipt', receipt])
+assert active['phase'] == 'active'
+publication = {key: value for key, value in active.items() if key not in ('command', 'phase')}
+assert publication == {key: value for key, value in prospective.items() if key not in ('command', 'phase')}
+
+candidate = {'source_commit': commit, 'version': next(line.split('=', 1)[1] for line in build.splitlines()
+              if line.startswith('version=')), 'archive_sha256': digest(Path(sys.argv[3]))}
+identity_file = root / 'serve-identity.json'
+identity = {'contract_version': 1, 'possibly_served': True, 'publication': publication, 'candidate': candidate}
+durable_json(identity_file, identity)
+ready_file = root / 'ready.json'
+
+
+def replace_fixture_publication_digest(previous, replacement):
+    assert all(re.fullmatch(r'[a-f0-9]{64}', value) for value in (previous, replacement))
+    # A restored fixture can have a different immutable publication. Model
+    # that replacement in one transaction with the named trigger restored
+    # before any runtime connection can observe the different digest.
+    updated = sql(f"""BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        ALTER TABLE harklight.serve_publication DISABLE TRIGGER serve_publication_transition;
+        UPDATE harklight.serve_publication
+        SET serve_validation_sha256 = decode('{replacement}', 'hex')
+        WHERE singleton AND serve_validation_sha256 = decode('{previous}', 'hex')
+        RETURNING encode(serve_validation_sha256, 'hex');
+        ALTER TABLE harklight.serve_publication ENABLE TRIGGER serve_publication_transition;
+        COMMIT;""")
+    assert replacement in updated.splitlines(), 'expected one fixture publication replacement'
+
+
+def startup(invocation_id, cutoff, *, verify_reconnect=False):
+    durable_json(identity_file, cutoff)
+    with socket.socket() as device, socket.socket() as web:
+        device.bind(('127.0.0.1', 0))
+        web.bind(('127.0.0.1', 0))
+        device_port = device.getsockname()[1]
+        web_port = web.getsockname()[1]
+    runtime = {key: value for key, value in env.items() if not key.startswith('HARKLIGHT_MIGRATOR_')}
+    runtime.update(ATTENTION_SERVER_ENABLE='1', ATTENTION_SERVER_POSTGRES_SERVE_MODE='isolated',
+                   ATTENTION_SERVER_POSTGRES_IDENTITY_FILE=str(identity_file),
+                   ATTENTION_SERVER_POSTGRES_READY_FILE=str(ready_file), INVOCATION_ID=invocation_id,
+                   ATTENTION_SERVER_PORT=str(device_port), ATTENTION_SERVER_DASHBOARD_PORT=str(web_port),
+                   ATTENTION_SERVER_CERTFILE=material['tls/server.pem'],
+                   ATTENTION_SERVER_KEYFILE=material['tls/server.key'],
+                   ATTENTION_SERVER_CACERTFILE=material['tls/ca.pem'],
+                   ATTENTION_SERVER_PUBLIC_BASE_URL=f'https://relay.test:{web_port}',
+                   ATTENTION_SERVER_APNS_KEY_PATH=str(root / 'unused-provider-key'),
+                   ATTENTION_SERVER_APNS_KEY_ID='synthetic-key',
+                   ATTENTION_SERVER_APNS_TEAM_ID='synthetic-team',
+                   ATTENTION_SERVER_PUSH_RELAY_URL='https://127.0.0.1:9')
+
+    def check(port, expected, client=False):
+        certificate = ['--cert', str(certs / 'a2.pem'), '--key', str(certs / 'a2.key')] if client else []
+        result = subprocess.run(['curl', '--silent', '--show-error', '--noproxy', '*', '--max-time', '10',
+            '--resolve', f'relay.test:{port}:127.0.0.1', '--cacert', material['tls/ca.pem'],
+            *certificate, '--output', os.devnull, '--write-out', '%{http_code}',
+            f'https://relay.test:{port}/v2/me'], capture_output=True, timeout=12)
+        assert result.returncode == 0 and result.stdout == str(expected).encode(), 'packaged TLS request failed'
+
+    with (root / f'serve-{invocation_id}.log').open('wb') as log:
+        server = subprocess.Popen([str(package / 'bin/attention_server'), 'start'], env=runtime,
+                                  stdout=log, stderr=log, start_new_session=True)
+        try:
+            if cutoff != identity:
+                assert server.wait(timeout=30) != 0
+                assert not ready_file.exists()
+                return
+
+            deadline = time.monotonic() + 45
+            expected = {'contract_version': 1, 'backend': 'postgres', 'pid': server.pid,
+                        'invocation_id': invocation_id, 'publication': publication, 'candidate': candidate}
+            while True:
+                assert server.poll() is None, 'packaged Server exited before readiness'
+                if ready_file.exists() and json.loads(ready_file.read_text()) == expected:
+                    break
+                assert time.monotonic() < deadline, 'packaged Server readiness timed out'
+                time.sleep(0.1)
+            check(device_port, 200, client=True)
+            check(web_port, 401)
+            if verify_reconnect:
+                # Simulate a different restored publication before recycling
+                # every runtime socket. The old server must withdraw readiness.
+                original_digest = publication['serve_validation_sha256']
+                different_digest = ('0' if original_digest[0] != '0' else '1') + original_digest[1:]
+                replace_fixture_publication_digest(original_digest, different_digest)
+                try:
+                    closed = sql("""SELECT pg_terminate_backend(pid, 5000)
+                        FROM pg_stat_activity
+                        WHERE datname = current_database() AND usename = 'harklight'""", user='fixture')
+                    assert closed.splitlines() and all(row == 't' for row in closed.splitlines())
+                    server.wait(timeout=30)
+                    assert not ready_file.exists()
+                    for port in (device_port, web_port):
+                        with socket.socket() as probe:
+                            probe.settimeout(1)
+                            assert probe.connect_ex(('127.0.0.1', port)) != 0
+                finally:
+                    replace_fixture_publication_digest(different_digest, original_digest)
+        finally:
+            if server.poll() is None:
+                os.killpg(server.pid, signal.SIGTERM)
+                try:
+                    server.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(server.pid, signal.SIGKILL)
+                    server.wait(timeout=15)
+
+
+ready_file.write_text(json.dumps({'invocation_id': '0' * 32}))
+startup('1' * 32, dict(identity, candidate=dict(candidate, source_commit='0' * 40)))
+ready_file.write_text(json.dumps({'invocation_id': '0' * 32}))
+startup('4' * 32, dict(identity, publication=dict(publication, serve_validation_sha256='0' * 64)))
+startup('2' * 32, identity)
+ready_file.write_text(json.dumps({'invocation_id': '2' * 32}))
+startup('3' * 32, identity, verify_reconnect=True)
+assert inventory(source) == original and inventory(backup) == original
+print(json.dumps({'result': 'pass', 'scope': 'packaged-postgres-startup-and-restart',
+                  'source_commit': commit, 'device_me': 200, 'unsigned_web_me': 401,
+                  'mismatched_reconnect_refused': True, 'synthetic_systemd_invocations': True}))

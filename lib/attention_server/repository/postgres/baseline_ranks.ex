@@ -84,7 +84,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior),
          ^keys <- Resources.rank_unit_keys(prior) do
       case verified_import_view(person, choice, engine, prior, keys) do
-        :ok ->
+        {:ok, _view} ->
           {:ok, %{"outcome" => "verified", "order_changed" => false}}
 
         {:error, :rank_projection_unavailable} ->
@@ -100,10 +100,33 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     end
   end
 
+  # The publication caller checks that this account can use its prepared basis.
+  def prepared_fingerprint(person, choice) do
+    with {:ok, engine, ranks, keys} <- rank_snapshot(&Transaction.query/2, person, true),
+         :ok <- InboxRanks.verify_order(&Transaction.query/2, person, ranks),
+         ^keys <- Resources.rank_unit_keys(ranks),
+         {:ok, view} <- verified_import_view(person, choice, engine, ranks, keys) do
+      basis =
+        case {choice, view} do
+          {"baseline", _} -> "baseline"
+          {"jev-set", %{entries: entries}} -> {"selected", entries}
+          {"jev-set", _} -> "jev_fallback"
+        end
+
+      ordered = Enum.sort_by(ranks, fn {item, rank} -> {rank["key"], item} end)
+      account = {"harklight-prepared-account", 1, choice, basis, ordered, keys, engine.reply_group_history}
+      {:ok, :crypto.hash(:sha256, Attributes.key(account))}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
   defp verified_import_view(person, choice, engine, prior, keys) do
     with {:ok, view} <- current_view(:current, choice, person),
-         true <- is_map(view) or Enum.all?(engine.reply_group_history, fn {_, history} -> map_size(history.scores) == 0 end) do
-      verify_current_ranks(engine, person, view, prior, keys)
+         true <- is_map(view) or Enum.all?(engine.reply_group_history, fn {_, history} -> map_size(history.scores) == 0 end),
+         :ok <- verify_current_ranks(engine, person, view, prior, keys) do
+      {:ok, view}
     else
       false -> {:error, :rank_projection_unavailable}
       {:error, _} = error -> error
