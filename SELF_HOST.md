@@ -602,8 +602,21 @@ authentication, listening on `127.0.0.1` only (default port 15432, not the
 usual 5432, so it does not collide with a PostgreSQL you already run), a
 private password file per role, and a `harklight-postgres.service` user service
 with automatic restart. It orders `harklight-server.service` after it. It never
-reuses an existing data directory and never touches another PostgreSQL on the
-machine; if setup fails partway it removes only what that run created.
+reuses an unrecorded data directory and never touches another PostgreSQL on the
+machine. Before creating the cluster it durably records its operation, paths,
+owner and options in `ROOT/postgres-setup.json`. If setup fails, it tries to stop
+the owned cluster and preserves its files even if stopping cannot be confirmed.
+
+To resume, repeat the original options and add
+`--resume ROOT/postgres-setup.json` to `setup`. A completed setup is checked
+against its actual cluster and roles without replacement. An incomplete one
+must match the recorded owner, paths, PostgreSQL programs, port and service
+files. Recovery inspects the actual databases and refuses to replace a cluster
+with application objects or unexpected databases. Only a positively owned,
+stopped, unclaimed setup may be recreated; unknown or uninspectable state is
+preserved for repair. The staged migration driver invokes setup only after
+verifying the original installation backup. Migration readiness remains false
+until the complete isolated path has passed independent review.
 
 **Two roles.** `harklight_migrator` owns the `harklight` database and schema and
 is the only role that runs migrations and import activation. `harklight` is the
@@ -657,7 +670,33 @@ operate.
     "$PACKAGE/bin/harklight-postgres" restore /safe/place/harklight-2026-11-28.tar --replace
 
 Stop Harklight Server first; both commands refuse to run while
-`harklight-server.service` is active. `backup` writes one mode-0600 archive
+`harklight-server.service` is active.
+
+Before PostgreSQL is configured, the same commands back up and restore the
+stopped FORMAT32 installation without requiring PostgreSQL programs. Pass the
+original `--root` and `--state` explicitly if they are not the defaults. This
+archive includes the selected original package, launchers and configuration,
+the explicit state directory even outside the install root, the user service
+configuration, and configured external files including score output. It contains
+private bytes and must be protected. Backup adds a persistent service hold and
+leaves the Server stopped; it does not set up PostgreSQL or select a candidate.
+Retry an interrupted backup with the same archive path. A completed matching
+archive is verified and reused, never overwritten.
+
+Use `restore ARCHIVE --replace` at the same installation paths to restore it.
+The command verifies the archive, journals each restored path, keeps replaced
+files beside their destinations, and removes its hold only after the complete
+restore is verified. The Server remains stopped. Retry that same command after
+an interruption; keep the archive and recovery journal under `ROOT/migration`.
+The archive also contains the original recovery metadata if that journal is
+lost. A possibly-served marker, changed package selection, unknown service
+configuration or existing PostgreSQL setup refuses this early recovery path
+and preserves the data. Migration-aware recovery of a newly created cluster is
+still being integrated; this component does not make `migrate` available or
+authorize rollback after serving clients. Do not remove its hold to bypass a
+refusal.
+
+For an already configured PostgreSQL installation, `backup` writes one mode-0600 archive
 holding a PostgreSQL dump of the Harklight database, the whole state directory
 (configuration, TLS and owner keys, every other file Harklight keeps there,
 including any `*.password` file), copies of any regular files `server.env`
@@ -671,7 +710,7 @@ itself. Only `postgres.env` and the cluster's own database passwords are left
 out, because they belong to the cluster, not the data; an operator-supplied
 database's password file is yours to keep.
 
-`restore` verifies the checksums and the archive's contents before changing
+For a PostgreSQL archive, `restore` verifies the checksums and the archive's contents before changing
 anything. A database that already holds data is refused unless you pass
 `--replace`; files outside the state directory that already exist with different
 content are refused the same way, and with `--replace` they are kept beside as
@@ -684,9 +723,38 @@ private state directory (`mkdir -m 700 "$STATE"`), run `preflight` and `setup`,
 then run `restore`; it replaces that empty directory with the archived state.
 Run `harklight-postgres status` afterwards.
 
+### Staging an isolated migration package
+
+After stopping the Server and taking the supported FORMAT32 backup, the staged
+migration tooling can extract an exact candidate without selecting or running it:
+
+    "$PACKAGE/bin/harklight-postgres" stage-package "$CANDIDATE_ARCHIVE" \
+      --backup "$BACKUP" --sha256 "$CANDIDATE_SHA256" \
+      --source-commit "$CANDIDATE_COMMIT" --version "$CANDIDATE_VERSION"
+
+Use the archive digest and source/version identity from the chosen package's
+recorded build. The command verifies those bytes and `BUILD_INFO`, checks the
+original backup and stop hold, and stages under `ROOT/migration/candidate-HASH`.
+It returns a private `candidate.json` receipt and the package directory. Repeating
+the same command verifies the existing directory against the archive. Interrupted
+unpublished extraction can be rebuilt; a changed published directory is preserved
+and refused. It does not change `current`, run a package program, invoke
+`convert-stopped`, rewrite the original store or start a service. The archive and
+receipt are preparation evidence, not proof that the candidate can serve clients.
+The original source remains held. Serving and migration readiness remain gated
+on the complete reviewed isolated implementation.
+
 ### Migrating an existing SQLite store (not yet available)
 
-    "$PACKAGE/bin/harklight-postgres" migrate
+    systemctl --user stop harklight-server
+    "$PACKAGE/bin/harklight-postgres" backup "$BACKUP"
+    "$CANDIDATE_PACKAGE/bin/harklight-postgres" migrate --candidate "$CANDIDATE_RECEIPT" --backup "$BACKUP"
+
+Set `CANDIDATE_PACKAGE` and `CANDIDATE_RECEIPT` to the package and receipt paths
+returned by `stage-package`. Run migration from that staged package; the command
+refuses an unselected tool path or a missing, changed or mismatched candidate.
+Its importer comes only from that verified package. The former arbitrary
+`--migration-bin` option is not supported.
 
 `migrate` is the installer's side of the stopped-store migration. The packaged
 `bin/harklight-migration` implements export, verify, import, status, validate
@@ -696,10 +764,14 @@ requires readiness and all six commands before doing anything and refuses until
 that contract is enabled. The staged orchestration will, on
 every run including a resume, first prove the Server unit is inactive or failed
 with no main process (it refuses if it cannot observe that), and that the
-source store is unchanged since the backup and export (main, WAL and SHM
-fingerprints match) and held open by no process, then: write an
-immutable backup of the private install root (outside `ROOT/postgres`), export
-the store with its identity material and any files `server.env` points at
+source store is unchanged since the backup and export (main, WAL, SHM and journal
+fingerprints match) and held open by no process. Before PostgreSQL setup, the
+supported `backup` command must have captured the original package, service,
+explicit state directory and external files and installed the persistent stop
+hold. `migrate --backup` verifies that archive and its identity, the original
+package and unit, and the hold. It records its ownership intent before creating
+local PostgreSQL; it refuses an existing unrelated setup. There is no second
+private-root backup. It then exports the store with its identity material and any files `server.env` points at
 (refusing if one cannot be captured), verify the export, import into the empty
 database as the migration role, validate, save the validation identity, run
 `prepare-bulk-seen`, apply and verify the runtime role's grants, and verify
@@ -711,16 +783,112 @@ output, not migration material: `migrate` neither exports nor modifies it, and t
 single `backup`/`restore` command still preserves it. Run `migrate` as the
 operating-system user that will own the PostgreSQL-backed Server service, since
 the importer checks ownership against that identity. `migrate` never activates the destination, never edits `server.env` and never
-starts the Server; activation is not available in this release. If the importer asks for a retry (exit status 75, a concurrent-write conflict
+starts the Server. The separate publication stage below remains readiness-gated in this release. If the importer asks for a retry (exit status 75, a concurrent-write conflict
 during validation) `migrate` stops without advancing, leaves every artifact in
 place and exits 75 with the same `migrate --resume` instruction. If any step
 fails, keep the old Server stopped, fix the cause and run
-`migrate --resume WORKDIR`, or abandon the unpublished destination and restore
-the original backup. Rolling back to the old stack is only valid before
-PostgreSQL has accepted new writes.
+`migrate --resume WORKDIR` with the original setup options. The work directory
+pins the original archive and setup identity; a lost setup reply reuses that
+owned setup and never replaces a populated destination. Old work directories
+without this backup-before-setup identity are refused rather than adopted.
 
-The private work directory retains `receipt.json`, `validate.json`,
-`status.json` and `prepare-bulk-seen.json`. Validation reports and the
+After restoring verified identity material, the installer saves private
+`installed-material.json` beside the original validation result. It records the
+exact import and validation identity, material manifest hash, and one original
+path/destination binding per file. File bytes, permissions and service ownership
+are checked and synced before the receipt is published. Repeating migration
+verifies that receipt and the existing files; it does not silently reinstall
+missing material or overwrite configuration. Preserve the receipt on an error.
+This receipt is only an input to the reviewed serve handoff: `prepare-serve`
+must independently verify every destination against the sealed export's material
+provenance. It does not itself activate the database or establish readiness.
+
+The separate `harklight-postgres publish --resume WORKDIR` stage runs from that
+same verified staged package, with the same `--root` and `--state`. It requires
+the full readiness capability plus `prepare-serve`, `activate` and `serve-status`;
+the shipped capability is still false. Do not bypass that refusal. This stage
+does not start a listener, switch `current`, remove the original service hold,
+or advertise a completed migration.
+
+Publication first checks status with the runtime credentials. For a fresh
+validated destination it verifies the saved complete comparison and installed
+material without reinstalling anything, calls migrator `prepare-serve`, and
+syncs the entire prospective publication as `prepare-serve.json` before calling
+`activate` with that exact prepared digest. Successful publication also requires
+matching runtime-role readback, saved as `activation.json`. Each packaged command
+has a five-minute limit with a ten-second termination grace period.
+
+If a reply is lost, repeat the same `publish --resume` command. A matching active
+publication is accepted only against the already saved prospective publication;
+it is never used as its own expected result. A matching validated destination
+retries the identical activation request without recomputing preparation. Missing
+or mismatched evidence leaves the destination offline for repair. Exit 75 means
+retry the same command; other failures require inspecting the private command
+error file and correcting the cause. An error may follow a committed activation:
+preserve the destination, both publication records and the original backup.
+Once publication has begun, `migrate --resume` refuses rather than repeating
+import, validation, rank preparation or material installation. Isolated serving,
+startup acknowledgement and active-before-admission rollback are still being
+integrated; publication alone is not readiness or rehearsal proof.
+
+The packaged internal runtime handoff records a separate `runtime.env` and
+`runtime-config.json` before the conservative `serve-identity.json` cutoff.
+It verifies the active publication using runtime credentials, the candidate
+inventory, original configuration and installed material. It preserves the
+original `server.env`; the overlay selects PostgreSQL isolated mode and runtime
+credentials, and excludes migration credentials. Provider suppression must be
+enforced by the isolated Server supervision tree before any worker starts.
+The helper itself does not install or start a unit. The readiness-gated isolated
+launcher below composes it with the separate candidate unit.
+
+After the cutoff exists, missing or changed configuration is a repair-forward
+failure; it is never recreated by the helper. Each supported systemd
+invocation uses its actual `INVOCATION_ID` for `attempts/INVOCATION_ID/ready.json`.
+Startup acceptance requires the current service MainPID and InvocationID, a
+matching publication and candidate, and a running executable inside the verified
+candidate package. A previous invocation's receipt cannot establish readiness.
+These receipt checks alone do not establish real-client history, reconnect or
+write compatibility, and absence of an acknowledgement never permits rollback.
+
+For a completed owned setup with a loading or validated import, use the same
+`harklight-postgres restore ORIGINAL_ARCHIVE --replace` command and original
+`--root` and `--state` options. It checks the migration, package and cluster
+identity, stops PostgreSQL, and preserves its bytes under the original backup's
+private recovery directory before restoring the original package, configuration,
+state and external files. It never starts either Server. A restore interrupted
+after that move resumes with the same command; keep its journal and every
+preserved directory intact. The original service hold is removed only after the
+entire original installation is restored and verified.
+
+For interrupted setup, the same command requires the pinned setup options and
+ownership journal. If initialization finished, it briefly inspects the cluster
+through a Unix socket with TCP disabled and a 90-second process limit. It refuses
+any application objects or unexpected database, and proves the inspection process
+stopped on success or refusal. Owned partial initialization and empty clusters
+are preserved in the recovery directory, including after a lost setup reply.
+An absent import receipt alone is never proof that the cluster is empty.
+
+An active publication can be restored before the cutoff only when the real
+runtime `serve-status` matches every field of the previously synced
+`prepare-serve.json`. A lost activation reply does not require inventing a new
+expected digest. The restore command independently checks the owned local
+cluster's import and publication, proves the candidate unit absent and stopped,
+then stops PostgreSQL and preserves its bytes before restoring the single
+original archive. Interrupted quarantine resumes from that exact saved proof
+without restarting the destination or recomputing preparation.
+
+Ambiguous setup ownership, missing or mismatched prospective publication, any
+candidate unit or recorded invocation/serve attempt, changed original package
+selection or service, and every possibly-served cutoff remain refused. Preserve
+such destinations for repair; do not remove records to force rollback. Once a destination
+may have admitted a client, recovery must preserve it and repair forward, even
+if startup never returned success.
+
+The private work directory retains a pinned `candidate.json` (original staging
+receipt, archive, package inventory and build identity), the original `migration.json` backup binding,
+`setup.json` ownership receipt, `receipt.json`, `validate.json`,
+`status.json` and `prepare-bulk-seen.json`. On resume the same staged package and candidate archive are rechecked without
+restaging or switching packages. Validation reports and the
 `done.validate` boundary are saved durably before preparation starts. The installer
 checks the complete comparison report against its original digest and verifies
 the entire staged material inventory before crossing that boundary. It syncs
@@ -945,3 +1113,35 @@ sync. APNs `attention.server` carries the same persisted identity.
 
 The Server no longer reads a `client_api_v2` entry; one left in the file from
 an earlier release is ignored.
+
+### Isolated migration candidate launcher
+
+The readiness-gated `harklight-postgres serve --resume /absolute/migration/work`
+uses the staged candidate's foreground `bin/attention_server start`, in a separate
+`harklight-migration-candidate.service` user unit. It preserves the original
+service's durable hold and never changes `current` or enables either service at
+boot. The package must support the reviewed PostgreSQL startup contract; the
+current migration capability remains false until the complete isolated path is
+reviewed. These commands are not a production migration announcement.
+
+Before installing the candidate unit, the launcher rechecks the original backup,
+candidate, installed material and exact active publication, then syncs the
+possibly-served cutoff and immutable runtime overlay. It keeps original TLS and
+origin settings, binds device and web listeners to loopback, and selects the
+provider-free isolated backend. Real-client access needs the separately approved
+rehearsal connection plan. The unit carries no migrator connection configuration.
+Each invocation derives a private readiness path from systemd's actual
+InvocationID, and acceptance checks its MainPID, running package and publication.
+A lost startup response is recovered by checking the existing invocation, not
+restarting it or assuming that no client wrote.
+
+The candidate has a 15-minute hard lifetime, no automatic restart, and a
+30-second whole-process-group stop limit. Keep its run within the booked slot.
+Use `harklight-postgres serve-status --resume /absolute/migration/work` to check
+the current receipt and `harklight-postgres stop-candidate --resume
+/absolute/migration/work` to stop and verify a zero MainPID. A failed readiness
+check attempts that same stop and preserves the destination. Always record the
+final stop check; a command timeout alone is not teardown evidence. Once the
+cutoff exists, repair forward; do not use backup restore to undo a possible
+client write. The full installer-managed and actual-client rehearsal remains a
+separate acceptance gate.

@@ -25,14 +25,23 @@ usage: harklight-postgres COMMAND [options]
 
   preflight              check platform, PostgreSQL version, disk, port and data location
   setup                  create one dedicated local PostgreSQL cluster, role and database
+  setup --resume FILE    verify or recover this install's recorded local setup
   setup --remote-url URL --password-file FILE --migrator-url URL --migrator-password-file FILE
                          use an operator-supplied empty PostgreSQL database instead
   apply-grants           give the runtime role its privileges on the migrated schema
   verify-roles           check the runtime role cannot own, alter or truncate anything
   status                 report the configured database, service and connection
-  migrate [--resume DIR] copy the stopped FORMAT32 store into the empty PostgreSQL database,
+  stage-package ARCHIVE verify and stage an isolated candidate without selecting or running it
+  migrate --candidate FILE --backup FILE
+                         verify the staged candidate and original backup, create local PostgreSQL, copy the stopped store,
+  migrate --resume DIR   resume the same owned destination and original backup,
                          validate, prepare ranks and stage identity material; never activates
-  backup ARCHIVE         write one archive: database dump, state directory and checksums
+  publish --resume DIR   publish the prepared destination using its pinned candidate;
+                         never selects a package or starts the Server (readiness-gated)
+  serve --resume DIR     start/check the isolated candidate for at most 15 minutes (readiness-gated)
+  serve-status --resume DIR  check this invocation's startup receipt
+  stop-candidate --resume DIR  stop the candidate; preserve destination for repair
+  backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
 
 options:
@@ -47,8 +56,12 @@ options:
                          (containers and tests; not supervised)
   --online               backup or restore while Harklight Server is running (not advised)
   --replace              restore over a database that already holds data
-  --resume DIR           with migrate: continue an interrupted migration in its work directory
-  --migration-bin PATH   with migrate: the importer executable (default: harklight-migration beside this command)
+  --resume PATH          with migrate: its work directory; with setup: its setup journal
+  --sha256 HASH          with stage-package: expected archive digest
+  --source-commit SHA    with stage-package: expected BUILD_INFO commit
+  --version VERSION     with stage-package: expected BUILD_INFO version
+  --backup FILE          with migrate or stage-package: verified stopped FORMAT32 archive made before setup
+  --candidate FILE       with migrate: verified stage-package candidate.json receipt
 EOF
   exit 2
 }
@@ -80,6 +93,10 @@ online=0
 replace=0
 resume_dir=""
 migration_bin=""
+candidate_receipt=""
+candidate_binding=""
+original_backup=""
+candidate_sha="" candidate_commit="" candidate_version=""
 positional=()
 while (($#)); do
   case "$1" in
@@ -98,7 +115,11 @@ while (($#)); do
     --online) online=1; shift ;;
     --replace) replace=1; shift ;;
     --resume) resume_dir=${2:?}; shift 2 ;;
-    --migration-bin) migration_bin=${2:?}; shift 2 ;;
+    --sha256) candidate_sha=${2:?}; shift 2 ;;
+    --source-commit) candidate_commit=${2:?}; shift 2 ;;
+    --version) candidate_version=${2:?}; shift 2 ;;
+    --backup) original_backup=${2:?}; shift 2 ;;
+    --candidate) candidate_receipt=${2:?}; shift 2 ;;
     -h|--help) usage ;;
     --*) fail "unknown option $1" ;;
     *) positional+=("$1"); shift ;;
@@ -119,6 +140,7 @@ env_file="$state/postgres.env"
 migrator_env="$pgroot/migrator.env"
 migrator_password="$pgroot/$MIGRATOR.password"
 unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+setup_journal="$root/postgres-setup.json"
 
 # ---------------------------------------------------------------- helpers
 
@@ -211,7 +233,7 @@ load_config() {
   [[ -n "$pg_url" && -f "$pg_pwfile" && -n "$mg_url" && -f "$mg_pwfile" ]] ||
     fail "PostgreSQL configuration is incomplete; run setup again on a clean install"
   if [[ -f "$pgroot/cluster.port" ]]; then port="$(< "$pgroot/cluster.port")"; fi
-  detect_roles
+  if [[ "${1:-}" != read-only ]]; then detect_roles; fi
 }
 
 detect_roles() {
@@ -251,7 +273,7 @@ psql_rt() { rt_run psql "${psql_flags[@]}" "$pg_url" "$@"; }
 psql_mg() { mg_run psql "${psql_flags[@]}" "$mg_url" "$@"; }
 
 psql_admin() {
-  "$pg_bin/psql" "${psql_flags[@]}" -h "$run_dir" -p "$port" -U "$ADMIN_ROLE" -d "${1:-postgres}"
+  "$pg_bin/psql" "${psql_flags[@]}" -h "$run_dir" -p "$port" -U "$ADMIN_ROLE" -d "${1:-postgres}" "${@:2}"
 }
 
 user_table_count() {
@@ -406,6 +428,7 @@ do_preflight() {
       command -v systemctl >/dev/null || fail "systemctl is required for service supervision (or pass --no-service)"
       systemctl_user show-environment >/dev/null 2>&1 || fail "the systemd user manager is unavailable; log in with a user session (or enable linger) or pass --no-service"
       [[ ! -e "$unit_dir/$UNIT" ]] || fail "$unit_dir/$UNIT already exists; one supervised local cluster per user. Remove that install deliberately or use --no-service"
+      [[ ! -e "$unit_dir/$SERVER_UNIT.d/postgres.conf" ]] || fail "the Server already has a PostgreSQL service dependency; preserve it and inspect the existing setup"
     fi
     local need have
     need="$(required_mb)"
@@ -443,35 +466,164 @@ write_migrator_env() {
 created_pgroot=0
 unit_created=0
 work=""
+
+setup_record() {
+  python3 -I - "$setup_journal" "$1" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" <<'PY_SETUP'
+import json, os, sys, uuid
+path, phase, root, state, pg_bin, port, service, unit_dir = sys.argv[1:]
+if phase == 'planned':
+    if os.path.exists(path): raise SystemExit('setup journal already exists; use setup --resume')
+    value = dict(version=1, operation_id=str(uuid.uuid4()), root=root, state=state,
+                 pg_bin=os.path.realpath(pg_bin), port=int(port), service=int(service),
+                 unit_dir=unit_dir, uid=os.getuid(), gid=os.getgid())
+else:
+    with open(path) as f: value = json.load(f)
+value['phase'] = phase
+if phase == 'unit-written':
+    import hashlib
+    value['unit_sha256'] = hashlib.sha256(open(unit_dir + '/harklight-postgres.service', 'rb').read()).hexdigest()
+    value['dropin_sha256'] = hashlib.sha256(open(unit_dir + '/harklight-server.service.d/postgres.conf', 'rb').read()).hexdigest()
+def save(dest):
+    with open(dest + '.partial', 'w') as f:
+        os.chmod(f.name, 0o600)
+        json.dump(value, f, sort_keys=True); f.write('\n'); f.flush(); os.fsync(f.fileno())
+    os.replace(dest + '.partial', dest)
+    fd = os.open(os.path.dirname(dest), os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+save(path)
+if phase == 'owned': save(root + '/postgres/.setup-owner.json')
+PY_SETUP
+}
+
+setup_stop_proven() {
+  if ((use_service && unit_created)); then
+    systemctl_user stop "$UNIT" || return 1
+    [[ "$(systemctl_user show --property=MainPID --value "$UNIT")" == 0 ]] || return 1
+    local active
+    active="$(systemctl_user show --property=ActiveState --value "$UNIT")" || return 1
+    [[ "$active" == inactive || "$active" == failed ]] || return 1
+  fi
+  if [[ -f "$data_dir/PG_VERSION" ]]; then
+    local rc=0
+    "$pg_bin/pg_ctl" -D "$data_dir" status >/dev/null 2>&1 || rc=$?
+    if ((rc == 0)); then "$pg_bin/pg_ctl" -D "$data_dir" -m fast -w stop >/dev/null || return 1; fi
+    rc=0
+    "$pg_bin/pg_ctl" -D "$data_dir" status >/dev/null 2>&1 || rc=$?
+    ((rc == 3)) || return 1
+  else
+    [[ ! -e "$data_dir/postmaster.pid" ]] || return 1
+  fi
+}
+
 setup_cleanup() {
   local status=$?
   if ((status != 0 && created_pgroot)); then
-    printf 'setup failed; removing what this run created\n' >&2
-    if [[ -d "$data_dir" ]]; then
-      if ((use_service && unit_created)); then
-        systemctl_user disable --now "$UNIT" >/dev/null 2>&1 || true
-        rm -f -- "$unit_dir/$UNIT" "$unit_dir/$SERVER_UNIT.d/postgres.conf"
-        rmdir "$unit_dir/$SERVER_UNIT.d" 2>/dev/null || true
-        systemctl_user daemon-reload >/dev/null 2>&1 || true
-      else
-        "$pg_bin/pg_ctl" -D "$data_dir" -m immediate stop >/dev/null 2>&1 || true
-      fi
+    if setup_stop_proven; then
+      printf 'setup failed; owned files and journal preserved, PostgreSQL stop verified\n' >&2
+    else
+      printf 'setup failed; PostgreSQL stop is unconfirmed, all files preserved\n' >&2
     fi
-    rm -rf -- "$pgroot"
-    rm -f -- "$env_file" "$env_file.tmp"
+    printf 'Inspect the failure, then retry the same setup options with --resume %s\n' "$setup_journal" >&2
   fi
+}
+
+resume_local_setup() {
+  [[ "$resume_dir" == "$setup_journal" ]] || fail "setup resume must name this install's $setup_journal"
+  find_pg_bin
+  require_tools pg_ctl psql postgres
+  local phase
+  phase="$(python3 -I - "$setup_journal" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" <<'PY_RESUME'
+import hashlib, json, os, sys
+path, root, state, pg_bin, port, service, unit_dir = sys.argv[1:]
+try:
+    v = json.load(open(path))
+    expected = dict(version=1, root=root, state=state, pg_bin=os.path.realpath(pg_bin),
+                    port=int(port), service=int(service), unit_dir=unit_dir, uid=os.getuid(), gid=os.getgid())
+    if any(v.get(k) != value for k, value in expected.items()): raise ValueError()
+    pgroot = root + '/postgres'
+    if os.path.exists(pgroot):
+        marker = pgroot + '/.setup-owner.json'
+        if os.path.exists(marker):
+            owner = json.load(open(marker))
+            if owner.get('operation_id') != v['operation_id']: raise ValueError()
+        elif v['phase'] not in ('planned', 'owned') or os.listdir(pgroot):
+            raise ValueError()
+        for parent, dirs, files in os.walk(pgroot):
+            if os.lstat(parent).st_uid != v['uid']: raise ValueError()
+            for name in dirs + files:
+                if os.lstat(parent + '/' + name).st_uid != v['uid']: raise ValueError()
+    unit = unit_dir + '/harklight-postgres.service'
+    if os.path.exists(unit):
+        if hashlib.sha256(open(unit, 'rb').read()).hexdigest() != v.get('unit_sha256'): raise ValueError()
+    dropin = unit_dir + '/harklight-server.service.d/postgres.conf'
+    if os.path.exists(dropin):
+        if hashlib.sha256(open(dropin, 'rb').read()).hexdigest() != v.get('dropin_sha256'): raise ValueError()
+    print(v['phase'])
+except (OSError, ValueError, KeyError, TypeError):
+    raise SystemExit('local setup ownership or pinned options cannot be established; preserve it')
+PY_RESUME
+)" || fail "local setup identity check refused; nothing was removed"
+  if [[ "$phase" == complete ]]; then
+    [[ -f "$env_file" && -f "$migrator_env" ]] || fail "completed setup is missing configuration; preserve it for repair"
+    load_config
+    [[ "$rt_name" == "$ROLE" && "$mg_name" == "$MIGRATOR" ]] || fail "completed setup roles differ"
+    [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "completed setup points at a different cluster"
+    check_roles
+    note "Recorded local setup verified; no database or configuration was replaced."
+    return 0
+  fi
+  if ((use_service)); then require_stopped; fi
+  [[ ! -e "$unit_dir/$UNIT" ]] || unit_created=1
+  created_pgroot=1
+  trap setup_cleanup EXIT
+  setup_stop_proven || fail "partial setup could not be confirmed stopped; preserving it"
+  if [[ -f "$data_dir/PG_VERSION" ]]; then
+    [[ -f "$pgroot/cluster.port" && "$(< "$pgroot/cluster.port")" == "$port" ]] ||
+      fail "partial cluster is missing its pinned connection settings; preserving it"
+    "$pg_bin/pg_ctl" -D "$data_dir" -l "$pgroot/postgres.log" -w start >/dev/null ||
+      fail "partial cluster cannot be inspected; preserving it"
+    [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "partial setup connects to another cluster"
+    [[ "$(psql_admin postgres -c "select count(*) from pg_database where datname not in ('template0','template1','postgres','$DBNAME')")" == 0 ]] ||
+      fail "partial cluster has unexpected databases; preserving it"
+    local db count
+    for db in postgres "$DBNAME"; do
+      [[ "$(psql_admin postgres -c "select count(*) from pg_database where datname='$db'")" == 1 ]] || continue
+      count="$(psql_admin "$db" -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%' and c.relkind in ('r','p','v','m','S','f')")" || fail "partial cluster cannot be checked for imported data"
+      [[ "$count" == 0 ]] || fail "partial cluster contains application objects; preserving it for import recovery"
+    done
+    setup_stop_proven || fail "inspected partial cluster could not be confirmed stopped; preserving it"
+  else
+    [[ "$phase" == planned || "$phase" == owned ]] || fail "partial cluster files are inconsistent with its journal; preserving it"
+  fi
+  # Only positively owned, stopped, unclaimed setup is eligible for recreation.
+  if ((unit_created)); then
+    systemctl_user disable "$UNIT" >/dev/null
+    rm -f -- "$unit_dir/$UNIT" "$unit_dir/$SERVER_UNIT.d/postgres.conf"
+    systemctl_user daemon-reload
+  fi
+  rm -rf -- "$pgroot"
+  rm -f -- "$env_file" "$env_file.tmp"
+  mv -- "$setup_journal" "$setup_journal.recovered-$(date -u +%Y%m%dT%H%M%S)-$$"
+  trap - EXIT
+  created_pgroot=0 unit_created=0
+  resume_dir=""
+  do_setup_local
 }
 
 new_password() { openssl rand -hex 24; }
 
 do_setup_local() {
+  if [[ -n "$resume_dir" ]]; then resume_local_setup; return; fi
   do_preflight local
   [[ ! -e "$env_file" ]] || fail "$env_file already exists; PostgreSQL is already configured for this state"
   require_tools pg_ctl
   trap setup_cleanup EXIT
   mkdir -m 700 -p -- "$root"
+  setup_record planned
   mkdir -m 700 -- "$pgroot"
   created_pgroot=1
+  setup_record owned
   mkdir -m 700 -- "$run_dir"
 
   local rt_pw mg_pw
@@ -526,12 +678,14 @@ EOF
 Wants=$UNIT
 After=$UNIT
 EOF
+    setup_record unit-written
     systemctl_user daemon-reload
     systemctl_user enable --now "$UNIT" >/dev/null 2>&1
   else
     "$pg_bin/pg_ctl" -D "$data_dir" -l "$pgroot/postgres.log" -w start >/dev/null
   fi
   wait_ready || fail "the new PostgreSQL cluster did not become ready; see $pgroot/postgres.log or journalctl --user -u $UNIT"
+  setup_record started
 
   psql_admin postgres >/dev/null <<EOF
 CREATE ROLE $MIGRATOR LOGIN PASSWORD '$mg_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
@@ -548,6 +702,7 @@ EOF
   [[ "$(psql_mg -c 'select current_user')" == "$MIGRATOR" ]] || fail "the migration role cannot connect over loopback"
   check_roles
   probe_boundary
+  setup_record complete
   trap - EXIT
   note "PostgreSQL cluster created: data $data_dir, loopback port $port, database $DBNAME."
   note "Roles: $MIGRATOR owns the schema and runs migrations (credentials in $pgroot, outside the state directory); $ROLE is the non-owner runtime login."
@@ -684,7 +839,7 @@ migrate_failed() {
   cat >&2 <<EOF
 harklight-postgres: migration step "$step" failed.
 Nothing was activated and no backend setting was changed. Keep the old Server stopped.
-Do not delete the destination, rerun bootstrap, or touch the backup in $work_dir/backup.
+Do not delete the destination, rerun bootstrap, or touch the original archive recorded in $work_dir/migration.json.
 Check progress: run the importer's status command with receipt $work_dir/receipt.json.
 Fix the reported problem and continue with: harklight-postgres migrate --resume $work_dir
 Or abandon this unpublished destination and restore the original backup; that rollback
@@ -802,97 +957,22 @@ PY_STAGE
 # Verify the importer's staged identity material against its COMPLETE.json and
 # install only the listed files at their mapped locations. Fail closed.
 install_material() {
-  python3 -I - "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" "${1:-install}" <<'PY' || return 1
-import hashlib, json, os, shutil, sys
-vpath, mpath, work = sys.argv[1:4]
-verify_only = sys.argv[4] == "verify-only"
-def die(msg):
-    sys.stderr.write("harklight-postgres: material check failed: " + msg + "\n"); sys.exit(1)
-def sha(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-v = json.load(open(vpath)); mapping = json.load(open(mpath))
-mat = v.get("material")
-if not isinstance(mat, dict) or not all(k in mat for k in ("root", "manifest_sha256", "files")):
-    die("validate output has no complete material section")
-root = os.path.realpath(mat["root"]); parent = os.path.dirname(root)
-if os.path.commonpath([os.path.realpath(work), root]) != os.path.realpath(work):
-    die("staging root is outside the migration work directory")
-def private(path, what):
-    if os.stat(path).st_mode & 0o077:
-        die(what + " is not private (mode " + oct(os.stat(path).st_mode & 0o777) + "): " + path)
-d = root
-while True:
-    private(d, "a staging directory")
-    if d == os.path.realpath(work):
-        break
-    d = os.path.dirname(d)
-for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: die("cannot read the staging tree: " + str(e))):
-    private(dirpath, "a staging directory")
-    for n in dirnames:
-        private(os.path.join(dirpath, n), "a staging directory")
-complete = os.path.join(parent, "COMPLETE.json")
-if os.path.isfile(complete):
-    private(complete, "COMPLETE.json")
-if not os.path.isfile(complete) or sha(complete) != mat["manifest_sha256"]:
-    die("COMPLETE.json is missing or does not match its recorded digest")
-c = json.load(open(complete))
-if c.get("files") != mat["files"]:
-    die("COMPLETE.json inventory differs from the saved report")
-for k in ("import_id", "source_sha256", "schema_sha256"):
-    if c.get(k) != v.get(k):
-        die("COMPLETE.json identity differs from the validated import (" + k + ")")
-listed = {}
-for f in mat["files"]:
-    rel = f.get("path", "")
-    if not rel or rel.startswith("/") or "//" in rel or ".." in rel.split("/"):
-        die("unsafe staged path " + repr(rel))
-    src = os.path.realpath(os.path.join(root, rel))
-    if os.path.commonpath([root, src]) != root or not os.path.isfile(src):
-        die("staged file missing or outside the staging root: " + rel)
-    private(src, "a staged file")
-    if os.path.getsize(src) != f.get("size") or sha(src) != f.get("sha256"):
-        die("staged file length or hash differs: " + rel)
-    listed[rel] = src
-if len(listed) != len(mat["files"]):
-    die("duplicate material path")
-actual = {os.path.relpath(os.path.join(d, f), root) for d, _, files in os.walk(root) for f in files}
-if actual != set(listed):
-    die("staged tree differs from the complete material inventory")
-missing = sorted(set(mapping) - set(listed))
-if missing:
-    die("required material was not staged: " + ", ".join(missing))
-extra = sorted(set(listed) - set(mapping))
-if extra:
-    die("staged files outside the export map: " + ", ".join(extra))
-if verify_only:
-    sys.exit(0)
-plan = []
-for rel, src in sorted(listed.items()):
-    dest = mapping[rel]
-    if os.path.exists(dest):
-        if sha(dest) != sha(src):
-            die("the existing file differs from the verified staged copy and was not overwritten: " + dest)
-        if os.stat(dest).st_mode & 0o077:
-            die("the existing identity file is identical but not private (mode " + oct(os.stat(dest).st_mode & 0o777) + "); fix its mode and resume: " + dest)
-        continue
-    plan.append((src, dest))
-for src, dest in plan:
-    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
-    tmp = dest + ".hk-install"
-    shutil.copyfile(src, tmp); os.chmod(tmp, 0o600); os.replace(tmp, dest)
-print("installed %d file(s); %d already identical" % (len(plan), len(listed) - len(plan)))
-PY
+  local here helper
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/installed-material.py" ]]; then
+    helper="$here/../libexec/installed-material.py"
+  else
+    helper="$here/postgres/installed-material.py"
+  fi
+  [[ -f "$helper" ]] || fail "the installed material component is missing from this package"
+  python3 -I -B "$helper" "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" "${1:-install}"
 }
 
 # Persist only entries created here, including the existing parent receiving the
 # first new directory. Unchanged ancestors need only be traversable, not readable.
 migration_create_work_directory() {
-  python3 -I - "$root/migration" <<'PY_SYNC'
-import datetime, os, sys, tempfile
+  python3 -I - "$root/migration" "$1" <<'PY_SYNC'
+import os, sys
 
 def sync(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
@@ -909,7 +989,9 @@ for path in reversed(missing):
     os.mkdir(path, 0o700)
     sync(path)
     sync(os.path.dirname(path))
-work = tempfile.mkdtemp(prefix=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ."), dir=parent)
+work = os.path.abspath(sys.argv[2])
+assert os.path.dirname(work) == parent
+os.mkdir(work, 0o700)
 sync(work)
 sync(parent)
 print(work)
@@ -939,11 +1021,13 @@ require_importer() {
   [[ -x "$migration_bin" ]] || fail "the packaged importer ($migration_bin) is not available, so the store cannot be migrated. Nothing was changed."
   local out
   out="$("$migration_bin" capabilities 2>/dev/null)" || out=""
-  if ! python3 -I - "$out" <<'PY'
+  if ! python3 -I - "$out" "${1:-migration}" <<'PY'
 import json, sys
 try:
     d = json.loads(sys.argv[1])
     need = {"export", "verify", "import", "status", "validate", "prepare-bulk-seen"}
+    if sys.argv[2] == "publication":
+        need |= {"prepare-serve", "activate", "serve-status"}
     ok = (d.get("contract_version") == 1 and d.get("command") == "capabilities"
           and d.get("migration_ready") is True and need <= set(d.get("commands", [])))
 except Exception:
@@ -1005,14 +1089,39 @@ confirm_source() {
 }
 
 migrate_setup() {
-  find_pg_bin
-  load_config
-  local self_dir
-  self_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
-  migration_bin="${migration_bin:-$self_dir/harklight-migration}"
-  require_importer
   [[ -f "$state/relay.sqlite3" ]] || fail "no FORMAT32 store at $state/relay.sqlite3"
   require_stopped
+  if [[ -s "$state/relay.sqlite3-wal" || -s "$state/relay.sqlite3-journal" ]]; then
+    fail "the stopped store is not checkpointed; start the current release once and stop it cleanly, then retry"
+  fi
+  local saved
+  if [[ -n "$resume_dir" ]]; then
+    [[ -f "$resume_dir/candidate.json" ]] || fail "migration has no pinned candidate receipt; preserve it"
+    saved="$(cat "$resume_dir/candidate.json")"
+    [[ -z "$candidate_receipt" || "$candidate_receipt" == "$(json_field "$saved" receipt)" ]] || fail "candidate receipt differs from this migration"
+    candidate_receipt="$(json_field "$saved" receipt)"
+  fi
+  [[ -n "$candidate_receipt" && "$candidate_receipt" = /* ]] || fail "migrate requires --candidate with the absolute stage-package receipt path"
+  candidate_binding="$(package_helper --verify-receipt "$candidate_receipt")" || fail "the staged candidate or original backup could not be verified"
+  [[ -z "$resume_dir" || "$candidate_binding" == "$saved" ]] || fail "candidate identity differs from this migration"
+  local candidate_backup
+  candidate_backup="$(printf '%s' "$candidate_binding" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["backup"]["archive"])')"
+  [[ -z "$original_backup" || "$original_backup" == "$candidate_backup" ]] || fail "candidate and migration name different original backups"
+  original_backup="$candidate_backup"
+  local selected_package
+  selected_package="$(json_field "$candidate_binding" package)"
+  [[ "$(readlink -f -- "$0")" == "$selected_package/bin/harklight-postgres" ]] ||
+    fail "run migration with the staged package command: $selected_package/bin/harklight-postgres"
+  migration_bin="$selected_package/bin/harklight-migration"
+  require_importer
+}
+
+migrate_connect() {
+  find_pg_bin
+  load_config
+  [[ "$rt_name" == "$ROLE" && "$mg_name" == "$MIGRATOR" ]] || fail "migration destination roles differ from the owned local setup"
+  [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "migration destination is not the owned local cluster"
+  check_roles
   export HARKLIGHT_MIGRATOR_URL="$mg_url" HARKLIGHT_MIGRATOR_PASSWORD_FILE="$mg_pwfile"
   if [[ -n "${pg_ca:-}" ]]; then export HARKLIGHT_MIGRATOR_CA_FILE="$pg_ca"; fi
 }
@@ -1027,33 +1136,66 @@ EOF
 }
 
 do_migrate() {
+  if [[ -n "$resume_dir" && ( -e "$resume_dir/prepare-serve.json" || -e "$resume_dir/activation.json" || -e "$resume_dir/serve-identity.json" ) ]]; then
+    fail "publication has begun; preserve the destination and use publish --resume with this work directory"
+  fi
   migrate_setup
   if [[ -s "$state/relay.sqlite3-wal" || -s "$state/relay.sqlite3-journal" ]]; then
     fail "the stopped store is not checkpointed; start the current release once and stop it cleanly, then retry"
   fi
+  local admission prior setup_out fp
+  local backup_args=()
   if [[ -n "$resume_dir" ]]; then
     work_dir="$resume_dir"
-    [[ -d "$work_dir/backup" ]] || fail "$work_dir is not a migration work directory"
+    [[ -f "$work_dir/migration.json" ]] || fail "this work directory lacks a backup-before-setup identity; do not adopt an older or unrelated destination"
+    prior="$(cat "$work_dir/migration.json")"
+    [[ -z "$original_backup" || "$original_backup" == "$(json_field "$prior" archive)" ]] || fail "--backup differs from the archive pinned by this migration"
+    original_backup="$(json_field "$prior" archive)"
   else
-    [[ "$(user_table_count)" == 0 ]] || fail "the PostgreSQL database already holds objects; a migration needs an empty, unpublished destination"
-    work_dir="$(migration_create_work_directory)" || fail "could not create durable migration work directory"
+    [[ -n "$original_backup" && "$original_backup" = /* ]] || fail "migrate requires --backup with the absolute path of the original stopped FORMAT32 archive; run backup before setup"
+    [[ ! -e "$pgroot" && ! -e "$env_file" && ! -e "$setup_journal" ]] || fail "migration requires an empty, unpublished destination with no existing setup; preserve this destination"
+    backup_args+=(--pristine)
+  fi
+  admission="$(format32_recovery verify-backup "$original_backup" "${backup_args[@]}")" || fail "the original backup, stopped source, package or persistent hold could not be verified"
+  find_pg_bin
+  if [[ -z "$resume_dir" ]]; then
+    work_dir="$root/migration/convert-$(json_field "$admission" operation_id)"
+    [[ ! -e "$work_dir" ]] || fail "this backup already has a migration; use migrate --resume $work_dir"
+    migration_create_work_directory "$work_dir" >/dev/null || fail "could not create durable migration work directory"
+    migration_save "$work_dir/migration.json" "$admission"
+    migration_save "$work_dir/candidate.json" "$candidate_binding"
+    migration_save "$work_dir/setup-options.json" "$(python3 -I -c 'import json,sys
+print(json.dumps(dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[1:]))))' "$pg_bin" "$port" "$use_service" "$min_free_mb")"
+    fp="$(source_fingerprint)" || fail "cannot fingerprint stopped source"
+    migration_save "$work_dir/source.manifest" "$fp"
+  else
+    [[ "$admission" == "$prior" ]] || fail "the original backup identity differs from this migration"
+    python3 -I - "$work_dir/setup-options.json" "$pg_bin" "$port" "$use_service" "$min_free_mb" <<'PY_SETUP_OPTIONS' || fail "setup options differ from this migration; repeat the original options"
+import json,sys
+assert json.load(open(sys.argv[1])) == dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[2:]))
+PY_SETUP_OPTIONS
+    confirm_source >/dev/null
   fi
   note "migration work directory: $work_dir"
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
-
-  local fp
-  fp="$(confirm_source)"
-  if [[ ! -f "$work_dir/done.backup" ]]; then
-    mkdir -m 700 -p -- "$work_dir/backup"
-    tar --exclude=./releases --exclude=./backups --exclude=./postgres --exclude=./migration \
-      --exclude=./.release-install.lock -cf "$work_dir/backup/private-root.tar" -C "$root" . || migrate_failed backup "$work_dir"
-    chmod 600 "$work_dir/backup/private-root.tar"
-    sha "$work_dir/backup/private-root.tar" > "$work_dir/backup/SHA256"
-    [[ "$(source_fingerprint)" == "$fp" ]] || migrate_failed "backup (the source changed while it was being copied)" "$work_dir"
-    printf '%s' "$fp" > "$work_dir/source.manifest"; chmod 600 "$work_dir/source.manifest"
-    : > "$work_dir/done.backup"
-    note "immutable backup written: $work_dir/backup/private-root.tar"
+  if [[ ! -f "$work_dir/done.setup" ]]; then
+    local setup_args=(setup --root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port")
+    ((use_service)) || setup_args+=(--no-service)
+    [[ -z "$min_free_mb" ]] || setup_args+=(--min-free-mb "$min_free_mb")
+    if [[ -f "$setup_journal" ]]; then setup_args+=(--resume "$setup_journal"); fi
+    "$0" "${setup_args[@]}" >/dev/null || migrate_failed "local setup (original backup remains held)" "$work_dir"
+    setup_out="$(cat "$setup_journal")"
+    migration_save "$work_dir/setup.json" "$setup_out"
+    migration_save "$work_dir/done.setup" setup
   fi
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$pgroot/.setup-owner.json" <<'PY_SETUP_ID' || fail "destination setup identity differs from this migration; preserve it"
+import json,sys
+saved,current,marker=[json.load(open(p)) for p in sys.argv[1:]]
+assert saved == current and current["phase"] == "complete"
+assert marker["operation_id"] == current["operation_id"]
+PY_SETUP_ID
+  migrate_connect
+  confirm_source >/dev/null
 
   if [[ ! -f "$work_dir/done.export" ]]; then
     externals="$(external_refs)" || migrate_failed "material map (an external path cannot be captured)" "$work_dir"
@@ -1119,10 +1261,96 @@ PY
   if ! out="$(install_material)"; then material_failed; fi
   note "identity material verified: $out"
   note "The destination is imported, validated and prepared. It has NOT been activated; server.env was not changed and Harklight Server was not started."
-  note "Activation is not part of this command and is not available yet."
+  note "Publication is a separate readiness-gated publish --resume stage. Serving is not available from this command."
+}
+
+do_publish() {
+  [[ -n "$resume_dir" && "$resume_dir" = /* ]] || fail "publish requires --resume with the absolute migration work directory"
+  work_dir="$resume_dir"
+  # File and original-hold checks only. Neither this nor load_config read-only
+  # performs a database query before the driver's runtime serve-status.
+  migrate_setup
+  require_importer publication
+  [[ -f "$work_dir/done.validate" && -f "$work_dir/setup.json" ]] || fail "publication requires completed migration and validation"
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$pgroot/.setup-owner.json" "$work_dir/migration.json" "$candidate_binding" <<'PY_PUBLICATION_ID' || fail "publication setup or original backup identity differs; preserve the destination"
+import json,sys
+saved,current,marker,migration=[json.load(open(p)) for p in sys.argv[1:5]]
+candidate=json.loads(sys.argv[5])
+assert saved == current and current['phase'] == 'complete'
+assert marker['operation_id'] == current['operation_id']
+assert candidate['backup'] == migration
+PY_PUBLICATION_ID
+  confirm_source >/dev/null
+  load_config read-only
+  local helper here
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/serve-driver.py" ]]; then helper="$here/../libexec/serve-driver.py"
+  else helper="$here/postgres/serve-driver.py"; fi
+  # Driver clears all opposite-role variables for each child. It never invokes
+  # import, validate, prepare-bulk-seen, grants or material installation.
+  ATTENTION_SERVER_POSTGRES_URL="$pg_url" ATTENTION_SERVER_POSTGRES_PASSWORD_FILE="$pg_pwfile" \
+    ATTENTION_SERVER_POSTGRES_CA_FILE="${pg_ca:-}" HARKLIGHT_MIGRATOR_URL="$mg_url" \
+    HARKLIGHT_MIGRATOR_PASSWORD_FILE="$mg_pwfile" HARKLIGHT_MIGRATOR_CA_FILE="${pg_ca:-}" \
+    python3 -I -B "$helper" "$work_dir" "$migration_bin"
+  note "Publication matches runtime-role status. The Server remains stopped; no package was selected."
+}
+
+do_serve() {
+  [[ -n "$resume_dir" && "$resume_dir" = /* ]] || fail "serve requires an absolute --resume directory"
+  local helper here work_dir="$resume_dir"
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/runtime-launcher.py" ]]; then helper="$here/../libexec/runtime-launcher.py"
+  else helper="$here/postgres/runtime-launcher.py"; fi
+  if [[ "$1" == start ]]; then
+    migrate_setup
+    require_importer publication
+    confirm_source >/dev/null
+  fi
+  # The helper rechecks the exact original hold, candidate and active publication.
+  # Stop remains available even when a failed runtime cannot read PostgreSQL.
+  python3 -I -B "$helper" "$1" "$work_dir"
 }
 
 # ------------------------------------------------------- backup / restore
+
+format32_recovery() {
+  local helper here
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/format32-recovery.py" ]]; then
+    helper="$here/../libexec/format32-recovery.py"
+  else
+    helper="$here/postgres/format32-recovery.py"
+  fi
+  [[ -f "$helper" ]] || fail "the FORMAT32 backup component is missing from this package"
+  python3 -I -B "$helper" "$@" --root "$root" --state "$state" --unit-dir "$unit_dir"
+}
+
+package_helper() {
+  local helper here
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/stage-package.py" ]]; then helper="$here/../libexec/stage-package.py"
+  else helper="$here/postgres/stage-package.py"; fi
+  python3 -I -B "$helper" --root "$root" --state "$state" --unit-dir "$unit_dir" "$@"
+}
+
+do_stage_package() {
+  local package="${positional[0]:-}"
+  [[ -n "$package" && -n "$original_backup" && -n "$candidate_sha" && -n "$candidate_commit" && -n "$candidate_version" ]] ||
+    fail "stage-package requires ARCHIVE, --backup, --sha256, --source-commit and --version"
+  package_helper --backup "$original_backup" --package "$package" --sha256 "$candidate_sha" \
+    --source-commit "$candidate_commit" --version "$candidate_version"
+}
+
+do_format32_backup() {
+  local out=$1 refs
+  ((!online)) || fail "a FORMAT32 backup requires the Server stopped; --online is not supported"
+  refs="$(external_refs)" || exit 1
+  printf '%s' "$refs" | python3 -I -c 'import json,sys
+print(json.dumps([line.split("\t",1)[1] for line in sys.stdin.read().splitlines() if "\t" in line]))' |
+    format32_recovery backup "$out" || fail "FORMAT32 backup incomplete; keep the Server stopped and retry the same archive path"
+  note "FORMAT32 backup verified: $out. The Server remains stopped with a persistent migration hold."
+  note "Keep the recovery journal in ROOT/migration. The archive contains the original recovery metadata; no PostgreSQL setup is needed."
+}
 
 guard_server_stopped() {
   if ((!online)) && server_running; then
@@ -1184,6 +1412,10 @@ do_backup() {
   local out=${positional[0]:-}
   [[ -n "$out" ]] || fail "usage: harklight-postgres backup ARCHIVE"
   [[ "$out" = /* ]] || out="$PWD/$out"
+  if [[ ! -f "$env_file" ]]; then
+    do_format32_backup "$out"
+    return
+  fi
   [[ ! -e "$out" ]] || fail "$out already exists; a backup is never overwritten"
   find_pg_bin
   require_tools pg_dump psql
@@ -1233,6 +1465,15 @@ do_backup() {
 do_restore() {
   local archive=${positional[0]:-}
   [[ -n "$archive" && -f "$archive" ]] || fail "usage: harklight-postgres restore ARCHIVE"
+  if tar -tf "$archive" | grep -Fx 'MANIFEST.json' >/dev/null; then
+    ((!online)) || fail "a FORMAT32 restore requires the Server stopped; --online is not supported"
+    local restore_options=()
+    if ((replace)); then restore_options+=(--replace); fi
+    format32_recovery restore "$archive" "${restore_options[@]}" ||
+      fail "FORMAT32 restore incomplete or refused; keep the Server stopped and preserve the journal"
+    note "FORMAT32 installation restored and verified. The Server is still stopped; its migration hold was removed."
+    return
+  fi
   find_pg_bin
   require_tools pg_restore psql
   load_config
@@ -1329,7 +1570,12 @@ case "$cmd" in
   status) do_status ;;
   apply-grants) do_apply_grants ;;
   verify-roles) do_verify_roles ;;
+  stage-package) do_stage_package ;;
   migrate) do_migrate ;;
+  publish) do_publish ;;
+  serve) do_serve start ;;
+  serve-status) do_serve status ;;
+  stop-candidate) do_serve stop ;;
   backup) do_backup ;;
   restore) do_restore ;;
   *) usage ;;

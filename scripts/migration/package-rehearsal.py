@@ -77,8 +77,8 @@ certs = source / 'certs'
 material = {'server.env': str(source / 'server.env'), 'person-id': str(source / 'person-id'),
             'owner/identity.pem': str(certs / 'expired.pem'), 'owner/identity.key': str(certs / 'expired.key')}
 material.update({f'tls/{name}': str(certs / name) for name in ('server.pem', 'server.key', 'ca.pem', 'ca.key')})
-for path in material.values():
-    Path(path).chmod(0o600)
+for destination in material.values():
+    Path(destination).chmod(0o600)
 material_file = root / 'material-map.json'
 material_file.write_text(json.dumps(material))
 backup = root / 'backup'
@@ -214,10 +214,16 @@ runtime_password.write_text('synthetic-runtime-password')
 env.update(ATTENTION_SERVER_STORE_BACKEND='postgres',
            ATTENTION_SERVER_POSTGRES_URL=f'postgres://harklight@127.0.0.1:{url.port}/migration_package',
            ATTENTION_SERVER_POSTGRES_PASSWORD_FILE=str(runtime_password))
-sql('''GRANT USAGE ON SCHEMA harklight TO harklight;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA harklight TO harklight;
-REVOKE INSERT, UPDATE, DELETE ON harklight.schema_migrations, harklight.import_state,
-  harklight.server_identity, harklight.serve_publication FROM harklight;''')
+# Compose the real publication-driver fault/recovery component before startup.
+# It applies supported grants and installs verified material, with no manual SQL
+# publication or synthetic active response. Its scope stays component-only.
+component = subprocess.run(['timeout', '--signal=TERM', '--kill-after=30s', '12m',
+    sys.executable, '-I', '-B', str(Path(__file__).with_name('publication-component.py')),
+    str(package), str(root)], env=env, capture_output=True, timeout=750)
+(root / 'publication-component.stdout').write_bytes(component.stdout)
+(root / 'publication-component.stderr').write_bytes(component.stderr)
+assert component.returncode == 0, 'publication component failed; private logs retained'
+
 
 
 def durable_json(path, value):
@@ -234,21 +240,10 @@ def durable_json(path, value):
         os.close(directory)
 
 
-material_receipt = root / 'installed-material.json'
-material_identity = {key: validated[key] for key in
-                     ['contract_version', 'import_id', 'source_sha256', 'schema_sha256', 'validation_sha256']}
-durable_json(material_receipt, dict(material_identity,
-    material_manifest_sha256=validated['material']['manifest_sha256'],
-    files=[{'path': path, 'destination': destination} for path, destination in sorted(material.items())]))
-serve_args = [*args, '--validation-sha256', validated['validation_sha256'],
-              '--installed-material-receipt', material_receipt]
-prospective = command('prepare-serve', [cli, 'prepare-serve', *serve_args])
-assert prospective['phase'] == 'validated'
-durable_json(root / 'prepare-serve.json', prospective)
-command('activate', [cli, 'activate', *serve_args, '--prepared-sha256', prospective['serve_validation_sha256']])
 active = command('serve-status', [cli, 'serve-status', '--receipt', receipt])
 assert active['phase'] == 'active'
 publication = {key: value for key, value in active.items() if key not in ('command', 'phase')}
+prospective = json.loads((root / 'prepare-serve.json').read_text())
 assert publication == {key: value for key, value in prospective.items() if key not in ('command', 'phase')}
 
 candidate = {'source_commit': commit, 'version': next(line.split('=', 1)[1] for line in build.splitlines()
