@@ -430,6 +430,26 @@ defmodule AttentionServer.ClientAPI.Router do
     end
   end
 
+  defp authenticated(
+         conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         _segments,
+         _route,
+         _request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    case authenticate(conn, opts) do
+      {:ok, _} ->
+        Errors.send_error(conn, "not_found")
+
+      {:error, :unauthorized} ->
+        conn |> close_after_device_refusal(:device) |> Errors.send_error("unauthorized")
+
+      {:error, :unavailable} ->
+        Errors.send_error(conn, "retry_later")
+    end
+  end
+
   defp authenticated(conn, %{repository: :postgres}, _segments, _route, _request_id),
     do: Errors.send_error(conn, "not_found")
 
@@ -494,6 +514,12 @@ defmodule AttentionServer.ClientAPI.Router do
       {:error, :unavailable} ->
         Errors.send_error(conn, "retry_later")
     end
+  end
+
+  defp authenticate(conn, %{repository: :postgres, auth: :device, deployment_mode: mode}) do
+    Auth.device(conn, {:postgres, mode})
+  catch
+    :exit, _reason -> {:error, :unavailable}
   end
 
   defp authenticate(conn, %{auth: :device, relay: relay}) do
