@@ -97,8 +97,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok
     end
 
-    test "PostgreSQL device listener serves an enrolled self-signed certificate and refuses it after revocation" do
-      alias AttentionServer.{ClientAPI, DeviceIdentity, TLSFixtures}
+    test "PostgreSQL listener serves enabled groups and refuses revoked devices on open and new connections" do
+      alias AttentionServer.{ClientAPI, DeviceIdentity, JSON, TLSFixtures}
 
       certs = TLSFixtures.create!()
       on_exit(fn -> File.rm_rf!(certs) end)
@@ -116,25 +116,50 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                  [key, person]
                )
 
+      assert {:ok, _} =
+               Transaction.query("INSERT INTO harklight.organizations (id) VALUES ('listener-org')", [])
+
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.organization_members VALUES ('listener-org', $1)",
+                 [person]
+               )
+
+      assert {:ok, _} =
+               Transaction.query(
+                 """
+                 INSERT INTO harklight.groups (id, organization_id, manager_id, name)
+                 VALUES ('listener-group', 'listener-org', $1, 'Listener Group')
+                 """,
+                 [person]
+               )
+
       listener =
         start_supervised!(
           {ClientAPI.Listener,
            repository: :postgres,
            deployment_mode: :self_hosted,
+           shared_messages: true,
+           groups: true,
            certfile: Path.join(certs, "server.pem"),
            keyfile: Path.join(certs, "server.key"),
            cacertfile: Path.join(certs, "ca.pem")}
         )
 
       port = ClientAPI.Listener.port(listener)
-      request = "GET /v2/me HTTP/1.1\r\nHost: relay.test\r\nConnection: close\r\n\r\n"
+      request = "GET /v2/unknown HTTP/1.1\r\nHost: relay.test\r\n\r\n"
       assert {:ok, socket} = connect_postgres_device(port, certs)
-      assert :ok = :ssl.send(socket, request)
-      assert {:ok, <<"HTTP/1.1 200", _::binary>>} = :ssl.recv(socket, 0, 3_000)
-      :ssl.close(socket)
+      groups = "GET /v2/groups HTTP/1.1\r\nHost: relay.test\r\nHarklight-Features: shared_messages,groups\r\n\r\n"
+      assert {200, _, body} = postgres_device_request(socket, groups)
+      assert {:ok, %{"groups" => [%{"name" => "Listener Group"}]}} = JSON.decode_line(body <> "\n")
+      assert {404, _, _} = postgres_device_request(socket, request)
 
       assert {:ok, _} =
                Transaction.query("UPDATE harklight.principals SET revoked = true WHERE key = $1", [key])
+
+      assert {401, %{"connection" => "close"}, body} = postgres_device_request(socket, request)
+      assert {:ok, %{"error" => "unauthorized"}} = JSON.decode_line(body <> "\n")
+      assert {:error, :closed} = :ssl.recv(socket, 0, 3_000)
 
       case connect_postgres_device(port, certs) do
         {:error, reason} ->
@@ -146,6 +171,27 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           assert {:error, reason} = :ssl.recv(socket, 0, 3_000)
           refute reason == :timeout
           :ssl.close(socket)
+      end
+    end
+
+    defp postgres_device_request(socket, request) do
+      assert :ok = :ssl.setopts(socket, packet: :http_bin)
+      assert :ok = :ssl.send(socket, request)
+      assert {:ok, {:http_response, {1, 1}, status, _}} = :ssl.recv(socket, 0, 3_000)
+      headers = postgres_device_headers(socket, %{})
+      retained = Map.take(headers, ["connection"])
+      assert :ok = :ssl.setopts(socket, packet: :raw)
+      assert {:ok, body} = :ssl.recv(socket, String.to_integer(headers["content-length"]), 3_000)
+      {status, retained, body}
+    end
+
+    defp postgres_device_headers(socket, headers) do
+      case :ssl.recv(socket, 0, 3_000) do
+        {:ok, {:http_header, _, name, _, value}} ->
+          postgres_device_headers(socket, Map.put(headers, String.downcase(to_string(name)), value))
+
+        {:ok, :http_eoh} ->
+          headers
       end
     end
 

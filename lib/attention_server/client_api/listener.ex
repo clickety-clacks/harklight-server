@@ -66,7 +66,7 @@ defmodule AttentionServer.ClientAPI.Listener do
 
         router_opts =
           [relay: nil, auth: :device, repository: :postgres, deployment_mode: mode] ++
-            Keyword.take(opts, [:feature_flags_path, :upload_cap])
+            Keyword.take(opts, [:feature_flags_path, :upload_cap, :shared_messages, :groups])
 
         {{:postgres, mode}, router_opts}
     end
