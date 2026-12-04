@@ -2,36 +2,52 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
   @moduledoc false
 
   alias AttentionServer.Migration.{Connection, ImportReceipt}
-  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, InboxRanks, Repo, SelectedRankView, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, InboxRanks, SelectedRankView, Settings, Transaction}
 
   @family "runtime_bulk_seen_import_preparation"
 
   def family, do: @family
 
+  # The caller holds the validated import row in the publication transaction.
+  # An exact row for each actual account plus the family total excludes orphans.
+  def prepared_accounts(import) do
+    with {:ok, people} <- ordinary_accounts(),
+         {:ok, %{rows: [[count]]}} <- Transaction.query("""
+           SELECT count(*) FROM harklight.compatibility_facts WHERE family=$1
+           """, [@family]),
+         true <- count == length(people) do
+      people
+      |> Enum.sort()
+      |> Enum.reduce_while({:ok, []}, fn [person], {:ok, accounts} ->
+        with {:ok, %{"outcome" => outcome, "order_changed" => changed?}} <- recorded(person, import),
+             {:ok, digest} <- BaselineRanks.prepared_fingerprint(person) do
+          {:cont, {:ok, [{person, outcome, changed?, digest} | accounts]}}
+        else
+          {:error, _} = error -> {:halt, error}
+          _ -> {:halt, {:error, :serve_preparation_incomplete}}
+        end
+      end)
+      |> case do
+        {:ok, accounts} -> {:ok, Enum.reverse(accounts)}
+        error -> error
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :serve_preparation_incomplete}
+    end
+  end
+
   def run(env, bundle, receipt) do
     with {:ok, identity} <- ImportReceipt.open(receipt, bundle),
-         {:ok, options} <- Connection.options(env),
-         {:ok, _} <- Application.ensure_all_started(:ecto_sql),
-         {:ok, _} <- Application.ensure_all_started(:postgrex),
-         {:ok, repo} <- Repo.start_link(Keyword.merge(options, name: nil, pool_size: 1)) do
-      previous = Repo.put_dynamic_repo(repo)
-
-      try do
-        prepare(identity)
-      after
-        Repo.put_dynamic_repo(previous)
-        Supervisor.stop(repo)
-      end
+         {:ok, options} <- Connection.options(env) do
+      Connection.with_repo(options, fn -> prepare(identity) end)
     end
   end
 
   defp prepare(identity) do
     with {:ok, {digest, people}} <- Transaction.snapshot(fn ->
            with {:ok, {_, _, digest}} <- import_identity(identity, false),
-                {:ok, %{rows: rows}} <- Transaction.query("""
-                  SELECT DISTINCT person_id FROM harklight.messages
-                  WHERE kind='ordinary' ORDER BY person_id
-                  """, []) do
+                {:ok, rows} <- ordinary_accounts() do
              {:ok, {digest, rows}}
            end
          end) do
@@ -49,6 +65,16 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
           "report" => %{"bulk_seen_preparation" => accounts}
         })}
       end
+    end
+  end
+
+  defp ordinary_accounts do
+    case Transaction.query("""
+           SELECT DISTINCT person_id FROM harklight.messages
+           WHERE kind='ordinary' ORDER BY person_id
+           """, []) do
+      {:ok, %{rows: rows}} -> {:ok, rows}
+      {:error, _} = error -> error
     end
   end
 
