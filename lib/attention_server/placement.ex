@@ -533,6 +533,10 @@ defmodule AttentionServer.Placement.JevSet do
   alias AttentionServer.Placement.Baseline
   alias AttentionServer.JevClient
 
+  def connection_digest(endpoint, model) do
+    :crypto.hash(:sha256, :erlang.term_to_binary({endpoint, model}, [:deterministic, {:minor_version, 2}]))
+  end
+
   @impl true
   def place(items, _previous, {:scored, scores}) do
     scored_place(items, scores)

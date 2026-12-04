@@ -114,7 +114,7 @@ defmodule AttentionServer.Repository.Postgres.InstanceSettings do
   defp ranked_accounts(accounts) do
     people = Enum.map(accounts, &elem(&1, 0))
     addresses = Map.new(people, &{Attributes.key(&1), &1})
-    families = [SelectedRankView.source_family(), SelectedRankView.runtime_family()]
+    families = [SelectedRankView.source_family(), SelectedRankView.scoped_family(), SelectedRankView.runtime_family()]
 
     with {:ok, %{rows: messages}} <-
            Transaction.query(
