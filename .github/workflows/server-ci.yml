@@ -121,6 +121,9 @@ jobs:
       - name: Publication command ordering and role separation (controlled responses)
         run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/serve-driver-test.py
 
+      - name: Runtime cutoff and invocation receipt (controlled service observations)
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/runtime-handoff-test.py
+
       - name: Backup, restore and refusal self-test
         run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 

@@ -831,6 +831,25 @@ import, validation, rank preparation or material installation. Isolated serving,
 startup acknowledgement and active-before-admission rollback are still being
 integrated; publication alone is not readiness or rehearsal proof.
 
+The packaged internal runtime handoff records a separate `runtime.env` and
+`runtime-config.json` before the conservative `serve-identity.json` cutoff.
+It verifies the active publication using runtime credentials, the candidate
+inventory, original configuration and installed material. It preserves the
+original `server.env`; the overlay selects PostgreSQL isolated mode and runtime
+credentials, and excludes migration credentials. Provider suppression must be
+enforced by the isolated Server supervision tree before any worker starts.
+The helper does not install or start a unit, and the supported runtime launcher
+is still being integrated.
+
+After the cutoff exists, missing or changed configuration is a repair-forward
+failure; it is never recreated by the helper. Each future supported systemd
+invocation uses its actual `INVOCATION_ID` for `attempts/INVOCATION_ID/ready.json`.
+Startup acceptance requires the current service MainPID and InvocationID, a
+matching publication and candidate, and a running executable inside the verified
+candidate package. A previous invocation's receipt cannot establish readiness.
+These receipt checks alone do not establish real-client history, reconnect or
+write compatibility, and absence of an acknowledgement never permits rollback.
+
 For a completed owned setup with a loading or validated import, use the same
 `harklight-postgres restore ORIGINAL_ARCHIVE --replace` command and original
 `--root` and `--state` options. It checks the migration, package and cluster
