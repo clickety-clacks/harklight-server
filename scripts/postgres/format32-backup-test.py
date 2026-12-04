@@ -80,6 +80,25 @@ class Format32BackupTest(unittest.TestCase):
         self.assertFalse(self.unit.exists())
         self.assertEqual(backup.verify(self.archive, sha)["inventory"], original)
 
+    def test_directory_captures_with_trailing_slashes_round_trip(self):
+        for capture in self.plan["captures"]:
+            if capture["name"] in ("state", "package"):
+                capture["path"] += "/"
+        original = backup.inventory(backup.capture_plan(self.plan))
+        sha = self.create()
+        manifest = backup.verify(self.archive, sha)
+        self.assertEqual(manifest["plan"], self.plan)
+        self.assertTrue(manifest["plan"]["captures"][0]["path"].endswith("/"))
+        self.assertEqual(manifest["resolved_capture_roots"][0], str(self.state))
+        self.assertEqual(manifest["resolved_capture_roots"][1], str(self.package))
+        destination = self.base / "recovery"
+        backup.stage(self.archive, sha, destination)
+        self.assertEqual(backup.inventory([destination / "payload" / str(i) for i in range(5)]), original)
+        with patch.object(backup.tempfile, "mkdtemp") as mkdir:
+            with self.assertRaisesRegex(backup.Refusal, "restore_stage_inside_capture"):
+                backup.stage(self.archive, sha, self.state / "recovery")
+            mkdir.assert_not_called()
+
     def test_existing_archive_and_stage_are_never_overwritten(self):
         sha = self.create()
         with self.assertRaisesRegex(backup.Refusal, "backup_already_exists"):

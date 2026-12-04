@@ -1,12 +1,13 @@
 defmodule AttentionServer.Migration.CLI do
   @moduledoc false
-  alias AttentionServer.Migration.Bundle
+  alias AttentionServer.Migration.{Bundle, Serve}
 
   # Capability discovery is read-only and does not open a receipt or database.
   # Status alone does not imply that the complete upgrade pipeline is available.
   def run(["capabilities"]) do
     {:ok, %{"contract_version" => 1, "command" => "capabilities",
-      "commands" => ["export", "verify", "import", "status", "validate", "prepare-bulk-seen"], "migration_ready" => false}}
+      "commands" => ["export", "verify", "import", "status", "validate", "prepare-bulk-seen",
+        "prepare-serve", "activate", "serve-status"], "migration_ready" => false}}
   end
 
   def run([command | args]) when command in ["import", "validate", "prepare-bulk-seen"] do
@@ -37,6 +38,24 @@ defmodule AttentionServer.Migration.CLI do
       AttentionServer.Migration.Connection.with_connection(System.get_env(), fn db ->
         AttentionServer.Migration.ImportStatus.read(db, identity)
       end)
+    end
+  end
+
+  def run(["serve-status", "--receipt", path]), do: Serve.status(System.get_env(), path)
+
+  def run([command | args]) when command in ["prepare-serve", "activate"] do
+    keys = [bundle: :string, receipt: :string, validation_sha256: :string, installed_material_receipt: :string]
+    keys = if command == "activate", do: keys ++ [prepared_sha256: :string], else: keys
+
+    with {opts, [], []} <- OptionParser.parse(args, strict: keys),
+         true <- Enum.sort(Keyword.keys(opts)) == Enum.sort(Keyword.keys(keys)),
+         {:ok, bundle} <- required(opts, :bundle),
+         {:ok, receipt} <- required(opts, :receipt),
+         {:ok, validation} <- required(opts, :validation_sha256),
+         {:ok, material} <- required(opts, :installed_material_receipt) do
+      Serve.run(System.get_env(), command, bundle, receipt, validation, material, opts[:prepared_sha256])
+    else
+      _ -> {:error, :invalid_arguments}
     end
   end
 

@@ -2,36 +2,55 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
   @moduledoc false
 
   alias AttentionServer.Migration.{Connection, ImportReceipt}
-  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, InboxRanks, Repo, SelectedRankView, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, BaselineRanks, InboxRanks, SelectedRankView, Settings, Transaction}
 
   @family "runtime_bulk_seen_import_preparation"
 
   def family, do: @family
 
+  # The caller holds the validated import row in the publication transaction.
+  # An exact row for each actual account plus the family total excludes orphans.
+  def prepared_accounts(import) do
+    with {:ok, people} <- ordinary_accounts(),
+         {:ok, %{rows: [[count]]}} <- Transaction.query("""
+           SELECT count(*) FROM harklight.compatibility_facts WHERE family=$1
+           """, [@family]),
+         true <- count == length(people) do
+      people
+      |> Enum.sort()
+      |> Enum.reduce_while({:ok, []}, fn [person], {:ok, accounts} ->
+        with {:ok, %{"outcome" => outcome, "order_changed" => changed?}} <- recorded(person, import),
+             {:ok, %{attributes: settings}} <- Settings.for_person(person, true),
+             choice = Map.get(settings, :algorithm_choices, "baseline"),
+             :ok <- check_prepared_basis(person, choice, outcome),
+             {:ok, digest} <- BaselineRanks.prepared_fingerprint(person, choice) do
+          {:cont, {:ok, [{person, outcome, changed?, digest} | accounts]}}
+        else
+          {:error, _} = error -> {:halt, error}
+          _ -> {:halt, {:error, :serve_preparation_incomplete}}
+        end
+      end)
+      |> case do
+        {:ok, accounts} -> {:ok, Enum.reverse(accounts)}
+        error -> error
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :serve_preparation_incomplete}
+    end
+  end
+
   def run(env, bundle, receipt) do
     with {:ok, identity} <- ImportReceipt.open(receipt, bundle),
-         {:ok, options} <- Connection.options(env),
-         {:ok, _} <- Application.ensure_all_started(:ecto_sql),
-         {:ok, _} <- Application.ensure_all_started(:postgrex),
-         {:ok, repo} <- Repo.start_link(Keyword.merge(options, name: nil, pool_size: 1)) do
-      previous = Repo.put_dynamic_repo(repo)
-
-      try do
-        prepare(identity)
-      after
-        Repo.put_dynamic_repo(previous)
-        Supervisor.stop(repo)
-      end
+         {:ok, options} <- Connection.options(env) do
+      Connection.with_repo(options, fn -> prepare(identity) end)
     end
   end
 
   defp prepare(identity) do
     with {:ok, {digest, people}} <- Transaction.snapshot(fn ->
            with {:ok, {_, _, digest}} <- import_identity(identity, false),
-                {:ok, %{rows: rows}} <- Transaction.query("""
-                  SELECT DISTINCT person_id FROM harklight.messages
-                  WHERE kind='ordinary' ORDER BY person_id
-                  """, []) do
+                {:ok, rows} <- ordinary_accounts() do
              {:ok, {digest, rows}}
            end
          end) do
@@ -49,6 +68,16 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
           "report" => %{"bulk_seen_preparation" => accounts}
         })}
       end
+    end
+  end
+
+  defp ordinary_accounts do
+    case Transaction.query("""
+           SELECT DISTINCT person_id FROM harklight.messages
+           WHERE kind='ordinary' ORDER BY person_id
+           """, []) do
+      {:ok, %{rows: rows}} -> {:ok, rows}
+      {:error, _} = error -> error
     end
   end
 
@@ -132,22 +161,30 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
   end
 
   defp basis_available?(person, import, settings) do
-    with {:ok, result} when is_map(result) <- recorded(person, import),
-         {:ok, settings} when is_map(settings) <- decode_settings(settings),
-         :ok <- InboxRanks.source_ready(person),
-         :ok <- InboxRanks.require_order(person),
-         {:ok, state} <- SelectedRankView.state(person) do
+    with {:ok, %{"outcome" => outcome}} <- recorded(person, import),
+         {:ok, settings} when is_map(settings) <- decode_settings(settings) do
       choice = Map.get(settings, :algorithm_choices, "baseline")
-
-      case {choice, state.entries} do
-        {"jev-set", entries} when is_list(entries) or entries == :jev_fallback -> true
-        {"baseline", :baseline} -> true
-        {"baseline", nil} -> result["outcome"] == "verified"
-        {"jev-set", nil} -> match?({:ok, :jev_fallback}, InboxRanks.verified_basis(person))
-        _ -> false
-      end
+      check_prepared_basis(person, choice, outcome) == :ok
     else
       _ -> false
+    end
+  end
+
+  defp check_prepared_basis(person, choice, outcome) do
+    with :ok <- InboxRanks.source_ready(person),
+         :ok <- InboxRanks.require_order(person),
+         {:ok, %{entries: entries}} <- SelectedRankView.state(person) do
+      case {choice, entries} do
+        {"jev-set", entries} when is_list(entries) or entries == :jev_fallback -> :ok
+        {"baseline", :baseline} -> :ok
+        {"baseline", nil} when outcome == "verified" -> :ok
+        {"jev-set", nil} ->
+          if InboxRanks.verified_basis(person) == {:ok, :jev_fallback},
+            do: :ok,
+            else: {:error, :rank_projection_unavailable}
+
+        _ -> {:error, :rank_projection_unavailable}
+      end
     end
   end
 

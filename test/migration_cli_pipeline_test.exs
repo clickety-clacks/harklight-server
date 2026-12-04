@@ -161,6 +161,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert validated["validation_sha256"] == stable_digest
         assert validated["import_id"] == imported["import_id"]
         assert validated["material"] == imported["material"]
+        # Independently check the installer's saved-report decoder against a
+        # real complete importer report (including its deterministic ETF hash).
+        saved_report = Path.join(root, "installer-validate.json")
+        File.write!(saved_report, JSON.encode!(validated))
+        assert {"", 0} = System.cmd("python3", ["-I", "scripts/postgres/validation-report.py", saved_report])
         assert {:ok, ^validated} = CLI.run(["validate" | args])
         assert {:ok, %{"phase" => "validated"}} = CLI.run(["status", "--receipt", receipt])
         assert {:ok, resumed} = CLI.run(["import" | args])

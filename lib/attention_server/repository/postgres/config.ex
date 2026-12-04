@@ -5,31 +5,40 @@ defmodule AttentionServer.Repository.Postgres.Config do
 
   def from_env(env) do
     case Map.get(env, "ATTENTION_SERVER_STORE_BACKEND", "sqlite") do
-      "sqlite" -> {:ok, :sqlite}
-      "postgres" -> postgres_options(env)
-      _ -> {:error, :invalid_store_backend}
+      "sqlite" ->
+        {:ok, :sqlite}
+
+      "postgres" ->
+        with {:ok, options} <- postgres_options(env), do: {:ok, {:postgres, options}}
+
+      _ ->
+        {:error, :invalid_store_backend}
     end
   end
 
-  defp postgres_options(env) do
+  def postgres_options(env, target \\ :any) do
     with {:ok, uri} <- connection_uri(env["ATTENTION_SERVER_POSTGRES_URL"]),
+         :ok <- validate_target(uri.host, target),
          {:ok, password} <- load_password(env["ATTENTION_SERVER_POSTGRES_PASSWORD_FILE"]),
          {:ok, pool_size} <- pool_size(env["ATTENTION_SERVER_POSTGRES_POOL_SIZE"]),
          {:ok, ssl} <- tls_options(uri, env["ATTENTION_SERVER_POSTGRES_CA_FILE"]) do
       {:ok,
-       {:postgres,
-        [
-          hostname: uri.host,
-          database: URI.decode(String.trim_leading(uri.path, "/")),
-          username: URI.decode(uri.userinfo),
-          password: password,
-          port: uri.port || 5432,
-          pool_size: pool_size,
-          ssl: ssl,
-          log: false
-        ]}}
+       [
+         hostname: uri.host,
+         database: URI.decode(String.trim_leading(uri.path, "/")),
+         username: URI.decode(uri.userinfo),
+         password: password,
+         port: uri.port || 5432,
+         pool_size: pool_size,
+         ssl: ssl,
+         log: false
+       ]}
     end
   end
+
+  defp validate_target(_host, :any), do: :ok
+  defp validate_target(host, :local) when host in @loopback, do: :ok
+  defp validate_target(_host, :local), do: {:error, :postgres_migrator_requires_local_target}
 
   defp connection_uri(url) when is_binary(url) do
     case URI.new(url) do
