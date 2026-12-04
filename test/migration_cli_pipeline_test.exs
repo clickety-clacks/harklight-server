@@ -2190,7 +2190,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         cases = Enum.map(cases, fn %{path: path, key: key} = entry ->
           %{entry | expected: dismissal_replay(path, cookie, origin, key, opts)}
         end)
-        me = Plug.Test.conn(:get, "/v2/me") |> Plug.Conn.put_req_cookie("__Host-harklight", cookie)
+        me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
           |> Router.call(opts) |> group_view()
         %{browser | cases: cases, me: me}
       after
