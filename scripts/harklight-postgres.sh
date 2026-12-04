@@ -1103,6 +1103,9 @@ migrate_setup() {
 migrate_connect() {
   find_pg_bin
   load_config
+  [[ "$rt_name" == "$ROLE" && "$mg_name" == "$MIGRATOR" ]] || fail "migration destination roles differ from the owned local setup"
+  [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "migration destination is not the owned local cluster"
+  check_roles
   export HARKLIGHT_MIGRATOR_URL="$mg_url" HARKLIGHT_MIGRATOR_PASSWORD_FILE="$mg_pwfile"
   if [[ -n "${pg_ca:-}" ]]; then export HARKLIGHT_MIGRATOR_CA_FILE="$pg_ca"; fi
 }
