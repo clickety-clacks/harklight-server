@@ -355,6 +355,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         "request_revision" => 1,
         "decided_at_rev" => 5
       }
+      retained_id = "ce58e07f-a971-4277-9651-bbacdb850361"
+      retained = Map.merge(notice, %{
+        "kind" => "advisory", "session_handle" => handle, "advisory_seq" => 1,
+        "sender_id" => sender, "message_id" => answer, "advisory_id" => retained_id
+      })
 
       assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
       assert {:ok, _} = Transaction.query("""
@@ -369,8 +374,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           support: %{"advisory_v1" => true, "unsupported_reason" => nil}})])
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.allocation_highs VALUES
-          ($1,'','','accepted',2), ($1,$2,'','origin_feed',1), ($1,$2,$3,'advisory_feed',0)
+          ($1,'','','accepted',2), ($1,$2,'','origin_feed',1), ($1,$2,$3,'advisory_feed',1)
         """, [person, origin, handle])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.advisory_feed_entries VALUES ($1,$2,$3,1,$4)",
+        [person, origin, handle, Attributes.encode(retained)])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.advisory_feed_receipts VALUES ($1,$2,$3,$4)",
+        [person, origin, handle, retained_id])
       assert {:ok, _} = Transaction.query(
         "INSERT INTO harklight.origin_feed_entries VALUES ($1,$2,$3,1,$4)",
         [person, origin, handle, Attributes.encode(%{"kind" => "revision", "author" => "origin",
@@ -379,7 +390,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         INSERT INTO harklight.stream_heads (person_id, origin_key, head, seed_revision)
         VALUES ($1,'',4,4), ($1,$2,5,5)
         """, [person, origin])
-      put_certificate_fact("advisory_feeds", {:advisory, session, :high}, 0)
+      put_certificate_fact("advisory_feeds", {:advisory, session, :high}, 1)
 
       records =
         Map.new([{marker, 1, %{"message_type" => "fyi"}, %{}},
@@ -433,12 +444,13 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert {:ok, %{"message" => %{"advisories" => notices}}} =
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
-      assert [%{"moot" => true, "delivered" => true}] = Enum.map(notices, &Map.take(&1, ["moot", "delivered"]))
+      assert [^retained_id, _] = Enum.map(notices, & &1["advisory_id"])
+      assert Enum.all?(notices, &match?(%{"moot" => true, "delivered" => true}, &1))
 
       # Incomplete session coverage keeps the existing refusal, before any writes.
       assert {:error, :coverage_fixture} = Transaction.run([], fn _ ->
         assert {:ok, _} = Transaction.query("""
-          UPDATE harklight.allocation_highs SET high=1
+          UPDATE harklight.allocation_highs SET high=2
           WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
           """, [person, origin, handle])
         assert {:error, :advisory_projection_unavailable} =
@@ -489,12 +501,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
       assert {:ok, %{"message" => %{"terminal" => %{"state" => "answered"}, "advisories" => ^notices}}} =
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
-      assert {:ok, %{advisory_feeds: %{^session => %{high: 1, entries: %{1 => legacy}}}}} =
+      assert {:ok, %{advisory_feeds: %{^session => %{high: 2, entries: %{2 => legacy}}}}} =
         Transaction.snapshot(fn -> LegacyAdvisories.facts(session, marker_key) end)
       assert legacy["message_id"] == marker
       assert legacy["decided_at_rev"] == 5
       assert {:ok, locator_address, _} =
-        AttentionServer.Repository.Postgres.LegacyAdvisoryEntry.locator(session, 1, legacy)
+        AttentionServer.Repository.Postgres.LegacyAdvisoryEntry.locator(session, 2, legacy)
       assert {:ok, %{rows: [[coverage, locator]]}} =
         Transaction.query("""
         SELECT coverage.body, locator.body FROM harklight.compatibility_facts AS coverage
@@ -502,8 +514,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         WHERE coverage.family='runtime_legacy_advisory_coverage' AND coverage.address=$1
           AND locator.family='runtime_legacy_advisory_positions' AND locator.address=$2
         """, [Attributes.key(session), locator_address])
-      assert {:ok, {0, 1}} = Attributes.decode(coverage)
-      assert {:ok, {^session, ^sender, ^marker, 1}} = Attributes.decode(locator)
+      assert {:ok, {0, 2}} = Attributes.decode(coverage)
+      assert {:ok, {^session, ^sender, ^marker, 2}} = Attributes.decode(locator)
       assert {:ok, [%{kind: "message"}, %{kind: "advisory"}, %{kind: "message", resource_id: resource}], false, 8} =
         Streams.agent_page(scope, 5, 10, handle, false)
       assert resource == ChangeLog.item_resource(answer_key)

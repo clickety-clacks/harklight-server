@@ -15,21 +15,28 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
     position = previous_high + 1
 
     with {:ok, prefix} <- covered_prefix(scope, previous_high),
-         {:ok, address, body} <- LegacyAdvisoryEntry.locator(scope, position, entry) do
-      case prefix do
-        nil -> :ok
-        prefix -> publish(scope, prefix, position, address, body)
-      end
+         :ok <- seed_unindexed_prefix(scope, prefix, previous_high),
+         {:ok, address, body} <- LegacyAdvisoryEntry.locator(scope, position, entry),
+         :ok <- put_position(address, body) do
+      publish(scope, prefix || 0, position)
     end
   end
 
   def entries(scope, sender, message, high) do
-    with {:ok, prefix} when is_integer(prefix) <- covered_prefix(scope, high) do
-      key = LegacyAdvisoryEntry.prefix(scope, sender, message)
-      read_page(scope, sender, message, key, prefix, high, 0, %{})
-    else
-      {:ok, nil} -> {:error, :advisory_positions_unavailable}
-      {:error, _} = error -> error
+    case covered_prefix(scope, high) do
+      {:ok, nil} ->
+        walk_session(scope, high, 0, %{}, fn position, entry, _, _, acc ->
+          if {entry["sender_id"], entry["message_id"]} == {sender, message},
+            do: {:ok, Map.put(acc, position, entry)},
+            else: {:ok, acc}
+        end)
+
+      {:ok, prefix} ->
+        key = LegacyAdvisoryEntry.prefix(scope, sender, message)
+        read_page(scope, sender, message, key, prefix, high, 0, %{})
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -120,7 +127,8 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
       {:ok, %{rows: []}} ->
         case AdvisoryPositions.sealed_prefix(&Transaction.query/2, scope) do
           {:ok, ^previous_high} -> {:ok, previous_high}
-          {:ok, _} -> {:ok, nil}
+          {:ok, nil} -> {:ok, nil}
+          {:ok, _} -> {:error, :advisory_positions_unavailable}
           {:error, _} = error -> error
         end
 
@@ -129,13 +137,67 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
     end
   end
 
-  defp publish(scope, prefix, position, address, body) do
+  # Older validated imports may have no sealed index. Verify their normalized
+  # feed once under the writer locks before publishing coverage for it.
+  defp seed_unindexed_prefix(scope, nil, high) do
+    case walk_session(scope, high, 0, :ok, fn _, _, address, body, :ok ->
+           with :ok <- put_position(address, body), do: {:ok, :ok}
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp seed_unindexed_prefix(_scope, _prefix, _high), do: :ok
+
+  defp walk_session(_scope, high, high, acc, _visit), do: {:ok, acc}
+
+  defp walk_session({person, origin, handle} = scope, high, after_position, acc, visit) do
+    with {:ok, %{rows: [_ | _] = rows}} <-
+           Transaction.query(
+             """
+             SELECT position,body FROM harklight.advisory_feed_entries
+             WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3
+               AND position>$4 AND position<=$5
+             ORDER BY position LIMIT $6
+             """,
+             [person, origin, handle, after_position, high, @page_size]
+           ),
+         {:ok, position, acc} <- visit_entries(rows, scope, after_position, acc, visit) do
+      walk_session(scope, high, position, acc, visit)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :advisory_positions_unavailable}
+    end
+  end
+
+  defp visit_entries(rows, scope, after_position, acc, visit) do
+    Enum.reduce_while(rows, {:ok, after_position, acc}, fn
+      [position, body], {:ok, previous, acc} when position == previous + 1 ->
+        with {:ok, entry} <- Attributes.decode(body),
+             {:ok, address, locator} <- LegacyAdvisoryEntry.locator(scope, position, entry),
+             {:ok, acc} <- visit.(position, entry, address, locator, acc) do
+          {:cont, {:ok, position, acc}}
+        else
+          {:error, _} = error -> {:halt, error}
+        end
+
+      _, _ ->
+        {:halt, {:error, :advisory_positions_unavailable}}
+    end)
+  end
+
+  defp put_position(address, body) do
     with {:ok, _} <-
            Transaction.query(
              "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
              [@positions, address, body]
            ),
-         {:ok, _} <-
+         do: :ok
+  end
+
+  defp publish(scope, prefix, position) do
+    with {:ok, _} <-
            Transaction.query(
              """
              INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)
