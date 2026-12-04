@@ -66,18 +66,65 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          {:ok, engine, prior, keys} <- rank_snapshot(&Transaction.query/2, person, true),
          :ok <- verify_current_ranks(engine, person, previous_view, prior, keys),
          ^keys <- Resources.rank_unit_keys(prior),
-         {items, replies} = Placement.ranking_projection(engine, person),
-         placement = next_view.(items),
-         {scored, changed} = Engine.retain_reply_scores(engine, person, placement.entries),
-         {:ok, head} <- ReplyScores.persist_settings(engine, scored, person, changed, heads, at),
-         ranks = render_ranks(scored, person, keys, placement, replies),
-         :ok <- InboxRanks.replace(person, scored, prior, ranks, head, at),
-         :ok <- SelectedRankView.record_basis(state, next_basis) do
+         {:ok, _} <- rebuild(person, state, next_basis, next_view, engine, prior, keys, heads, at) do
       :ok
     else
       {:error, _} = error -> error
       _ -> {:error, :rank_projection_unavailable}
     end
+  end
+
+  # Rebuilding can replace an unverified placement, but still needs the
+  # stored rank rows, keys and index to agree before changing them.
+  def prepare_import(person, choice, heads, at) do
+    with {:ok, state} <- SelectedRankView.state(person),
+         {:ok, basis, build_view} <- settings_view(choice),
+         :ok <- InboxRanks.source_ready(person),
+         {:ok, engine, prior, keys} <- rank_snapshot(&Transaction.query/2, person, true),
+         :ok <- InboxRanks.verify_order(&Transaction.query/2, person, prior),
+         ^keys <- Resources.rank_unit_keys(prior) do
+      case verified_import_view(person, choice, engine, prior, keys) do
+        :ok ->
+          {:ok, %{"outcome" => "verified", "order_changed" => false}}
+
+        {:error, :rank_projection_unavailable} ->
+          with {:ok, changed?} <- rebuild(person, state, basis, build_view, engine, prior, keys, heads, at),
+            do: {:ok, %{"outcome" => "reconciled", "order_changed" => changed?}}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  defp verified_import_view(person, choice, engine, prior, keys) do
+    with {:ok, view} <- current_view(:current, choice, person),
+         true <- is_map(view) or Enum.all?(engine.reply_group_history, fn {_, history} -> map_size(history.scores) == 0 end) do
+      verify_current_ranks(engine, person, view, prior, keys)
+    else
+      false -> {:error, :rank_projection_unavailable}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp rebuild(person, state, basis, build_view, engine, prior, keys, heads, at) do
+    {items, replies} = Placement.ranking_projection(engine, person)
+    placement = build_view.(items)
+    {scored, changed} = Engine.retain_reply_scores(engine, person, placement.entries)
+    ranks = render_ranks(scored, person, keys, placement, replies)
+
+    with {:ok, head} <- ReplyScores.persist_settings(engine, scored, person, changed, heads, at),
+         :ok <- InboxRanks.replace(person, scored, prior, ranks, head, at),
+         :ok <- SelectedRankView.record_basis(state, basis) do
+      {:ok, rank_ids(prior) != rank_ids(ranks)}
+    end
+  end
+
+  defp rank_ids(ranks) do
+    ranks |> Enum.sort_by(fn {_id, rank} -> rank["key"] end) |> Enum.map(&elem(&1, 0))
   end
 
   defp verify_current_ranks(engine, person, %{entries: entries}, prior, keys) do
@@ -99,6 +146,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
   defp settings_view("baseline"), do: {:ok, :baseline, &Placement.baseline_view/1}
   defp settings_view("jev-set"), do: {:ok, :jev_fallback, &Placement.fallback_view/1}
+  defp settings_view(_), do: {:error, :rank_projection_unavailable}
 
   def verify_fallback(query, person) do
     with {:ok, %{rows: [[body]]}} <-

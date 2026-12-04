@@ -1,6 +1,6 @@
 defmodule AttentionServer.Migration.ValidateImport do
   @moduledoc false
-  alias AttentionServer.Migration.{ImportReceipt, ImportSession, ValidationReport}
+  alias AttentionServer.Migration.{ImportReceipt, ImportSession, PrepareBulkSeen, ValidationReport}
 
   # Holding the same row lock used by checkpoint batches makes the complete
   # comparison and validated publication one operation. Never accepts a caller's
@@ -13,6 +13,7 @@ defmodule AttentionServer.Migration.ValidateImport do
       with {:ok, _} <- ImportSession.query(db, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", []),
            {:ok, _} <- ImportSession.query(db, "SET LOCAL lock_timeout = '5s'", []),
            {:ok, phase, previous} <- lock(db, identity),
+           :ok <- before_rank_preparation(db),
            {:ok, report} <- ValidationReport.in_transaction(db, identity, bundle, material_root),
            {:ok, digest} <- Base.decode16(report["sha256"], case: :lower),
            :ok <- publish(db, identity, phase, previous, digest) do
@@ -24,6 +25,16 @@ defmodule AttentionServer.Migration.ValidateImport do
       end
     end, timeout: 300_000)
     |> normalize_result()
+  end
+
+  defp before_rank_preparation(db) do
+    case ImportSession.query(db,
+           "SELECT EXISTS (SELECT 1 FROM harklight.compatibility_facts WHERE family=$1)",
+           [PrepareBulkSeen.family()]) do
+      {:ok, %{rows: [[false]]}} -> :ok
+      {:ok, %{rows: [[true]]}} -> {:error, :import_rank_preparation_started}
+      {:error, _} = error -> error
+    end
   end
 
   defp normalize_result({:error, %Postgrex.Error{postgres: %{code: :serialization_failure}}}),

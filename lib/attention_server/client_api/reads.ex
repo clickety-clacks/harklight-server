@@ -37,6 +37,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   alias AttentionServer.ClientAPI.Auth
   alias AttentionServer.Repository.RecipientItems
   alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, EntryViews, Identities, Settings, SharedAccess, Transaction, Uploads}
+  alias AttentionServer.Migration.PrepareBulkSeen
 
   # The client features still behind an operator flag at 0.2 (contract §4).
   @client_features ~w(server_matched_push_routing priority_level_editing)
@@ -311,7 +312,7 @@ defmodule AttentionServer.ClientAPI.Reads do
           response =
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
-            |> me_bulk_seen(principal)
+            |> me_postgres_bulk_seen(principal)
             # PostgreSQL recipient writes use the persistent item change stream.
             |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
@@ -960,6 +961,12 @@ defmodule AttentionServer.ClientAPI.Reads do
     do: put_in(response, ["features", "bulk_seen"], true)
 
   defp me_bulk_seen(response, _principal), do: response
+
+  defp me_postgres_bulk_seen(response, %{kind: :device, person: person} = principal) do
+    if PrepareBulkSeen.available?(person), do: me_bulk_seen(response, principal), else: response
+  end
+
+  defp me_postgres_bulk_seen(response, _principal), do: response
 
   defp me_progress_dismissal(response, %{kind: kind}, %{change_log: true})
        when kind in [:device, :browser],

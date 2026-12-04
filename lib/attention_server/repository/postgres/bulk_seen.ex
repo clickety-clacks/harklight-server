@@ -2,6 +2,7 @@ defmodule AttentionServer.Repository.Postgres.BulkSeen do
   @moduledoc false
 
   alias AttentionServer.ClientAPI.BulkSeen
+  alias AttentionServer.Migration.PrepareBulkSeen
 
   alias AttentionServer.Repository.Postgres.{
     Certificates,
@@ -32,11 +33,15 @@ defmodule AttentionServer.Repository.Postgres.BulkSeen do
     else
       Transaction.run([], fn _ ->
         with :ok <- lock_authority(principal, auth, at),
-             :ok <- Settings.lock_active(person) do
+             :ok <- Settings.lock_active(person),
+             true <- PrepareBulkSeen.available?(person) do
           case BulkSeen.target(item) do
             :shared -> SharedSeen.mark(person, item, revision, capability, flags, at)
             :ordinary -> OrdinarySeen.apply(principal, item, revision, op, at)
           end
+        else
+          false -> {:error, :rank_projection_unavailable}
+          {:error, _} = error -> error
         end
       end)
       |> row_outcome()

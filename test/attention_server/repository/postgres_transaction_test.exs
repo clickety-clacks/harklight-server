@@ -1354,6 +1354,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       bearer = BrowserAuth.new_secret()
       hash = bearer |> DeviceProof.digest() |> Base.decode16!(case: :lower)
+      assert {:ok, %{rows: [[import_id, source, digest]]}} = Transaction.query(
+        "SELECT import_id, source_sha256, manifest_sha256 FROM harklight.import_state WHERE singleton", [])
+      put_certificate_fact("client_rank_state", person, [person])
+      put_certificate_fact(AttentionServer.Repository.Postgres.InboxRanks.state_family(), person, true)
+      put_certificate_fact(AttentionServer.Migration.PrepareBulkSeen.family(), person,
+        {{import_id, source, digest}, %{"outcome" => "verified", "order_changed" => false}})
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.auth_sessions
           (token_hash, person_id, principal_key, kind, principal_revision, attributes)
