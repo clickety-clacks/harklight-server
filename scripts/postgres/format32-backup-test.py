@@ -185,6 +185,38 @@ class Format32BackupTest(unittest.TestCase):
                     mkdir.assert_not_called()
                 self.assertFalse(os.path.lexists(destination))
 
+    def test_stage_refuses_original_physical_root_after_capture_parent_retargeted(self):
+        disk_a, disk_b = self.base / "disk-a", self.base / "disk-b"
+        disk_a.mkdir()
+        disk_b.mkdir()
+        physical = disk_a / "state"
+        self.state.rename(physical)
+        selected = self.base / "selected"
+        selected.symlink_to(disk_a, target_is_directory=True)
+        self.plan["captures"][0]["path"] = str(selected / "state")
+        original = backup.inventory(backup.capture_plan(self.plan))
+        sha = self.create()
+        manifest = backup.verify(self.archive, sha)
+        self.assertEqual(manifest["resolved_capture_roots"][0], str(physical))
+        self.assertEqual(manifest["plan"]["captures"][0]["path"], str(selected / "state"))
+        selected.unlink()
+        selected.symlink_to(disk_b, target_is_directory=True)
+        (disk_b / "state").mkdir()
+        alias_a = self.base / "original-alias"
+        alias_a.symlink_to(disk_a, target_is_directory=True)
+        for destination in (physical / "recovery", alias_a / "state" / "recovery",
+                            selected / "state" / "recovery", disk_b / "state" / "recovery"):
+            with self.subTest(destination=destination):
+                with patch.object(backup.tempfile, "mkdtemp") as mkdir:
+                    with self.assertRaisesRegex(backup.Refusal, "restore_stage_inside_capture"):
+                        backup.stage(self.archive, sha, destination)
+                    mkdir.assert_not_called()
+                self.assertFalse(os.path.lexists(destination))
+        self.assertEqual(backup.inventory([Path(p) for p in manifest["resolved_capture_roots"]]), original)
+        for parent in (physical, disk_b / "state"):
+            self.assertEqual(list(parent.glob(".format32-restore-*")), [])
+        backup.stage(self.archive, sha, self.base / "allowed-recovery")
+
     def test_mixed_ownership_refuses_before_archive_mutation_then_restores(self):
         # Canonical CI has passwordless sudo; no identity emulation is used.
         prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
