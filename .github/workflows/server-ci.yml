@@ -228,5 +228,5 @@ jobs:
           printf '%s' synthetic-cli-password > "$HARKLIGHT_MIGRATOR_PASSWORD_FILE"
           scripts/build-package.sh "$package_scratch/dist" > "$package_scratch/build.log" 2>&1
           tar -xzf "$package_scratch"/dist/*.tar.gz -C "$package_scratch"
-          python3 scripts/migration/package-rehearsal.py "$package_scratch"/harklight-server-*-linux-x86_64 "$package_scratch/rehearsal"
+          python3 scripts/migration/package-rehearsal.py "$package_scratch"/harklight-server-*-linux-x86_64 "$package_scratch/rehearsal" "$package_scratch"/dist/*.tar.gz
           docker exec "${{ job.services.postgres.id }}" psql -X -At -U fixture -d migration_package -c "SELECT 'destination_database_bytes=' || pg_database_size(current_database())"
