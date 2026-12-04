@@ -67,6 +67,24 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
     end) ++ [ready]
   end
 
+  def refresh_reply_priority(person, item, position, priority, rev) do
+    address = address(person, item, position)
+
+    with {:ok, %{"kind" => "reply", "author" => "origin"} = entry} <-
+           view_fact(@rows, address),
+         body = entry |> Map.put("priority", priority) |> Resources.stamp(rev),
+         {:ok, %{num_rows: 1}} <-
+           Transaction.query(
+             "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2",
+             [@rows, address, Attributes.encode(body)]
+           ) do
+      :ok
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
   # Check visibility before surfacing the parsed limit, as FORMAT32 does for
   # missing or hidden items. Authorization, the head and page share a snapshot.
   def page(person, item, before, limit_result) do

@@ -54,7 +54,7 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
     if Repo.in_transaction?() do
       {:error, :nested_transaction}
     else
-      run_attempts(Enum.sort(Enum.uniq(streams)), write, 1)
+      run_attempts(Map.new(streams, &{&1, 0}), write, 1)
     end
   end
 
@@ -90,7 +90,7 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
       fn ->
         with {:ok, _} <- query("SET LOCAL lock_timeout = '2s'", []),
              {:ok, _} <- query("SET LOCAL statement_timeout = '4s'", []),
-             {:ok, heads} <- lock_heads(streams),
+             {:ok, heads} <- lock_streams(streams),
              {:ok, result} <- write.(heads) do
           result
         else
@@ -107,22 +107,26 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
       end
   end
 
-  defp lock_heads(streams) do
-    Enum.reduce_while(streams, {:ok, %{}}, fn {person, origin} = scope, {:ok, heads} ->
-      case lock_head(person, origin) do
-        {:ok, head} -> {:cont, {:ok, Map.put(heads, scope, head)}}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
-  end
-
   def lock_stream({person, origin}, seed) when is_integer(seed) and seed >= 0 do
     if Repo.in_transaction?(),
       do: lock_head(person, origin, seed),
       else: {:error, :transaction_required}
   end
 
-  defp lock_head(person, origin, seed \\ 0) do
+  # Call before acquiring any stream lock when the scope is discovered inside
+  # an existing transaction. Each scope appears once, with its initial seed.
+  def lock_streams(seeds) when is_map(seeds) do
+    seeds
+    |> Enum.sort()
+    |> Enum.reduce_while({:ok, %{}}, fn {scope, seed}, {:ok, heads} ->
+      case lock_stream(scope, seed) do
+        {:ok, head} -> {:cont, {:ok, Map.put(heads, scope, head)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp lock_head(person, origin, seed) do
     with {:ok, _} <-
            query(
              """

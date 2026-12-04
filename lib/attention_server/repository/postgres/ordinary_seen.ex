@@ -31,7 +31,7 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
                 Map.put_new(actor, :id, key),
                 op,
                 at,
-                &BaselineRanks.refresh/4
+                &BaselineRanks.refresh_current/4
               )
 
             :seen ->

@@ -108,7 +108,7 @@ defmodule AttentionServer.Repository.Postgres.Settings do
     end
   end
 
-  def for_person(person), do: read_view(person_scope(), [person])
+  def for_person(person, allow_paused? \\ false), do: read_view(person_scope(), [person], allow_paused?)
   defp person_scope, do: "SELECT $1::text AS person_id"
 
   def write(_person, %{attributes: attrs}, attrs, _at), do: {:ok, nil}
