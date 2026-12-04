@@ -349,6 +349,7 @@ defmodule AttentionServer.JevClient do
              hostname: uri.host,
              mode: :passive,
              transport_opts: [
+               supported_groups: AttentionServer.TLS.groups(),
                timeout: :infinity,
                keepalive: true,
                verify: :verify_peer,

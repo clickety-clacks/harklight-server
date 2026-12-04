@@ -127,6 +127,7 @@ defmodule AttentionServer.EnrollmentHTTPS do
           packet: :raw,
           reuseaddr: true,
           versions: [:"tlsv1.3"],
+          supported_groups: AttentionServer.TLS.groups(),
           certfile: String.to_charlist(certfile),
           keyfile: String.to_charlist(keyfile),
           session_tickets: :disabled,
