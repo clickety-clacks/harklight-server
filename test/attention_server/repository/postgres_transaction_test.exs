@@ -1283,7 +1283,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
       alias AttentionServer.ClientAPI.{BulkSeen, Resources}
       alias AttentionServer.Migration.ImportAnswers
-      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, OrdinarySeen, SeenAnswer, Streams}
+      alias AttentionServer.Repository.Postgres.{Certificates, InboxCounts, InboxRanks, OrdinarySeen, SeenAnswer, Streams}
 
       at = 500
       handle = "4f9966fa-a087-4ff7-9f0b-0adbd8bddacf"
@@ -1358,6 +1358,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           INSERT INTO harklight.principals (key, person_id, kind, revision)
           VALUES ($1,$2,'agent',1),($3,$2,'device',1)
           """, [origin, person, device])
+        if kind == :certificate_comment do
+          assert {:ok, _} = Transaction.query(
+            "INSERT INTO harklight.sender_grants VALUES ($1, $2)", [device, sender])
+          assert {:ok, ^person, :device} = Certificates.resolve(device, :self_hosted)
+        end
+
         assert {:ok, _} = Transaction.query(
           "INSERT INTO harklight.origin_sessions (person_id,origin_key,handle) VALUES ($1,$2,$3)",
           [person, origin, handle])
