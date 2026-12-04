@@ -107,6 +107,7 @@ def create(plan, archive):
     require(not archive.exists(), "backup_already_exists")
     require(all(os.path.commonpath([os.path.realpath(archive), p]) != p for p in paths), "backup_inside_capture")
     rows = inventory(paths)
+    require_restorable_ownership(rows)
     manifest = {"format": "harklight-format32-backup", "version": 1,
                 "plan": plan, "inventory": rows}
     fd, partial = tempfile.mkstemp(prefix=".format32-backup-", dir=archive.parent)
@@ -180,10 +181,28 @@ def verify(archive, expected_sha256):
         return manifest
 
 
+def require_restorable_ownership(rows):
+    # This user-service recovery path supports the invoking owner's files and
+    # groups only. Refuse unsupported captures before creating an archive, not
+    # after the installer has begun replacing the original installation.
+    groups = set(os.getgroups()) | {os.getegid()}
+    require(all(row["uid"] == os.geteuid() and row["gid"] in groups for row in rows),
+            "backup_ownership_not_restorable")
+
+
 def stage(archive, expected_sha256, destination):
     manifest = verify(archive, expected_sha256)
     destination = Path(destination).absolute()
     require(not os.path.lexists(destination), "restore_stage_already_exists")
+    # Captures may now be missing, so do not call capture_plan (which requires
+    # them to exist). Compare both the recorded names and resolved parent aliases
+    # before even creating the temporary staging directory.
+    destinations = {os.path.abspath(destination), os.path.realpath(destination)}
+    for capture in manifest["plan"]["captures"]:
+        paths = {os.path.abspath(capture["path"]), os.path.realpath(capture["path"])}
+        require(all(os.path.commonpath([target, source]) != source
+                    for target in destinations for source in paths), "restore_stage_inside_capture")
+    require_restorable_ownership(manifest["inventory"])
     scratch = Path(tempfile.mkdtemp(prefix=".format32-restore-", dir=destination.parent))
     try:
         with tarfile.open(archive, "r:") as tar:
