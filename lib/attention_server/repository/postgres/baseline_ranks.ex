@@ -1,7 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   @moduledoc false
 
-  alias AttentionServer.{Engine, JSON, Placement}
+  alias AttentionServer.{Engine, JSON, Placement, RouteBIndex}
   alias AttentionServer.ClientAPI.Resources
   alias AttentionServer.Repository.Postgres.{
     Attributes,
@@ -307,7 +307,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          events: events,
          conversation_events: Map.new(replies),
          chat_read_positions: positions,
-         reply_group_history: history
+         reply_group_history: history,
+         route_b_index: %{RouteBIndex.new() | agent_feed?: selected?}
        })}
     end
   end
