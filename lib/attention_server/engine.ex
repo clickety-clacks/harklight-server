@@ -1416,9 +1416,7 @@ defmodule AttentionServer.Engine do
         commit_no_comment(
           engine,
           actor.person,
-          actor.key,
-          actor.id,
-          :agent,
+          actor,
           message_key,
           record,
           op,
