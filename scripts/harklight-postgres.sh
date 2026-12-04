@@ -31,7 +31,8 @@ usage: harklight-postgres COMMAND [options]
   apply-grants           give the runtime role its privileges on the migrated schema
   verify-roles           check the runtime role cannot own, alter or truncate anything
   status                 report the configured database, service and connection
-  migrate [--resume DIR] copy the stopped FORMAT32 store into the empty PostgreSQL database,
+  migrate --backup FILE  verify the original backup, create local PostgreSQL, copy the stopped store,
+  migrate --resume DIR   resume the same owned destination and original backup,
                          validate, prepare ranks and stage identity material; never activates
   backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
@@ -49,6 +50,7 @@ options:
   --online               backup or restore while Harklight Server is running (not advised)
   --replace              restore over a database that already holds data
   --resume PATH          with migrate: its work directory; with setup: its setup journal
+  --backup FILE          with migrate: verified stopped FORMAT32 archive made before setup
   --migration-bin PATH   with migrate: the importer executable (default: harklight-migration beside this command)
 EOF
   exit 2
@@ -81,6 +83,7 @@ online=0
 replace=0
 resume_dir=""
 migration_bin=""
+original_backup=""
 positional=()
 while (($#)); do
   case "$1" in
@@ -99,6 +102,7 @@ while (($#)); do
     --online) online=1; shift ;;
     --replace) replace=1; shift ;;
     --resume) resume_dir=${2:?}; shift 2 ;;
+    --backup) original_backup=${2:?}; shift 2 ;;
     --migration-bin) migration_bin=${2:?}; shift 2 ;;
     -h|--help) usage ;;
     --*) fail "unknown option $1" ;;
@@ -817,7 +821,7 @@ migrate_failed() {
   cat >&2 <<EOF
 harklight-postgres: migration step "$step" failed.
 Nothing was activated and no backend setting was changed. Keep the old Server stopped.
-Do not delete the destination, rerun bootstrap, or touch the backup in $work_dir/backup.
+Do not delete the destination, rerun bootstrap, or touch the original archive recorded in $work_dir/migration.json.
 Check progress: run the importer's status command with receipt $work_dir/receipt.json.
 Fix the reported problem and continue with: harklight-postgres migrate --resume $work_dir
 Or abandon this unpublished destination and restore the original backup; that rollback
@@ -1088,14 +1092,17 @@ confirm_source() {
 }
 
 migrate_setup() {
-  find_pg_bin
-  load_config
   local self_dir
   self_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
   migration_bin="${migration_bin:-$self_dir/harklight-migration}"
   require_importer
   [[ -f "$state/relay.sqlite3" ]] || fail "no FORMAT32 store at $state/relay.sqlite3"
   require_stopped
+}
+
+migrate_connect() {
+  find_pg_bin
+  load_config
   export HARKLIGHT_MIGRATOR_URL="$mg_url" HARKLIGHT_MIGRATOR_PASSWORD_FILE="$mg_pwfile"
   if [[ -n "${pg_ca:-}" ]]; then export HARKLIGHT_MIGRATOR_CA_FILE="$pg_ca"; fi
 }
@@ -1114,31 +1121,62 @@ do_migrate() {
   if [[ -s "$state/relay.sqlite3-wal" || -s "$state/relay.sqlite3-journal" ]]; then
     fail "the stopped store is not checkpointed; start the current release once and stop it cleanly, then retry"
   fi
+  local admission prior setup_out fp
+  local backup_args=()
   if [[ -n "$resume_dir" ]]; then
     work_dir="$resume_dir"
-    [[ -d "$work_dir/backup" ]] || fail "$work_dir is not a migration work directory"
+    [[ -f "$work_dir/migration.json" ]] || fail "this work directory lacks a backup-before-setup identity; do not adopt an older or unrelated destination"
+    prior="$(cat "$work_dir/migration.json")"
+    [[ -z "$original_backup" || "$original_backup" == "$(json_field "$prior" archive)" ]] || fail "--backup differs from the archive pinned by this migration"
+    original_backup="$(json_field "$prior" archive)"
   else
-    [[ "$(user_table_count)" == 0 ]] || fail "the PostgreSQL database already holds objects; a migration needs an empty, unpublished destination"
-    mkdir -m 700 -p -- "$root/migration"
-    work_dir="$(mktemp -d "$root/migration/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
-    chmod 700 "$work_dir"
+    [[ -n "$original_backup" && "$original_backup" = /* ]] || fail "migrate requires --backup with the absolute path of the original stopped FORMAT32 archive; run backup before setup"
+    [[ ! -e "$pgroot" && ! -e "$env_file" && ! -e "$setup_journal" ]] || fail "migration requires an empty, unpublished destination with no existing setup; preserve this destination"
+    backup_args+=(--pristine)
+  fi
+  admission="$(format32_recovery verify-backup "$original_backup" "${backup_args[@]}")" || fail "the original backup, stopped source, package or persistent hold could not be verified"
+  find_pg_bin
+  if [[ -z "$resume_dir" ]]; then
+    work_dir="$root/migration/convert-$(json_field "$admission" operation_id)"
+    [[ ! -e "$work_dir" ]] || fail "this backup already has a migration; use migrate --resume $work_dir"
+    mkdir -m 700 -- "$work_dir"
+    python3 -I -c 'import os,sys
+fd=os.open(sys.argv[1],os.O_RDONLY)
+try: os.fsync(fd)
+finally: os.close(fd)' "$root/migration"
+    migration_save "$work_dir/migration.json" "$admission"
+    migration_save "$work_dir/setup-options.json" "$(python3 -I -c 'import json,sys
+print(json.dumps(dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[1:]))))' "$pg_bin" "$port" "$use_service" "$min_free_mb")"
+    fp="$(source_fingerprint)" || fail "cannot fingerprint stopped source"
+    migration_save "$work_dir/source.manifest" "$fp"
+  else
+    [[ "$admission" == "$prior" ]] || fail "the original backup identity differs from this migration"
+    python3 -I - "$work_dir/setup-options.json" "$pg_bin" "$port" "$use_service" "$min_free_mb" <<'PY_SETUP_OPTIONS' || fail "setup options differ from this migration; repeat the original options"
+import json,sys
+assert json.load(open(sys.argv[1])) == dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[2:]))
+PY_SETUP_OPTIONS
+    confirm_source >/dev/null
   fi
   note "migration work directory: $work_dir"
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
-
-  local fp
-  fp="$(confirm_source)"
-  if [[ ! -f "$work_dir/done.backup" ]]; then
-    mkdir -m 700 -p -- "$work_dir/backup"
-    tar --exclude=./releases --exclude=./backups --exclude=./postgres --exclude=./migration \
-      --exclude=./.release-install.lock -cf "$work_dir/backup/private-root.tar" -C "$root" . || migrate_failed backup "$work_dir"
-    chmod 600 "$work_dir/backup/private-root.tar"
-    sha "$work_dir/backup/private-root.tar" > "$work_dir/backup/SHA256"
-    [[ "$(source_fingerprint)" == "$fp" ]] || migrate_failed "backup (the source changed while it was being copied)" "$work_dir"
-    printf '%s' "$fp" > "$work_dir/source.manifest"; chmod 600 "$work_dir/source.manifest"
-    : > "$work_dir/done.backup"
-    note "immutable backup written: $work_dir/backup/private-root.tar"
+  if [[ ! -f "$work_dir/done.setup" ]]; then
+    local setup_args=(setup --root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port")
+    ((use_service)) || setup_args+=(--no-service)
+    [[ -z "$min_free_mb" ]] || setup_args+=(--min-free-mb "$min_free_mb")
+    if [[ -f "$setup_journal" ]]; then setup_args+=(--resume "$setup_journal"); fi
+    "$0" "${setup_args[@]}" >/dev/null || migrate_failed "local setup (original backup remains held)" "$work_dir"
+    setup_out="$(cat "$setup_journal")"
+    migration_save "$work_dir/setup.json" "$setup_out"
+    migration_save "$work_dir/done.setup" setup
   fi
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$pgroot/.setup-owner.json" <<'PY_SETUP_ID' || fail "destination setup identity differs from this migration; preserve it"
+import json,sys
+saved,current,marker=[json.load(open(p)) for p in sys.argv[1:]]
+assert saved == current and current["phase"] == "complete"
+assert marker["operation_id"] == current["operation_id"]
+PY_SETUP_ID
+  migrate_connect
+  confirm_source >/dev/null
 
   if [[ ! -f "$work_dir/done.export" ]]; then
     externals="$(external_refs)" || migrate_failed "material map (an external path cannot be captured)" "$work_dir"
