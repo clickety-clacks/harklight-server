@@ -266,7 +266,7 @@ user_table_count() {
 
 # Privileges the runtime role gets on one schema. Run as the migration role.
 # Objects the migration role creates later get the same data privileges by
-# default; the three lifecycle tables are read-only for the runtime role and
+# default; lifecycle tables are read-only for the runtime role and
 # are re-restricted whenever grants are applied.
 grants_sql() {
   local sch=$1
@@ -279,7 +279,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "$mg_name" IN SCHEMA $sch GRANT USAGE, SELECT,
 DO \$\$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['schema_migrations', 'import_state', 'server_identity'] LOOP
+  FOREACH t IN ARRAY ARRAY['schema_migrations', 'import_state', 'server_identity', 'serve_publication'] LOOP
     IF to_regclass(format('%I.%I', '$sch', t)) IS NOT NULL THEN
       EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %I.%I FROM "$rt_name"', '$sch', t);
     END IF;
@@ -306,7 +306,7 @@ select 'runtime role can ' || p || ' ' || n.nspname || '.' || c.relname
     and c.relkind in ('r','p') and has_table_privilege('$rt_name', c.oid, p);
 select 'runtime role can write lifecycle table ' || n.nspname || '.' || c.relname
   from pg_class c join pg_namespace n on n.oid = c.relnamespace, unnest(array['INSERT','UPDATE','DELETE']) p
-  where n.nspname = '$schema' and c.relname in ('schema_migrations','import_state','server_identity')
+  where n.nspname = '$schema' and c.relname in ('schema_migrations','import_state','server_identity','serve_publication')
     and has_table_privilege('$rt_name', c.oid, p);
 select 'runtime role can create in schema ' || n.nspname from pg_namespace n
   where n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%'
@@ -347,11 +347,12 @@ create trigger t_noop before insert on $sch.t for each row execute function $sch
 create table $sch.schema_migrations(version int);
 create table $sch.import_state(x int);
 create table $sch.server_identity(x int);
+create table $sch.serve_publication(x int);
 $(grants_sql "$sch")
 SQL
   psql_rt >/dev/null -c "insert into $sch.t values (1,'a'); update $sch.t set v='b'; select * from $sch.t; delete from $sch.t" ||
     fail "the runtime role cannot use its granted data privileges"
-  psql_rt >/dev/null -c "select * from $sch.import_state; select * from $sch.schema_migrations; select * from $sch.server_identity" ||
+  psql_rt >/dev/null -c "select * from $sch.import_state; select * from $sch.schema_migrations; select * from $sch.server_identity; select * from $sch.serve_publication" ||
     fail "the runtime role cannot read the lifecycle tables"
   local -a denied=(
     "truncate $sch.t"
@@ -365,6 +366,7 @@ SQL
     "insert into $sch.import_state values (1)"
     "update $sch.schema_migrations set version = 1"
     "delete from $sch.server_identity"
+    "insert into $sch.serve_publication values (1)"
     "drop trigger t_noop on $sch.t"
   )
   for sql in "${denied[@]}"; do

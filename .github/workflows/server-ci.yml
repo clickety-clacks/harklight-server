@@ -146,7 +146,7 @@ jobs:
             test/attention_server/repository/postgres_conversation_read_positions.sql \
             priv/postgres/005_shared_message_history.sql \
             test/attention_server/repository/postgres_shared_message_history.sql \
-            priv/postgres/006_conversation_entry_uploads.sql |
+            priv/postgres/006_conversation_entry_uploads.sql priv/postgres/007_serve_publication.sql |
             docker exec -i "${{ job.services.postgres.id }}" psql -X -v ON_ERROR_STOP=1 -U fixture -d fixture -f -
       - uses: erlef/setup-beam@v1
         with:
@@ -187,10 +187,12 @@ jobs:
       - run: mix deps.get
       - name: Apply schema to a fresh throwaway database
         run: |
+          set -o pipefail
           apply_schema() {
             cat priv/postgres/001_initial.sql priv/postgres/002_message_history.sql \
               priv/postgres/003_large_text.sql priv/postgres/004_conversation_read_positions.sql \
-              priv/postgres/005_shared_message_history.sql priv/postgres/006_conversation_entry_uploads.sql |
+              priv/postgres/005_shared_message_history.sql priv/postgres/006_conversation_entry_uploads.sql \
+              priv/postgres/007_serve_publication.sql |
               docker exec -i "${{ job.services.postgres.id }}" psql -X -v ON_ERROR_STOP=1 -U fixture -d "$1" -f -
           }
           apply_schema migration_fixture
@@ -210,13 +212,14 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -X -v ON_ERROR_STOP=1 -U fixture -d postgres -c "CREATE ROLE harklight_migrator LOGIN PASSWORD 'synthetic-cli-password'; CREATE ROLE harklight LOGIN PASSWORD 'synthetic-runtime-password'"
           docker exec "${{ job.services.postgres.id }}" psql -X -v ON_ERROR_STOP=1 -U fixture -d postgres -c 'CREATE DATABASE migration_cli OWNER harklight_migrator'
           docker exec "${{ job.services.postgres.id }}" psql -X -v ON_ERROR_STOP=1 -U fixture -d postgres -c 'CREATE DATABASE migration_package OWNER harklight_migrator'
+          docker exec "${{ job.services.postgres.id }}" psql -X -v ON_ERROR_STOP=1 -U fixture -d postgres -c 'CREATE DATABASE migration_serve OWNER harklight_migrator'
 
       - name: Exercise stopped-history staging and interrupted transactions
         env:
           HARKLIGHT_MIGRATION_TEST_URL: postgres://fixture:fixture-password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/migration_fixture
           ATTENTION_SERVER_ENABLE: '0'
           ERL_FLAGS: '+S 2:2'
-        run: mix test test/migration_import_session_test.exs test/migration_bundle_test.exs test/migration_material_identity_test.exs test/migration_large_text_source_test.exs test/migration_large_text_import_test.exs test/migration_recipient_state_test.exs test/migration_subscription_test.exs test/migration_entry_test.exs test/migration_prepare_schema_test.exs test/migration_shared_messages_test.exs test/migration_availability_verification_test.exs test/migration_cli_pipeline_test.exs test/migration_cli_error_test.exs
+        run: mix test test/migration_import_session_test.exs test/migration_bundle_test.exs test/migration_material_identity_test.exs test/migration_large_text_source_test.exs test/migration_large_text_import_test.exs test/migration_recipient_state_test.exs test/migration_subscription_test.exs test/migration_entry_test.exs test/migration_prepare_schema_test.exs test/migration_shared_messages_test.exs test/migration_availability_verification_test.exs test/migration_cli_pipeline_test.exs test/migration_cli_error_test.exs test/migration_serve_test.exs
 
       - name: Build and exercise the packaged staged importer
         env:
@@ -234,5 +237,5 @@ jobs:
           printf '%s' synthetic-cli-password > "$HARKLIGHT_MIGRATOR_PASSWORD_FILE"
           scripts/build-package.sh "$package_scratch/dist" > "$package_scratch/build.log" 2>&1
           tar -xzf "$package_scratch"/dist/*.tar.gz -C "$package_scratch"
-          python3 scripts/migration/package-rehearsal.py "$package_scratch"/harklight-server-*-linux-x86_64 "$package_scratch/rehearsal"
+          python3 scripts/migration/package-rehearsal.py "$package_scratch"/harklight-server-*-linux-x86_64 "$package_scratch/rehearsal" "$package_scratch"/dist/*.tar.gz
           docker exec "${{ job.services.postgres.id }}" psql -X -At -U fixture -d migration_package -c "SELECT 'destination_database_bytes=' || pg_database_size(current_database())"

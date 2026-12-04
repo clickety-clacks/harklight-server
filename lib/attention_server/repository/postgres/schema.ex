@@ -7,9 +7,10 @@ defmodule AttentionServer.Repository.Postgres.Schema do
     "003_large_text.sql",
     "004_conversation_read_positions.sql",
     "005_shared_message_history.sql",
-    "006_conversation_entry_uploads.sql"
+    "006_conversation_entry_uploads.sql",
+    "007_serve_publication.sql"
   ]
-  @version 6
+  @version 7
 
   def version, do: @version
   def migration_files, do: @migration_files
