@@ -5,6 +5,8 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -155,6 +157,56 @@ class Format32BackupTest(unittest.TestCase):
         with self.assertRaisesRegex(backup.Refusal, "backup_inside_capture"):
             self.create()
         self.assertFalse(self.archive.exists())
+
+    def test_stage_refuses_capture_descendants_and_parent_alias_before_mkdir(self):
+        sha = self.create()
+        alias = self.base / "state-alias"
+        alias.symlink_to(self.state, target_is_directory=True)
+        original = backup.inventory(backup.capture_plan(self.plan))
+        for destination in (self.state / "stage", alias / "stage"):
+            with self.subTest(destination=destination):
+                with patch.object(backup.tempfile, "mkdtemp") as mkdir:
+                    with self.assertRaisesRegex(backup.Refusal, "restore_stage_inside_capture"):
+                        backup.stage(self.archive, sha, destination)
+                    mkdir.assert_not_called()
+                self.assertFalse(destination.exists())
+        self.assertEqual(backup.inventory(backup.capture_plan(self.plan)), original)
+
+    def test_stage_refuses_missing_original_capture_name_and_descendant(self):
+        sha = self.create()
+        shutil.rmtree(self.state)
+        alias = self.base / "parent-alias"
+        alias.symlink_to(self.base, target_is_directory=True)
+        for destination in (self.state, self.state / "stage", alias / self.state.name):
+            with self.subTest(destination=destination):
+                with patch.object(backup.tempfile, "mkdtemp") as mkdir:
+                    with self.assertRaisesRegex(backup.Refusal, "restore_stage_inside_capture"):
+                        backup.stage(self.archive, sha, destination)
+                    mkdir.assert_not_called()
+                self.assertFalse(os.path.lexists(destination))
+
+    def test_mixed_ownership_refuses_before_archive_mutation_then_restores(self):
+        # Canonical CI has passwordless sudo; no identity emulation is used.
+        prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+        if prefix and (not shutil.which("sudo") or
+                       subprocess.run(prefix + ["true"], timeout=10, capture_output=True).returncode):
+            self.skipTest("ownership regression requires chown privilege")
+        path = self.state / "server.env"
+        uid, gid = path.stat().st_uid, path.stat().st_gid
+        foreign = 65534 if uid != 65534 else 65533
+        subprocess.run(prefix + ["chown", str(foreign), str(path)], check=True, timeout=10)
+        try:
+            original = backup.inventory(backup.capture_plan(self.plan))
+            with patch.object(backup.tempfile, "mkstemp") as mkstemp:
+                with self.assertRaisesRegex(backup.Refusal, "backup_ownership_not_restorable"):
+                    self.create()
+                mkstemp.assert_not_called()
+            self.assertFalse(self.archive.exists())
+            self.assertEqual(backup.inventory(backup.capture_plan(self.plan)), original)
+        finally:
+            subprocess.run(prefix + ["chown", f"{uid}:{gid}", str(path)], check=True, timeout=10)
+        sha = self.create()
+        backup.stage(self.archive, sha, self.base / "restored")
 
 
 if __name__ == "__main__":

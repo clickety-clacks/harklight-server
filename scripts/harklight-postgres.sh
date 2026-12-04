@@ -891,6 +891,15 @@ finally: os.close(fd)
 # Status is read-only even after preparation, unlike validate. Bind the live
 # destination and preparation report to the saved validation and pinned receipt.
 verify_migration_stage() {
+  local report_helper="$(cd -- "$(dirname -- "$0")" && pwd)/../libexec/validation-report.py" accounts
+  [[ -f "$report_helper" ]] || report_helper="$(dirname -- "$0")/postgres/validation-report.py"
+  python3 -I "$report_helper" "$work_dir/validate.json" || migrate_failed "saved validation comparison report" "$work_dir"
+  # Check the complete inventory without copying any file before preparation.
+  install_material verify-only || material_failed
+  if [[ "$1" == prepared ]]; then
+    accounts="$(psql_mg -c "SELECT coalesce(json_agg(person_id ORDER BY person_id),'[]'::json) FROM (SELECT DISTINCT person_id FROM harklight.messages WHERE kind='ordinary') AS applicable")" || migrate_failed "preparation account coverage" "$work_dir"
+    migration_save "$work_dir/preparation-accounts.json" "$accounts"
+  fi
   python3 -I - "$work_dir" "$1" <<'PY_STAGE' || migrate_failed "migration stage identity or preparation report" "$work_dir"
 import json, re, sys
 work, stage = sys.argv[1:]
@@ -926,6 +935,9 @@ try:
             require(row.get("outcome") in ("verified", "reconciled"))
             require(type(row.get("order_changed")) is bool)
             require(row["outcome"] != "verified" or not row["order_changed"])
+        applicable = read("preparation-accounts.json")
+        require(isinstance(applicable, list) and all(isinstance(a, str) for a in applicable))
+        require(len(applicable) == len(set(applicable)) and seen == set(applicable))
 except (OSError, ValueError, TypeError, KeyError, AttributeError):
     sys.stderr.write("harklight-postgres: saved validation, destination or preparation report is inconsistent or incomplete\n")
     sys.exit(1)
@@ -935,9 +947,10 @@ PY_STAGE
 # Verify the importer's staged identity material against its COMPLETE.json and
 # install only the listed files at their mapped locations. Fail closed.
 install_material() {
-  python3 -I - "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" <<'PY' || return 1
+  python3 -I - "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" "${1:-install}" <<'PY' || return 1
 import hashlib, json, os, shutil, sys
 vpath, mpath, work = sys.argv[1:4]
+verify_only = sys.argv[4] == "verify-only"
 def die(msg):
     sys.stderr.write("harklight-postgres: material check failed: " + msg + "\n"); sys.exit(1)
 def sha(path):
@@ -972,6 +985,8 @@ if os.path.isfile(complete):
 if not os.path.isfile(complete) or sha(complete) != mat["manifest_sha256"]:
     die("COMPLETE.json is missing or does not match its recorded digest")
 c = json.load(open(complete))
+if c.get("files") != mat["files"]:
+    die("COMPLETE.json inventory differs from the saved report")
 for k in ("import_id", "source_sha256", "schema_sha256"):
     if c.get(k) != v.get(k):
         die("COMPLETE.json identity differs from the validated import (" + k + ")")
@@ -987,12 +1002,19 @@ for f in mat["files"]:
     if os.path.getsize(src) != f.get("size") or sha(src) != f.get("sha256"):
         die("staged file length or hash differs: " + rel)
     listed[rel] = src
+if len(listed) != len(mat["files"]):
+    die("duplicate material path")
+actual = {os.path.relpath(os.path.join(d, f), root) for d, _, files in os.walk(root) for f in files}
+if actual != set(listed):
+    die("staged tree differs from the complete material inventory")
 missing = sorted(set(mapping) - set(listed))
 if missing:
     die("required material was not staged: " + ", ".join(missing))
 extra = sorted(set(listed) - set(mapping))
 if extra:
     die("staged files outside the export map: " + ", ".join(extra))
+if verify_only:
+    sys.exit(0)
 plan = []
 for rel, src in sorted(listed.items()):
     dest = mapping[rel]
@@ -1009,6 +1031,22 @@ for src, dest in plan:
     shutil.copyfile(src, tmp); os.chmod(tmp, 0o600); os.replace(tmp, dest)
 print("installed %d file(s); %d already identical" % (len(plan), len(listed) - len(plan)))
 PY
+}
+
+# Sync the entry for every ancestor as well as the work directory. A report
+# fsync alone cannot preserve a newly created migration/work directory on crash.
+migration_sync_directory_chain() {
+  python3 -I - "$work_dir" <<'PY_SYNC' || migrate_failed "syncing migration directories" "$work_dir"
+import os, sys
+path = os.path.abspath(sys.argv[1])
+while True:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+    parent = os.path.dirname(path)
+    if parent == path: break
+    path = parent
+PY_SYNC
 }
 
 # Prove the old Server is stopped on every invocation, resume included:
@@ -1169,6 +1207,7 @@ PY_SETUP_OPTIONS
     confirm_source >/dev/null
   fi
   note "migration work directory: $work_dir"
+  migration_sync_directory_chain
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
   if [[ ! -f "$work_dir/done.setup" ]]; then
     local setup_args=(setup --root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port")
