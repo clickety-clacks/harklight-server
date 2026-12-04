@@ -109,6 +109,27 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
     end
   end
 
+  # The default sweep resolves the raw request ID before the command
+  # resolves visible items. A hidden match still makes the sweep ambiguous.
+  def lock_sole_no_comment_target(person, item, request_id) do
+    with {:ok, %{key: {^person, _, ^request_id}, id: id} = row} <- lock_target(person, item),
+         {:ok, %{rows: [[^id]]}} <-
+           Transaction.query(
+                          """
+             SELECT id FROM harklight.messages
+             WHERE person_id = $1 AND kind = 'ordinary' AND message_id = $2
+             LIMIT 2
+             """,
+             [person, request_id]
+           ) do
+      {:ok, row}
+    else
+      {:ok, %{rows: _}} -> {:error, :unsupported}
+      {:ok, _} -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
+  end
+
   defp visible_candidates(candidates) do
     Enum.reduce_while(candidates, {:ok, []}, fn [item, attributes], {:ok, visible} ->
       case Items.recipient_attributes(attributes) do

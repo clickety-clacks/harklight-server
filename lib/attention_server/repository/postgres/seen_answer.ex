@@ -59,27 +59,40 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   def sweep_explicit_default(row, actor, frame, at) do
     with :ok <- explicit_answer_scope(row, actor, frame),
          true <- Engine.due_default?(row.record, at) do
-      persist_default(row, at, fn row, terminal ->
-        record = %{row.record | terminal: terminal}
-        {:ok, {:closed, Engine.project_terminal(record, row.key, actor.key)}}
-      end)
+      persist_closed_default(row, actor, at)
     else
       false -> {:ok, :not_due}
       {:error, _} = error -> error
     end
   end
 
+  # This staged sweep covers a well-formed unqualified request bound to a
+  # single visible item. FORMAT32 settles the due default before checking the
+  # request revision, and the closed response carries no success receipt.
+  def sweep_no_comment_default(item, actor, frame, at) do
+    with {:ok, {person, request_id, _revision}} <- no_comment_request(actor, frame),
+         {:ok, row} <- OrdinarySeen.lock_sole_no_comment_target(person, item, request_id),
+         :ok <- visible(row.record),
+         true <- Engine.due_default?(row.record, at) do
+      persist_closed_default(row, actor, at)
+    else
+      false -> {:ok, :not_due}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp persist_closed_default(row, actor, at) do
+    persist_default(row, at, fn row, terminal ->
+      record = %{row.record | terminal: terminal}
+      {:ok, {:closed, Engine.project_terminal(record, row.key, actor.key)}}
+    end)
+  end
+
   # The client receipt wraps this operation. The engine frame carries no
   # operation ID and creates no separate engine success receipt.
-  def persist_no_comment(
-        item,
-        %{person: person, kind: kind, key: actor_key} = actor,
-        %{"type" => "answer_no_comment", "request_id" => request_id, "request_revision" => revision} = frame,
-        at
-      )
-      when kind in [:device, :browser] and is_binary(actor_key) and is_binary(request_id) and
-             request_id != "" and is_integer(revision) and revision > 0 and map_size(frame) == 3 do
-    with {:ok, row} <- OrdinarySeen.lock_no_comment_target(person, item, request_id),
+  def persist_no_comment(item, actor, frame, at) do
+    with {:ok, {person, request_id, revision}} <- no_comment_request(actor, frame),
+         {:ok, row} <- OrdinarySeen.lock_no_comment_target(person, item, request_id),
          false <- Engine.due_default?(row.record, at) do
       case Engine.no_comment_decision(row.record, row.key, actor, revision) do
         :commit ->
@@ -99,7 +112,19 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     end
   end
 
-  def persist_no_comment(_, _, _, _), do: {:error, :unsupported}
+  defp no_comment_request(
+         %{person: person, kind: kind, key: key},
+         %{"type" => "answer_no_comment", "request_id" => request_id, "request_revision" => revision} = frame
+       )
+       when kind in [:device, :browser] and is_binary(key) and is_binary(request_id) and
+              request_id != "" and is_integer(revision) and revision > 0 and map_size(frame) == 3,
+       do: {:ok, {person, request_id, revision}}
+
+  defp no_comment_request(_, _), do: {:error, :unsupported}
+
+  defp visible(record) do
+    if BounceDecision.person_visible?(record), do: :ok, else: {:error, :not_found}
+  end
 
   defp explicit_answer_scope(
          %{key: {person, sender, message}, record: %{terminal: nil, revision: revision} = record},
@@ -108,11 +133,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
            "request_revision" => revision, "op_id" => op, "answer" => _, "answer_path" => path}
        )
        when is_binary(key) and kind in [:device, :browser] and path in ["choice", "comment", "result"] do
-    cond do
-      not Message.uuid?(op) -> {:error, :invalid_operation}
-      not BounceDecision.person_visible?(record) -> {:error, :not_found}
-      true -> :ok
-    end
+    if Message.uuid?(op), do: visible(record), else: {:error, :invalid_operation}
   end
 
   defp explicit_answer_scope(_, _, _), do: {:error, :unsupported}

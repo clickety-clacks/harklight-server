@@ -1279,18 +1279,18 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert head == 4 + length(stamped)
     end
 
-    test "due defaults match FORMAT32 when a Seen marker proceeds or a typed answer is refused" do
+    test "due defaults match FORMAT32 for Seen and unqualified no-comment commands" do
       alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
       alias AttentionServer.ClientAPI.{BulkSeen, Resources}
       alias AttentionServer.Migration.ImportAnswers
-      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, OrdinarySeen, Streams}
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, OrdinarySeen, SeenAnswer, Streams}
 
       at = 500
       handle = "4f9966fa-a087-4ff7-9f0b-0adbd8bddacf"
       op = "5ec69f15-ad3b-4e00-9dff-7c52f2920db1"
       answer = %{"acknowledgment" => "seen"}
 
-      for {kind, outcome} <- [seen: :marked, answer: :ineligible] do
+      for kind <- [:seen, :answer, :no_comment] do
         person = "seen-default-person-#{kind}"
         origin = "seen-default-origin-#{kind}"
         device = "seen-default-reader-#{kind}"
@@ -1310,7 +1310,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         actor = %{person: person, key: device, kind: :device}
         record = %{message: message, origin: origin, accepted_seq: 1, accepted_at: 10,
                    session_handle: handle, revision: 1, terminal: nil}
-        assert BulkSeen.operation(record) == kind
+        assert BulkSeen.operation(record) == if(kind == :seen, do: :seen, else: :answer)
         assert BulkSeen.eligible(record, 1) == :eligible
         assert Engine.due_default?(record, at)
         engine = Engine.rebuild_route_b_index(%Engine{
@@ -1321,9 +1321,23 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         command = case kind do
           :seen -> Map.put(frame, "type", "message_open")
           :answer -> Map.merge(frame, %{"type" => "answer", "answer" => answer, "answer_path" => "choice"})
+          :no_comment -> %{"type" => "answer_no_comment", "request_id" => id, "request_revision" => 2}
         end
         {expected, reply} = Engine.request_command(engine, device, command, at)
-        assert BulkSeen.outcome(reply) == outcome
+        {outcome, second_outcome} =
+          case kind do
+            :seen ->
+              assert BulkSeen.outcome(reply) == :marked
+              {:marked, :ineligible}
+
+            :answer ->
+              assert BulkSeen.outcome(reply) == :ineligible
+              {:ineligible, :ineligible}
+
+            :no_comment ->
+              assert {:error, "closed", nil, projection} = reply
+              {{:closed, projection}, :not_due}
+          end
         expected_terminal = expected.messages[key].terminal
         assert %{actor_kind: :server, actor: nil, op_id: nil, by: "default", seq: 2} =
           expected_terminal
@@ -1359,7 +1373,15 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         put_certificate_fact(InboxCounts.family(), person, 1)
         put_certificate_fact("client_rank_state", person, [person])
 
-        run = fn -> Transaction.run([], fn _ -> OrdinarySeen.apply(actor, item, 1, op, at) end) end
+        run = fn ->
+          Transaction.run([], fn _ ->
+            if kind == :no_comment do
+              SeenAnswer.sweep_no_comment_default(item, actor, command, at)
+            else
+              OrdinarySeen.apply(actor, item, 1, op, at)
+            end
+          end)
+        end
         assert {:error, :rank_projection_unavailable} = run.()
         assert {:ok, %{rows: [[nil, nil]]}} = Transaction.query("""
           SELECT message.terminal, recipient.seen_revision
@@ -1382,8 +1404,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
           [family, address, body])
 
+        engine_receipts = fn ->
+          Transaction.query("SELECT address, body FROM harklight.compatibility_facts WHERE family='receipts' ORDER BY address", [])
+        end
+        receipts_before = engine_receipts.()
         assert {:ok, ^outcome} = run.()
-        assert {:ok, :ineligible} = run.()
+        assert {:ok, ^second_outcome} = run.()
+        if kind == :no_comment do
+          assert {:ok, %{rows: []}} = Transaction.query("""
+            SELECT 1 FROM harklight.operation_receipts WHERE person_id=$1
+            """, [person])
+          assert match?({:ok, _}, receipts_before)
+          assert engine_receipts.() == receipts_before
+        end
         assert {:ok, %{rows: [[body, ^expected_seen]]}} = Transaction.query("""
           SELECT message.terminal, recipient.seen_revision
           FROM harklight.messages AS message JOIN harklight.message_recipients AS recipient ON message.id=recipient.message_id
