@@ -103,6 +103,27 @@ jobs:
           fi
 
       # Private cluster in mode-0700 scratch on loopback; synthetic data only.
+      - name: Stopped FORMAT32 backup archive and recovery staging
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/format32-backup-test.py
+
+      - name: FORMAT32 recovery journal (controlled service observations)
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/format32-recovery-test.py
+
+      - name: Candidate package staging (controlled service observations)
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/stage-package-test.py
+
+      - name: Installed material receipt and filesystem recovery
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/installed-material-test.py
+
+      - name: Prospective publication journal and ambiguous-reply recovery
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/serve-handoff-test.py
+
+      - name: Publication command ordering and role separation (controlled responses)
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/serve-driver-test.py
+
+      - name: Runtime cutoff and invocation receipt (controlled service observations)
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/runtime-handoff-test.py
+
       - name: Backup, restore and refusal self-test
         run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 
@@ -231,5 +252,5 @@ jobs:
           printf '%s' synthetic-cli-password > "$HARKLIGHT_MIGRATOR_PASSWORD_FILE"
           scripts/build-package.sh "$package_scratch/dist" > "$package_scratch/build.log" 2>&1
           tar -xzf "$package_scratch"/dist/*.tar.gz -C "$package_scratch"
-          python3 scripts/migration/package-rehearsal.py "$package_scratch"/harklight-server-*-linux-x86_64 "$package_scratch/rehearsal" "$package_scratch"/dist/*.tar.gz
+          timeout --signal=TERM --kill-after=30s 30m python3 scripts/migration/package-rehearsal.py "$package_scratch"/harklight-server-*-linux-x86_64 "$package_scratch/rehearsal" "$package_scratch"/dist/*.tar.gz
           docker exec "${{ job.services.postgres.id }}" psql -X -At -U fixture -d migration_package -c "SELECT 'destination_database_bytes=' || pg_database_size(current_database())"
