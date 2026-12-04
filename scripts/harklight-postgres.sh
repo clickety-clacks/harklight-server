@@ -886,19 +886,31 @@ print("installed %d file(s); %d already identical" % (len(plan), len(listed) - l
 PY
 }
 
-# Sync the entry for every ancestor as well as the work directory. A report
-# fsync alone cannot preserve a newly created migration/work directory on crash.
-migration_sync_directory_chain() {
-  python3 -I - "$work_dir" <<'PY_SYNC' || migrate_failed "syncing migration directories" "$work_dir"
-import os, sys
-path = os.path.abspath(sys.argv[1])
-while True:
+# Persist only entries created here, including the existing parent receiving the
+# first new directory. Unchanged ancestors need only be traversable, not readable.
+migration_create_work_directory() {
+  python3 -I - "$root/migration" <<'PY_SYNC'
+import datetime, os, sys, tempfile
+
+def sync(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try: os.fsync(fd)
     finally: os.close(fd)
-    parent = os.path.dirname(path)
-    if parent == path: break
-    path = parent
+
+parent = os.path.abspath(sys.argv[1])
+missing = []
+path = parent
+while not os.path.isdir(path):
+    missing.append(path)
+    path = os.path.dirname(path)
+for path in reversed(missing):
+    os.mkdir(path, 0o700)
+    sync(path)
+    sync(os.path.dirname(path))
+work = tempfile.mkdtemp(prefix=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ."), dir=parent)
+sync(work)
+sync(parent)
+print(work)
 PY_SYNC
 }
 
@@ -1022,12 +1034,9 @@ do_migrate() {
     [[ -d "$work_dir/backup" ]] || fail "$work_dir is not a migration work directory"
   else
     [[ "$(user_table_count)" == 0 ]] || fail "the PostgreSQL database already holds objects; a migration needs an empty, unpublished destination"
-    mkdir -m 700 -p -- "$root/migration"
-    work_dir="$(mktemp -d "$root/migration/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
-    chmod 700 "$work_dir"
+    work_dir="$(migration_create_work_directory)" || fail "could not create durable migration work directory"
   fi
   note "migration work directory: $work_dir"
-  migration_sync_directory_chain
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
 
   local fp
