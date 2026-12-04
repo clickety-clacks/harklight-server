@@ -204,7 +204,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, %{engine: engine, keys: keys, ranks: selected_ranks}} =
           BaselineRanks.verify_selected(&Transaction.query/2, person, entries)
         sibling = Resources.item_id(engine.messages[{person, @selected_sender, "sibling"}])
-        assert %{"score" => 0.75} = selected_ranks[sibling]
+        assert JSON.encode!(selected_ranks[sibling]["score"]) == "0.75"
         {items, replies} = Placement.ranking_projection(engine, person)
         placement = Placement.fallback_view(items)
         {scored, [{^person, reply}]} = Engine.retain_reply_scores(engine, person, placement.entries)
@@ -281,13 +281,16 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end)
       assert {:ok, %{entries: :jev_fallback, revision: 1}} =
         with_selected_fixture_lock(fn _ -> SelectedRankView.state(person) end)
-      ranks = selected_settings_ranks(person, [item, sibling])
-      assert {:ok, %{"section" => "resolved"}} = JSON.decode_line(Map.fetch!(ranks, item) <> "\n")
-      assert {:ok, %{"level" => "normal"} = sibling_rank} =
-        JSON.decode_line(Map.fetch!(ranks, sibling) <> "\n")
-      refute Map.has_key?(sibling_rank, "score")
-      assert {:ok, {^person, @selected_sender, "sibling"}, %{terminal: nil}} =
-        Transaction.snapshot(fn -> Items.recipient_item(person, sibling) end)
+      assert {:ok, :checked} = Transaction.snapshot(fn ->
+        ranks = selected_settings_ranks(person, [item, sibling])
+        assert {:ok, %{"section" => "resolved"}} = JSON.decode_line(Map.fetch!(ranks, item) <> "\n")
+        assert {:ok, %{"level" => "normal"} = sibling_rank} =
+          JSON.decode_line(Map.fetch!(ranks, sibling) <> "\n")
+        refute Map.has_key?(sibling_rank, "score")
+        assert {:ok, {^person, @selected_sender, "sibling"}, %{terminal: nil}} =
+          Items.recipient_item(person, sibling)
+        {:ok, :checked}
+      end)
 
       assert {:ok, %{algorithm_id: "baseline"}} =
         InstanceSettings.save(authority, {"baseline", "", @selected_jev_model}, at + 2)
