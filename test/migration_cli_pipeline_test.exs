@@ -1039,6 +1039,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end)
 
         verify_selected_bounce_reply_scores(key, expected.item, replacement, expected.terminal.at)
+        verify_imported_explicit_answer(source, key, replacement, state)
 
         assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
           assert {:ok, %{revision: 1, entries: ^replacement} = view} = SelectedRankView.read(person)
@@ -1054,6 +1055,70 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           WHERE family='runtime_selected_rank_view' AND address=$1
           """, [person_address])
       end
+    end
+
+    defp verify_imported_explicit_answer(source, {person, sender, external} = key, entries, before) do
+      alias AttentionServer.ClientAPI.{Idempotency, Resources, Writes}
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{
+        AgentMessage, BaselineRanks, InboxCounts, Operations, OrdinarySeen, SeenAnswer,
+        SelectedRankView, Settings, Transaction
+      }
+
+      op = "b56d74ed-0747-445a-841e-d629c86ef188"
+      text = "Synthetic explicit answer"
+      expected = selected_seen_oracle(source, key, op, entries, "explicit-answer", {:comment, text})
+      item = expected.item
+      at = expected.terminal.at
+      actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
+      body = %{"request_revision" => 1, "comment" => text}
+      path = ["items", item, "answer"]
+      digest = Idempotency.digest("POST", path, body) |> Base.decode16!(case: :lower)
+      conflict = Idempotency.digest("POST", path, %{body | "comment" => "Different answer"}) |> Base.decode16!(case: :lower)
+      project = fn %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item) end
+
+      write = fn ->
+        with {:ok, row} <- OrdinarySeen.lock_target(person, item),
+             {:ok, frame} <- Writes.recipient_answer_frame(row.record, op, sender, external, 1, {:comment, text}),
+             {:ok, seq} <- SeenAnswer.persist_explicit(row, actor, frame, at) do
+          assert seq == expected.terminal.seq
+          {:ok, 200, %{"item_id" => item}}
+        end
+      end
+
+      assert {:error, :explicit_answer_fixture} = Transaction.run([], fn _ ->
+        assert :ok = Settings.lock_active(person)
+        assert {:error, :not_found} = OrdinarySeen.lock_target(@stale_selected_person, item)
+        assert {:ok, row} = OrdinarySeen.lock_target(person, item)
+        assert {:error, :stale_request} =
+          Writes.recipient_answer_frame(row.record, op, sender, external, 2, {:comment, text})
+        assert {:ok, %{"type" => "answer_no_comment"} = no_comment} =
+          Writes.recipient_answer_frame(row.record, op, sender, external, 1, :no_comment)
+        assert {:error, :unsupported} = SeenAnswer.persist_explicit(row, actor, no_comment, at)
+
+        scope = {person, "", op}
+        assert {:ok, {200, item_response, false}} = Operations.execute_client(scope, digest, at, write, project)
+        assert {:ok, {200, ^item_response, true}} =
+          Operations.execute_client(scope, digest, at, fn -> flunk("the completed key must replay") end, project)
+        assert {:error, :idempotency_conflict} =
+          Operations.execute_client(scope, conflict, at, fn -> flunk("a changed request must conflict") end, project)
+        assert {:ok, %{record: %{terminal: terminal}}} = OrdinarySeen.lock_target(person, item)
+        assert terminal == expected.terminal
+        assert {:ok, %{"message" => %{"terminal" => agent_terminal}}} =
+          AgentMessage.read({person, row.record.origin}, item, :self_hosted)
+        assert agent_terminal == expected.agent_terminal
+        assert {:error, :not_found} = AgentMessage.read({person, @selected_reader}, item, :self_hosted)
+        assert {:ok, %{entries: retained}} = SelectedRankView.read(person)
+        assert retained == expected.retained
+        assert {:ok, %{ranks: ranks, keys: keys}} =
+          BaselineRanks.verify_selected(&Transaction.query/2, person, retained)
+        assert JSON.encode!(ranks) == JSON.encode!(expected.ranks)
+        assert keys == Resources.rank_unit_keys(expected.ranks)
+        assert {:ok, expected.counts} == InboxCounts.read(person)
+        {:error, :explicit_answer_fixture}
+      end)
+
+      assert selected_seen_rows() == before
     end
 
     defp verify_selected_cas_refusal(actor, item, operation, at, before) do
@@ -1168,7 +1233,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp selected_seen_rows do
       alias AttentionServer.Repository.Postgres.Transaction
 
-      for relation <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries
+      for relation <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries operation_receipts
                          compatibility_facts stream_heads stream_changes stream_resource_revisions) do
         assert {:ok, %{rows: [[rows]]}} = Transaction.query(
           "SELECT jsonb_agg(to_jsonb(fact) ORDER BY to_jsonb(fact)) FROM harklight." <> relation <> " AS fact", [])
@@ -1176,9 +1241,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
     end
 
-    defp selected_seen_oracle(source, {person, sender, external} = key, operation, entries, label) do
+    defp selected_seen_oracle(source, {person, sender, external} = key, operation, entries, label, answer \\ :seen) do
       alias AttentionServer.{ChangeLog, Engine, Message, Placement, Store}
-      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+      alias AttentionServer.ClientAPI.{AgentResources, BulkSeen, Resources}
 
       copy = Path.join(Path.dirname(source), "selected-seen-#{label}.sqlite3")
       File.cp!(source, copy)
@@ -1206,9 +1271,18 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, ^keys} = ChangeLog.rank_keys(store, person)
         assert {:ok, ^before, false} = ChangeLog.rank_page(store, person, nil, 10)
 
-        %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
+        {path, value} =
+          case answer do
+            :seen ->
+              %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
+              {"choice", value}
+
+            {:comment, text} ->
+              {"comment", text}
+          end
+
         command = %{"type" => "answer", "sender_id" => sender, "message_id" => external,
-          "request_revision" => 1, "answer" => value, "answer_path" => "choice", "op_id" => operation}
+          "request_revision" => 1, "answer" => value, "answer_path" => path, "op_id" => operation}
         {engine, {:ok, _}, touched} = Engine.with_touches(store.engine, fn engine ->
           Engine.request_command(engine, @selected_reader, command, record.accepted_at + 1_000)
         end)
@@ -1231,8 +1305,17 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert order == if(label == "original", do: [outside, sibling, item], else: [sibling, outside, item])
         assert ranks[item]["section"] == "resolved"
 
-        %{item: item, terminal: terminal, retained: retained, ranks: ranks, order: order,
+        result = %{item: item, terminal: terminal, retained: retained, ranks: ranks, order: order,
           before: {head, before, keys}, counts: Resources.counts(answered.engine, person)}
+
+        case answer do
+          {:comment, _} ->
+            assert {:ok, %{"terminal" => terminal}} =
+              AgentResources.message(%{store: answered}, {person, record.origin}, key)
+            Map.put(result, :agent_terminal, terminal)
+
+          :seen -> result
+        end
       after
         Store.close(store)
       end

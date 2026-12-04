@@ -81,19 +81,21 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
 
   def answer(_person, _item, _revision, _actor, _op, _at, _project), do: {:ok, :ineligible}
 
+  def lock_target(person, "i" <> _ = item) do
+    if Repo.in_transaction?(), do: target(person, item), else: {:error, :transaction_required}
+  end
+
+  def lock_target(_, _), do: {:error, :not_found}
+
   defp eligible_item(person, "i" <> _ = item, revision, transition) do
-    if Repo.in_transaction?() do
-      with {:ok, row} <- target(person, item),
-           :eligible <- BulkSeen.eligible(row.record, revision),
-           :ok <- unseen(row) do
-        transition.(row)
-      else
-        {:error, :not_found} -> {:ok, :ineligible}
-        {:error, _} = error -> error
-        outcome when outcome in [:already_seen, :stale, :ineligible] -> {:ok, outcome}
-      end
+    with {:ok, row} <- lock_target(person, item),
+         :eligible <- BulkSeen.eligible(row.record, revision),
+         :ok <- unseen(row) do
+      transition.(row)
     else
-      {:error, :transaction_required}
+      {:error, :not_found} -> {:ok, :ineligible}
+      {:error, _} = error -> error
+      outcome when outcome in [:already_seen, :stale, :ineligible] -> {:ok, outcome}
     end
   end
 

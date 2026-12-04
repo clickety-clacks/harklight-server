@@ -1,7 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Conversation, Engine, JSON}
+  alias AttentionServer.{AgentChangeLog, BounceDecision, ChangeLog, Conversation, Engine, JSON, Message}
   alias AttentionServer.ClientAPI.{BulkSeen, Writes}
   alias AttentionServer.Migration.ImportAnswers
 
@@ -37,6 +37,33 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
            ),
          {:ok, _seq} <- persist_frame(row, actor, frame, at, project) do
       {:ok, :marked}
+    end
+  end
+
+  # Staged explicit typed answers. The caller owns the authorized, locked item
+  # and the client operation reservation. No-comment and a due-default command
+  # sweep have distinct receipt semantics and are not admitted through this path.
+  def persist_explicit(
+        %{key: {person, sender, message}, record: %{terminal: nil, revision: revision} = record} = row,
+        %{person: person, kind: kind, key: key} = actor,
+        %{"type" => "answer", "sender_id" => sender, "message_id" => message,
+          "request_revision" => revision, "op_id" => op, "answer" => _, "answer_path" => path} = frame,
+        at
+      )
+      when kind in [:device, :browser] and path in ["choice", "comment", "result"] do
+    with :ok <- explicit_answer_scope(record, op, at) do
+      persist_frame(row, Map.put_new(actor, :id, key), frame, at, &BaselineRanks.refresh_current/4)
+    end
+  end
+
+  def persist_explicit(_, _, _, _), do: {:error, :unsupported}
+
+  defp explicit_answer_scope(record, op, at) do
+    cond do
+      not Message.uuid?(op) -> {:error, :invalid_operation}
+      not BounceDecision.person_visible?(record) -> {:error, :not_found}
+      Engine.due_default?(record, at) -> {:error, :unsupported}
+      true -> :ok
     end
   end
 
