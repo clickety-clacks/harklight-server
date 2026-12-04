@@ -194,6 +194,10 @@ class Format32BackupTest(unittest.TestCase):
         path = self.state / "server.env"
         uid, gid = path.stat().st_uid, path.stat().st_gid
         foreign = 65534 if uid != 65534 else 65533
+        mode = path.stat().st_mode & 0o777
+        # The regression is a readable capture whose ownership cannot be
+        # reproduced by the restoring user, not a read-permission failure.
+        path.chmod(0o644)
         subprocess.run(prefix + ["chown", str(foreign), str(path)], check=True, timeout=10)
         try:
             original = backup.inventory(backup.capture_plan(self.plan))
@@ -205,6 +209,7 @@ class Format32BackupTest(unittest.TestCase):
             self.assertEqual(backup.inventory(backup.capture_plan(self.plan)), original)
         finally:
             subprocess.run(prefix + ["chown", f"{uid}:{gid}", str(path)], check=True, timeout=10)
+            path.chmod(mode)
         sha = self.create()
         backup.stage(self.archive, sha, self.base / "restored")
 
