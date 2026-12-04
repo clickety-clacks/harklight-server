@@ -81,6 +81,16 @@ class InstalledMaterialTest(unittest.TestCase):
             self.run_material()
         self.assertFalse(path.exists())
 
+    def test_verify_installed_is_read_only_and_requires_existing_receipt(self):
+        with self.assertRaises(SystemExit):
+            self.run_material('verify-installed')
+        self.run_material()
+        with patch.object(material.os, 'fsync', side_effect=AssertionError('read-only verification wrote')):
+            self.run_material('verify-installed')
+        (self.work / 'installed-material.json').unlink()
+        with self.assertRaises(SystemExit):
+            self.run_material('verify-installed')
+
     def test_receipt_change_and_mapping_change_refuse_without_writes(self):
         self.run_material()
         path = self.work / 'installed-material.json'

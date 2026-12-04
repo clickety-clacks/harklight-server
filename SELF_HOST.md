@@ -783,7 +783,7 @@ output, not migration material: `migrate` neither exports nor modifies it, and t
 single `backup`/`restore` command still preserves it. Run `migrate` as the
 operating-system user that will own the PostgreSQL-backed Server service, since
 the importer checks ownership against that identity. `migrate` never activates the destination, never edits `server.env` and never
-starts the Server; activation is not available in this release. If the importer asks for a retry (exit status 75, a concurrent-write conflict
+starts the Server. The separate publication stage below remains readiness-gated in this release. If the importer asks for a retry (exit status 75, a concurrent-write conflict
 during validation) `migrate` stops without advancing, leaves every artifact in
 place and exits 75 with the same `migrate --resume` instruction. If any step
 fails, keep the old Server stopped, fix the cause and run
@@ -802,6 +802,34 @@ missing material or overwrite configuration. Preserve the receipt on an error.
 This receipt is only an input to the reviewed serve handoff: `prepare-serve`
 must independently verify every destination against the sealed export's material
 provenance. It does not itself activate the database or establish readiness.
+
+The separate `harklight-postgres publish --resume WORKDIR` stage runs from that
+same verified staged package, with the same `--root` and `--state`. It requires
+the full readiness capability plus `prepare-serve`, `activate` and `serve-status`;
+the shipped capability is still false. Do not bypass that refusal. This stage
+does not start a listener, switch `current`, remove the original service hold,
+or advertise a completed migration.
+
+Publication first checks status with the runtime credentials. For a fresh
+validated destination it verifies the saved complete comparison and installed
+material without reinstalling anything, calls migrator `prepare-serve`, and
+syncs the entire prospective publication as `prepare-serve.json` before calling
+`activate` with that exact prepared digest. Successful publication also requires
+matching runtime-role readback, saved as `activation.json`. Each packaged command
+has a five-minute limit with a ten-second termination grace period.
+
+If a reply is lost, repeat the same `publish --resume` command. A matching active
+publication is accepted only against the already saved prospective publication;
+it is never used as its own expected result. A matching validated destination
+retries the identical activation request without recomputing preparation. Missing
+or mismatched evidence leaves the destination offline for repair. Exit 75 means
+retry the same command; other failures require inspecting the private command
+error file and correcting the cause. An error may follow a committed activation:
+preserve the destination, both publication records and the original backup.
+Once publication has begun, `migrate --resume` refuses rather than repeating
+import, validation, rank preparation or material installation. Isolated serving,
+startup acknowledgement and active-before-admission rollback are still being
+integrated; publication alone is not readiness or rehearsal proof.
 
 For a completed owned setup with a loading or validated import, use the same
 `harklight-postgres restore ORIGINAL_ARCHIVE --replace` command and original

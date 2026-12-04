@@ -8,7 +8,10 @@ import hashlib, json, os, shutil, stat, sys, tempfile
 
 def main():
     vpath, mpath, work = sys.argv[1:4]
-    verify_only = sys.argv[4] == "verify-only"
+    mode = sys.argv[4]
+    if mode not in ("install", "verify-only", "verify-installed"):
+        sys.exit("harklight-postgres: unknown material operation")
+    verify_only = mode == "verify-only"
     receipt_path = os.path.join(work, "installed-material.json")
     def die(msg):
         sys.stderr.write("harklight-postgres: material check failed: " + msg + "\n"); sys.exit(1)
@@ -116,6 +119,10 @@ def main():
             die("an already installed material file is missing; preserve the receipt and repair forward")
     if os.path.exists(os.path.join(work, "serve-identity.json")) and not saved:
         die("possible admission has no installed material receipt; preserve it for repair")
+    if mode == "verify-installed":
+        if not saved:
+            die("installed material receipt is missing; publication cannot restore it")
+        return
 
 
     def sync_directory(path):

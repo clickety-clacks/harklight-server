@@ -36,6 +36,8 @@ usage: harklight-postgres COMMAND [options]
                          verify the staged candidate and original backup, create local PostgreSQL, copy the stopped store,
   migrate --resume DIR   resume the same owned destination and original backup,
                          validate, prepare ranks and stage identity material; never activates
+  publish --resume DIR   publish the prepared destination using its pinned candidate;
+                         never selects a package or starts the Server (readiness-gated)
   backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
 
@@ -228,7 +230,7 @@ load_config() {
   [[ -n "$pg_url" && -f "$pg_pwfile" && -n "$mg_url" && -f "$mg_pwfile" ]] ||
     fail "PostgreSQL configuration is incomplete; run setup again on a clean install"
   if [[ -f "$pgroot/cluster.port" ]]; then port="$(< "$pgroot/cluster.port")"; fi
-  detect_roles
+  if [[ "${1:-}" != read-only ]]; then detect_roles; fi
 }
 
 detect_roles() {
@@ -1002,11 +1004,13 @@ require_importer() {
   [[ -x "$migration_bin" ]] || fail "the packaged importer ($migration_bin) is not available, so the store cannot be migrated. Nothing was changed."
   local out
   out="$("$migration_bin" capabilities 2>/dev/null)" || out=""
-  if ! python3 -I - "$out" <<'PY'
+  if ! python3 -I - "$out" "${1:-migration}" <<'PY'
 import json, sys
 try:
     d = json.loads(sys.argv[1])
     need = {"export", "verify", "import", "status", "validate", "prepare-bulk-seen"}
+    if sys.argv[2] == "publication":
+        need |= {"prepare-serve", "activate", "serve-status"}
     ok = (d.get("contract_version") == 1 and d.get("command") == "capabilities"
           and d.get("migration_ready") is True and need <= set(d.get("commands", [])))
 except Exception:
@@ -1115,6 +1119,9 @@ EOF
 }
 
 do_migrate() {
+  if [[ -n "$resume_dir" && ( -e "$resume_dir/prepare-serve.json" || -e "$resume_dir/activation.json" || -e "$resume_dir/serve-identity.json" ) ]]; then
+    fail "publication has begun; preserve the destination and use publish --resume with this work directory"
+  fi
   migrate_setup
   if [[ -s "$state/relay.sqlite3-wal" || -s "$state/relay.sqlite3-journal" ]]; then
     fail "the stopped store is not checkpointed; start the current release once and stop it cleanly, then retry"
@@ -1242,7 +1249,38 @@ PY
   if ! out="$(install_material)"; then material_failed; fi
   note "identity material verified: $out"
   note "The destination is imported, validated and prepared. It has NOT been activated; server.env was not changed and Harklight Server was not started."
-  note "Activation is not part of this command and is not available yet."
+  note "Publication is a separate readiness-gated publish --resume stage. Serving is not available from this command."
+}
+
+do_publish() {
+  [[ -n "$resume_dir" && "$resume_dir" = /* ]] || fail "publish requires --resume with the absolute migration work directory"
+  work_dir="$resume_dir"
+  # File and original-hold checks only. Neither this nor load_config read-only
+  # performs a database query before the driver's runtime serve-status.
+  migrate_setup
+  require_importer publication
+  [[ -f "$work_dir/done.validate" && -f "$work_dir/setup.json" ]] || fail "publication requires completed migration and validation"
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$pgroot/.setup-owner.json" "$work_dir/migration.json" "$candidate_binding" <<'PY_PUBLICATION_ID' || fail "publication setup or original backup identity differs; preserve the destination"
+import json,sys
+saved,current,marker,migration=[json.load(open(p)) for p in sys.argv[1:5]]
+candidate=json.loads(sys.argv[5])
+assert saved == current and current['phase'] == 'complete'
+assert marker['operation_id'] == current['operation_id']
+assert candidate['backup'] == migration
+PY_PUBLICATION_ID
+  confirm_source >/dev/null
+  load_config read-only
+  local helper here
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/serve-driver.py" ]]; then helper="$here/../libexec/serve-driver.py"
+  else helper="$here/postgres/serve-driver.py"; fi
+  # Driver clears all opposite-role variables for each child. It never invokes
+  # import, validate, prepare-bulk-seen, grants or material installation.
+  ATTENTION_SERVER_POSTGRES_URL="$pg_url" ATTENTION_SERVER_POSTGRES_PASSWORD_FILE="$pg_pwfile" \
+    ATTENTION_SERVER_POSTGRES_CA_FILE="${pg_ca:-}" HARKLIGHT_MIGRATOR_URL="$mg_url" \
+    HARKLIGHT_MIGRATOR_PASSWORD_FILE="$mg_pwfile" HARKLIGHT_MIGRATOR_CA_FILE="${pg_ca:-}" \
+    python3 -I -B "$helper" "$work_dir" "$migration_bin"
+  note "Publication matches runtime-role status. The Server remains stopped; no package was selected."
 }
 
 # ------------------------------------------------------- backup / restore
@@ -1506,6 +1544,7 @@ case "$cmd" in
   verify-roles) do_verify_roles ;;
   stage-package) do_stage_package ;;
   migrate) do_migrate ;;
+  publish) do_publish ;;
   backup) do_backup ;;
   restore) do_restore ;;
   *) usage ;;
