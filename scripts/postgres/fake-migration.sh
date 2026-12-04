@@ -71,6 +71,8 @@ for rel in sorted(json.load(open(bundle + "/material-map.json"))):
     dst = os.path.join(stage, "root", rel); os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst)
     d = open(dst, "rb").read()
     files.append({"path": rel, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()})
+if bad == "omit" and files:
+    files.pop()
 complete = {"import_id": "imp-1", "source_sha256": "a" * 64, "schema_sha256": "b" * 64, "files": files}
 cp = os.path.join(stage, "COMPLETE.json"); json.dump(complete, open(cp, "w"))
 # Keep the saved comparison and immutable validation digest unchanged.
@@ -99,7 +101,11 @@ if bad == "comparison": del body["comparisons"]["uploads"]
 if bad == "changed": body["comparisons"]["uploads"]["count"] = 1
 print(json.dumps(out))' "$report_helper")"
     vsha="$(cat "$FAKE_DIR/validation-sha")"
+    # An omitted-inventory response is deliberately invalid output after an
+    # already committed validation. Preserve the database validation identity.
+    if [[ "${FAKE_BAD_MATERIAL:-}" != omit ]]; then
     m -c "update harklight.import_state set phase = 'validated', manifest_sha256 = decode('$vsha','hex')" >/dev/null
+    fi
     printf '%s\n' "$output" ;;
   prepare-bulk-seen)
     [[ "$(m -c "select phase from harklight.import_state")" == validated ]] || fail "not_validated"
