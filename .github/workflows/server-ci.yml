@@ -91,6 +91,7 @@ jobs:
     if: needs.changes.outputs.postgres == 'true'
     name: Self-host PostgreSQL scripts
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -109,10 +110,10 @@ jobs:
         run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/format32-recovery-test.py
 
       - name: Backup, restore and refusal self-test
-        run: bash scripts/postgres/selftest.sh
+        run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 
       - name: Migration orchestration test (contract test double)
-        run: bash scripts/postgres/migrate-test.sh
+        run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/migrate-test.sh
 
   postgres-schema:
     needs: changes

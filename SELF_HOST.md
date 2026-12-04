@@ -728,9 +728,11 @@ Run `harklight-postgres status` afterwards.
     "$PACKAGE/bin/harklight-postgres" migrate
 
 `migrate` is the installer's side of the stopped-store migration. The packaged
-`bin/harklight-migration` in this release can export and verify, but it does
-not yet implement import, validate and activate, so `migrate` detects that
-before doing anything and refuses. When the importer ships, `migrate` will, on
+`bin/harklight-migration` implements export, verify, import, status, validate
+and `prepare-bulk-seen`. Its `capabilities` response still reports
+`migration_ready: false`: the installer-to-serving path is not ready. `migrate`
+requires readiness and all six commands before doing anything and refuses until
+that contract is enabled. The staged orchestration will, on
 every run including a resume, first prove the Server unit is inactive or failed
 with no main process (it refuses if it cannot observe that), and that the
 source store is unchanged since the backup and export (main, WAL and SHM
@@ -738,8 +740,9 @@ fingerprints match) and held open by no process, then: write an
 immutable backup of the private install root (outside `ROOT/postgres`), export
 the store with its identity material and any files `server.env` points at
 (refusing if one cannot be captured), verify the export, import into the empty
-database as the migration role, validate, apply and verify the runtime role's
-grants, and verify the importer's staged identity material against its recorded
+database as the migration role, validate, save the validation identity, run
+`prepare-bulk-seen`, apply and verify the runtime role's grants, and verify
+the importer's staged identity material against its recorded
 digests, installing only the listed files at their original locations (never
 overwriting a differing file, and refusing material that is not private).
 The optional applied-score record (`ATTENTION_SERVER_JEV_SCORE_RECORD_PATH`) is Server
@@ -751,9 +754,24 @@ starts the Server; activation is not available in this release. If the importer 
 during validation) `migrate` stops without advancing, leaves every artifact in
 place and exits 75 with the same `migrate --resume` instruction. If any step
 fails, keep the old Server stopped, fix the cause and run
-`migrate --resume WORKDIR` (it repeats every check), or abandon the unpublished destination and restore
+`migrate --resume WORKDIR`, or abandon the unpublished destination and restore
 the original backup. Rolling back to the old stack is only valid before
-PostgreSQL has accepted new writes. The orchestration is tested against a test
+PostgreSQL has accepted new writes.
+
+The private work directory retains `receipt.json`, `validate.json`,
+`status.json` and `prepare-bulk-seen.json`. Validation reports and the
+`done.validate` boundary are saved durably before preparation starts. On resume,
+read-only status must match the saved import, source, pinned schema and validation
+digest. Once that boundary exists, resume skips import and validate: both refuse
+a destination whose rank preparation has begun. It repeats preparation safely,
+including after an interrupted account batch or a lost response. The preparation
+report lists each account as verified (order retained) or reconciled (source
+fallback order), and says whether its order changed. An unavailable account or
+an inconsistent report stops migration before grants or material restoration;
+keep the work directory and correct the cause before resuming. These reports
+contain account identifiers, so keep them private.
+
+The orchestration is tested against a test
 double that follows the importer's recorded command contract; it has not been
 run against the real importer or real Harklight data.
 

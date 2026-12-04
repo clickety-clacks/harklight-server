@@ -16,7 +16,7 @@ vsha=$(printf 'c%.0s' {1..64})
 arg() { local k=$1; shift; while (($#)); do if [[ "$1" == "$k" ]]; then printf '%s' "$2"; return; fi; shift; done; }
 case "$cmd" in
   capabilities)
-    printf '{"contract_version":1,"command":"capabilities","commands":["export","verify","import","status","validate","activate"],"migration_ready":%s}\n' "${FAKE_READY:-true}" ;;
+    printf '{"contract_version":1,"command":"capabilities","commands":["export","verify","import","status","validate","prepare-bulk-seen","activate"],"migration_ready":%s}\n' "${FAKE_READY:-true}" ;;
   export)
     out="$(arg --output "$@")"; [[ ! -e "$out" ]] || fail "output_exists"
     [[ -f "$(arg --source "$@")" && -f "$(arg --material-map "$@")" && -n "$(arg --unit "$@")" ]] || fail "bad_args"
@@ -30,6 +30,7 @@ PY
     summary ;;
   verify) [[ -f "$1/MANIFEST" ]] || fail "no_bundle"; summary ;;
   import)
+    [[ ! -e "$FAKE_DIR/prepared" ]] || fail "import_rank_preparation_started"
     [[ -f "$(arg --bundle "$@")/MANIFEST" && -d "$(dirname -- "$(arg --receipt "$@")")" ]] || fail "bad_args"
     if [[ "$(m -c "select count(*) from pg_namespace where nspname = 'harklight'")" == 0 ]]; then
       for f in "$(dirname -- "$0")"/../../priv/postgres/*.sql; do m -f "$f" >/dev/null; done
@@ -37,12 +38,19 @@ PY
     if [[ "$(m -c "select count(*) from harklight.import_state")" == 0 ]]; then
       m -c "insert into harklight.import_state(import_id, source_sha256, schema_sha256, phase) values ('imp-1', decode(repeat('aa',32),'hex'), decode(repeat('bb',32),'hex'), 'loading')" >/dev/null
     fi
-    (umask 077; echo '{"import_id":"imp-1"}' > "$(arg --receipt "$@")")
+    (umask 077; json loading null > "$(arg --receipt "$@")")
     json loading null ;;
   status)
     [[ -f "$(arg --receipt "$@")" ]] || fail "no_receipt"
-    phase="$(m -c "select phase from harklight.import_state")"; json "$phase" null ;;
+    phase="$(m -c "select phase from harklight.import_state")"
+    digest="$(m -c "select encode(manifest_sha256, 'hex') from harklight.import_state")"
+    case "${FAKE_BAD_STATUS:-}" in
+      phase) phase=loading ;;
+      digest) digest=$(printf 'd%.0s' {1..64}) ;;
+    esac
+    if [[ -n "$digest" ]]; then json "$phase" "\"$digest\""; else json "$phase" null; fi ;;
   validate)
+    [[ ! -e "$FAKE_DIR/prepared" ]] || fail "import_rank_preparation_started"
     m -c "update harklight.import_state set phase = 'validated', manifest_sha256 = decode('$vsha','hex') where phase = 'loading'" >/dev/null
     stage="$(dirname -- "$(arg --receipt "$@")")/staging"; rm -rf "$stage"; mkdir -p "$stage/root"
     material="$(python3 -I - "$(arg --bundle "$@")" "$stage" "${FAKE_BAD_MATERIAL:-}" <<'PY'
@@ -62,6 +70,28 @@ print(json.dumps({"root": os.path.join(stage, "root"), "manifest_sha256": hashli
 PY
 )"
     printf '{"contract_version":1,"command":"validate","phase":"validated","import_id":"imp-1","source_sha256":"%s","schema_sha256":"%s","validation_sha256":"%s","material":%s}\n' "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" "$vsha" "$material" ;;
+  prepare-bulk-seen)
+    [[ "$(m -c "select phase from harklight.import_state")" == validated ]] || fail "not_validated"
+    : > "$FAKE_DIR/prepared"
+    # Model preparation committing before the response is lost. Further
+    # import/validate calls refuse, while status and preparation remain usable.
+    if [[ "${FAKE_LOST_PREPARATION:-}" == 1 && ! -e "$FAKE_DIR/lost-preparation" ]]; then
+      : > "$FAKE_DIR/lost-preparation"; fail "response_lost"
+    fi
+    json validated "\"$vsha\"" | python3 -I -c '
+import json, os, sys
+out = json.load(sys.stdin)
+rows = [{"account": "person", "outcome": "reconciled", "order_changed": True},
+        {"account": "other", "outcome": "verified", "order_changed": False}]
+bad = os.environ.get("FAKE_BAD_PREPARATION")
+if bad == "unavailable": rows[0].update(outcome="unavailable", order_changed=None)
+if bad == "duplicate": rows.append(rows[0])
+if bad == "malformed": rows[0]["order_changed"] = "false"
+if bad == "verified_changed": rows[1]["order_changed"] = True
+if bad == "identity": out["import_id"] = "other-import"
+if bad == "digest": out["validation_sha256"] = "d" * 64
+out["report"] = {"bulk_seen_preparation": rows}
+print(json.dumps(out))' ;;
   activate)
     [[ "$(arg --validation-sha256 "$@")" == "$vsha" ]] || fail "digest_mismatch"
     [[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == t ]] || fail "grants_not_applied_before_activation"

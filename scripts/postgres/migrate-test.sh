@@ -11,8 +11,21 @@ pass=0
 pg_bin="${HARKLIGHT_PG_BIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -t/ -k5 -n | tail -n 1)}"
 [[ -x "$pg_bin/postgres" ]] || { echo "PostgreSQL programs not found" >&2; exit 1; }
 args=(--root "$root" --pg-bin "$pg_bin")
-cleanup() { "$pg_bin/pg_ctl" -D "$root/postgres/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf -- "$scratch"; }
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  "$pg_bin/pg_ctl" -D "$root/postgres/data" -m immediate stop >/dev/null 2>&1 || true
+  if "$pg_bin/pg_ctl" -D "$root/postgres/data" status >/dev/null 2>&1; then
+    echo "FAIL - private PostgreSQL remains running; scratch retained" >&2
+    exit 1
+  fi
+  rm -rf -- "$scratch"
+  echo "cleanup verified: private PostgreSQL stopped and scratch removed"
+  exit "$rc"
+}
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 ok() { pass=$((pass + 1)); printf 'ok %d - %s\n' "$pass" "$1"; }
 bad() { printf 'FAIL - %s\n' "$1" >&2; exit 1; }
 expect_fail() { local what=$1 text=$2 out; shift 2; if out="$("$@" 2>&1)"; then bad "$what: succeeded"; fi; [[ "$out" == *"$text"* ]] || bad "$what: expected '$text' in: $out"; ok "$what"; }
@@ -63,6 +76,13 @@ expect_fail "migrate refuses an importer that reports migration_ready false" "do
 printf '#!/bin/sh\necho "{\\"contract_version\\":1,\\"command\\":\\"capabilities\\",\\"commands\\":[\\"export\\",\\"verify\\",\\"status\\"],\\"migration_ready\\":true}"\n' > "$scratch/partial"; chmod +x "$scratch/partial"
 expect_fail "migrate refuses an importer missing a pipeline command" "does not report that the migration pipeline is ready" \
   "$tool" migrate "${args[@]}" --migration-bin "$scratch/partial"
+cat > "$scratch/no-preparation" <<'SH'
+#!/bin/sh
+echo '{"contract_version":1,"command":"capabilities","commands":["export","verify","import","status","validate"],"migration_ready":true}'
+SH
+chmod +x "$scratch/no-preparation"
+expect_fail "migrate requires preparation capability before creating work" "does not report that the migration pipeline is ready" \
+  "$tool" migrate "${args[@]}" --migration-bin "$scratch/no-preparation"
 [[ -z "$(workdirs)" ]] || bad "an unavailable importer left a work directory"
 
 for st in "active 123" "failed 123" "activating 0"; do
@@ -126,18 +146,63 @@ expect_fail "resume refuses a source held open by a running process" "has the so
 kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
 [[ "$(calls)" == "capabilities capabilities capabilities " || "$(calls)" == "capabilities capabilities " ]] || [[ "$(calls)" != *import* ]] || bad "importer ran against a changed source"
 
-# Resume validates, applies grants, installs material, and does NOT activate.
+# A committed preparation with a lost response cannot resume through validate.
+# Save validation before entering preparation; reject invalid output before grants.
+: > "$FAKE_DIR/calls.log"
+expect_fail "lost preparation response preserves the validation boundary" "migrate --resume" \
+  env FAKE_LOST_PREPARATION=1 "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+[[ -e "$FAKE_DIR/prepared" && -e "$wd/done.validate" && -s "$wd/validate.json" ]] || bad "validation evidence was not saved before preparation"
+[[ "$(calls)" == "capabilities import validate status status prepare-bulk-seen " ]] || bad "validation/preparation call order: $(calls)"
+[[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == f ]] || bad "grants applied after a lost preparation response"
+validation_sum="$(sha256sum "$wd/validate.json")"
+for broken in phase digest; do
+  : > "$FAKE_DIR/calls.log"
+  expect_fail "resume refuses changed live validation $broken" "inconsistent or incomplete" \
+    env FAKE_BAD_STATUS="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  [[ "$(calls)" == "capabilities status " ]] || bad "continued past bad status: $(calls)"
+done
+for broken in unavailable duplicate malformed verified_changed identity digest; do
+  : > "$FAKE_DIR/calls.log"
+  expect_fail "resume refuses preparation $broken" "inconsistent or incomplete" \
+    env FAKE_BAD_PREPARATION="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  [[ "$(calls)" == "capabilities status prepare-bulk-seen " ]] || bad "resume re-entered import or validate: $(calls)"
+  [[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == f ]] || bad "grants applied for incomplete preparation"
+done
+cp "$wd/receipt.json" "$scratch/receipt.keep"
+python3 - "$wd/receipt.json" <<'PY_RECEIPT'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["import_id"] = "foreign"
+with open(p, "w") as f: json.dump(d, f)
+PY_RECEIPT
+expect_fail "resume refuses saved validation bound to a different receipt" "inconsistent or incomplete" \
+  "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+cp "$scratch/receipt.keep" "$wd/receipt.json"
+[[ "$(sha256sum "$wd/validate.json")" == "$validation_sum" ]] || bad "resume replaced validation evidence"
+ok "failed preparation retains pinned validation and applies no grants"
+
+# Resume repeats preparation, applies grants, installs material, and does NOT activate.
 sums="$(sha256sum "$wd/backup/private-root.tar")"
 rm "$scratch/ext/server.key"   # the verified staged copy must put it back
 : > "$FAKE_DIR/calls.log"
 "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd" >"$scratch/resume.out"
-[[ "$(calls)" == "capabilities import validate " ]] || bad "unexpected resume call order: $(calls)"
+[[ "$(calls)" == "capabilities status prepare-bulk-seen " ]] || bad "unexpected resume call order: $(calls)"
 [[ "$(m -c 'select phase from harklight.import_state')" == validated ]] || bad "migrate must leave the destination validated, not active"
 [[ ! -e "$wd/done.activate" && "$(sha256sum "$wd/backup/private-root.tar")" == "$sums" && "$(envsha)" == "$before_env" ]] || bad "backup or server.env changed"
 [[ "$(cat "$scratch/ext/server.key")" == "synthetic external key" && "$(stat -c %a "$scratch/ext/server.key")" == 600 ]] || bad "verified material was not installed"
 grep -q 'NOT been activated' "$scratch/resume.out" || bad "missing guidance"
 "$tool" verify-roles "${args[@]}" >/dev/null
-ok "resume imports, validates, applies grants and installs verified material without activating"
+python3 - "$wd" <<'PY_PREP' || bad "preparation report persistence"
+import json, os, stat, sys
+p = sys.argv[1]
+d = json.load(open(p + "/prepare-bulk-seen.json"))
+assert d["report"]["bulk_seen_preparation"] == [
+    {"account": "person", "outcome": "reconciled", "order_changed": True},
+    {"account": "other", "outcome": "verified", "order_changed": False}]
+for name in ("validate.json", "status.json", "prepare-bulk-seen.json", "done.validate"):
+    assert stat.S_IMODE(os.stat(p + "/" + name).st_mode) == 0o600
+    assert not os.path.exists(p + "/" + name + ".partial")
+PY_PREP
+ok "resume repeats preparation, preserves reports and installs material without activating"
 
 python3 - "$wd/material-map.json" "$state" "$scratch/ext/server.key" <<'PY' || bad "material map"
 import json, sys
