@@ -41,6 +41,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture,
        fallback, legacy_origin} = try do
         history = CompatibilityScenarios.run(relay, schema_fixture)
+        Process.put(:m4_original_manifest, history)
         opts = Router.init(relay: relay, auth: :device)
 
         # Keep both original Schema 2 accounts intact, including the empty
@@ -947,6 +948,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, {^selected_ranks, false}} =
         Transaction.snapshot(fn -> InboxRanks.page(selected, nil, 10) end)
       assert {:ok, ^report} = CLI.run(["prepare-bulk-seen" | args])
+      Process.put(:m4_bulk_seen_preparation, report["report"]["bulk_seen_preparation"])
       assert {:ok, ^after_prepare} = snapshot.()
       assert {:error, :import_rank_preparation_started} = CLI.run(["validate" | args])
       assert %{status: 200, body: %{"features" => %{"bulk_seen" => true}}} = me.()
@@ -2208,6 +2210,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp verify_device_reads(fixture, opts, history, shared_profiles, group_views, device_views) do
       alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Transaction}
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
+      Code.require_file(System.fetch_env!("M4_FULL_SCHEMA2_OBSERVER"))
+      M4FullSchema2Observer.run(fixture, Process.get(:m4_original_manifest), opts)
 
       for {role, role_name} <- [{:phone, "phone"}, {:other, "other"}] do
         row = Enum.find(history["observations"], &(&1["role"] == role_name and &1["path"] == "/v2/me"))
