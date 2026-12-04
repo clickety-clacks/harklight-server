@@ -1329,7 +1329,7 @@ format32_recovery() {
     helper="$here/postgres/format32-recovery.py"
   fi
   [[ -f "$helper" ]] || fail "the FORMAT32 backup component is missing from this package"
-  python3 -I "$helper" "$@" --root "$root" --state "$state" --unit-dir "$unit_dir"
+  python3 -I -B "$helper" "$@" --root "$root" --state "$state" --unit-dir "$unit_dir"
 }
 
 package_helper() {
@@ -1337,7 +1337,7 @@ package_helper() {
   here="$(cd -- "$(dirname -- "$0")" && pwd)"
   if [[ -f "$here/../libexec/stage-package.py" ]]; then helper="$here/../libexec/stage-package.py"
   else helper="$here/postgres/stage-package.py"; fi
-  python3 -I "$helper" --root "$root" --state "$state" --unit-dir "$unit_dir" "$@"
+  python3 -I -B "$helper" --root "$root" --state "$state" --unit-dir "$unit_dir" "$@"
 }
 
 do_stage_package() {
