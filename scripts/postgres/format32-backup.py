@@ -65,7 +65,7 @@ def capture_plan(plan):
         require(isinstance(path, str) and os.path.isabs(path), "backup_capture_path")
         require(os.path.lexists(path), "backup_capture_missing")
         # Resolve the parent, retaining a final symlink as a captured link.
-        path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+        path = os.path.normpath(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
         require(path != "/", "backup_capture_root")
         require(all(os.path.commonpath([path, old]) not in (path, old) for old in paths), "backup_capture_overlap")
         names.add(name)

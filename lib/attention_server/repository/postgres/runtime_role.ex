@@ -53,9 +53,9 @@ defmodule AttentionServer.Repository.Postgres.RuntimeRole do
   WHERE role.rolname = 'harklight'
   """
 
-  def verify, do: verify_permissions(true)
+  def verify(query \\ &Transaction.query/2), do: verify_permissions(query, true)
 
-  def verify_grants, do: verify_permissions(false)
+  def verify_grants, do: verify_permissions(&Transaction.query/2, false)
 
   def verify_migrator do
     case Transaction.query(
@@ -74,8 +74,8 @@ defmodule AttentionServer.Repository.Postgres.RuntimeRole do
     end
   end
 
-  defp verify_permissions(require_login?) do
-    case Transaction.query(@permissions, [require_login?]) do
+  defp verify_permissions(query, require_login?) do
+    case query.(@permissions, [require_login?]) do
       {:ok, %{rows: [[true, true]]}} -> :ok
       {:ok, %{rows: [[false, _]]}} -> {:error, :postgres_runtime_role_too_privileged}
       {:ok, %{rows: [[true, false]]}} -> {:error, :postgres_runtime_role_missing_grants}
