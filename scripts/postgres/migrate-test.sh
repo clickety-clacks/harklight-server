@@ -11,7 +11,7 @@ root="$ancestor/root"; state="$root/state"
 pass=0
 pg_bin="${HARKLIGHT_PG_BIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -t/ -k5 -n | tail -n 1)}"
 [[ -x "$pg_bin/postgres" ]] || { echo "PostgreSQL programs not found" >&2; exit 1; }
-args=(--root "$root" --pg-bin "$pg_bin")
+args=(--root "$root" --pg-bin "$pg_bin" --no-service)
 cleanup() {
   local rc=$?
   trap - EXIT
@@ -56,11 +56,19 @@ chmod 600 "$state/server.env" "$state/person-id" "$state/tls/ca.pem" "$state/own
 envsha() { sha256sum "$state/server.env" | cut -d' ' -f1; }
 before_env="$(envsha)"
 
-"$tool" setup "${args[@]}" --no-service --port "$port" >/dev/null
+args+=(--port "$port")
+export XDG_CONFIG_HOME="$scratch/config"
+unit_dir="$XDG_CONFIG_HOME/systemd/user"
+mkdir -p "$unit_dir" "$root/releases/original"
+printf "original unit\n" > "$unit_dir/harklight-server.service"
+printf "source_commit=original\nversion=fixture\n" > "$root/releases/original/BUILD_INFO"
+ln -s releases/original "$root/current"
+backup="$scratch/original.tar"
+args+=(--backup "$backup")
 fake="$here/fake-migration.sh"
 export FAKE_DIR="$scratch/fake" FAKE_PSQL="$pg_bin/psql"; mkdir "$FAKE_DIR"
 m() { PGPASSWORD="$(< "$root/postgres/harklight_migrator.password")" "$pg_bin/psql" --no-psqlrc -qtA -v ON_ERROR_STOP=1 "postgres://harklight_migrator@127.0.0.1:$port/harklight?sslmode=disable" "$@"; }
-workdirs() { ls -d "$root"/migration/*/ 2>/dev/null; }
+workdirs() { ls -d "$root"/migration/convert-*/ 2>/dev/null; }
 
 # A systemctl shim whose unit state the test controls: "ACTIVESTATE MAINPID".
 mkdir "$scratch/shim"
@@ -68,6 +76,8 @@ cat > "$scratch/shim/systemctl" <<'SH'
 #!/bin/sh
 read state pid < "$UNIT_STATE"
 case "$*" in
+  *LoadState,ActiveState,MainPID,FragmentPath,UnitFileState*)
+    printf 'LoadState=%s\nActiveState=%s\nMainPID=%s\nFragmentPath=%s/systemd/user/harklight-server.service\nUnitFileState=enabled\n' "${LOAD_STATE:-loaded}" "$state" "$pid" "$XDG_CONFIG_HOME" ;;
   *is-active*) [ "$state" = active ] ;;
   *LoadState*) echo "${LOAD_STATE:-loaded}" ;;
   *ActiveState*) echo "$state" ;;
@@ -121,10 +131,23 @@ rm "$state/relay.sqlite3-wal"
 # An external path the backup cannot capture stops the migration before export.
 cp "$state/server.env" "$scratch/server.env.keep"
 printf 'export HK_TEST_DIR=%q\n' "$scratch/ext" >> "$state/server.env"
-expect_fail "migrate refuses when an external configured path cannot be captured" "cannot be captured" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+expect_fail "backup refuses an external configured path it cannot capture" "backup cannot capture" "$tool" backup "$backup" "${args[@]}"
 [[ "$(calls)" != *export* ]] || bad "export ran despite an incomplete material map"
 rm -rf "$root"/migration; cp "$scratch/server.env.keep" "$state/server.env"; : > "$FAKE_DIR/calls.log"
 before_env="$(envsha)"
+
+# The genuine archive and hold precede every PostgreSQL setup side effect.
+expect_fail "migration refuses a missing original archive before setup" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+[[ ! -e "$root/postgres" && ! -e "$state/postgres.env" && ! -e "$root/postgres-setup.json" ]] || bad "setup ran before backup"
+strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/backup.trace" \
+  "$tool" backup "$backup" "${args[@]}" >/dev/null
+[[ -f "$unit_dir/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "source not persistently held"
+cp "$backup" "$scratch/backup.keep"
+printf damage >> "$backup"
+expect_fail "migration refuses damaged backup before setup" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+[[ ! -e "$root/postgres" ]] || bad "setup ran with corrupt backup"
+mv "$scratch/backup.keep" "$backup"
+ok "verified original archive and service hold precede setup"
 
 # A failure after import leaves everything recoverable and activates nothing.
 export FAKE_FAIL_AT=validate
@@ -134,9 +157,23 @@ expect_fail "migrate stops at a failed validation with resume guidance" "migrate
 wd="$(workdirs | head -n 1)"; wd="${wd%/}"
 [[ "$(m -c 'select phase from harklight.import_state')" == loading ]] || bad "phase moved on after a failed validate"
 [[ "$(envsha)" == "$before_env" ]] || bad "failure edited server.env"
-[[ "$(stat -c %a "$wd")" == 700 && "$(stat -c %a "$wd/backup/private-root.tar")" == 600 ]] || bad "work directory modes"
-tar -tf "$wd/backup/private-root.tar" | grep -q 'relay.sqlite3' || bad "backup lacks the store"
+[[ "$(stat -c %a "$wd")" == 700 && "$(stat -c %a "$backup")" == 600 ]] || bad "work directory modes"
+tar -tf "$backup" | grep -q 'relay.sqlite3' || bad "backup lacks the store"
 ok "failed validation leaves the destination loading, server.env unchanged, backup intact"
+
+# A lost setup acknowledgement must reuse the owned cluster, not replace it.
+setup_id="$("$pg_bin/pg_controldata" "$root/postgres/data" | sed -n 's/^Database system identifier: *//p')"
+rm "$wd/done.setup" "$FAKE_DIR/failed.validate"
+expect_fail "resume recovers a lost setup response without replacing the cluster" "migrate --resume" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+[[ "$("$pg_bin/pg_controldata" "$root/postgres/data" | sed -n 's/^Database system identifier: *//p')" == "$setup_id" ]] || bad "resume replaced the owned cluster"
+cp "$root/postgres/.setup-owner.json" "$scratch/owner.keep"
+printf '{}\n' > "$root/postgres/.setup-owner.json"
+expect_fail "resume refuses another setup identity" "setup identity differs" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+mv "$scratch/owner.keep" "$root/postgres/.setup-owner.json"
+cp "$backup" "$scratch/backup.keep"
+printf damage >> "$backup"
+expect_fail "resume refuses changed original archive" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+mv "$scratch/backup.keep" "$backup"
 
 # The importer's retry exit (75) preserves everything and never advances to grants or material.
 export FAKE_RETRY_AT=validate; unset FAKE_FAIL_AT
@@ -145,21 +182,21 @@ set +e; "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd" 2>"$
 grep -q 'validation_retry_required' "$scratch/retry.err" && grep -q 'migrate --resume' "$scratch/retry.err" || bad "retry guidance missing"
 [[ ! -e "$wd/done.validate" && "$(m -c 'select phase from harklight.import_state')" == loading ]] || bad "retry advanced the migration"
 [[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == f ]] || bad "grants were applied on a retry"
-[[ -d "$wd/bundle" && -f "$wd/receipt.json" && -f "$wd/backup/private-root.tar" && "$(envsha)" == "$before_env" ]] || bad "artifacts were not preserved on a retry"
+[[ -d "$wd/bundle" && -f "$wd/receipt.json" && -f "$backup" && "$(envsha)" == "$before_env" ]] || bad "artifacts were not preserved on a retry"
 unset FAKE_RETRY_AT
 ok "importer exit 75 is preserved: nothing advances, nothing is lost, same-command retry guidance"
 
 # A changed source, or one held open by a writer, is refused on resume before any importer call.
 cp "$state/relay.sqlite3" "$scratch/sqlite.keep"; echo more >> "$state/relay.sqlite3"
 : > "$FAKE_DIR/calls.log"
-expect_fail "resume refuses a source whose main file changed" "source store changed" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a source whose main file changed" "backup_source_changed" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
 cp "$scratch/sqlite.keep" "$state/relay.sqlite3"
 printf 'shm' > "$state/relay.sqlite3-shm"
-expect_fail "resume refuses a source that gained a SHM file" "source store changed" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a source that gained a SHM file" "backup_source_changed" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
 rm "$state/relay.sqlite3-shm"
 ( exec 7<"$state/relay.sqlite3"; sleep 20 ) & holder=$!
 sleep 1
-expect_fail "resume refuses a source held open by a running process" "has the source store open" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+expect_fail "resume refuses a source held open by a running process" "source_store_open" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
 kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
 [[ "$(calls)" == "capabilities capabilities capabilities " || "$(calls)" == "capabilities capabilities " ]] || [[ "$(calls)" != *import* ]] || bad "importer ran against a changed source"
 
@@ -180,8 +217,9 @@ done
 expect_fail "lost preparation response preserves the validation boundary" "migrate --resume" \
   env FAKE_LOST_PREPARATION=1 strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/durable.trace" \
     "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
-python3 - "$scratch/create.trace" "$scratch/durable.trace" "$wd" "$fake" "$root" "$ancestor" <<'PY_SYNC' || bad "preparation preceded durable directory entries"
+python3 - "$scratch/create.trace" "$scratch/durable.trace" "$wd" "$fake" "$root" "$ancestor" "$scratch/backup.trace" <<'PY_SYNC' || bad "preparation preceded durable directory entries"
 import os, sys
+backed_up = open(sys.argv[7]).readlines()
 created = open(sys.argv[1]).readlines()
 resumed = open(sys.argv[2]).readlines()
 first_import = next(i for i, line in enumerate(created) if 'execve(' in line and
@@ -192,9 +230,9 @@ def synced(lines, path):
     return any('fsync(' in line and '<' + path + '>' in line and '= 0' in line for line in lines)
 work = os.path.abspath(sys.argv[3])
 for path in (work, os.path.dirname(work), sys.argv[5]):
-    assert synced(created[:first_import], path), 'unsynced new entry: ' + path
+    assert synced(backed_up + created[:first_import], path), 'unsynced new entry: ' + path
 assert synced(resumed[:prepare], work), 'saved validation was not synced before preparation'
-assert not any('fsync(' in line and '<' + sys.argv[6] + '>' in line for line in created + resumed)
+assert not any('fsync(' in line and '<' + sys.argv[6] + '>' in line for line in backed_up + created + resumed)
 PY_SYNC
 ok "new entries sync before import and preparation; unreadable unchanged ancestor permits create and resume"
 [[ -e "$FAKE_DIR/prepared" && -e "$wd/done.validate" && -s "$wd/validate.json" ]] || bad "validation evidence was not saved before preparation"
@@ -227,13 +265,13 @@ cp "$scratch/receipt.keep" "$wd/receipt.json"
 ok "failed preparation retains pinned validation and applies no grants"
 
 # Resume repeats preparation, applies grants, installs material, and does NOT activate.
-sums="$(sha256sum "$wd/backup/private-root.tar")"
+sums="$(sha256sum "$backup")"
 rm "$scratch/ext/server.key"   # the verified staged copy must put it back
 : > "$FAKE_DIR/calls.log"
 "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd" >"$scratch/resume.out"
 [[ "$(calls)" == "capabilities status prepare-bulk-seen " ]] || bad "unexpected resume call order: $(calls)"
 [[ "$(m -c 'select phase from harklight.import_state')" == validated ]] || bad "migrate must leave the destination validated, not active"
-[[ ! -e "$wd/done.activate" && "$(sha256sum "$wd/backup/private-root.tar")" == "$sums" && "$(envsha)" == "$before_env" ]] || bad "backup or server.env changed"
+[[ ! -e "$wd/done.activate" && "$(sha256sum "$backup")" == "$sums" && "$(envsha)" == "$before_env" ]] || bad "backup or server.env changed"
 [[ "$(cat "$scratch/ext/server.key")" == "synthetic external key" && "$(stat -c %a "$scratch/ext/server.key")" == 600 ]] || bad "verified material was not installed"
 grep -q 'NOT been activated' "$scratch/resume.out" || bad "missing guidance"
 "$tool" verify-roles "${args[@]}" >/dev/null
