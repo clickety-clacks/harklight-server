@@ -172,7 +172,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_hidden_entry(hidden_entry)
         verify_mixed_seen(fixture, seen_fixture, fallback)
         verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory)
-        verify_selected_settings_change(selected)
+        verify_selected_settings_change(selected, fallback)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -183,11 +183,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, _} = CLI.run(["verify", bundle])
     end
 
-    defp verify_selected_settings_change(%{entries: entries}) do
-      alias AttentionServer.{Engine, Placement}
+    defp verify_selected_settings_change(%{entries: entries}, fallback) do
+      alias AttentionServer.{ChangeLog, Engine, Placement}
       alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Repository.Postgres.{
-        Attributes, BaselineRanks, EntryViews, InstanceSettings, SelectedRankView, Transaction
+        Attributes, BaselineRanks, EntryViews, InboxRanks, InstanceSettings, OrdinarySeen,
+        SelectedRankView, Streams, Transaction
       }
 
       person = @selected_person
@@ -197,19 +198,63 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.principals (key,person_id,kind,revision) VALUES ($1,$2,'owner',1)
         """, [owner, person])
-      assert {:ok, {item, expected}} = with_selected_fixture_lock(fn _ ->
+      assert {:ok, {item, expected, origin, reply}} = with_selected_fixture_lock(fn _ ->
         assert {:ok, %{engine: engine, keys: keys}} =
           BaselineRanks.verify_selected(&Transaction.query/2, person, entries)
         {items, replies} = Placement.ranking_projection(engine, person)
         placement = Placement.fallback_view(items)
-        {scored, [_ | _]} = Engine.retain_reply_scores(engine, person, placement.entries)
+        {scored, [{^person, reply}]} = Engine.retain_reply_scores(engine, person, placement.entries)
         {shown, _} = Placement.client_view(scored, person, placement, placement.entries, replies)
-        {:ok, {Resources.item_id(scored.messages[key]), Resources.ranks(scored, person, shown, keys)}}
+        record = Map.fetch!(scored.messages, key)
+        {:ok, {Resources.item_id(record), Resources.ranks(scored, person, shown, keys), record.origin, reply}}
       end)
 
       endpoint = "https://fixture.example.test/compose"
+      command = {"jev-set", endpoint, "fixture-model"}
+      at = 2_000_000_000_000
+      before = selected_seen_rows()
+      person_head = postgres_head(person, "")
+      agent_head = postgres_head(person, origin)
+      assert {:ok, fallback_page} =
+        Transaction.snapshot(fn -> InboxRanks.page(fallback.person, nil, 10) end)
+      assert {:ok, [], false, fallback_head} =
+        Streams.person_page(fallback.person, postgres_head(fallback.person, ""), 10)
+      assert {:ok, [], false, fallback_agent_head} =
+        Streams.agent_page({fallback.person, fallback.device},
+          postgres_head(fallback.person, fallback.device), 10, nil, false)
+      assert {:ok, %{revision: 0, entries: nil}} =
+        Transaction.snapshot(fn -> SelectedRankView.state(fallback.person) end)
+
+      assert {:ok, _} = Transaction.query("""
+        ALTER TABLE harklight.compatibility_facts
+        ADD CONSTRAINT fixture_rank_settings_audit CHECK (family <> 'runtime_audit') NOT VALID
+        """, [])
+      try do
+        assert {:error, :storage_unavailable} = InstanceSettings.save(authority, command, at)
+        assert selected_seen_rows() == before
+      after
+        assert {:ok, _} = Transaction.query("""
+          ALTER TABLE harklight.compatibility_facts DROP CONSTRAINT fixture_rank_settings_audit
+          """, [])
+      end
+
       assert {:ok, %{algorithm_id: "jev-set"}} =
-        InstanceSettings.save(authority, {"jev-set", endpoint, "fixture-model"}, 2_000_000_000_000)
+        InstanceSettings.save(authority, command, at)
+      resource = ChangeLog.entry_resource(reply)
+      assert {:ok, changes, false, _} = Streams.person_page(person, person_head, 20)
+      assert Enum.any?(changes, &match?(%{kind: "entry", resource_id: ^resource}, &1))
+      assert {:ok, [%{kind: "entry", resource_id: ^resource}], false, _} =
+        Streams.agent_page({person, origin}, agent_head, 20, nil, false)
+      assert {:ok, %{revision: 1, entries: :jev_fallback}} =
+        Transaction.snapshot(fn -> SelectedRankView.state(fallback.person) end)
+      assert {:ok, ^fallback_page} =
+        Transaction.snapshot(fn -> InboxRanks.page(fallback.person, nil, 10) end)
+      assert {:ok, [], false, ^fallback_head} = Streams.person_page(fallback.person, fallback_head, 10)
+      assert {:ok, [], false, ^fallback_agent_head} =
+        Streams.agent_page({fallback.person, fallback.device}, fallback_agent_head, 10, nil, false)
+      assert {:ok, %{revision: 0, entries: nil}} =
+        Transaction.snapshot(fn -> SelectedRankView.state(@unsupported_selected_person) end)
+
       assert {:ok, :ok} = with_selected_fixture_lock(fn _ ->
         assert {:ok, %{entries: :jev_fallback, revision: 1}} = SelectedRankView.state(person)
         assert {:error, :rank_projection_unavailable} = SelectedRankView.read(person)
@@ -237,6 +282,29 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         InstanceSettings.save(authority, {"jev-set", endpoint, "fixture-model"}, 2_000_000_000_002)
       assert {:ok, %{entries: :jev_fallback, revision: 3}} =
         with_selected_fixture_lock(fn _ -> SelectedRankView.state(person) end)
+
+      actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
+      operation = "f71c2442-0532-4082-a360-c0f46610d080"
+      assert {:ok, :marked} = Transaction.run([], fn _ ->
+        OrdinarySeen.apply(actor, item, 1, operation, at + 3)
+      end)
+      assert {:ok, %{entries: :jev_fallback, revision: 3}} =
+        with_selected_fixture_lock(fn _ -> SelectedRankView.state(person) end)
+      assert {:ok, %{rows: [[current]]}} = Transaction.query("""
+        SELECT body FROM harklight.compatibility_facts
+        WHERE family='client_ranks' AND address=$1
+        """, [Attributes.key({person, item})])
+      assert {:ok, [^person, ^item, _, json]} = Attributes.decode(current)
+      assert {:ok, %{"section" => "resolved"}} = JSON.decode_line(json <> "\n")
+    end
+
+    defp postgres_head(person, origin) do
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      assert {:ok, %{rows: [[head]]}} = Transaction.query("""
+        SELECT coalesce((SELECT head FROM harklight.stream_heads WHERE person_id=$1 AND origin_key=$2), 0)
+        """, [person, origin])
+      head
     end
 
     defp seed_legacy_advisory(path, origin) do
@@ -781,6 +849,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         assert {:error, :stale_selected_revision} = Transaction.run([], fn _ -> mark.(0) end)
         assert selected_seen_rows() == state
+        verify_selected_cas_refusal(actor, expected.item, operation, expected.terminal.at, state)
 
         assert {:error, :selected_seen_fixture} = Transaction.run([], fn _ ->
           assert {:ok, :marked} = mark.(1)
@@ -811,6 +880,49 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           WHERE family='runtime_selected_rank_view' AND address=$1
           """, [person_address])
       end
+    end
+
+    defp verify_selected_cas_refusal(actor, item, operation, at, before) do
+      alias AttentionServer.Repository.Postgres.{OrdinarySeen, Transaction}
+
+      Repo.checkout(fn ->
+        assert {:ok, _} = Transaction.query("CREATE TEMP SEQUENCE fixture_seen_cas_attempt", [])
+        assert {:ok, _} = Transaction.query("""
+          CREATE FUNCTION pg_temp.fixture_seen_cas_interference() RETURNS trigger
+          LANGUAGE plpgsql AS $$
+          BEGIN
+            PERFORM nextval('pg_temp.fixture_seen_cas_attempt');
+            UPDATE harklight.compatibility_facts SET body='{}'::jsonb
+            WHERE family='runtime_selected_rank_view';
+            RETURN NEW;
+          END;
+          $$
+          """, [])
+        assert {:ok, _} = Transaction.query("""
+          CREATE TRIGGER fixture_seen_cas_interference
+          BEFORE INSERT ON harklight.compatibility_facts FOR EACH ROW
+          WHEN (NEW.family='client_ranks')
+          EXECUTE FUNCTION pg_temp.fixture_seen_cas_interference()
+          """, [])
+        try do
+          # The rank writer has already loaded its expected runtime fact. A
+          # trigger perturbs that fact before the real CAS, within this test's
+          # transaction, and rolls back with the other Seen effects.
+          assert {:error, :rank_projection_unavailable} = Transaction.run([], fn _ ->
+            OrdinarySeen.apply(actor, item, 1, operation, at)
+          end)
+          assert {:ok, %{rows: [[_, true]]}} = Transaction.query("""
+            SELECT last_value,is_called FROM pg_temp.fixture_seen_cas_attempt
+            """, [])
+          assert selected_seen_rows() == before
+        after
+          assert {:ok, _} = Transaction.query("""
+            DROP TRIGGER fixture_seen_cas_interference ON harklight.compatibility_facts
+            """, [])
+          assert {:ok, _} = Transaction.query("DROP FUNCTION pg_temp.fixture_seen_cas_interference()", [])
+          assert {:ok, _} = Transaction.query("DROP SEQUENCE pg_temp.fixture_seen_cas_attempt", [])
+        end
+      end)
     end
 
     defp verify_selected_bounce_reply_scores({person, sender, external} = key, item, entries, at) do
@@ -882,7 +994,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp selected_seen_rows do
       alias AttentionServer.Repository.Postgres.Transaction
 
-      for relation <- ~w(messages answers allocation_highs origin_feed_entries
+      for relation <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries
                          compatibility_facts stream_heads stream_changes stream_resource_revisions) do
         assert {:ok, %{rows: [[rows]]}} = Transaction.query(
           "SELECT jsonb_agg(to_jsonb(fact) ORDER BY to_jsonb(fact)) FROM harklight." <> relation <> " AS fact", [])
