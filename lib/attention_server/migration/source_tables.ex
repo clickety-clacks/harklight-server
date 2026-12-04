@@ -43,7 +43,7 @@ defmodule AttentionServer.Migration.SourceTables do
     "sqlite_sequence" => ~w(name)
   }
   @derived ~w(relay_advisories relay_authority relay_entries relay_feed relay_index_state relay_items relay_sessions relay_upload_refs)
-  @source_only ~w(agent_change_log_state client_change_log_state relay_large_data_refs relay_record_generation relay_records relay_state)
+  @source_only ~w(agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
 
   def disposition(table) do
     cond do

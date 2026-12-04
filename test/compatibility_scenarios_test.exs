@@ -4,6 +4,43 @@ defmodule AttentionServer.CompatibilityScenariosTest do
   use ExUnit.Case, async: false
   alias AttentionServer.CompatibilityScenarios, as: Scenarios
 
+  @tag :tmp_dir
+  test "packaged compatibility runner explains how to replace a schema 1 manifest", %{tmp_dir: tmp} do
+    code = Path.join(tmp, "code")
+    fixture = Path.join(tmp, "fixture")
+    File.mkdir!(code)
+    File.mkdir!(fixture)
+
+    for name <- ["run.exs", "scenarios.exs"] do
+      File.cp!(Path.expand("../scripts/compatibility/#{name}", __DIR__), Path.join(code, name))
+    end
+
+    File.cp!(Path.expand("../support/tls_fixtures.ex", __DIR__), Path.join(code, "tls_fixtures.ex"))
+    manifest = ~s({"schema":1})
+    manifest_path = Path.join(fixture, "manifest.json")
+    File.write!(manifest_path, manifest)
+
+    code_paths = Enum.flat_map(:code.get_path(), &["-pa", Path.expand(to_string(&1))])
+    env = [
+      {"ATTENTION_SERVER_ENABLE", "0"},
+      {"HARKLIGHT_FIXTURE_CODE", code},
+      {"HARKLIGHT_FIXTURE_DIR", fixture}
+    ]
+
+    for mode <- ["verify", "expire"] do
+      {output, status} =
+        System.cmd(System.find_executable("elixir"), code_paths ++ [Path.join(code, "run.exs")],
+          env: [{"HARKLIGHT_FIXTURE_MODE", mode} | env],
+          stderr_to_stdout: true
+        )
+
+      assert status != 0
+      assert output =~ "verification requires schema 2; seed a fresh baseline with this fixture version"
+      assert File.ls!(fixture) == ["manifest.json"]
+      assert File.read!(manifest_path) == manifest
+    end
+  end
+
   @tag timeout: 60_000
   test "portable API manifest survives restart, retries, and cursor retention" do
     root = Path.join(System.tmp_dir!(), "compatibility-#{System.unique_integer([:positive])}")

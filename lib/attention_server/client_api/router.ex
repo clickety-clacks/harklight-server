@@ -378,6 +378,28 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "POST"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         ["items", "seen"],
+         {:ok, Writes, :post_bulk_seen, _, _},
+         request_id
+       ) when mode in [:self_hosted, :saas] do
+    ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
+    run(on_device_refusal(conn), Writes, :post_postgres_bulk_seen, ctx, opts, [{:certificate, mode}])
+  end
+
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: {:browser, _, _}} = opts,
+         ["items", "seen"],
+         {:ok, Writes, :post_bulk_seen, _, _},
+         request_id
+       ) do
+    ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
+    run(conn, Writes, :post_postgres_bulk_seen, ctx, opts, [:web])
+  end
+
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
          ["items", _, "dismiss"],
          {:ok, Writes, :post_dismiss_progress, params, _},
          request_id
@@ -405,6 +427,26 @@ defmodule AttentionServer.ClientAPI.Router do
       false -> Errors.send_error(conn, "forbidden")
       {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
       {:error, reason} -> Errors.send_error(conn, to_string(reason))
+    end
+  end
+
+  defp authenticated(
+         conn,
+         %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
+         _segments,
+         _route,
+         _request_id
+       )
+       when mode in [:self_hosted, :saas] do
+    case authenticate(conn, opts) do
+      {:ok, _} ->
+        Errors.send_error(conn, "not_found")
+
+      {:error, :unauthorized} ->
+        conn |> close_after_device_refusal(:device) |> Errors.send_error("unauthorized")
+
+      {:error, :unavailable} ->
+        Errors.send_error(conn, "retry_later")
     end
   end
 
@@ -472,6 +514,12 @@ defmodule AttentionServer.ClientAPI.Router do
       {:error, :unavailable} ->
         Errors.send_error(conn, "retry_later")
     end
+  end
+
+  defp authenticate(conn, %{repository: :postgres, auth: :device, deployment_mode: mode}) do
+    Auth.device(conn, {:postgres, mode})
+  catch
+    :exit, _reason -> {:error, :unavailable}
   end
 
   defp authenticate(conn, %{auth: :device, relay: relay}) do

@@ -1,8 +1,9 @@
 # Bulk Mark All Seen
 
 A device opts in when its authenticated `GET /v2/me` returns
-`features.bulk_seen: true`. The Relay-backed device listener advertises
-it. Browser sessions and native PostgreSQL do not advertise it. Before
+`features.bulk_seen: true`. FORMAT32 advertises it to certificate and native
+bearer device sessions. PostgreSQL advertises it when the account is ready.
+Browser sessions omit it. Before
 any bulk write, a successful discovery response with the capability
 missing or false, or a definitive older-server 404 on the discovery
 route, permits existing explicit single-item behavior. Treat auth,
@@ -60,3 +61,13 @@ A retry never substitutes a newer revision, including across progress
 updates that carry a Seen marker forward. Existing single-item Seen and
 answer requests retain their current bodies and headers. Never send these
 writes on open or scroll.
+
+For a stopped PostgreSQL import, run `prepare-bulk-seen --bundle DIR --receipt FILE`
+with the migration CLI after validating the original import and before serving it.
+The preparation report lists each account with ordinary messages as verified,
+reconciled, or unavailable. A verified account keeps its ranking. Reconciliation
+uses deterministic placement, records whether the item order changed, and
+commits the rank and reply changes with the preparation record. An unavailable
+account omits the capability and its bulk requests return a retryable error.
+Rerun preparation to retry unavailable accounts. The original validation digest
+identifies the source comparison performed before preparation.

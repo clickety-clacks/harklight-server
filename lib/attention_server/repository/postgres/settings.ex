@@ -51,8 +51,14 @@ defmodule AttentionServer.Repository.Postgres.Settings do
     end)
   end
 
-  def check_active(person) do
-    case Transaction.query("SELECT delivery_state FROM harklight.people WHERE id = $1", [person]) do
+  @account_state_sql "SELECT delivery_state FROM harklight.people WHERE id = $1"
+
+  def check_active(person), do: check_active(person, @account_state_sql)
+
+  def lock_active(person), do: check_active(person, @account_state_sql <> " FOR SHARE")
+
+  defp check_active(person, sql) do
+    case Transaction.query(sql, [person]) do
       {:ok, %{rows: [["STOPPED"]]}} -> {:error, :account_paused}
       {:ok, %{rows: [[_state]]}} -> :ok
       {:ok, %{rows: []}} -> {:error, :unauthorized}
@@ -102,7 +108,7 @@ defmodule AttentionServer.Repository.Postgres.Settings do
     end
   end
 
-  def for_person(person), do: read_view(person_scope(), [person])
+  def for_person(person, allow_paused? \\ false), do: read_view(person_scope(), [person], allow_paused?)
   defp person_scope, do: "SELECT $1::text AS person_id"
 
   def write(_person, %{attributes: attrs}, attrs, _at), do: {:ok, nil}

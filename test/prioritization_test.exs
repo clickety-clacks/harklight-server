@@ -1460,6 +1460,18 @@ defmodule AttentionServer.PrioritizationTest do
     assert Enum.all?(selected_entries, &(not Map.has_key?(&1, "reason")))
     assert Process.alive?(relay)
     state = :sys.get_state(relay)
+    assert {:ok, [[generation, captured]]} =
+             AttentionServer.Store.RecordTable.select(
+               state.store.db,
+               "SELECT generation, entries FROM client_selected_ranks WHERE person_id = 'person-a'"
+             )
+
+    assert generation == state.store.version
+    assert {:ok, head} = ChangeLog.head(state.store, "person-a")
+    connection = Placement.JevSet.connection_digest(state.store.engine.jev_endpoint, state.store.engine.jev_model)
+    assert {2, ^head, ^connection, entries} = :erlang.binary_to_term(captured, [:safe])
+    assert entries == state.priority_views["person-a"].engine_entries
+
     assert state.priority_jobs == %{}
     assert state.priority_queued == %{}
     GenServer.stop(relay)

@@ -19,6 +19,7 @@ defmodule AttentionServer.ChangeLog do
   """
 
   alias AttentionServer.{Engine, JSON}
+  alias AttentionServer.Placement.JevSet
   import AttentionServer.ChangeLog.SQLite, only: [all: 3, one: 3, run: 3]
 
   alias Exqlite.Sqlite3
@@ -100,6 +101,20 @@ defmodule AttentionServer.ChangeLog do
     """
     CREATE TABLE IF NOT EXISTS client_rank_state (
       person_id TEXT PRIMARY KEY
+    ) WITHOUT ROWID
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS client_rank_basis (
+      person_id TEXT PRIMARY KEY,
+      basis TEXT NOT NULL CHECK (basis IN ('baseline', 'jev_fallback')),
+      generation INTEGER NOT NULL CHECK (generation >= 0)
+    ) WITHOUT ROWID
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS client_selected_ranks (
+      person_id TEXT PRIMARY KEY,
+      generation INTEGER NOT NULL CHECK (generation >= 0),
+      entries BLOB NOT NULL
     ) WITHOUT ROWID
     """,
     """
@@ -850,6 +865,8 @@ defmodule AttentionServer.ChangeLog do
              :ok <- run(db, "DELETE FROM client_rank_keys", []),
              :ok <- run(db, "DELETE FROM client_ranks", []),
              :ok <- run(db, "DELETE FROM client_rank_state", []),
+             :ok <- run(db, "DELETE FROM client_rank_basis", []),
+             :ok <- run(db, "DELETE FROM client_selected_ranks", []),
              # A person with no log yet reads as seeded at the epoch; raising
              # it moves them past any head they were shown before the reset.
              {:ok, epoch} <- epoch(db),
@@ -1192,6 +1209,7 @@ defmodule AttentionServer.ChangeLog do
                [person, head, floor, seed_rev]
              ),
            :ok <- store_rank_keys(db, person, keys, dropped),
+           :ok <- store_rank_provenance(db, person, {nil, nil}),
            :ok <- Sqlite3.execute(db, "COMMIT") do
         {:ok, head}
       end
@@ -1213,7 +1231,7 @@ defmodule AttentionServer.ChangeLog do
   transaction. Every item whose rank changed in any member (key, section,
   group, score, due date, reply row), and every item no longer ranked, gets
   one `:item` row. The rank-unit keys are kept for the next ranking's
-  `previous`. Unchanged ranks write nothing. Returns the person's head.
+  `previous`. Unchanged ranks add no stream row. Returns the person's head.
   Reads then page from the stored order (`rank_page/4`, `rank/3`) instead
   of ranking per read.
   """
@@ -1224,18 +1242,42 @@ defmodule AttentionServer.ChangeLog do
   @doc """
   `put_ranks/3` against the person's last ranking kept in memory (`cache`,
   as returned by the previous call, or `nil` after a restart). Rankings are
-  compared in memory, so an unchanged re-rank reads and writes nothing but
-  the head. With `nil`, the stored ranking is read once and compared by its
-  JSON. Returns `{:ok, head, cache}` for the next call.
+  compared in memory. With `nil`, the stored ranking is read once and
+  compared by its JSON. A known basis or selected Jev order is stored with
+  the rank rows and source generation. Provenance alone adds no stream row.
+  Returns `{:ok, head, cache}` for the next call.
   """
+  def put_ranks(store, person, ranks, cache, basis \\ nil)
+
   def put_ranks(
-        %AttentionServer.Store{change_log: true, db: db, engine: engine},
+        %AttentionServer.Store{change_log: true, version: generation, engine: engine} = store,
         person,
         ranks,
-        cache
+        cache,
+        {:jev_selected, entries}
       )
-      when is_map(ranks) do
-    with {:ok, prior} <- prior_ranks(db, person, cache) do
+      when is_map(ranks) and is_list(entries) do
+    connection = JevSet.connection_digest(engine.jev_endpoint, engine.jev_model)
+    put_stored_ranks(store, person, ranks, cache, {:selected, generation, connection, entries})
+  end
+
+  def put_ranks(
+        %AttentionServer.Store{change_log: true, version: generation} = store,
+        person,
+        ranks,
+        cache,
+        basis
+      )
+      when is_map(ranks) and basis in [nil, :baseline, :jev_fallback] do
+    marker = if basis, do: [Atom.to_string(basis), generation]
+    put_stored_ranks(store, person, ranks, cache, {marker, nil})
+  end
+
+  def put_ranks(%AttentionServer.Store{}, _person, _ranks, _cache, _basis), do: {:error, :disabled}
+
+  defp put_stored_ranks(%AttentionServer.Store{db: db, engine: engine}, person, ranks, cache, provenance) do
+    with {:ok, prior} <- prior_ranks(db, person, cache),
+         {:ok, current_head} <- head(db, engine, person) do
       changed = for {id, rank} <- ranks, not same_rank?(Map.get(prior.ranks, id), rank), do: id
       dropped = for {id, _} <- prior.ranks, not Map.has_key?(ranks, id), do: id
       changed_ranks = Map.take(ranks, changed)
@@ -1243,32 +1285,32 @@ defmodule AttentionServer.ChangeLog do
       {unit_keys, changed_units, dropped_units} =
         rank_unit_changes(prior, ranks, changed_ranks, changed ++ dropped, cache)
 
-      next_cache = %{ranks: ranks, units: unit_keys, ranked?: true}
+      current_provenance = rank_provenance(provenance, current_head)
+      next_cache = %{ranks: ranks, units: unit_keys, ranked?: true, provenance: current_provenance}
 
       if changed == [] and dropped == [] and map_size(changed_units) == 0 and
-           dropped_units == [] and prior.ranked? do
-        with {:ok, head} <- head(db, engine, person), do: {:ok, head, next_cache}
+           dropped_units == [] and prior.ranked? and Map.get(prior, :provenance) == current_provenance do
+        {:ok, current_head, next_cache}
       else
         # A person's first stored ranking is what reads computed until now, so
         # it changes no item and writes no row.
         items =
           if prior.ranked?, do: rank_changed_items(engine, person, changed ++ dropped), else: []
 
-        with {:ok, head} <-
+        with {:ok, head, stored_provenance} <-
                write_stored_ranks(db, engine, person, %{
                  items: items,
                  ranks: changed_ranks,
                  encoded: Map.new(changed_ranks, fn {id, rank} -> {id, JSON.encode!(rank)} end),
                  dropped: dropped,
                  units: changed_units,
-                 dropped_units: dropped_units
+                 dropped_units: dropped_units,
+                 provenance: provenance
                }),
-             do: {:ok, head, next_cache}
+             do: {:ok, head, %{next_cache | provenance: stored_provenance}}
       end
     end
   end
-
-  def put_ranks(%AttentionServer.Store{}, _person, _ranks, _cache), do: {:error, :disabled}
 
   # The cache is the result of the last successful write, so only changed
   # items can add, remove or move its rank units. On a cold read, compare
@@ -1305,12 +1347,17 @@ defmodule AttentionServer.ChangeLog do
   defp prior_ranks(db, person, nil) do
     with {:ok, stored} <- stored_ranks(db, person),
          {:ok, units} <- rank_keys(%AttentionServer.Store{change_log: true, db: db}, person),
-         {:ok, ranked?} <- ranked?(db, person) do
+         {:ok, ranked?} <- ranked?(db, person),
+         {:ok, basis} <-
+           one(db, "SELECT basis, generation FROM client_rank_basis WHERE person_id = ?", [person]),
+         {:ok, selected} <-
+           one(db, "SELECT generation, entries FROM client_selected_ranks WHERE person_id = ?", [person]) do
       {:ok,
        %{
          ranks: Map.new(stored, fn {id, json} -> {id, {:json, json}} end),
          units: units,
-         ranked?: ranked?
+         ranked?: ranked?,
+         provenance: {basis, selected}
        }}
     end
   end
@@ -1436,10 +1483,17 @@ defmodule AttentionServer.ChangeLog do
 
     result =
       with :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE"),
-           {:ok, {head, floor, seed_rev}} <-
+           {:ok, {previous_head, floor, seed_rev}} <-
              load_meta(db, person, fn -> seeded?(engine, person) end),
            {:ok, head} <-
-             write_rows(db, person, Enum.map(change.items, &{:item, &1}), head, now, MapSet.new()),
+             write_rows(
+               db,
+               person,
+               Enum.map(change.items, &{:item, &1}),
+               previous_head,
+               now,
+               MapSet.new()
+             ),
            :ok <-
              run(
                db,
@@ -1452,19 +1506,60 @@ defmodule AttentionServer.ChangeLog do
            :ok <- store_rank_keys(db, person, change.units, change.dropped_units),
            :ok <-
              run(db, "INSERT OR IGNORE INTO client_rank_state (person_id) VALUES (?)", [person]),
+           provenance = rank_provenance(change.provenance, head),
+           :ok <- store_rank_provenance(db, person, provenance),
            :ok <- Sqlite3.execute(db, "COMMIT") do
-        {:ok, head}
+        {:ok, head, provenance, head > previous_head}
       end
 
     case result do
-      {:ok, head} ->
-        notify(%{person => head})
-        {:ok, head}
+      {:ok, head, provenance, appended?} ->
+        if appended?, do: notify(%{person => head})
+        {:ok, head, provenance}
 
       error ->
         _ = Sqlite3.execute(db, "ROLLBACK")
         error
     end
+  end
+
+  defp rank_provenance({:selected, generation, connection, entries}, head) do
+    payload = :erlang.term_to_binary({2, head, connection, entries}, [:deterministic, {:minor_version, 2}])
+    {nil, [generation, payload]}
+  end
+
+  defp rank_provenance(provenance, _head), do: provenance
+
+  defp store_rank_provenance(db, person, {basis, selected}) do
+    with :ok <- store_rank_basis(db, person, basis), do: store_selected_ranks(db, person, selected)
+  end
+
+  defp store_selected_ranks(db, person, nil),
+    do: run(db, "DELETE FROM client_selected_ranks WHERE person_id = ?", [person])
+
+  defp store_selected_ranks(db, person, [generation, entries]) do
+    run(
+      db,
+      """
+      INSERT INTO client_selected_ranks (person_id, generation, entries) VALUES (?, ?, ?)
+      ON CONFLICT (person_id) DO UPDATE SET generation = excluded.generation, entries = excluded.entries
+      """,
+      [person, generation, {:blob, entries}]
+    )
+  end
+
+  defp store_rank_basis(db, person, nil),
+    do: run(db, "DELETE FROM client_rank_basis WHERE person_id = ?", [person])
+
+  defp store_rank_basis(db, person, [basis, generation]) do
+    run(
+      db,
+      """
+      INSERT INTO client_rank_basis (person_id, basis, generation) VALUES (?, ?, ?)
+      ON CONFLICT (person_id) DO UPDATE SET basis = excluded.basis, generation = excluded.generation
+      """,
+      [person, basis, generation]
+    )
   end
 
   defp upsert_ranks(db, person, ranks, encoded) do
