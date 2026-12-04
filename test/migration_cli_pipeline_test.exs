@@ -1763,6 +1763,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp hide_retained_entry(path, item, device_key, fallback_person) do
       alias AttentionServer.{ChangeLog, Engine, Store}
       alias AttentionServer.ClientAPI.{FeedRenderer, Resources}
+      alias AttentionServer.Store.RecordTable
 
       person = "synthetic-hidden-entry"
       assert {:ok, store} = Store.open_relay(path)
@@ -1809,7 +1810,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert hidden.version > selected_http.generation
         assert {:ok, stale_head} = ChangeLog.head(hidden, @stale_selected_person)
         assert stale_head > stale_selected.head
-        assert {:ok, [], false} = ChangeLog.rank_page(hidden, @stale_selected_person, nil, 10)
+        assert {:error, :storage_unavailable} = ChangeLog.rank_page(hidden, @stale_selected_person, nil, 10)
+        assert {:ok, []} = RecordTable.select(hidden.db,
+          "SELECT item_id FROM client_ranks WHERE person_id = ?", [@stale_selected_person])
         assert ChangeLog.head(hidden, @selected_person) == {:ok, selected.head}
         assert ChangeLog.head(hidden, @selected_http_person) == {:ok, selected_http.head}
 
