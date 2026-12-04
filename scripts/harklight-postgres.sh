@@ -31,6 +31,7 @@ usage: harklight-postgres COMMAND [options]
   apply-grants           give the runtime role its privileges on the migrated schema
   verify-roles           check the runtime role cannot own, alter or truncate anything
   status                 report the configured database, service and connection
+  stage-package ARCHIVE verify and stage an isolated candidate without selecting or running it
   migrate --backup FILE  verify the original backup, create local PostgreSQL, copy the stopped store,
   migrate --resume DIR   resume the same owned destination and original backup,
                          validate, prepare ranks and stage identity material; never activates
@@ -50,7 +51,10 @@ options:
   --online               backup or restore while Harklight Server is running (not advised)
   --replace              restore over a database that already holds data
   --resume PATH          with migrate: its work directory; with setup: its setup journal
-  --backup FILE          with migrate: verified stopped FORMAT32 archive made before setup
+  --sha256 HASH          with stage-package: expected archive digest
+  --source-commit SHA    with stage-package: expected BUILD_INFO commit
+  --version VERSION     with stage-package: expected BUILD_INFO version
+  --backup FILE          with migrate or stage-package: verified stopped FORMAT32 archive made before setup
   --migration-bin PATH   with migrate: the importer executable (default: harklight-migration beside this command)
 EOF
   exit 2
@@ -84,6 +88,7 @@ replace=0
 resume_dir=""
 migration_bin=""
 original_backup=""
+candidate_sha="" candidate_commit="" candidate_version=""
 positional=()
 while (($#)); do
   case "$1" in
@@ -102,6 +107,9 @@ while (($#)); do
     --online) online=1; shift ;;
     --replace) replace=1; shift ;;
     --resume) resume_dir=${2:?}; shift 2 ;;
+    --sha256) candidate_sha=${2:?}; shift 2 ;;
+    --source-commit) candidate_commit=${2:?}; shift 2 ;;
+    --version) candidate_version=${2:?}; shift 2 ;;
     --backup) original_backup=${2:?}; shift 2 ;;
     --migration-bin) migration_bin=${2:?}; shift 2 ;;
     -h|--help) usage ;;
@@ -1262,6 +1270,17 @@ format32_recovery() {
   python3 -I "$helper" "$@" --root "$root" --state "$state" --unit-dir "$unit_dir"
 }
 
+do_stage_package() {
+  local package="${positional[0]:-}" helper here
+  [[ -n "$package" && -n "$original_backup" && -n "$candidate_sha" && -n "$candidate_commit" && -n "$candidate_version" ]] ||
+    fail "stage-package requires ARCHIVE, --backup, --sha256, --source-commit and --version"
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/stage-package.py" ]]; then helper="$here/../libexec/stage-package.py"
+  else helper="$here/postgres/stage-package.py"; fi
+  python3 -I "$helper" --root "$root" --state "$state" --unit-dir "$unit_dir" --backup "$original_backup" \
+    --package "$package" --sha256 "$candidate_sha" --source-commit "$candidate_commit" --version "$candidate_version"
+}
+
 do_format32_backup() {
   local out=$1 refs
   ((!online)) || fail "a FORMAT32 backup requires the Server stopped; --online is not supported"
@@ -1491,6 +1510,7 @@ case "$cmd" in
   status) do_status ;;
   apply-grants) do_apply_grants ;;
   verify-roles) do_verify_roles ;;
+  stage-package) do_stage_package ;;
   migrate) do_migrate ;;
   backup) do_backup ;;
   restore) do_restore ;;

@@ -723,6 +723,27 @@ private state directory (`mkdir -m 700 "$STATE"`), run `preflight` and `setup`,
 then run `restore`; it replaces that empty directory with the archived state.
 Run `harklight-postgres status` afterwards.
 
+### Staging an isolated migration package
+
+After stopping the Server and taking the supported FORMAT32 backup, the staged
+migration tooling can extract an exact candidate without selecting or running it:
+
+    "$PACKAGE/bin/harklight-postgres" stage-package "$CANDIDATE_ARCHIVE" \
+      --backup "$BACKUP" --sha256 "$CANDIDATE_SHA256" \
+      --source-commit "$CANDIDATE_COMMIT" --version "$CANDIDATE_VERSION"
+
+Use the archive digest and source/version identity from the chosen package's
+recorded build. The command verifies those bytes and `BUILD_INFO`, checks the
+original backup and stop hold, and stages under `ROOT/migration/candidate-HASH`.
+It returns a private `candidate.json` receipt and the package directory. Repeating
+the same command verifies the existing directory against the archive. Interrupted
+unpublished extraction can be rebuilt; a changed published directory is preserved
+and refused. It does not change `current`, run a package program, invoke
+`convert-stopped`, rewrite the original store or start a service. The archive and
+receipt are preparation evidence, not proof that the candidate can serve clients.
+The original source remains held. Serving and migration readiness remain gated
+on the complete reviewed isolated implementation.
+
 ### Migrating an existing SQLite store (not yet available)
 
     systemctl --user stop harklight-server

@@ -28,6 +28,7 @@ install -m 755 scripts/harklight-postgres.sh "$stage/$name/bin/harklight-postgre
 mkdir -p "$stage/$name/libexec"
 install -m 644 scripts/postgres/format32-backup.py "$stage/$name/libexec/format32-backup.py"
 install -m 644 scripts/postgres/format32-recovery.py "$stage/$name/libexec/format32-recovery.py"
+install -m 644 scripts/postgres/stage-package.py "$stage/$name/libexec/stage-package.py"
 install -m 644 SELF_HOST.md "$stage/$name/SELF_HOST.md"
 install -m 644 GUIDED_JOIN.md "$stage/$name/GUIDED_JOIN.md"
 mkdir -p "$stage/$name/fixtures/compatibility"

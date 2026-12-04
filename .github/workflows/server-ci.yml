@@ -109,6 +109,9 @@ jobs:
       - name: FORMAT32 recovery journal (controlled service observations)
         run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/format32-recovery-test.py
 
+      - name: Candidate package staging (controlled service observations)
+        run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/stage-package-test.py
+
       - name: Backup, restore and refusal self-test
         run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 
