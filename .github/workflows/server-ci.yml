@@ -91,6 +91,7 @@ jobs:
     if: needs.changes.outputs.postgres == 'true'
     name: Self-host PostgreSQL scripts
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -103,10 +104,12 @@ jobs:
 
       # Private cluster in mode-0700 scratch on loopback; synthetic data only.
       - name: Backup, restore and refusal self-test
-        run: bash scripts/postgres/selftest.sh
+        run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 
       - name: Migration orchestration test (contract test double)
-        run: bash scripts/postgres/migrate-test.sh
+        run: |
+          sudo apt-get install -y strace
+          timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/migrate-test.sh
 
   postgres-schema:
     needs: changes
