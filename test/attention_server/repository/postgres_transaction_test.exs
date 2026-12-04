@@ -99,6 +99,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
     test "PostgreSQL listener serves enabled groups and refuses revoked devices on open and new connections" do
       alias AttentionServer.{ClientAPI, DeviceIdentity, JSON, TLSFixtures}
+      alias AttentionServer.Repository.Postgres.Certificates
 
       certs = TLSFixtures.create!()
       on_exit(fn -> File.rm_rf!(certs) end)
@@ -115,6 +116,15 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                  "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'device', 1)",
                  [key, person]
                )
+
+      # The shared test database may already have an auth generation installed.
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.sender_grants (principal_key, pattern) VALUES ($1, 'app:listener-fixture')",
+                 [key]
+               )
+
+      assert {:ok, ^person, :device} = Certificates.resolve(key, :self_hosted)
 
       assert {:ok, _} =
                Transaction.query("INSERT INTO harklight.organizations (id) VALUES ('listener-org')", [])
