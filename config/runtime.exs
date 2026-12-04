@@ -34,7 +34,18 @@ end
 
 # Opt-in operator configuration. Tests and an unconfigured application do not
 # start a listener or create an account. Bind addresses and ports are explicit.
-if System.get_env("ATTENTION_SERVER_ENABLE") == "1" do
+server_enabled? = System.get_env("ATTENTION_SERVER_ENABLE") == "1"
+backend = System.get_env("ATTENTION_SERVER_STORE_BACKEND", "sqlite")
+
+if server_enabled? and backend not in ["sqlite", "postgres"] do
+  raise "invalid ATTENTION_SERVER_STORE_BACKEND"
+end
+
+if server_enabled? and backend == "postgres" do
+  config :attention_server, :postgres_server, true
+end
+
+if server_enabled? and backend == "sqlite" do
   bind = fn variable ->
     value = System.get_env(variable, "127.0.0.1")
 

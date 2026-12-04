@@ -25,9 +25,10 @@ install -m 644 docs/postgres-migration-source.md "$stage/$name/MIGRATION.md"
 install -m 755 scripts/check-store-compatibility.py "$stage/$name/bin/harklight-check-store"
 install -m 755 scripts/start-server-checked.sh "$stage/$name/bin/harklight-start-server-checked"
 install -m 755 scripts/harklight-postgres.sh "$stage/$name/bin/harklight-postgres"
-mkdir -p "$stage/$name/libexec"
+install -d "$stage/$name/libexec"
 install -m 644 scripts/postgres/format32-backup.py "$stage/$name/libexec/format32-backup.py"
 install -m 644 scripts/postgres/format32-recovery.py "$stage/$name/libexec/format32-recovery.py"
+install -m 644 scripts/postgres/validation-report.py "$stage/$name/libexec/validation-report.py"
 install -m 644 SELF_HOST.md "$stage/$name/SELF_HOST.md"
 install -m 644 GUIDED_JOIN.md "$stage/$name/GUIDED_JOIN.md"
 mkdir -p "$stage/$name/fixtures/compatibility"
@@ -57,8 +58,10 @@ done
   printf 'build_system=%s\n' "$(uname -srvmo)"
   mix --version
   printf 'native_dependencies\n'
+  erl -noshell -eval 'io:format("crypto_library=~p~n", [crypto:info_lib()]), halt().'
   ldd "$stage/$name"/erts-*/bin/beam.smp
   ldd "$stage/$name"/lib/exqlite-*/priv/sqlite3_nif.so
+  ldd "$stage/$name"/lib/crypto-*/priv/lib/crypto.so
 } > "$stage/$name/BUILD_INFO"
 epoch="$(git show -s --format=%ct HEAD)"
 tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \

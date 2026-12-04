@@ -31,7 +31,7 @@ usage: harklight-postgres COMMAND [options]
   verify-roles           check the runtime role cannot own, alter or truncate anything
   status                 report the configured database, service and connection
   migrate [--resume DIR] copy the stopped FORMAT32 store into the empty PostgreSQL database,
-                         validate it and stage identity material; never activates
+                         validate, prepare ranks and stage identity material; never activates
   backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
 
@@ -260,7 +260,7 @@ user_table_count() {
 
 # Privileges the runtime role gets on one schema. Run as the migration role.
 # Objects the migration role creates later get the same data privileges by
-# default; the three lifecycle tables are read-only for the runtime role and
+# default; lifecycle tables are read-only for the runtime role and
 # are re-restricted whenever grants are applied.
 grants_sql() {
   local sch=$1
@@ -273,7 +273,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "$mg_name" IN SCHEMA $sch GRANT USAGE, SELECT,
 DO \$\$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['schema_migrations', 'import_state', 'server_identity'] LOOP
+  FOREACH t IN ARRAY ARRAY['schema_migrations', 'import_state', 'server_identity', 'serve_publication'] LOOP
     IF to_regclass(format('%I.%I', '$sch', t)) IS NOT NULL THEN
       EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %I.%I FROM "$rt_name"', '$sch', t);
     END IF;
@@ -300,7 +300,7 @@ select 'runtime role can ' || p || ' ' || n.nspname || '.' || c.relname
     and c.relkind in ('r','p') and has_table_privilege('$rt_name', c.oid, p);
 select 'runtime role can write lifecycle table ' || n.nspname || '.' || c.relname
   from pg_class c join pg_namespace n on n.oid = c.relnamespace, unnest(array['INSERT','UPDATE','DELETE']) p
-  where n.nspname = '$schema' and c.relname in ('schema_migrations','import_state','server_identity')
+  where n.nspname = '$schema' and c.relname in ('schema_migrations','import_state','server_identity','serve_publication')
     and has_table_privilege('$rt_name', c.oid, p);
 select 'runtime role can create in schema ' || n.nspname from pg_namespace n
   where n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%'
@@ -341,11 +341,12 @@ create trigger t_noop before insert on $sch.t for each row execute function $sch
 create table $sch.schema_migrations(version int);
 create table $sch.import_state(x int);
 create table $sch.server_identity(x int);
+create table $sch.serve_publication(x int);
 $(grants_sql "$sch")
 SQL
   psql_rt >/dev/null -c "insert into $sch.t values (1,'a'); update $sch.t set v='b'; select * from $sch.t; delete from $sch.t" ||
     fail "the runtime role cannot use its granted data privileges"
-  psql_rt >/dev/null -c "select * from $sch.import_state; select * from $sch.schema_migrations; select * from $sch.server_identity" ||
+  psql_rt >/dev/null -c "select * from $sch.import_state; select * from $sch.schema_migrations; select * from $sch.server_identity; select * from $sch.serve_publication" ||
     fail "the runtime role cannot read the lifecycle tables"
   local -a denied=(
     "truncate $sch.t"
@@ -359,6 +360,7 @@ SQL
     "insert into $sch.import_state values (1)"
     "update $sch.schema_migrations set version = 1"
     "delete from $sch.server_identity"
+    "insert into $sch.serve_publication values (1)"
     "drop trigger t_noop on $sch.t"
   )
   for sql in "${denied[@]}"; do
@@ -672,9 +674,9 @@ do_status() {
 # ----------------------------------------------------------- migrate
 
 json_field() {
-  python3 -I -c 'import json,sys
-d = json.loads(sys.argv[1]); v = d.get(sys.argv[2])
-print("" if v is None else v)' "$1" "$2"
+  printf '%s' "$1" | python3 -I -c 'import json,sys
+d = json.load(sys.stdin); v = d.get(sys.argv[1])
+print("" if v is None else v)' "$2"
 }
 
 migrate_failed() {
@@ -719,16 +721,91 @@ migration_step() {
     *)
       [[ "$(json_field "$out" contract_version 2>/dev/null || true)" == 1 ]] || migrate_failed "$step (unexpected output)" "$work_dir" ;;
   esac
-  printf '%s\n' "$out" > "$work_dir/$step.json"
+  migration_save "$work_dir/$step.json" "$out"
   printf '%s' "$out"
+}
+
+# Publish reports and stage markers before the next irreversible stage. In
+# particular, preparation must never precede durable validation evidence.
+migration_save() {
+  printf '%s' "$2" | python3 -I -c '
+import os, sys
+path, text = sys.argv[1], sys.stdin.read()
+tmp = path + ".partial"
+with open(tmp, "w") as f:
+    os.chmod(tmp, 0o600)
+    f.write(text + "\n")
+    f.flush(); os.fsync(f.fileno())
+os.replace(tmp, path)
+fd = os.open(os.path.dirname(path), os.O_RDONLY)
+try: os.fsync(fd)
+finally: os.close(fd)
+' "$1" || migrate_failed "saving migration progress" "$work_dir"
+}
+
+# Status is read-only even after preparation, unlike validate. Bind the live
+# destination and preparation report to the saved validation and pinned receipt.
+verify_migration_stage() {
+  local report_helper="$(cd -- "$(dirname -- "$0")" && pwd)/../libexec/validation-report.py" accounts
+  [[ -f "$report_helper" ]] || report_helper="$(dirname -- "$0")/postgres/validation-report.py"
+  python3 -I "$report_helper" "$work_dir/validate.json" || migrate_failed "saved validation comparison report" "$work_dir"
+  # Check the complete inventory without copying any file before preparation.
+  install_material verify-only || material_failed
+  if [[ "$1" == prepared ]]; then
+    accounts="$(psql_mg -c "SELECT coalesce(json_agg(person_id ORDER BY person_id),'[]'::json) FROM (SELECT DISTINCT person_id FROM harklight.messages WHERE kind='ordinary') AS applicable")" || migrate_failed "preparation account coverage" "$work_dir"
+    migration_save "$work_dir/preparation-accounts.json" "$accounts"
+  fi
+  python3 -I - "$work_dir" "$1" <<'PY_STAGE' || migrate_failed "migration stage identity or preparation report" "$work_dir"
+import json, re, sys
+work, stage = sys.argv[1:]
+def read(name):
+    with open(work + "/" + name) as f: return json.load(f)
+def require(ok):
+    if not ok: raise ValueError("migration stage mismatch")
+try:
+    receipt, validated, status = read("receipt.json"), read("validate.json"), read("status.json")
+    require(receipt.get("contract_version") == 1)
+    for field in ("import_id", "source_sha256", "schema_sha256"):
+        require(isinstance(receipt.get(field), str) and bool(receipt[field]))
+        require(validated.get(field) == status.get(field) == receipt[field])
+    for field in ("source_sha256", "schema_sha256", "validation_sha256"):
+        require(isinstance(validated.get(field), str) and re.fullmatch("[0-9a-f]{64}", validated[field]))
+    for doc, command in ((validated, "validate"), (status, "status")):
+        require(doc.get("contract_version") == 1 and doc.get("command") == command)
+        require(doc.get("phase") == "validated")
+    require(status.get("validation_sha256") == validated["validation_sha256"])
+    if stage == "prepared":
+        prepared = read("prepare-bulk-seen.json")
+        require(prepared.get("contract_version") == 1 and prepared.get("command") == "prepare-bulk-seen")
+        require(prepared.get("phase") == "validated")
+        for field in ("import_id", "source_sha256", "schema_sha256", "validation_sha256"):
+            require(prepared.get(field) == validated[field])
+        accounts = prepared.get("report", {}).get("bulk_seen_preparation")
+        require(isinstance(accounts, list))
+        seen = set()
+        for row in accounts:
+            account = row.get("account")
+            require(isinstance(account, str) and account and account not in seen)
+            seen.add(account)
+            require(row.get("outcome") in ("verified", "reconciled"))
+            require(type(row.get("order_changed")) is bool)
+            require(row["outcome"] != "verified" or not row["order_changed"])
+        applicable = read("preparation-accounts.json")
+        require(isinstance(applicable, list) and all(isinstance(a, str) for a in applicable))
+        require(len(applicable) == len(set(applicable)) and seen == set(applicable))
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    sys.stderr.write("harklight-postgres: saved validation, destination or preparation report is inconsistent or incomplete\n")
+    sys.exit(1)
+PY_STAGE
 }
 
 # Verify the importer's staged identity material against its COMPLETE.json and
 # install only the listed files at their mapped locations. Fail closed.
 install_material() {
-  python3 -I - "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" <<'PY' || return 1
+  python3 -I - "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" "${1:-install}" <<'PY' || return 1
 import hashlib, json, os, shutil, sys
 vpath, mpath, work = sys.argv[1:4]
+verify_only = sys.argv[4] == "verify-only"
 def die(msg):
     sys.stderr.write("harklight-postgres: material check failed: " + msg + "\n"); sys.exit(1)
 def sha(path):
@@ -763,6 +840,8 @@ if os.path.isfile(complete):
 if not os.path.isfile(complete) or sha(complete) != mat["manifest_sha256"]:
     die("COMPLETE.json is missing or does not match its recorded digest")
 c = json.load(open(complete))
+if c.get("files") != mat["files"]:
+    die("COMPLETE.json inventory differs from the saved report")
 for k in ("import_id", "source_sha256", "schema_sha256"):
     if c.get(k) != v.get(k):
         die("COMPLETE.json identity differs from the validated import (" + k + ")")
@@ -778,12 +857,19 @@ for f in mat["files"]:
     if os.path.getsize(src) != f.get("size") or sha(src) != f.get("sha256"):
         die("staged file length or hash differs: " + rel)
     listed[rel] = src
+if len(listed) != len(mat["files"]):
+    die("duplicate material path")
+actual = {os.path.relpath(os.path.join(d, f), root) for d, _, files in os.walk(root) for f in files}
+if actual != set(listed):
+    die("staged tree differs from the complete material inventory")
 missing = sorted(set(mapping) - set(listed))
 if missing:
     die("required material was not staged: " + ", ".join(missing))
 extra = sorted(set(listed) - set(mapping))
 if extra:
     die("staged files outside the export map: " + ", ".join(extra))
+if verify_only:
+    sys.exit(0)
 plan = []
 for rel, src in sorted(listed.items()):
     dest = mapping[rel]
@@ -800,6 +886,34 @@ for src, dest in plan:
     shutil.copyfile(src, tmp); os.chmod(tmp, 0o600); os.replace(tmp, dest)
 print("installed %d file(s); %d already identical" % (len(plan), len(listed) - len(plan)))
 PY
+}
+
+# Persist only entries created here, including the existing parent receiving the
+# first new directory. Unchanged ancestors need only be traversable, not readable.
+migration_create_work_directory() {
+  python3 -I - "$root/migration" <<'PY_SYNC'
+import datetime, os, sys, tempfile
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+parent = os.path.abspath(sys.argv[1])
+missing = []
+path = parent
+while not os.path.isdir(path):
+    missing.append(path)
+    path = os.path.dirname(path)
+for path in reversed(missing):
+    os.mkdir(path, 0o700)
+    sync(path)
+    sync(os.path.dirname(path))
+work = tempfile.mkdtemp(prefix=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ."), dir=parent)
+sync(work)
+sync(parent)
+print(work)
+PY_SYNC
 }
 
 # Prove the old Server is stopped on every invocation, resume included:
@@ -829,7 +943,7 @@ require_importer() {
 import json, sys
 try:
     d = json.loads(sys.argv[1])
-    need = {"export", "verify", "import", "status", "validate"}
+    need = {"export", "verify", "import", "status", "validate", "prepare-bulk-seen"}
     ok = (d.get("contract_version") == 1 and d.get("command") == "capabilities"
           and d.get("migration_ready") is True and need <= set(d.get("commands", [])))
 except Exception:
@@ -922,9 +1036,7 @@ do_migrate() {
     [[ -d "$work_dir/backup" ]] || fail "$work_dir is not a migration work directory"
   else
     [[ "$(user_table_count)" == 0 ]] || fail "the PostgreSQL database already holds objects; a migration needs an empty, unpublished destination"
-    mkdir -m 700 -p -- "$root/migration"
-    work_dir="$(mktemp -d "$root/migration/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
-    chmod 700 "$work_dir"
+    work_dir="$(migration_create_work_directory)" || fail "could not create durable migration work directory"
   fi
   note "migration work directory: $work_dir"
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
@@ -988,14 +1100,25 @@ PY
     out="$(migration_step validate validate --bundle "$bundle" --receipt "$receipt")"
     validation_sha="$(json_field "$out" validation_sha256)"
     [[ "$validation_sha" =~ ^[0-9a-f]{64}$ ]] || migrate_failed "validate (no validation digest)" "$work_dir"
-    : > "$work_dir/done.validate"
+    migration_step status status --receipt "$receipt" >/dev/null
+    verify_migration_stage validated
+    migration_save "$work_dir/done.validate" '{}'
     note "validation passed ($validation_sha)"
   fi
+  # Always use status on resume: after preparation starts, import/validate
+  # intentionally refuse. Repeat preparation to recover a lost response or a
+  # partially prepared account set; never treat a local marker as proof.
+  migration_step status status --receipt "$receipt" >/dev/null
+  verify_migration_stage validated
+  migration_step prepare-bulk-seen prepare-bulk-seen --bundle "$bundle" --receipt "$receipt" >/dev/null
+  verify_migration_stage prepared
+  confirm_source >/dev/null
+  note "Bulk Seen preparation passed; account outcomes: $work_dir/prepare-bulk-seen.json"
   "$0" apply-grants --root "$root" --state "$state" --pg-bin "$pg_bin" >/dev/null || migrate_failed "apply-grants" "$work_dir"
   "$0" verify-roles --root "$root" --state "$state" --pg-bin "$pg_bin" >/dev/null || migrate_failed "verify-roles" "$work_dir"
   if ! out="$(install_material)"; then material_failed; fi
   note "identity material verified: $out"
-  note "The destination is imported and validated. It has NOT been activated; server.env was not changed and Harklight Server was not started."
+  note "The destination is imported, validated and prepared. It has NOT been activated; server.env was not changed and Harklight Server was not started."
   note "Activation is not part of this command and is not available yet."
 }
 
