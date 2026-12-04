@@ -98,7 +98,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end
 
         source_path = Path.join(fixture.root, "relay.sqlite3")
-        retained_answer = if answer_target, do: commit_source_original_answer(fixture, answer_target)
+        {retained_answer, retained_refusal} =
+          if answer_target, do: commit_source_original_answers(fixture, answer_target), else: {nil, nil}
         advisory = seed_advisory(source_path, if(epoch == 1, do: 258, else: 1))
         seed_historical_messages(source_path)
         seed_long_conversation(source_path)
@@ -715,6 +716,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_complete_report(db, identity, bundle, root, config, epoch, advisory)
         if retained_answer do
           verify_imported_original_answer(fixture, retained_answer)
+          verify_imported_original_answer(fixture, retained_refusal)
           assert :crypto.hash(:sha256, File.read!(source_path)) == source_hash
           assert {:ok, ^manifest, ^sealed_summary} = Bundle.verify(bundle)
         end
@@ -1187,12 +1189,34 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         }
       }
 
-      assert {:ok, line} = Relay.request_line(relay, origin, JSON.encode!(frame) <> "\n")
-      assert {:ok, %{"type" => "ok", "seq" => seq}} = JSON.decode_line(line)
-      %{person: person, device: device, item: "i#{seq}"}
+      value = "approved"
+      due_at = Agent.get(fixture.clock, & &1) + 3_600_000
+      refusal_message = Map.merge(frame["message"], %{
+        "message_id" => "synthetic-retained-default-refusal",
+        "title" => "Synthetic retained default refusal",
+        "message_type" => "request",
+        "answer_ui" => %{
+          "schema" => "attention-client.actions/1",
+          "actions" => [%{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => value}]
+        },
+        "default" => %{"at" => due_at, "value" => value}
+      })
+      refusal_frame = %{frame |
+        "op_id" => "c809ab25-7bdf-4744-aefe-b26aafdbee30",
+        "message" => refusal_message}
+      send_target = fn command, key ->
+        assert {:ok, line} = Relay.request_line(relay, origin, JSON.encode!(command) <> "\n")
+        assert {:ok, %{"type" => "ok", "seq" => seq}} = JSON.decode_line(line)
+        %{person: person, device: device, item: "i#{seq}", key: key,
+          message_key: {person, command["message"]["sender_id"], command["message"]["message_id"]}}
+      end
+
+      success = send_target.(frame, "7c07d4d8-adaa-44d4-9767-944b12b04859")
+      refusal = send_target.(refusal_frame, "7839f554-1b41-4922-ae0d-b188c1bc02ef")
+      {success, refusal, due_at, value}
     end
 
-    defp commit_source_original_answer(fixture, %{person: person, device: device, item: item} = target) do
+    defp commit_source_original_answers(fixture, {success, refusal, due_at, value}) do
       alias AttentionServer.{DeviceMigration, Store}
       alias AttentionServer.Store.AuthSchema
 
@@ -1200,61 +1224,92 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       # commits the auth activation before attaching the existing change log.
       assert {:ok, store} = Store.open_relay(Path.join(fixture.root, "relay.sqlite3"))
       try do
-        assert {:ok, %{minimum_generation: 1}} = AuthSchema.initialize(store.db, store.engine, [device])
+        assert {:ok, %{minimum_generation: 1}} =
+          AuthSchema.initialize(store.db, store.engine, [success.device])
       after
         :ok = Store.close(store)
       end
 
+      accepted_at = Agent.get(fixture.clock, & &1)
       assert {:ok, relay} = CompatibilityScenarios.start(fixture, deployment_mode: :self_hosted)
 
       try do
-        key = "7c07d4d8-adaa-44d4-9767-944b12b04859"
-        path = ["items", item, "answer"]
-        body = %{"request_revision" => 1}
-        conn = original_answer_request(fixture, item, key)
-        db = :sys.get_state(relay).store.db
-        assert {:ok, ^person, "legacy"} = DeviceMigration.phase(db, device)
-        assert {:ok, nil} = Idempotency.lookup_retained(db, person, key)
+        opts = Router.init(relay: relay, deployment_mode: :self_hosted)
+        %{person: person, device: device, item: item} = success
+        assert {:ok, ^person, "legacy"} =
+          DeviceMigration.phase(:sys.get_state(relay).store.db, device)
 
-        assert %{status: 200, resp_body: original} = response =
-          Router.call(conn, Router.init(relay: relay, deployment_mode: :self_hosted))
+        {success, response} = capture_source_original_answer(fixture, relay, opts, success, 200)
         assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
         assert {:ok, %{"item" => %{"item_id" => ^item,
           "terminal" => %{"state" => "answered", "answer" => %{"kind" => "no_comment"}}}}} =
-          JSON.decode_line(original <> "\n")
+          JSON.decode_line(success.original <> "\n")
+        assert %{kind: "no_comment"} = success.terminal
 
-        digest = Idempotency.digest("POST", path, body)
-        conflicting_digest = Idempotency.digest("POST", path, %{"request_revision" => 2})
-        assert {:ok, %{digest: ^digest, status: status, body: ^original, original_response: true}} =
-          Idempotency.lookup_retained(db, person, key)
-        assert status == response.status
+        # Advance logical time while the scheduled wall-clock sweep is still pending.
+        Agent.update(fixture.clock, fn _ -> due_at end)
+        assert is_nil(:sys.get_state(relay).store.engine.messages[refusal.message_key].terminal)
+        {refusal, response} = capture_source_original_answer(fixture, relay, opts, refusal, 409)
+        assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+        assert [request_id] = Plug.Conn.get_resp_header(response, "request-id")
+        assert {:ok, %{"error" => "already_answered", "retryable" => false, "request_id" => ^request_id}} =
+          JSON.decode_line(refusal.original <> "\n")
+        assert %{state: "answered", by: "default", actor_kind: :server, actor: nil, op_id: nil,
+          answer: ^value, at: ^due_at} = refusal.terminal
 
-        Map.merge(target, %{key: key, digest: digest, conflicting_digest: conflicting_digest,
-          status: status, original: original})
+        {success, Map.put(refusal, :request_id, request_id)}
       after
         GenServer.stop(relay)
+        Agent.update(fixture.clock, fn _ -> accepted_at end)
       end
+    end
+
+    defp capture_source_original_answer(fixture, relay, opts, target, status) do
+      %{person: person, item: item, key: key, message_key: message_key} = target
+      path = ["items", item, "answer"]
+      before = :sys.get_state(relay).store
+      assert {:ok, nil} = Idempotency.lookup_retained(before.db, person, key)
+      assert %{status: ^status, resp_body: original} = response =
+        fixture |> original_answer_request(item, key) |> Router.call(opts)
+
+      digest = Idempotency.digest("POST", path, %{"request_revision" => 1})
+      conflicting_digest = Idempotency.digest("POST", path, %{"request_revision" => 2})
+      store = :sys.get_state(relay).store
+      assert {:ok, %{digest: ^digest, status: ^status, body: ^original, original_response: true}} =
+        Idempotency.lookup_retained(store.db, person, key)
+      assert {:ok, nil} = Idempotency.lookup(store, person, key)
+
+      receipt = Map.merge(target, %{digest: digest, conflicting_digest: conflicting_digest,
+        status: status, original: original, terminal: store.engine.messages[message_key].terminal})
+      {receipt, response}
     end
 
     defp verify_imported_original_answer(fixture, receipt) do
       alias AttentionServer.Repository.Postgres.SeenAnswer
 
-      %{person: person, device: device, item: item, key: key, status: status, original: original} = receipt
+      %{person: person, device: device, item: item, key: key, status: status, original: original, terminal: terminal} = receipt
       digest = Base.decode16!(receipt.digest, case: :lower)
       conflicting_digest = Base.decode16!(receipt.conflicting_digest, case: :lower)
       at = System.system_time(:millisecond)
-      assert {:ok, %{rows: [[^conflicting_digest, expires, false]]}} = Transaction.query("""
+      assert {:ok, %{rows: recent}} = Transaction.query("""
         SELECT digest, expires_at_ms, original_response FROM harklight.operation_receipts
         WHERE person_id=$1 AND origin_key='' AND operation_key=$2 AND namespace='client_idempotency'
         """, [person, key])
-      assert expires > at
+      case status do
+        200 ->
+          assert [[^conflicting_digest, expires, false]] = recent
+          assert expires > at
+
+        409 ->
+          assert recent == []
+      end
 
       conn = original_answer_request(fixture, item, key)
       replay = fn key, hash ->
         Transaction.run([], fn _ ->
           assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
             Auth.device(conn, {:postgres, :self_hosted})
-          assert {:ok, %{record: %{terminal: %{state: "answered", kind: "no_comment"}}}, :retained} =
+          assert {:ok, %{record: %{terminal: ^terminal}}, :retained} =
             SeenAnswer.lock_certificate_target(actor, :self_hosted, item)
           Operations.lookup_person_client(person, key, hash, at, fn _ ->
             flunk("an imported original response must not reproject")
@@ -1268,8 +1323,17 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, nil} = replay.("a012a37e-a157-4c79-8d49-e143e59d611b", digest)
       assert original_answer_rows(person, key) == before
 
+      transport_id = "synthetic-import-replay"
+      conn = Plug.Conn.put_resp_header(conn, "request-id", transport_id)
       assert %{status: ^status, resp_body: ^original} = response =
         Writes.respond(conn, {:ok, status, body, true})
+      assert [^transport_id] = Plug.Conn.get_resp_header(response, "request-id")
+      if status == 409 do
+        request_id = receipt.request_id
+        refute request_id == transport_id
+        assert {:ok, %{"error" => "already_answered", "request_id" => ^request_id}} =
+          JSON.decode_line(response.resp_body <> "\n")
+      end
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
     end
