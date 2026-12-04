@@ -18,4 +18,25 @@ defmodule AttentionServer.BrowserOrigin do
   @doc "Whether the request carries exactly one `Origin` header equal to `expected/2`."
   @spec exact?(Plug.Conn.t(), map()) :: boolean()
   def exact?(conn, opts), do: Plug.Conn.get_req_header(conn, "origin") == [expected(conn, opts)]
+
+  def normalize(nil), do: nil
+
+  def normalize(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: "https", host: host, port: port, userinfo: nil, query: nil, fragment: nil} =
+          uri
+      when is_binary(host) and is_integer(port) and port in 1..65_535 and
+             uri.path in [nil, "", "/"] ->
+        if Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}\z/, host) do
+          if port == 443, do: "https://#{host}", else: "https://#{host}:#{port}"
+        else
+          :invalid
+        end
+
+      _ ->
+        :invalid
+    end
+  end
+
+  def normalize(_), do: :invalid
 end
