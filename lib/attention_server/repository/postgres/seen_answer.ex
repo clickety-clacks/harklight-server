@@ -51,7 +51,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
              is_binary(item) do
     with true <- Repo.in_transaction?() || {:error, :transaction_required},
          {:ok, receipt_lane} <- Certificates.lock_recipient_device(actor, mode),
-         :ok <- Settings.lock_active(person),
+         :ok <- Settings.lock_client_write(person),
          true <- not String.contains?(item, <<0>>) || {:error, :not_found},
          {:ok, row} <- OrdinarySeen.lock_target(person, item),
          :ok <- visible(row.record) do
@@ -75,24 +75,28 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
         })
         |> Base.decode16!(case: :lower)
 
-      Operations.execute_client(
-        {person, "", key},
-        digest,
-        at,
-        fn ->
-          with {:ok, frame} <-
-                 Writes.recipient_answer_frame(
-                   row.record, key, sender, external, revision, {:comment, comment}
-                 ),
-               {:ok, _seq} <- persist_explicit(row, actor, frame, at) do
+      frame = fn ->
+        Writes.recipient_answer_frame(row.record, key, sender, external, revision, {:comment, comment})
+      end
+
+      project = fn
+        %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
+        _ -> {:error, :receipt_unavailable}
+      end
+
+      if Engine.due_default?(row.record, at) do
+        with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
+             {:ok, command} <- frame.() do
+          sweep_explicit_default(row, actor, command, at)
+        end
+      else
+        Operations.execute_client({person, "", key}, digest, at, fn ->
+          with {:ok, command} <- frame.(),
+               {:ok, _seq} <- persist_explicit(row, actor, command, at) do
             {:ok, 200, %{"item_id" => item}}
           end
-        end,
-        fn
-          %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
-          _ -> {:error, :receipt_unavailable}
-        end
-      )
+        end, project)
+      end
     else
       {:ok, _row, :retained} -> {:error, :unsupported}
       {:error, _} = error -> error

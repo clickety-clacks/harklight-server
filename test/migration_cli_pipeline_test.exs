@@ -1153,7 +1153,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       alias AttentionServer.ClientAPI.{Resources, Writes}
       alias AttentionServer.Repository.RecipientItems
       alias AttentionServer.Repository.Postgres.{
-        AgentMessage, Attributes, BaselineRanks, InboxCounts, OrdinarySeen, SeenAnswer,
+        AgentMessage, Attributes, BaselineRanks, InboxCounts, Operations, OrdinarySeen, SeenAnswer,
         SelectedRankView, Settings, Transaction
       }
 
@@ -1172,8 +1172,24 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       if mode == :comment do
         assert {:error, :stale_request} = Transaction.run([], fn _ -> comment.(2, text, at) end)
-        assert {:error, :unsupported} =
-          Transaction.run([], fn _ -> comment.(1, text, @selected_default_at) end)
+        assert {:error, :stale_request} =
+          Transaction.run([], fn _ -> comment.(2, text, @selected_default_at) end)
+        assert selected_seen_rows() == before
+      end
+
+      if mode == :due_default do
+        assert {:error, :certificate_receipt_conflict_fixture} = Transaction.run([], fn _ ->
+          assert :ok = Settings.lock_client_write(person)
+          other_digest = :binary.copy(<<1>>, 32)
+          assert {:ok, {200, %{}, false}} = Operations.execute_client(
+            {person, "", op}, other_digest, at - 1,
+            fn -> {:ok, 200, %{"settings" => true}} end,
+            fn %{"settings" => true} -> {:ok, %{}} end)
+          stored = selected_seen_rows()
+          assert {:error, :idempotency_conflict} = comment.(1, text, at)
+          assert selected_seen_rows() == stored
+          {:error, :certificate_receipt_conflict_fixture}
+        end)
         assert selected_seen_rows() == before
       end
 
@@ -1210,8 +1226,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           :due_default ->
             assert {:ok, :not_due} = SeenAnswer.sweep_explicit_default(row, actor, frame, at - 1)
             assert {:error, :unsupported} = SeenAnswer.persist_explicit(row, actor, frame, at)
-            assert {:ok, {:closed, expected.refused_terminal}} ==
-              SeenAnswer.sweep_explicit_default(row, actor, frame, at)
+            # Reject even a transient receipt reservation in this transaction.
+            assert {:ok, _} = Transaction.query("""
+              ALTER TABLE harklight.operation_receipts
+              ADD CONSTRAINT fixture_default_no_reservation CHECK (status <> 0) NOT VALID
+              """, [])
+            assert {:ok, {:closed, expected.refused_terminal}} == comment.(1, text, at)
             verify_default_receipts_and_origin(actor, row, op, expected.origin_entry)
 
           :no_comment_due_default ->

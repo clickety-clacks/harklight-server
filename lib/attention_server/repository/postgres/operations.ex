@@ -52,6 +52,23 @@ defmodule AttentionServer.Repository.Postgres.Operations do
     end
   end
 
+  # The caller must hold the person write lock across this lookup and any
+  # receipt-free transition that follows a miss.
+  def lookup_person_client(person, key, digest, at_ms, project) when is_function(project, 1) do
+    if Repo.in_transaction?() do
+      with {:ok, nil} <- retained(person, "", key, digest, at_ms, project) do
+        case lookup([person, "", @recent, key], digest, at_ms) do
+          {:ok, {status, evidence, false}} -> project_recent(status, evidence, true, project)
+          {:ok, nil} -> {:ok, nil}
+          {:ok, _} -> {:error, :receipt_unavailable}
+          {:error, _} = error -> error
+        end
+      end
+    else
+      {:error, :transaction_required}
+    end
+  end
+
   # Native web writes retain the original response. The caller holds the
   # person lock across both receipt namespaces and the settings update.
   def execute_native_client({person, key}, digest, at_ms, write, project) do
@@ -63,22 +80,13 @@ defmodule AttentionServer.Repository.Postgres.Operations do
   end
 
   defp native_receipt(person, key, digest, at_ms, write, project) do
-    with {:ok, nil} <- retained(person, "", key, digest, at_ms, project) do
-      case lookup([person, "", @recent, key], digest, at_ms) do
-        {:ok, nil} ->
-          execute({person, "", @retained, key}, digest, at_ms, nil, fn ->
-            with {:ok, status, body} <- write.(),
-                 :ok <- save_original_body(person, key, digest, status, body, at_ms) do
-              {:ok, status, body}
-            end
-          end)
-
-        {:ok, {status, evidence, false}} ->
-          project_recent(status, evidence, true, project)
-
-        {:ok, _} -> {:error, :receipt_unavailable}
-        {:error, _} = error -> error
-      end
+    with {:ok, nil} <- lookup_person_client(person, key, digest, at_ms, project) do
+      execute({person, "", @retained, key}, digest, at_ms, nil, fn ->
+        with {:ok, status, body} <- write.(),
+             :ok <- save_original_body(person, key, digest, status, body, at_ms) do
+          {:ok, status, body}
+        end
+      end)
     end
   end
 

@@ -1279,7 +1279,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert head == 4 + length(stamped)
     end
 
-    test "due defaults match FORMAT32 for Seen and unqualified no-comment commands" do
+    test "due defaults match FORMAT32 for Seen, no-comment and certificate comment commands" do
       alias AttentionServer.{ChangeLog, Engine, JSON, Message, Placement}
       alias AttentionServer.ClientAPI.{BulkSeen, Resources}
       alias AttentionServer.Migration.ImportAnswers
@@ -1289,8 +1289,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       handle = "4f9966fa-a087-4ff7-9f0b-0adbd8bddacf"
       op = "5ec69f15-ad3b-4e00-9dff-7c52f2920db1"
       answer = %{"acknowledgment" => "seen"}
+      comment = "Synthetic certificate comment after the deadline"
 
-      for kind <- [:seen, :answer, :no_comment] do
+      for kind <- [:seen, :answer, :no_comment, :certificate_comment] do
         person = "seen-default-person-#{kind}"
         origin = "seen-default-origin-#{kind}"
         device = "seen-default-reader-#{kind}"
@@ -1322,21 +1323,27 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           :seen -> Map.put(frame, "type", "message_open")
           :answer -> Map.merge(frame, %{"type" => "answer", "answer" => answer, "answer_path" => "choice"})
           :no_comment -> %{"type" => "answer_no_comment", "request_id" => id, "request_revision" => 2}
+          :certificate_comment ->
+            Map.merge(frame, %{"type" => "answer", "answer" => comment, "answer_path" => "comment"})
         end
         {expected, reply} = Engine.request_command(engine, device, command, at)
-        {outcome, second_outcome} =
+        {outcome, second_result} =
           case kind do
             :seen ->
               assert BulkSeen.outcome(reply) == :marked
-              {:marked, :ineligible}
+              {:marked, {:ok, :ineligible}}
 
             :answer ->
               assert BulkSeen.outcome(reply) == :ineligible
-              {:ineligible, :ineligible}
+              {:ineligible, {:ok, :ineligible}}
 
             :no_comment ->
               assert {:error, "closed", nil, projection} = reply
-              {{:closed, projection}, :not_due}
+              {{:closed, projection}, {:ok, :not_due}}
+
+            :certificate_comment ->
+              assert {:error, "closed", nil, projection} = reply
+              {{:closed, projection}, {:error, :unsupported}}
           end
         expected_terminal = expected.messages[key].terminal
         assert %{actor_kind: :server, actor: nil, op_id: nil, by: "default", seq: 2} =
@@ -1375,10 +1382,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
         run = fn ->
           Transaction.run([], fn _ ->
-            if kind == :no_comment do
-              SeenAnswer.sweep_no_comment_default(item, actor, command, at)
-            else
-              OrdinarySeen.apply(actor, item, 1, op, at)
+            case kind do
+              :no_comment -> SeenAnswer.sweep_no_comment_default(item, actor, command, at)
+              :certificate_comment ->
+                SeenAnswer.apply_certificate_comment(actor, :self_hosted, item, 1, comment, op, at)
+              _ -> OrdinarySeen.apply(actor, item, 1, op, at)
             end
           end)
         end
@@ -1409,8 +1417,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         end
         receipts_before = engine_receipts.()
         assert {:ok, ^outcome} = run.()
-        assert {:ok, ^second_outcome} = run.()
-        if kind == :no_comment do
+        assert ^second_result = run.()
+        if kind in [:no_comment, :certificate_comment] do
           assert {:ok, %{rows: []}} = Transaction.query("""
             SELECT 1 FROM harklight.operation_receipts WHERE person_id=$1
             """, [person])
@@ -1591,7 +1599,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           end
 
           assert_row_locked.("SELECT key FROM harklight.principals WHERE key=$1 FOR UPDATE NOWAIT", device)
-          assert_row_locked.("SELECT id FROM harklight.people WHERE id=$1 FOR UPDATE NOWAIT", person)
+          assert_row_locked.("SELECT id FROM harklight.people WHERE id=$1 FOR SHARE NOWAIT", person)
 
           for phase <- ["legacy", "pending"] do
             put_certificate_fact("harklight_migration_roster", device, [device, person, phase])
