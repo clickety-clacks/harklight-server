@@ -93,6 +93,8 @@ def inspect(work):
         'unset HARKLIGHT_MIGRATOR_URL HARKLIGHT_MIGRATOR_PASSWORD_FILE HARKLIGHT_MIGRATOR_CA_FILE',
         'export ATTENTION_SERVER_ENABLE=1', 'export ATTENTION_SERVER_STORE_BACKEND=postgres',
         'export ATTENTION_SERVER_POSTGRES_SERVE_MODE=isolated',
+        'export ATTENTION_SERVER_BIND=127.0.0.1',
+        'export ATTENTION_SERVER_DASHBOARD_BIND=127.0.0.1',
         'export ATTENTION_SERVER_POSTGRES_IDENTITY_FILE=' + shlex.quote(str(work / 'serve-identity.json')),
         # READY_FILE is derived by the launcher from real INVOCATION_ID only.
         'unset ATTENTION_SERVER_POSTGRES_READY_FILE', '',

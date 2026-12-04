@@ -38,6 +38,9 @@ usage: harklight-postgres COMMAND [options]
                          validate, prepare ranks and stage identity material; never activates
   publish --resume DIR   publish the prepared destination using its pinned candidate;
                          never selects a package or starts the Server (readiness-gated)
+  serve --resume DIR     start/check the isolated candidate for at most 15 minutes (readiness-gated)
+  serve-status --resume DIR  check this invocation's startup receipt
+  stop-candidate --resume DIR  stop the candidate; preserve destination for repair
   backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
 
@@ -1283,6 +1286,22 @@ PY_PUBLICATION_ID
   note "Publication matches runtime-role status. The Server remains stopped; no package was selected."
 }
 
+do_serve() {
+  [[ -n "$resume_dir" && "$resume_dir" = /* ]] || fail "serve requires an absolute --resume directory"
+  local helper here work_dir="$resume_dir"
+  here="$(cd -- "$(dirname -- "$0")" && pwd)"
+  if [[ -f "$here/../libexec/runtime-launcher.py" ]]; then helper="$here/../libexec/runtime-launcher.py"
+  else helper="$here/postgres/runtime-launcher.py"; fi
+  if [[ "$1" == start ]]; then
+    migrate_setup
+    require_importer publication
+    confirm_source >/dev/null
+  fi
+  # The helper rechecks the exact original hold, candidate and active publication.
+  # Stop remains available even when a failed runtime cannot read PostgreSQL.
+  python3 -I -B "$helper" "$1" "$work_dir"
+}
+
 # ------------------------------------------------------- backup / restore
 
 format32_recovery() {
@@ -1545,6 +1564,9 @@ case "$cmd" in
   stage-package) do_stage_package ;;
   migrate) do_migrate ;;
   publish) do_publish ;;
+  serve) do_serve start ;;
+  serve-status) do_serve status ;;
+  stop-candidate) do_serve stop ;;
   backup) do_backup ;;
   restore) do_restore ;;
   *) usage ;;

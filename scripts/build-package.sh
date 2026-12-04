@@ -33,6 +33,7 @@ install -m 644 scripts/postgres/installed-material.py "$stage/$name/libexec/inst
 install -m 644 scripts/postgres/serve-handoff.py "$stage/$name/libexec/serve-handoff.py"
 install -m 644 scripts/postgres/serve-driver.py "$stage/$name/libexec/serve-driver.py"
 install -m 644 scripts/postgres/runtime-handoff.py "$stage/$name/libexec/runtime-handoff.py"
+install -m 644 scripts/postgres/runtime-launcher.py "$stage/$name/libexec/runtime-launcher.py"
 install -m 644 scripts/postgres/validation-report.py "$stage/$name/libexec/validation-report.py"
 install -m 644 SELF_HOST.md "$stage/$name/SELF_HOST.md"
 install -m 644 GUIDED_JOIN.md "$stage/$name/GUIDED_JOIN.md"

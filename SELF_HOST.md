@@ -838,11 +838,11 @@ inventory, original configuration and installed material. It preserves the
 original `server.env`; the overlay selects PostgreSQL isolated mode and runtime
 credentials, and excludes migration credentials. Provider suppression must be
 enforced by the isolated Server supervision tree before any worker starts.
-The helper does not install or start a unit, and the supported runtime launcher
-is still being integrated.
+The helper itself does not install or start a unit. The readiness-gated isolated
+launcher below composes it with the separate candidate unit.
 
 After the cutoff exists, missing or changed configuration is a repair-forward
-failure; it is never recreated by the helper. Each future supported systemd
+failure; it is never recreated by the helper. Each supported systemd
 invocation uses its actual `INVOCATION_ID` for `attempts/INVOCATION_ID/ready.json`.
 Startup acceptance requires the current service MainPID and InvocationID, a
 matching publication and candidate, and a running executable inside the verified
@@ -1113,3 +1113,35 @@ sync. APNs `attention.server` carries the same persisted identity.
 
 The Server no longer reads a `client_api_v2` entry; one left in the file from
 an earlier release is ignored.
+
+### Isolated migration candidate launcher
+
+The readiness-gated `harklight-postgres serve --resume /absolute/migration/work`
+uses the staged candidate's foreground `bin/attention_server start`, in a separate
+`harklight-migration-candidate.service` user unit. It preserves the original
+service's durable hold and never changes `current` or enables either service at
+boot. The package must support the reviewed PostgreSQL startup contract; the
+current migration capability remains false until the complete isolated path is
+reviewed. These commands are not a production migration announcement.
+
+Before installing the candidate unit, the launcher rechecks the original backup,
+candidate, installed material and exact active publication, then syncs the
+possibly-served cutoff and immutable runtime overlay. It keeps original TLS and
+origin settings, binds device and web listeners to loopback, and selects the
+provider-free isolated backend. Real-client access needs the separately approved
+rehearsal connection plan. The unit carries no migrator connection configuration.
+Each invocation derives a private readiness path from systemd's actual
+InvocationID, and acceptance checks its MainPID, running package and publication.
+A lost startup response is recovered by checking the existing invocation, not
+restarting it or assuming that no client wrote.
+
+The candidate has a 15-minute hard lifetime, no automatic restart, and a
+30-second whole-process-group stop limit. Keep its run within the booked slot.
+Use `harklight-postgres serve-status --resume /absolute/migration/work` to check
+the current receipt and `harklight-postgres stop-candidate --resume
+/absolute/migration/work` to stop and verify a zero MainPID. A failed readiness
+check attempts that same stop and preserves the destination. Always record the
+final stop check; a command timeout alone is not teardown evidence. Once the
+cutoff exists, repair forward; do not use backup restore to undo a possible
+client write. The full installer-managed and actual-client rehearsal remains a
+separate acceptance gate.
