@@ -175,12 +175,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         read_opts = Router.init(relay: nil, repository: :postgres, auth: :device,
           deployment_mode: :self_hosted, shared_messages: true, groups: true)
         verify_device_views(fixture, read_opts, device_views)
+        browser = history["browser_dismissal"]
+        browser_opts = stage_browser_dismissal_session(browser)
+        for %{path: path, key: key, expected: expected} <- browser.cases do
+          assert dismissal_replay(path, browser.cookie, browser.origin, key, browser_opts) == expected
+        end
 
-        verify_bulk_seen_preparation(fixture, args, stable_digest, repo_options)
         progress_path = "/v2/items/#{history["progress_item"]}"
-        progress_after_preparation = reopened_progress_view(fixture, progress_path)
+        {progress_after_preparation, reopened_browser} =
+          reopened_preparation_views(fixture, progress_path, browser)
+        verify_bulk_seen_preparation(fixture, args, stable_digest, repo_options)
         prepared_views = Map.replace!(device_views, {:progress, progress_path, nil}, progress_after_preparation)
         verify_device_reads(fixture, read_opts, history, shared_profiles, group_views, prepared_views)
+        verify_browser_dismissal(reopened_browser, browser_opts)
         verify_rank_basis(hidden_entry, hd(history["people"]))
         verify_hidden_entry(hidden_entry)
         verify_mixed_seen(fixture, seen_fixture, fallback)
@@ -1630,8 +1637,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       if origin, do: Plug.Conn.put_req_header(conn, "origin", origin), else: conn
     end
 
-    defp verify_browser_dismissal(%{cases: cases, cookie: cookie, origin: origin,
-                                  person: person, key: key, principal: principal, me: expected_me}) do
+    defp stage_browser_dismissal_session(%{origin: origin, person: person, key: key, principal: principal}) do
       alias AttentionServer.Repository.Postgres.{Identities, Transaction}
       # This FORMAT32 fixture predates durable browser sessions. Keep its real
       # cookie and owner revision for the authority comparison; stage only that
@@ -1642,8 +1648,23 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         SELECT $1,person_id,key,'browser',revision FROM harklight.principals
         WHERE person_id=$2 AND key=$3 AND revision=$4 AND kind='owner'
         """, [principal.session_id, person, key, principal.owner_revision])
-      opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin},
+      Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, origin},
         deployment_mode: :self_hosted, shared_messages: true, groups: true)
+    end
+
+    defp dismissal_replay(path, cookie, origin, key, opts) do
+      response = browser_dismiss_request(path, cookie, origin, key) |> Router.call(opts)
+      assert response.status == 200
+      assert Plug.Conn.get_resp_header(response, "idempotent-replayed") == ["true"]
+      group_view(response)
+    end
+
+    defp dismissal_placement(%{body: body}),
+      do: {body["rev"], body["item"]["rev"], get_in(body, ["item", "rank", "group"])}
+
+    defp verify_browser_dismissal(%{cases: cases, cookie: cookie, origin: origin,
+                                  person: person, key: key, me: expected_me}, opts) do
+      alias AttentionServer.Repository.Postgres.{Identities, Transaction}
       for %{path: path, key: suffix, expected: expected, changed?: changed?} <- cases do
         # Verify the authorized, imported current Item before receipt rendering.
         # Keep these stages explicit so a failed read names its boundary rather
@@ -1662,10 +1683,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert projected["item"]["request_revision"] == 2
         encoded_size = projected |> JSON.encode_stream() |> Enum.reduce(0, &(byte_size(&1) + &2))
         assert encoded_size > AttentionServer.LargeData.inline_limit()
-        replay = browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts)
-        assert replay.status == 200
-        assert group_view(replay) == expected
-        assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
+        replay = dismissal_replay(path, cookie, origin, suffix, opts)
+        assert dismissal_placement(replay) == dismissal_placement(expected)
+        assert replay == expected
         assert %{status: 403} = browser_dismiss_request(path, cookie, nil, "9") |> Router.call(opts)
         assert %{status: 403} = browser_dismiss_request(path, cookie, "https://wrong.example.test", "9") |> Router.call(opts)
         assert %{status: 401} = browser_dismiss_request(path, nil, origin, "9") |> Router.call(opts)
@@ -1675,7 +1695,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert %{status: 401} = browser_dismiss_request(path, cookie, origin, "9") |> Router.call(opts)
           {:error, :synthetic_drift}
         end)
-        assert browser_dismiss_request(path, cookie, origin, suffix) |> Router.call(opts) |> group_view() == expected
+        assert dismissal_replay(path, cookie, origin, suffix, opts) == expected
         fresh_key = if changed?, do: "4", else: "3"
         fresh = browser_dismiss_request(path, cookie, origin, fresh_key, 2) |> Router.call(opts) |> group_view()
         assert fresh.status == 200
@@ -2139,8 +2159,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       views
     end
 
-    defp reopened_progress_view(fixture, path) do
-      copy = Path.join(Path.dirname(fixture.root), "prepared-progress-oracle")
+    defp reopened_preparation_views(fixture, path, browser) do
+      copy = Path.join(Path.dirname(fixture.root), "prepared-format32-oracle")
       File.cp_r!(fixture.root, copy)
       {:ok, relay} = CompatibilityScenarios.start(%{fixture | root: copy})
 
@@ -2148,9 +2168,33 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         opts = Router.init(relay: relay, auth: :device)
         response = fixture |> device_conn(:progress, path) |> Router.call(opts)
         assert %{status: 200, body: %{"item" => %{"progress_dismissed" => true}}} = group_view(response)
-        read_view(response)
+        {read_view(response), reopened_browser_dismissal(relay, browser)}
       after
         GenServer.stop(relay)
+      end
+    end
+
+    defp reopened_browser_dismissal(relay, %{cookie: cookie, origin: origin,
+                                            principal: principal, cases: cases} = browser) do
+      alias AttentionServer.{DashboardBackend, DashboardBrowserSession}
+      assert {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+
+      try do
+        # The fixture session is volatile. Restore it without changing the
+        # owner, receipt, or account state on the reopened source.
+        session = %{person: principal.person, key: principal.key, revision: principal.owner_revision}
+        :sys.replace_state(sessions, &put_in(&1.sessions[principal.session_id], session))
+        backend = {DashboardBackend, %DashboardBackend{relay: relay, sessions: sessions}}
+        opts = Router.init(relay: relay, auth: {:browser, backend, origin})
+
+        cases = Enum.map(cases, fn %{path: path, key: key} = entry ->
+          %{entry | expected: dismissal_replay(path, cookie, origin, key, opts)}
+        end)
+        me = Plug.Test.conn(:get, "/v2/me") |> Plug.Conn.put_req_cookie("__Host-harklight", cookie)
+          |> Router.call(opts) |> group_view()
+        %{browser | cases: cases, me: me}
+      after
+        GenServer.stop(sessions)
       end
     end
 
@@ -2248,7 +2292,6 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       verify_upload_chunks(fixture, opts, person, history["attachment"])
       verify_progress_dismissal_transaction(fixture, history["progress_item"])
       verify_shared_dismissal(fixture, opts, history["shared_dismissal"])
-      verify_browser_dismissal(history["browser_dismissal"])
       assert {:error, :postgres_not_active} = Transaction.verify_ready()
     end
 
