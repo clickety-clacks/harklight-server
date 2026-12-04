@@ -355,6 +355,34 @@ def backup(root, state, unit_dir, output, externals):
     return {**result, "phase": "backed-up"}
 
 
+def verify_backup(root, state, unit_dir, output, pristine=False):
+    """Read-only admission, including after this migration created PostgreSQL."""
+    root, state, unit_dir, output = (Path(p).absolute() for p in (root, state, unit_dir, output))
+    work = work_directory(root, output)
+    journal = read(work / "backup.json")
+    require(journal["root"] == str(root) and journal["state"] == str(state)
+            and journal["unit_dir"] == str(unit_dir) and journal["archive"] == str(output)
+            and journal["phase"] == "backed-up", "backup_identity_mismatch")
+    manifest = archive.verify(output, journal["archive_sha256"])
+    require(manifest["plan"] == read(work / "plan.json")
+            and manifest["plan"]["operation_id"] == journal["operation_id"], "backup_identity_mismatch")
+    observed = stopped()
+    require(observed["FragmentPath"] == journal["service"]["FragmentPath"], "server_unit_changed")
+    require((unit_dir / (UNIT + ".d") / HOLD).read_bytes() == HOLD_BYTES, "service_hold_missing")
+    require(source_seal(state) == journal["source_seal"], "backup_source_changed")
+    require(os.readlink(root / "current") == journal["current_link"], "original_package_selection_changed")
+    captures = manifest["plan"]["captures"]
+    for index, capture in enumerate(captures):
+        if not pristine and capture["name"] not in ("package", "service-unit"):
+            continue
+        prefix = "payload/" + str(index)
+        rows = [r for r in manifest["inventory"] if r["member"] == prefix or r["member"].startswith(prefix + "/")]
+        require(matches(Path(capture["path"]), rows), "original_package_or_unit_changed")
+    return {"contract_version": 1, "operation_id": journal["operation_id"],
+            "archive": str(output), "archive_sha256": journal["archive_sha256"],
+            "root": str(root), "state": str(state), "unit_dir": str(unit_dir)}
+
+
 def matches(path, rows):
     if not os.path.lexists(path):
         return False
@@ -549,12 +577,13 @@ def restore(root, state, unit_dir, output, replace):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("backup", "restore"))
+    parser.add_argument("command", choices=("backup", "restore", "verify-backup"))
     parser.add_argument("archive")
     parser.add_argument("--root", required=True)
     parser.add_argument("--state", required=True)
     parser.add_argument("--unit-dir", required=True)
     parser.add_argument("--replace", action="store_true")
+    parser.add_argument("--pristine", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -563,6 +592,8 @@ def main():
             require(isinstance(externals, list) and all(isinstance(p, str) and os.path.isabs(p) for p in externals),
                     "external_file_list_invalid")
             result = backup(args.root, args.state, args.unit_dir, args.archive, externals)
+        elif args.command == "verify-backup":
+            result = verify_backup(args.root, args.state, args.unit_dir, args.archive, args.pristine)
         else:
             result = restore(args.root, args.state, args.unit_dir, args.archive, args.replace)
         print(json.dumps(result, sort_keys=True))

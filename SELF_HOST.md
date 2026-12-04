@@ -749,9 +749,10 @@ Unknown or uninspectable state is preserved for repair. The original resume
 path remains usable after a recreation preflight failure. Completed resume
 requires the recorded local connection configuration and, in supervised mode,
 both recorded service files. `--remote-url` cannot be combined with `--resume`.
-This does not yet integrate setup into the stopped-source
-migration driver: the original installation must be backed up before conversion,
-and migration readiness remains false.
+Fresh remote setup also refuses a pending local setup journal. The staged migration
+driver invokes setup only after verifying the original installation backup.
+Migration readiness remains false until the complete isolated path has passed
+independent review.
 
 **Two roles.** `harklight_migrator` owns the `harklight` database and schema and
 is the only role that runs migrations and import activation. `harklight` is the
@@ -860,7 +861,9 @@ Run `harklight-postgres status` afterwards.
 
 ### Migrating an existing SQLite store (not yet available)
 
-    "$PACKAGE/bin/harklight-postgres" migrate
+    systemctl --user stop harklight-server
+    "$PACKAGE/bin/harklight-postgres" backup "$BACKUP"
+    "$PACKAGE/bin/harklight-postgres" migrate --backup "$BACKUP"
 
 `migrate` is the installer's side of the stopped-store migration. The packaged
 `bin/harklight-migration` implements export, verify, import, status, validate
@@ -870,10 +873,14 @@ requires readiness and all six commands before doing anything and refuses until
 that contract is enabled. The staged orchestration will, on
 every run including a resume, first prove the Server unit is inactive or failed
 with no main process (it refuses if it cannot observe that), and that the
-source store is unchanged since the backup and export (main, WAL and SHM
-fingerprints match) and held open by no process, then: write an
-immutable backup of the private install root (outside `ROOT/postgres`), export
-the store with its identity material and any files `server.env` points at
+source store is unchanged since the backup and export (main, WAL, SHM and journal
+fingerprints match) and held open by no process. Before PostgreSQL setup, the
+supported `backup` command must have captured the original package, service,
+explicit state directory and external files and installed the persistent stop
+hold. `migrate --backup` verifies that archive and its identity, the original
+package and unit, and the hold. It records its ownership intent before creating
+local PostgreSQL; it refuses an existing unrelated setup. There is no second
+private-root backup. It then exports the store with its identity material and any files `server.env` points at
 (refusing if one cannot be captured), verify the export, import into the empty
 database as the migration role, validate, save the validation identity, run
 `prepare-bulk-seen`, apply and verify the runtime role's grants, and verify
@@ -889,11 +896,16 @@ starts the Server; activation is not available in this release. If the importer 
 during validation) `migrate` stops without advancing, leaves every artifact in
 place and exits 75 with the same `migrate --resume` instruction. If any step
 fails, keep the old Server stopped, fix the cause and run
-`migrate --resume WORKDIR`, or abandon the unpublished destination and restore
-the original backup. Rolling back to the old stack is only valid before
+`migrate --resume WORKDIR` with the original setup options. The work directory
+pins the original archive and setup identity; a lost setup reply reuses that
+owned setup and never replaces a populated destination. Old work directories
+without this backup-before-setup identity are refused rather than adopted.
+Automated rollback of an owned PostgreSQL destination is still being integrated;
+keep that destination and its archive intact. Rolling back to the old stack is only valid before
 PostgreSQL has accepted new writes.
 
-The private work directory retains `receipt.json`, `validate.json`,
+The private work directory retains the original `migration.json` backup binding,
+`setup.json` ownership receipt, `receipt.json`, `validate.json`,
 `status.json` and `prepare-bulk-seen.json`. Validation reports and the
 `done.validate` boundary are saved durably before preparation starts. The installer
 checks the complete comparison report against its original digest and verifies

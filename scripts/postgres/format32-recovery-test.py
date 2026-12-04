@@ -90,6 +90,33 @@ class RecoveryTest(unittest.TestCase):
     def restore(self):
         return recovery.restore(self.root, self.state, self.unit_dir, self.archive, True)
 
+    def test_backup_admission_binds_original_and_refuses_drift_without_writes(self):
+        self.backup()
+        admission = recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+        self.assertEqual(admission["archive"], str(self.archive))
+        self.assertEqual(recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive, True), admission)
+        old_config = (self.state / "server.env").read_bytes()
+        (self.state / "server.env").write_bytes(b"changed config")
+        with self.assertRaises(recovery.archive.Refusal):
+            recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive, True)
+        (self.state / "server.env").write_bytes(old_config)
+        # The same admission remains usable after owned setup; it is not a new backup.
+        (self.root / "postgres").mkdir()
+        (self.state / "postgres.env").write_text("synthetic destination config")
+        self.assertEqual(recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive), admission)
+        before = self.archive.read_bytes()
+        for path, error in ((self.state / "relay.sqlite3", "backup_source_changed"),
+                            (self.package / "run", "original_package_or_unit_changed"),
+                            (self.unit, "original_package_or_unit_changed"),
+                            (self.dropins / recovery.HOLD, "service_hold_missing")):
+            old = path.read_bytes()
+            path.write_bytes(b"changed")
+            with self.assertRaisesRegex(recovery.archive.Refusal, error):
+                recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+            path.write_bytes(old)
+            self.assertEqual(recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive), admission)
+        self.assertEqual(self.archive.read_bytes(), before)
+
     def test_backup_and_restore_original_paths_without_postgres(self):
         result = self.backup()
         self.assertEqual(result["phase"], "backed-up")
