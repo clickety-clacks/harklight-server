@@ -190,9 +190,11 @@ for broken in material report comparison changed; do
     env FAKE_BAD_VALIDATION="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
   [[ ! -e "$FAKE_DIR/prepared" && ! -e "$wd/done.validate" && "$(calls)" != *prepare-bulk-seen* ]] || bad "incomplete validation crossed preparation boundary"
 done
-expect_fail "incomplete material inventory refuses before preparation" "could not be verified" \
-  env FAKE_BAD_MATERIAL=drop "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
-[[ ! -e "$FAKE_DIR/prepared" && ! -e "$wd/done.validate" ]] || bad "incomplete material crossed preparation boundary"
+for broken in drop omit; do
+  expect_fail "incomplete material $broken refuses before preparation" "could not be verified" \
+    env FAKE_BAD_MATERIAL="$broken" "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
+  [[ ! -e "$FAKE_DIR/prepared" && ! -e "$wd/done.validate" ]] || bad "incomplete material crossed preparation boundary"
+done
 : > "$FAKE_DIR/calls.log"
 expect_fail "lost preparation response preserves the validation boundary" "migrate --resume" \
   env FAKE_LOST_PREPARATION=1 strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/durable.trace" \
