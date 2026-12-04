@@ -109,7 +109,7 @@ def create(plan, archive):
     rows = inventory(paths)
     require_restorable_ownership(rows)
     manifest = {"format": "harklight-format32-backup", "version": 1,
-                "plan": plan, "inventory": rows}
+                "plan": plan, "resolved_capture_roots": paths, "inventory": rows}
     fd, partial = tempfile.mkstemp(prefix=".format32-backup-", dir=archive.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -157,6 +157,10 @@ def verify(archive, expected_sha256):
         require(len(expected) == len(rows) and set(names) == expected | {"MANIFEST.json"}, "backup_inventory_mismatch")
         by_name = {row["member"]: row for row in rows}
         captures = manifest["plan"]["captures"]
+        roots = manifest.get("resolved_capture_roots")
+        require(isinstance(roots, list) and len(roots) == len(captures)
+                and all(isinstance(p, str) and os.path.isabs(p) and p != "/"
+                        and os.path.normpath(p) == p for p in roots), "backup_capture_roots_missing")
         require({"state", "package"} <= {c["name"] for c in captures}, "backup_state_or_package_missing")
         for row in rows:
             name = row["member"]
@@ -198,8 +202,12 @@ def stage(archive, expected_sha256, destination):
     # them to exist). Compare both the recorded names and resolved parent aliases
     # before even creating the temporary staging directory.
     destinations = {os.path.abspath(destination), os.path.realpath(destination)}
-    for capture in manifest["plan"]["captures"]:
-        paths = {os.path.abspath(capture["path"]), os.path.realpath(capture["path"])}
+    # Parent symlinks may have been retargeted since capture. The physical roots
+    # used to read the archive must remain excluded even when today's aliases
+    # resolve elsewhere. Keep the original spellings and today's aliases too.
+    for capture, physical in zip(manifest["plan"]["captures"], manifest["resolved_capture_roots"]):
+        paths = {physical, os.path.realpath(physical),
+                 os.path.abspath(capture["path"]), os.path.realpath(capture["path"])}
         require(all(os.path.commonpath([target, source]) != source
                     for target in destinations for source in paths), "restore_stage_inside_capture")
     require_restorable_ownership(manifest["inventory"])
