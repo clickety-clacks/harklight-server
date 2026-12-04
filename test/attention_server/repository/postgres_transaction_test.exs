@@ -1394,11 +1394,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert %{status: 403, assigns: %{client_api_error: "forbidden"}} =
           Router.call(bearer_request.([row.("i2", 1)]), web)
 
-        mixed = [row.("i1", 2), row.("shared_missing", 1), row.("i1", 1), row.("i1", 1)]
+        mixed = [row.("i1", 2), row.("shared_missing", 1), row.("i" <> <<0>> <> "absent", 1),
+                 row.("i1", 1), row.("i1", 1)]
         assert %{status: 200, resp_body: outcomes} = Router.call(certificate.(mixed), old)
         assert %{status: 200, resp_body: ^outcomes} = Router.call(certificate.(mixed), postgres)
         assert {:ok, %{"results" => results}} = JSON.decode_line(outcomes <> "\n")
-        assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible marked already_seen)
+        assert Enum.map(results, & &1["outcome"]) == ~w(stale ineligible ineligible marked already_seen)
 
         assert {:ok, admitted} = Auth.device(certificate.([]), {:postgres, :self_hosted})
         assert {:ok, _} = Transaction.query(

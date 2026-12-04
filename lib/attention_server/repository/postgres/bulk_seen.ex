@@ -25,7 +25,11 @@ defmodule AttentionServer.Repository.Postgres.BulkSeen do
         op,
         at
       ) do
-    result =
+    # PostgreSQL text cannot match a zero byte. Keep the row valid on the
+    # wire and return the unknown-item outcome without attempting a lookup.
+    if String.contains?(item, <<0>>) do
+      :ineligible
+    else
       Transaction.run([], fn _ ->
         with :ok <- lock_authority(principal, auth, at),
              :ok <- Settings.lock_active(person) do
@@ -35,13 +39,14 @@ defmodule AttentionServer.Repository.Postgres.BulkSeen do
           end
         end
       end)
-
-    case result do
-      {:ok, outcome} -> outcome
-      {:error, reason} when reason in [:unauthorized, :forbidden, :account_paused] -> :ineligible
-      {:error, _} -> :retryable
+      |> row_outcome()
     end
   end
+
+  defp row_outcome({:ok, outcome}), do: outcome
+  defp row_outcome({:error, reason}) when reason in [:unauthorized, :forbidden, :account_paused],
+    do: :ineligible
+  defp row_outcome({:error, _}), do: :retryable
 
   defp lock_authority(principal, {:certificate, mode}, _at),
     do: Certificates.lock_device(principal, mode)

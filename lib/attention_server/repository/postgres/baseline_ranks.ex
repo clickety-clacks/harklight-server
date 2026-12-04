@@ -100,6 +100,20 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   defp settings_view("baseline"), do: {:ok, :baseline, &Placement.baseline_view/1}
   defp settings_view("jev-set"), do: {:ok, :jev_fallback, &Placement.fallback_view/1}
 
+  def verify_fallback(query, person) do
+    with {:ok, %{rows: [[body]]}} <-
+           query.("SELECT settings FROM harklight.people WHERE id=$1", [person]),
+         {:ok, %{algorithm_choices: "jev-set"}} <- Attributes.decode(body),
+         {:ok, engine, prior, keys} <- rank_snapshot(query, person, false),
+         :ok <- check_prior(prior, rank(engine, person, keys, &Placement.fallback_view/1)),
+         ^keys <- Resources.rank_unit_keys(prior) do
+      InboxRanks.verify_order(query, person, prior)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
   # Used by the stopped importer with its checked-out connection. This compares
   # a retained selected order without making it available to Seen writes.
   def verify_selected(query, person, entries) do

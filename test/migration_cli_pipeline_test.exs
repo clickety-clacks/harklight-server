@@ -145,7 +145,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert imported["validation_sha256"] == nil
         assert {:ok, ^imported} = CLI.run(["import" | args])
         assert {:ok, %{"phase" => "loading"}} = CLI.run(["status", "--receipt", receipt])
-        stable_digest = verify_optional_extensions(bundle, receipt, hd(history["people"]), selected)
+        stable_digest = verify_optional_extensions(bundle, receipt, hd(history["people"]), selected, fallback.person)
         assert Bitwise.band(File.stat!(receipt).mode, 0o777) == 0o600
         staged = Path.join([ImportPipeline.material_root(receipt), "files", "owner", "identity.key"])
         bytes = File.read!(staged)
@@ -678,7 +678,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
 
       try do
-        verify_imported_fallback_seen(relay, fixture, old, fallback)
+        verify_imported_fallback_seen(relay, fixture, old, postgres, fallback)
         install_source_seen_failure(relay, blocked.event)
         assert :ok = install_target_seen_failure(blocked.id)
         try do
@@ -705,7 +705,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
     end
 
-    defp verify_imported_fallback_seen(relay, fixture, router, fallback) do
+    defp verify_imported_fallback_seen(relay, fixture, router, postgres, fallback) do
       alias AttentionServer.ChangeLog
       alias AttentionServer.ClientAPI.{Auth, Resources}
       alias AttentionServer.Repository.Postgres.{
@@ -721,8 +721,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       request = device_write(fixture, :fallback, "/v2/items/seen",
         %{"items" => [%{"item_id" => item, "request_revision" => 1}]}, "b")
-      assert %{status: 200, body: %{"results" => [%{"outcome" => "marked"}]}} =
-        request |> Router.call(router) |> group_view()
+      assert %{status: 200, resp_body: response} = Router.call(request, router)
+      assert {:ok, %{"results" => [%{"outcome" => "marked"}]}} = JSON.decode_line(response <> "\n")
 
       store = :sys.get_state(relay).store
       terminal = store.engine.messages[key].terminal
@@ -789,6 +789,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         SELECT terminal FROM harklight.messages
         WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
         """, [person, sender, id])
+
+      assert %{status: 200, body: %{"features" => %{"bulk_seen" => true}}} =
+        fixture |> device_conn(:fallback, "/v2/me") |> Router.call(postgres) |> group_view()
+      assert %{status: 200, resp_body: ^response} = Router.call(request, postgres)
+      assert {:ok, {^expected_order, false}} = Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
+      assert %{status: 200, resp_body: retry} = Router.call(request, router)
+      assert {:ok, %{"results" => [%{"outcome" => "already_seen"}]}} = JSON.decode_line(retry <> "\n")
+      assert %{status: 200, resp_body: ^retry} = Router.call(request, postgres)
     end
 
     defp verify_imported_selected_seen(source, %{generation: generation, entries: entries}, replacement) do
@@ -1173,7 +1181,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, ^entry} = Attributes.decode(body)
     end
 
-    defp verify_optional_extensions(bundle, receipt, person, selected) do
+    defp verify_optional_extensions(bundle, receipt, person, selected, fallback_person) do
       alias AttentionServer.Migration.{Bundle, Connection, ImportEntryViews, ImportInboxCounts, ImportInboxRanks, ImportReceipt, ImportSession, ValidationReport}
       alias AttentionServer.Repository.Postgres.{Attributes, EntryViews, InboxCounts, InboxRanks}
 
@@ -1187,6 +1195,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       Connection.with_options(options, fn db ->
         verify_selected_rank_fact(db, identity, bundle, selected)
+        verify_retained_fallback_fact(db, identity, bundle, fallback_person)
         assert {:ok, %{"report" => report, "sha256" => digest}} =
                  ValidationReport.run(db, identity, bundle, staging)
 
@@ -1195,7 +1204,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             "DELETE FROM harklight.compatibility_facts WHERE family=ANY($1::text[])",
             [EntryViews.families() ++ [EntryViews.feed_family(), InboxCounts.family() | ImportInboxRanks.fact_families()]])
           assert facts > 0
-          assert {:ok, %{num_rows: 7}} = ImportSession.query(tx,
+          assert {:ok, %{num_rows: 8}} = ImportSession.query(tx,
             "DELETE FROM harklight.import_checkpoints WHERE family=ANY($1::text[])",
             [[ImportEntryViews.checkpoint_family(), ImportEntryViews.feed_checkpoint_family(), ImportInboxCounts.checkpoint_family() |
               ImportInboxRanks.checkpoint_families()]])
@@ -1275,6 +1284,35 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         digest
       end)
+    end
+
+    defp verify_retained_fallback_fact(db, identity, bundle, person) do
+      alias AttentionServer.Migration.{Bundle, ImportInboxRanks, ImportSession}
+      alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks}
+
+      family = InboxRanks.retained_fallback_family()
+      address = Attributes.key(person)
+      source = identity.source
+      assert {:ok, manifest, _} = Bundle.verify(bundle)
+      assert {:ok, %{rows: [[body]]}} = ImportSession.query(db,
+        "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+        [family, address])
+      assert {:ok, [^source, generation, "jev_fallback"]} = Attributes.decode(body)
+      assert generation < manifest.source.anchor.generation
+
+      assert {:error, :retained_fallback_fixture} = Postgrex.transaction(db, fn tx ->
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+          "DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+          [family, address])
+        assert {:error, :inbox_rank_fact_mismatch} =
+          ImportInboxRanks.verify(tx, identity, bundle, manifest)
+        assert {:ok, %{num_rows: 1}} = ImportSession.query(tx, """
+          DELETE FROM harklight.import_checkpoints
+          WHERE import_id=$1 AND family='ordinary-inbox/client_rank_basis_fallback/v1'
+          """, [identity.id])
+        assert :ok = ImportInboxRanks.verify(tx, identity, bundle, manifest)
+        Postgrex.rollback(tx, :retained_fallback_fixture)
+      end, timeout: 300_000)
     end
 
     defp verify_selected_rank_fact(db, identity, bundle, %{generation: generation, entries: entries}) do
@@ -1708,9 +1746,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, retained, false, _} = ChangeLog.read(hidden, person, 0, 200)
         assert row in retained
         assert :skip = FeedRenderer.render(%{context | engine: hidden.engine, store: hidden}, device_key, row)
-        {hidden, selected} = capture_selected_ranks(hidden)
-        capture_rank_basis(hidden, person, :baseline)
         capture_rank_basis(hidden, fallback_person, :jev_fallback)
+        fallback_generation = hidden.version
+        {hidden, selected} = capture_selected_ranks(hidden)
+        assert hidden.version > fallback_generation
+        capture_rank_basis(hidden, person, :baseline)
         capture_rank_basis(hidden, @advisory_person, :baseline)
         {{person, item, seq, row.rev}, selected}
       after

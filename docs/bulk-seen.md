@@ -1,8 +1,8 @@
 # Bulk Mark All Seen
 
 A device opts in when its authenticated `GET /v2/me` returns
-`features.bulk_seen: true`. The Relay-backed device listener advertises
-it. Browser sessions and native PostgreSQL do not advertise it. Before
+`features.bulk_seen: true`. FORMAT32 and PostgreSQL advertise it to
+certificate and native bearer device sessions. Browser sessions omit it. Before
 any bulk write, a successful discovery response with the capability
 missing or false, or a definitive older-server 404 on the discovery
 route, permits existing explicit single-item behavior. Treat auth,

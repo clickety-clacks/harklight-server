@@ -8,10 +8,12 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
   @order_family "ordinary_inbox_rank_order"
   @state_family "ordinary_inbox_rank_state"
   @basis_family "ordinary_inbox_rank_basis"
+  @retained_fallback_family "ordinary_inbox_retained_fallback"
 
   def order_family, do: @order_family
   def state_family, do: @state_family
   def basis_family, do: @basis_family
+  def retained_fallback_family, do: @retained_fallback_family
 
   # Read only a projection covered by the final source comparisons.
   def verified_basis(person) do
@@ -21,12 +23,13 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
          {:ok, %{rows: [[source, encoded]]}} <-
            Transaction.query(
              """
-             SELECT imported.source_sha256, marker.body
+             SELECT imported.source_sha256, coalesce(marker.body, fallback.body)
              FROM harklight.import_state AS imported
-             JOIN harklight.compatibility_facts AS marker ON marker.family=$1 AND marker.address=$2
+             LEFT JOIN harklight.compatibility_facts AS marker ON marker.family=$1 AND marker.address=$2
+             LEFT JOIN harklight.compatibility_facts AS fallback ON fallback.family=$3 AND fallback.address=$2
              WHERE imported.singleton AND imported.phase IN ('validated', 'active')
              """,
-             [@basis_family, Attributes.key(person)]
+             [@basis_family, Attributes.key(person), @retained_fallback_family]
            ),
          {:ok, [^source, generation, basis]} when is_integer(generation) and generation >= 0 <-
            Attributes.decode(encoded) do
