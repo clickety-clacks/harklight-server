@@ -329,18 +329,70 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_committed_certificate_no_comment(origin) do
-      alias AttentionServer.Repository.Postgres.Transaction
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.Repository.Postgres.{Attributes, LargeText, Transaction}
 
-      assert {:ok, %{rows: [[item]]}} = Transaction.query("""
-        SELECT recipient.item_id
+      assert {:ok, %{rows: [[item, message_id, body]]}} = Transaction.query("""
+        SELECT recipient.item_id, message.id, revision.body
         FROM harklight.messages AS message
         JOIN harklight.message_recipients AS recipient
           ON recipient.person_id=message.person_id AND recipient.message_id=message.id
+        JOIN harklight.message_revisions AS revision
+          ON revision.message_id=message.id AND revision.revision=message.revision
         WHERE message.person_id=$1 AND message.sender_id=$2 AND message.message_id='outside'
-          AND message.kind='ordinary'
+          AND message.kind='ordinary' AND message.revision=1
         """, [@selected_person, @selected_sender])
 
-      verify_committed_certificate_answer(item, origin, "outside", :no_comment)
+      # Change only the disposable destination after stopped-history checks.
+      # Split one UTF-8 character across chunks and include escaped JSON text.
+      chunk_size = LargeText.chunk_bytes()
+      text = :binary.copy("x", chunk_size - 1) <> "💡\"\\\n\t"
+      <<first::binary-size(chunk_size), last::binary>> = text
+      hash = :crypto.hash(:sha256, text) |> Base.encode16(case: :lower)
+      assert {:ok, ref} = LargeText.reference(hash, byte_size(text))
+      assert :ok = LargeText.stage(ref)
+      assert :ok = LargeText.put_chunk(ref, 0, first)
+      assert :ok = LargeText.put_chunk(ref, 1, last)
+      assert :ok = LargeText.complete(ref)
+      assert {:ok, message} = Attributes.decode(body)
+      assert {:ok, %{num_rows: 1}} = Transaction.query("""
+        UPDATE harklight.message_revisions SET body=$2 WHERE message_id=$1 AND revision=1
+        """, [message_id, Attributes.encode(Map.put(message, "body", ref))])
+
+      {fresh, replay} = verify_committed_certificate_answer(item, origin, "outside", :no_comment)
+      refute Repo.in_transaction?()
+
+      resource = ChangeLog.item_resource({@selected_person, @selected_sender, "outside"})
+      head = postgres_head(@selected_person, "")
+      assert {:ok, %{rows: [[item_revision]]}} = Transaction.query("""
+        SELECT revision FROM harklight.stream_resource_revisions
+        WHERE person_id=$1 AND origin_key='' AND resource_kind='item' AND resource_id=$2
+        """, [@selected_person, resource])
+      assert {200, response, false} = fresh
+      assert %{
+        "rev" => ^head,
+        "item" => %{
+          "item_id" => ^item,
+          "rev" => ^item_revision,
+          "request_revision" => 1,
+          "message" => %{"body" => ^ref}
+        }
+      } = response
+      assert {200, ^response, true} = replay
+
+      expected_json = response |> put_in(["item", "message", "body"], text) |> JSON.encode!()
+      assert_streamed_answer_response(fresh, expected_json, [])
+      assert_streamed_answer_response(replay, expected_json, ["true"])
+    end
+
+    defp assert_streamed_answer_response({status, body, replayed?}, expected_json, replay_header) do
+      conn = Plug.Test.conn(:post, "/fixture/answer")
+      conn = if replayed?, do: Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true"), else: conn
+      response = AttentionServer.ClientAPI.Errors.send_streamed_json(conn, status, body)
+
+      assert %{status: 200, resp_body: ^expected_json} = response
+      assert Plug.Conn.get_resp_header(response, "content-type") == ["application/json; charset=utf-8"]
+      assert Plug.Conn.get_resp_header(response, "idempotent-replayed") == replay_header
     end
 
     defp verify_committed_certificate_answer(item, origin, external, intent) do
@@ -384,7 +436,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       Repo.checkout(fn ->
         assert {:ok, %{rows: [[writer_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
-        assert {:ok, {200, response, false}} = answer.(original, at)
+        assert {:ok, {200, response, false} = fresh} = answer.(original, at)
 
         observer = Task.async(fn ->
           Repo.checkout(fn ->
@@ -433,7 +485,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             assert Enum.any?(agent_changes, &match?(%{kind: "message", resource_id: ^resource}, &1))
 
             committed = selected_seen_rows()
-            assert {:ok, {200, ^response, true}} = answer.(original, at + 1)
+            assert {:ok, {200, ^response, true} = replay} = answer.(original, at + 1)
             assert {:error, :idempotency_conflict} = answer.(changed, at + 1)
             assert selected_seen_rows() == committed
 
@@ -448,11 +500,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                 UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2
                 """, [person, reader])
             end
-            :ok
+            replay
           end)
         end)
 
-        assert :ok = Task.await(observer, 30_000)
+        {fresh, Task.await(observer, 30_000)}
       end)
     end
 
