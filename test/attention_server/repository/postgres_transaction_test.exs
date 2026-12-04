@@ -97,6 +97,76 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok
     end
 
+    test "PostgreSQL device listener serves an enrolled self-signed certificate and refuses it after revocation" do
+      alias AttentionServer.{ClientAPI, DeviceIdentity, TLSFixtures}
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      TLSFixtures.make_self_signed_client!(certs, "postgres-device")
+
+      certificate = TLSFixtures.certificate_der!(certs, "postgres-device")
+      assert {:ok, key} = DeviceIdentity.from_certificate(certificate)
+      person = "postgres-device-listener"
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'device', 1)",
+                 [key, person]
+               )
+
+      listener =
+        start_supervised!(
+          {ClientAPI.Listener,
+           repository: :postgres,
+           deployment_mode: :self_hosted,
+           certfile: Path.join(certs, "server.pem"),
+           keyfile: Path.join(certs, "server.key"),
+           cacertfile: Path.join(certs, "ca.pem")}
+        )
+
+      port = ClientAPI.Listener.port(listener)
+      request = "GET /v2/me HTTP/1.1\r\nHost: relay.test\r\nConnection: close\r\n\r\n"
+      assert {:ok, socket} = connect_postgres_device(port, certs)
+      assert :ok = :ssl.send(socket, request)
+      assert {:ok, <<"HTTP/1.1 200", _::binary>>} = :ssl.recv(socket, 0, 3_000)
+      :ssl.close(socket)
+
+      assert {:ok, _} =
+               Transaction.query("UPDATE harklight.principals SET revoked = true WHERE key = $1", [key])
+
+      case connect_postgres_device(port, certs) do
+        {:error, reason} ->
+          refute reason == :timeout
+
+        {:ok, socket} ->
+          # TLS 1.3 can report a late server alert on the first read.
+          _ = :ssl.send(socket, request)
+          assert {:error, reason} = :ssl.recv(socket, 0, 3_000)
+          refute reason == :timeout
+          :ssl.close(socket)
+      end
+    end
+
+    defp connect_postgres_device(port, certs) do
+      :ssl.connect(
+        {127, 0, 0, 1},
+        port,
+        [
+          versions: [:"tlsv1.3"],
+          verify: :verify_peer,
+          cacertfile: Path.join(certs, "ca.pem") |> String.to_charlist(),
+          certfile: Path.join(certs, "postgres-device.pem") |> String.to_charlist(),
+          keyfile: Path.join(certs, "postgres-device.key") |> String.to_charlist(),
+          server_name_indication: ~c"relay.test",
+          active: false,
+          mode: :binary
+        ],
+        3_000
+      )
+    end
+
     test "shared bulk Seen commits the FORMAT32 event, recipient state, and scoped stream changes" do
       alias AttentionServer.{ChangeLog, Engine, SharedMessages}
       alias AttentionServer.Repository.Postgres.{SharedSeen, Streams}

@@ -23,14 +23,15 @@ defmodule AttentionServer.ClientAPI.Listener do
   @doc """
   Options: `relay`, `certfile`, `keyfile`, `cacertfile`, `port` (default 0),
   `ip` (default loopback), and `routes` / `max_in_flight` for the router.
+  With `repository: :postgres`, supply `deployment_mode` and start the pool
+  before the listener. Certificate authority and request dispatch use PostgreSQL.
   Tests can shorten the transport deadline with `read_timeout`.
   """
   def start_link(opts) do
-    relay = Keyword.fetch!(opts, :relay)
+    {authority, router_opts} = router_options(opts)
 
     Bandit.start_link(
-      plug:
-        {Router, [relay: relay, auth: :device] ++ Keyword.take(opts, [:routes, :max_in_flight])},
+      plug: {Router, router_opts ++ Keyword.take(opts, [:routes, :max_in_flight])},
       scheme: :https,
       ip: Keyword.get(opts, :ip, {127, 0, 0, 1}),
       port: Keyword.get(opts, :port, 0),
@@ -43,7 +44,7 @@ defmodule AttentionServer.ClientAPI.Listener do
           transport_options: [
             versions: [:"tlsv1.3"],
             verify: :verify_peer,
-            verify_fun: EnrolledLeafVerify.client_api(relay),
+            verify_fun: EnrolledLeafVerify.client_api(authority),
             fail_if_no_peer_cert: true,
             cacertfile: Keyword.fetch!(opts, :cacertfile),
             reuseaddr: true,
@@ -52,6 +53,23 @@ defmodule AttentionServer.ClientAPI.Listener do
           ]
         ] ++ Keyword.take(opts, [:read_timeout])
     )
+  end
+
+  defp router_options(opts) do
+    case Keyword.get(opts, :repository, :format32) do
+      :format32 ->
+        relay = Keyword.fetch!(opts, :relay)
+        {relay, [relay: relay, auth: :device]}
+
+      :postgres ->
+        mode = Keyword.fetch!(opts, :deployment_mode)
+
+        router_opts =
+          [relay: nil, auth: :device, repository: :postgres, deployment_mode: mode] ++
+            Keyword.take(opts, [:feature_flags_path, :upload_cap])
+
+        {{:postgres, mode}, router_opts}
+    end
   end
 
   @doc "The bound port."
