@@ -116,7 +116,7 @@ rm "$state/relay.sqlite3-wal"
 # An external path the backup cannot capture stops the migration before export.
 cp "$state/server.env" "$scratch/server.env.keep"
 printf 'export HK_TEST_DIR=%q\n' "$scratch/ext" >> "$state/server.env"
-expect_fail "migrate refuses when an external configured path cannot be captured" "cannot be captured" "$tool" backup "$backup" "${args[@]}"
+expect_fail "backup refuses an external configured path it cannot capture" "backup cannot capture" "$tool" backup "$backup" "${args[@]}"
 [[ "$(calls)" != *export* ]] || bad "export ran despite an incomplete material map"
 rm -rf "$root"/migration; cp "$scratch/server.env.keep" "$state/server.env"; : > "$FAKE_DIR/calls.log"
 before_env="$(envsha)"
