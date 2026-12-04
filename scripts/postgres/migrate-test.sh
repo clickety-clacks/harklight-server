@@ -101,6 +101,7 @@ args+=(--candidate "$candidate_receipt")
 staged_package="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["package"])' "$candidate_receipt")"
 expect_fail "migration refuses an unstaged command" "run migration with the staged package command" "$tool" migrate "${args[@]}"
 tool="$staged_package/bin/harklight-postgres"
+[[ -z "$(find "$staged_package" -name __pycache__ -print -quit)" ]] || bad "read-only candidate verification wrote into the package"
 expect_fail "migrate refuses a missing candidate receipt" "could not be verified" "$tool" migrate "${args[@]}" --candidate "$scratch/missing"
 expect_fail "an importer refusal does not authorize migration" "does not report that the migration pipeline is ready" \
   env FAKE_CAPABILITIES=refused "$tool" migrate "${args[@]}"
