@@ -348,11 +348,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       accepted = 1_794_900_000_000
       at = accepted + 86_400_000
       actor = %{kind: :device, person: person, key: device}
+      item_advisory_id = "75f55f81-f2cf-4745-ae07-1417c9c591d3"
       notice = %{
-        "advisory_id" => "75f55f81-f2cf-4745-ae07-1417c9c591d3",
+        "advisory_id" => item_advisory_id,
         "advisory_type" => "soft_bounce",
         "delivered" => true,
-        "request_revision" => 1,
+        "request_revision" => 2,
         "decided_at_rev" => 5
       }
       retained_id = "ce58e07f-a971-4277-9651-bbacdb850361"
@@ -444,8 +445,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert {:ok, %{"message" => %{"advisories" => notices}}} =
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
-      assert [^retained_id, _] = Enum.map(notices, & &1["advisory_id"])
-      assert Enum.all?(notices, &match?(%{"moot" => true, "delivered" => true}, &1))
+      assert [^retained_id, ^item_advisory_id] = Enum.map(notices, & &1["advisory_id"])
+      assert Enum.all?(notices, &match?(%{"moot" => false, "delivered" => true}, &1))
 
       # Incomplete session coverage keeps the existing refusal, before any writes.
       assert {:error, :coverage_fixture} = Transaction.run([], fn _ ->
@@ -499,7 +500,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:ok, %{"unresolved" => 0}} = Transaction.snapshot(fn -> InboxCounts.read(person) end)
       assert {:ok, {[{"i2", _}], false}} =
         Transaction.snapshot(fn -> InboxRanks.page(person, nil, 10) end)
-      assert {:ok, %{"message" => %{"terminal" => %{"state" => "answered"}, "advisories" => ^notices}}} =
+      moot_notices = Enum.map(notices, &Map.put(&1, "moot", true))
+      assert {:ok, %{"message" => %{"terminal" => %{"state" => "answered"}, "advisories" => ^moot_notices}}} =
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
       assert {:ok, %{advisory_feeds: %{^session => %{high: 2, entries: %{2 => legacy}}}}} =
         Transaction.snapshot(fn -> LegacyAdvisories.facts(session, marker_key) end)
@@ -516,9 +518,54 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         """, [Attributes.key(session), locator_address])
       assert {:ok, {0, 2}} = Attributes.decode(coverage)
       assert {:ok, {^session, ^sender, ^marker, 2}} = Attributes.decode(locator)
-      assert {:ok, [%{kind: "message"}, %{kind: "advisory"}, %{kind: "message", resource_id: resource}], false, 8} =
+      assert {:ok, [%{kind: "message"}, %{kind: "advisory"}, %{kind: "message", resource_id: resource} | updates], false, 10} =
         Streams.agent_page(scope, 5, 10, handle, false)
       assert resource == ChangeLog.item_resource(answer_key)
+      assert Enum.map(updates, &{&1.kind, &1.resource_id}) |> Enum.sort() ==
+               [{"advisory", "advisory:" <> retained_id},
+                {"advisory", "item-advisory:" <> item_advisory_id <> ":" <> resource}]
+    end
+
+    test "an unindexed large advisory session refuses rows beyond its declared high" do
+      alias AttentionServer.Repository.Postgres.{LegacyAdvisories, LegacyAdvisoryIndex}
+
+      person = "legacy-advisory-high-fixture"
+      origin = person <> "-origin"
+      handle = "2cc72429-6960-46ac-8dd7-79666adaad49"
+      sender = "app:synthetic"
+      scope = {person, origin, handle}
+      target = {person, sender, "target"}
+      entries = for position <- 1..259 do
+        %{"kind" => "advisory", "session_handle" => handle, "advisory_seq" => position,
+          "advisory_id" => "notice-#{position}", "sender_id" => sender,
+          "message_id" => if(position == 258, do: "target", else: "other"),
+          "request_revision" => 1}
+      end
+      entry = Enum.at(entries, 257)
+
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.principals (key,person_id,kind,revision) VALUES ($1,$2,'device',1)", [origin, person])
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.allocation_highs VALUES ($1,$2,$3,'advisory_feed',257)", Tuple.to_list(scope))
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.advisory_feed_entries
+        SELECT $1,$2,$3,ordinality,body FROM unnest($4::jsonb[]) WITH ORDINALITY AS entries(body, ordinality)
+        """, Tuple.to_list(scope) ++ [Enum.map(Enum.take(entries, 258), &Attributes.encode/1)])
+
+      read = fn -> Transaction.snapshot(fn -> LegacyAdvisories.facts(scope, target) end) end
+      assert {:error, :advisory_positions_unavailable} = read.()
+
+      assert {:ok, _} = Transaction.query("""
+        UPDATE harklight.allocation_highs SET high=258
+        WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND kind='advisory_feed'
+        """, Tuple.to_list(scope))
+      assert {:ok, %{advisory_feeds: %{^scope => %{high: 258, entries: %{258 => ^entry}}}}} = read.()
+
+      assert {:error, :advisory_positions_unavailable} = Transaction.run([{person, ""}, {person, origin}], fn _ ->
+        assert {:ok, _} = Transaction.query("INSERT INTO harklight.advisory_feed_entries VALUES ($1,$2,$3,259,$4)",
+          Tuple.to_list(scope) ++ [Attributes.encode(List.last(entries))])
+        LegacyAdvisoryIndex.append(scope, 257, entry)
+      end)
+      assert {:ok, %{advisory_feeds: %{^scope => %{high: 258, entries: %{258 => ^entry}}}}} = read.()
     end
 
     test "due ordinary Seen preserves soft-bounce visibility and atomically removes a full bounce" do

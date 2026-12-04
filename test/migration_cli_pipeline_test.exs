@@ -1183,6 +1183,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, options} = Connection.options(System.get_env())
       staging = ImportPipeline.material_root(receipt)
 
+      # Match the production validation budget when testing a full report
+      # against transactional corruption and legacy-absence fixtures.
+      validation_timeout = 300_000
+
       Connection.with_options(options, fn db ->
         verify_selected_rank_fact(db, identity, bundle, selected)
         assert {:ok, %{"report" => report, "sha256" => digest}} =
@@ -1201,7 +1205,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           verify_empty_rank_extension(tx, identity, Path.dirname(bundle))
           Postgrex.rollback(tx, :synthetic_legacy)
-        end)
+        end, timeout: validation_timeout)
 
         assert {:error, :synthetic_corruption} = Postgrex.transaction(db, fn tx ->
           assert {:ok, %{num_rows: count}} = ImportSession.query(tx,
@@ -1211,7 +1215,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_rank_fact_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_corruption)
-        end)
+        end, timeout: validation_timeout)
 
         assert {:error, :synthetic_checkpoint_loss} = Postgrex.transaction(db, fn tx ->
           assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
@@ -1220,7 +1224,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_rank_coverage_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_checkpoint_loss)
-        end)
+        end, timeout: validation_timeout)
 
         assert {:error, :synthetic_basis_corruption} = Postgrex.transaction(db, fn tx ->
           assert {:ok, %{num_rows: count}} = ImportSession.query(tx,
@@ -1230,7 +1234,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_rank_fact_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_basis_corruption)
-        end)
+        end, timeout: validation_timeout)
 
         assert {:error, :synthetic_basis_checkpoint_loss} = Postgrex.transaction(db, fn tx ->
           assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
@@ -1239,7 +1243,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_rank_coverage_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_basis_checkpoint_loss)
-        end)
+        end, timeout: validation_timeout)
 
         assert {:error, :synthetic_count_corruption} = Postgrex.transaction(db, fn tx ->
           assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
@@ -1248,7 +1252,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :inbox_count_fact_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_count_corruption)
-        end)
+        end, timeout: validation_timeout)
 
         assert {:ok, manifest, _} = Bundle.verify(bundle)
         assert {:error, :synthetic_entry_corruption} = Postgrex.transaction(db, fn tx ->
@@ -1269,7 +1273,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:error, :entry_view_fact_mismatch} =
                    ValidationReport.in_transaction(tx, identity, bundle, staging)
           Postgrex.rollback(tx, :synthetic_feed_corruption)
-        end)
+        end, timeout: validation_timeout)
 
         digest
       end)

@@ -14,7 +14,8 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
   def append(scope, previous_high, entry) do
     position = previous_high + 1
 
-    with {:ok, prefix} <- covered_prefix(scope, previous_high),
+    with :ok <- verify_no_entries_after(scope, position),
+         {:ok, prefix} <- covered_prefix(scope, previous_high),
          :ok <- seed_unindexed_prefix(scope, prefix, previous_high),
          {:ok, address, body} <- LegacyAdvisoryEntry.locator(scope, position, entry),
          :ok <- put_position(address, body) do
@@ -25,11 +26,13 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
   def entries(scope, sender, message, high) do
     case covered_prefix(scope, high) do
       {:ok, nil} ->
-        walk_session(scope, high, 0, %{}, fn position, entry, _, _, acc ->
-          if {entry["sender_id"], entry["message_id"]} == {sender, message},
-            do: {:ok, Map.put(acc, position, entry)},
-            else: {:ok, acc}
-        end)
+        with :ok <- verify_no_entries_after(scope, high) do
+          walk_session(scope, high, 0, %{}, fn position, entry, _, _, acc ->
+            if {entry["sender_id"], entry["message_id"]} == {sender, message},
+              do: {:ok, Map.put(acc, position, entry)},
+              else: {:ok, acc}
+          end)
+        end
 
       {:ok, prefix} ->
         key = LegacyAdvisoryEntry.prefix(scope, sender, message)
@@ -149,6 +152,21 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
   end
 
   defp seed_unindexed_prefix(_scope, _prefix, _high), do: :ok
+
+  defp verify_no_entries_after({person, origin, handle}, high) do
+    case Transaction.query(
+           """
+           SELECT 1 FROM harklight.advisory_feed_entries
+           WHERE person_id=$1 AND origin_key=$2 AND session_handle=$3 AND position>$4
+           LIMIT 1
+           """,
+           [person, origin, handle, high]
+         ) do
+      {:ok, %{rows: []}} -> :ok
+      {:ok, _} -> {:error, :advisory_positions_unavailable}
+      {:error, _} = error -> error
+    end
+  end
 
   defp walk_session(_scope, high, high, acc, _visit), do: {:ok, acc}
 
