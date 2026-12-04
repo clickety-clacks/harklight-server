@@ -1193,10 +1193,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp commit_source_original_answer(fixture, %{person: person, device: device, item: item} = target) do
-      alias AttentionServer.DeviceMigration
+      alias AttentionServer.{DeviceMigration, Store}
+      alias AttentionServer.Store.AuthSchema
 
-      assert {:ok, relay} = CompatibilityScenarios.start(fixture,
-        sign_in_s1: true, deployment_mode: :self_hosted, auth_migration_devices: [device])
+      # Keep the fixture's epoch 1 cursor history. Booting with sign_in_s1
+      # commits the auth activation before attaching the existing change log.
+      assert {:ok, store} = Store.open_relay(Path.join(fixture.root, "relay.sqlite3"))
+      try do
+        assert {:ok, %{minimum_generation: 1}} = AuthSchema.initialize(store.db, store.engine, [device])
+      after
+        :ok = Store.close(store)
+      end
+
+      assert {:ok, relay} = CompatibilityScenarios.start(fixture, deployment_mode: :self_hosted)
 
       try do
         key = "7c07d4d8-adaa-44d4-9767-944b12b04859"
