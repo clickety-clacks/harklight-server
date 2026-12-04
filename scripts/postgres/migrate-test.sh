@@ -6,7 +6,8 @@ set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 tool="${1:-$here/../harklight-postgres.sh}"
 scratch="$(mktemp -d)"; chmod 700 "$scratch"
-root="$scratch/root"; state="$root/state"
+ancestor="$scratch/traverse-only"
+root="$ancestor/root"; state="$root/state"
 pass=0
 pg_bin="${HARKLIGHT_PG_BIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -t/ -k5 -n | tail -n 1)}"
 [[ -x "$pg_bin/postgres" ]] || { echo "PostgreSQL programs not found" >&2; exit 1; }
@@ -19,6 +20,8 @@ cleanup() {
     echo "FAIL - private PostgreSQL remains running; scratch retained" >&2
     exit 1
   fi
+  sudo -n chown "$(id -u):$(id -g)" "$ancestor"
+  chmod 700 "$ancestor"
   rm -rf -- "$scratch"
   echo "cleanup verified: private PostgreSQL stopped and scratch removed"
   exit "$rc"
@@ -32,6 +35,18 @@ expect_fail() { local what=$1 text=$2 out; shift 2; if out="$("$@" 2>&1)"; then 
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 
 mkdir -p "$state/tls" "$state/owner" "$scratch/ext"; chmod 700 "$root" "$state"
+# Model a service-owned install below an administrator-owned 0711 directory.
+sudo -n chown 0:0 "$ancestor"; sudo -n chmod 711 "$ancestor"
+python3 - "$ancestor" <<'PY_ACCESS' || bad "ancestor does not exercise EACCES"
+import os, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+except PermissionError:
+    pass
+else:
+    os.close(fd)
+    raise AssertionError("ancestor unexpectedly readable")
+PY_ACCESS
 printf 'synthetic sqlite bytes\n' > "$state/relay.sqlite3"
 printf 'synthetic external key\n' > "$scratch/ext/server.key"
 printf 'synthetic score record\n' > "$scratch/ext/scores.jsonl"; chmod 600 "$scratch/ext/scores.jsonl"
@@ -124,7 +139,8 @@ before_env="$(envsha)"
 # The genuine archive and hold precede every PostgreSQL setup side effect.
 expect_fail "migration refuses a missing original archive before setup" "could not be verified" "$tool" migrate "${args[@]}" --migration-bin "$fake"
 [[ ! -e "$root/postgres" && ! -e "$state/postgres.env" && ! -e "$root/postgres-setup.json" ]] || bad "setup ran before backup"
-"$tool" backup "$backup" "${args[@]}" >/dev/null
+strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/backup.trace" \
+  "$tool" backup "$backup" "${args[@]}" >/dev/null
 [[ -f "$unit_dir/harklight-server.service.d/99-harklight-migration-hold.conf" ]] || bad "source not persistently held"
 cp "$backup" "$scratch/backup.keep"
 printf damage >> "$backup"
@@ -135,7 +151,9 @@ ok "verified original archive and service hold precede setup"
 
 # A failure after import leaves everything recoverable and activates nothing.
 export FAKE_FAIL_AT=validate
-expect_fail "migrate stops at a failed validation with resume guidance" "migrate --resume" "$tool" migrate "${args[@]}" --migration-bin "$fake"
+expect_fail "migrate stops at a failed validation with resume guidance" "migrate --resume" \
+  strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/create.trace" \
+    "$tool" migrate "${args[@]}" --migration-bin "$fake"
 wd="$(workdirs | head -n 1)"; wd="${wd%/}"
 [[ "$(m -c 'select phase from harklight.import_state')" == loading ]] || bad "phase moved on after a failed validate"
 [[ "$(envsha)" == "$before_env" ]] || bad "failure edited server.env"
@@ -199,20 +217,24 @@ done
 expect_fail "lost preparation response preserves the validation boundary" "migrate --resume" \
   env FAKE_LOST_PREPARATION=1 strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/durable.trace" \
     "$tool" migrate "${args[@]}" --migration-bin "$fake" --resume "$wd"
-python3 - "$scratch/durable.trace" "$wd" "$fake" <<'PY_SYNC' || bad "preparation preceded durable directory entries"
+python3 - "$scratch/create.trace" "$scratch/durable.trace" "$wd" "$fake" "$root" "$ancestor" "$scratch/backup.trace" <<'PY_SYNC' || bad "preparation preceded durable directory entries"
 import os, sys
-lines = open(sys.argv[1]).readlines()
-prepare = next(i for i, line in enumerate(lines) if 'execve(' in line and
-               sys.argv[3] in line and '"prepare-bulk-seen"' in line)
-path = os.path.abspath(sys.argv[2])
-while True:
-    assert any('fsync(' in line and '<' + path + '>' in line and '= 0' in line
-               for line in lines[:prepare]), 'unsynced migration ancestor: ' + path
-    parent = os.path.dirname(path)
-    if parent == path: break
-    path = parent
+backed_up = open(sys.argv[7]).readlines()
+created = open(sys.argv[1]).readlines()
+resumed = open(sys.argv[2]).readlines()
+first_import = next(i for i, line in enumerate(created) if 'execve(' in line and
+                    sys.argv[4] in line and '"import"' in line)
+prepare = next(i for i, line in enumerate(resumed) if 'execve(' in line and
+               sys.argv[4] in line and '"prepare-bulk-seen"' in line)
+def synced(lines, path):
+    return any('fsync(' in line and '<' + path + '>' in line and '= 0' in line for line in lines)
+work = os.path.abspath(sys.argv[3])
+for path in (work, os.path.dirname(work), sys.argv[5]):
+    assert synced(backed_up + created[:first_import], path), 'unsynced new entry: ' + path
+assert synced(resumed[:prepare], work), 'saved validation was not synced before preparation'
+assert not any('fsync(' in line and '<' + sys.argv[6] + '>' in line for line in backed_up + created + resumed)
 PY_SYNC
-ok "real fsync calls preserve every directory entry before the lost preparation reply"
+ok "new entries sync before import and preparation; unreadable unchanged ancestor permits create and resume"
 [[ -e "$FAKE_DIR/prepared" && -e "$wd/done.validate" && -s "$wd/validate.json" ]] || bad "validation evidence was not saved before preparation"
 [[ "$(calls)" == "capabilities import validate status status prepare-bulk-seen " ]] || bad "validation/preparation call order: $(calls)"
 [[ "$(m -c "select has_schema_privilege('harklight', 'harklight', 'USAGE')")" == f ]] || bad "grants applied after a lost preparation response"
