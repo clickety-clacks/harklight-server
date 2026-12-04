@@ -968,19 +968,33 @@ install_material() {
   python3 -I -B "$helper" "$work_dir/validate.json" "$work_dir/material-map.json" "$work_dir" "${1:-install}"
 }
 
-# Sync the entry for every ancestor as well as the work directory. A report
-# fsync alone cannot preserve a newly created migration/work directory on crash.
-migration_sync_directory_chain() {
-  python3 -I - "$work_dir" <<'PY_SYNC' || migrate_failed "syncing migration directories" "$work_dir"
+# Persist only entries created here, including the existing parent receiving the
+# first new directory. Unchanged ancestors need only be traversable, not readable.
+migration_create_work_directory() {
+  python3 -I - "$root/migration" "$1" <<'PY_SYNC'
 import os, sys
-path = os.path.abspath(sys.argv[1])
-while True:
+
+def sync(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try: os.fsync(fd)
     finally: os.close(fd)
-    parent = os.path.dirname(path)
-    if parent == path: break
-    path = parent
+
+parent = os.path.abspath(sys.argv[1])
+missing = []
+path = parent
+while not os.path.isdir(path):
+    missing.append(path)
+    path = os.path.dirname(path)
+for path in reversed(missing):
+    os.mkdir(path, 0o700)
+    sync(path)
+    sync(os.path.dirname(path))
+work = os.path.abspath(sys.argv[2])
+assert os.path.dirname(work) == parent
+os.mkdir(work, 0o700)
+sync(work)
+sync(parent)
+print(work)
 PY_SYNC
 }
 
@@ -1147,11 +1161,7 @@ do_migrate() {
   if [[ -z "$resume_dir" ]]; then
     work_dir="$root/migration/convert-$(json_field "$admission" operation_id)"
     [[ ! -e "$work_dir" ]] || fail "this backup already has a migration; use migrate --resume $work_dir"
-    mkdir -m 700 -- "$work_dir"
-    python3 -I -c 'import os,sys
-fd=os.open(sys.argv[1],os.O_RDONLY)
-try: os.fsync(fd)
-finally: os.close(fd)' "$root/migration"
+    migration_create_work_directory "$work_dir" >/dev/null || fail "could not create durable migration work directory"
     migration_save "$work_dir/migration.json" "$admission"
     migration_save "$work_dir/candidate.json" "$candidate_binding"
     migration_save "$work_dir/setup-options.json" "$(python3 -I -c 'import json,sys
@@ -1167,7 +1177,6 @@ PY_SETUP_OPTIONS
     confirm_source >/dev/null
   fi
   note "migration work directory: $work_dir"
-  migration_sync_directory_chain
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
   if [[ ! -f "$work_dir/done.setup" ]]; then
     local setup_args=(setup --root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port")
