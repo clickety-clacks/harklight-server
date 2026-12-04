@@ -5,8 +5,16 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     use ExUnit.Case, async: false
 
     alias AttentionServer.{CompatibilityScenarios, JSON}
-    alias AttentionServer.Migration.{CLI, Connection, Serve}
-    alias AttentionServer.Repository.Postgres.{Attributes, InboxRanks, Transaction}
+    alias AttentionServer.Migration.{CLI, Connection, PrepareBulkSeen, Serve}
+
+    alias AttentionServer.Repository.Postgres.{
+      Attributes,
+      InboxRanks,
+      InstanceSettings,
+      SelectedRankView,
+      Settings,
+      Transaction
+    }
 
     @tag timeout: 300_000
     test "prepare seals a complete destination and active readback recovers the pinned publication" do
@@ -24,7 +32,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           GenServer.stop(relay)
         end
 
-      destinations = fixture_material(root, fixture, hd(history["people"]))
+      owner_person = hd(history["people"])
+      destinations = fixture_material(root, fixture, owner_person)
       material_map = private_file(root, "material-map.json", JSON.encode!(destinations))
       source = Path.join(fixture.root, "relay.sqlite3")
       sealed = File.read!(source)
@@ -121,12 +130,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         verify_material_alias_refused(destinations, serve_args)
 
+        prepare = ["prepare-serve" | serve_args]
+
         assert {:ok,
                 %{
                   "phase" => "validated",
                   "applicable_accounts" => accounts,
                   "serve_validation_sha256" => digest
-                } = prospective} = CLI.run(["prepare-serve" | serve_args])
+                } = prospective} = CLI.run(prepare)
 
         assert accounts > 0
         assert digest != validation_sha
@@ -142,25 +153,38 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                    digest
                  )
 
-        assert {:ok, ^prospective} = CLI.run(["prepare-serve" | serve_args])
+        assert {:ok, ^prospective} = CLI.run(prepare)
         assert {:ok, ^status} = CLI.run(status_args)
 
         wrong_args = serve_args ++ ["--prepared-sha256", String.duplicate("0", 64)]
         assert {:error, :serve_publication_mismatch} = CLI.run(["activate" | wrong_args])
         assert {:ok, ^status} = CLI.run(status_args)
 
-        activate = ["activate" | serve_args ++ ["--prepared-sha256", digest]]
-        verify_stale_preparation_refused(env, ["prepare-serve" | serve_args], activate)
+        original_activate = ["activate" | serve_args ++ ["--prepared-sha256", digest]]
+        verify_stale_preparation_refused(env, prepare, original_activate)
+        verify_ineligible_basis_refused(env, owner_person, prepare, original_activate)
         assert {:ok, ^status} = CLI.run(status_args)
-        assert {:ok, ^prospective} = CLI.run(["prepare-serve" | serve_args])
+        assert {:ok, ^prospective} = CLI.run(prepare)
 
+        switch_to_fallback(env, owner_person)
+        assert {:ok, %{"serve_validation_sha256" => next_digest} = changed} = CLI.run(prepare)
+
+        assert Map.delete(changed, "serve_validation_sha256") ==
+                 Map.delete(prospective, "serve_validation_sha256")
+
+        assert next_digest != digest
+        assert {:error, :serve_publication_mismatch} = CLI.run(original_activate)
+        assert {:ok, ^status} = CLI.run(status_args)
+        assert {:ok, ^changed} = CLI.run(prepare)
+
+        activate = ["activate" | serve_args ++ ["--prepared-sha256", next_digest]]
         verify_phase_update_rollback(env, activate)
         assert {:ok, ^status} = CLI.run(status_args)
 
         # Drop the activation acknowledgement and check from an independent
         # runtime login against the complete prospective publication.
         assert {:ok, %{"phase" => "active"}} = CLI.run(activate)
-        expected = Map.drop(prospective, ["phase", "command"])
+        expected = Map.drop(changed, ["phase", "command"])
 
         assert {:ok, %{"phase" => "active", "command" => "serve-status"} = active} =
                  CLI.run(status_args)
@@ -287,6 +311,111 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, %{num_rows: 1}} =
                    Transaction.query(update, [family, address, Attributes.encode(true)])
         end
+      end)
+    end
+
+    defp verify_ineligible_basis_refused(env, person, prepare, activate) do
+      with_migrator(env, fn ->
+        assert {:ok, %{attributes: settings}} = Settings.for_person(person, true)
+        assert Map.get(settings, :algorithm_choices, "baseline") == "baseline"
+        assert PrepareBulkSeen.available?(person)
+        assert {:ok, view} = SelectedRankView.state(person)
+
+        address = Attributes.key(person)
+        preparation = PrepareBulkSeen.family()
+        basis = SelectedRankView.runtime_family()
+
+        assert {:ok, %{rows: [[prior]]}} =
+                 Transaction.query(
+                   """
+                   SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2
+                   """,
+                   [preparation, address]
+                 )
+
+        assert {:ok, {identity, result}} = Attributes.decode(prior)
+
+        change = "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2"
+
+        set_basis = fn entries ->
+          body = Attributes.encode({view.import, view.source, view.revision + 1, entries})
+
+          assert {:ok, %{num_rows: 1}} =
+                   Transaction.query(
+                     """
+                     INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)
+                     ON CONFLICT (family,address) DO UPDATE SET body=excluded.body
+                     """,
+                     [basis, address, body]
+                   )
+        end
+
+        try do
+          set_basis.(:jev_fallback)
+          refute PrepareBulkSeen.available?(person)
+          assert {:error, :rank_projection_unavailable} = CLI.run(prepare)
+          assert {:error, :rank_projection_unavailable} = CLI.run(activate)
+
+          # A missing effective basis only qualifies a verified baseline account.
+          set_basis.(nil)
+
+          for outcome <- ["verified", "reconciled"] do
+            body =
+              Attributes.encode(
+                {identity, %{result | "outcome" => outcome, "order_changed" => false}}
+              )
+
+            assert {:ok, %{num_rows: 1}} = Transaction.query(change, [preparation, address, body])
+
+            if outcome == "verified" do
+              assert PrepareBulkSeen.available?(person)
+              assert {:ok, %{"phase" => "validated"}} = CLI.run(prepare)
+            else
+              refute PrepareBulkSeen.available?(person)
+              assert {:error, :rank_projection_unavailable} = CLI.run(prepare)
+              assert {:error, :rank_projection_unavailable} = CLI.run(activate)
+            end
+          end
+        after
+          assert {:ok, %{num_rows: 1}} = Transaction.query(change, [preparation, address, prior])
+
+          if view.body do
+            assert {:ok, %{num_rows: 1}} = Transaction.query(change, [basis, address, view.body])
+          else
+            assert {:ok, %{num_rows: 1}} =
+                     Transaction.query(
+                       """
+                       DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2
+                       """,
+                       [basis, address]
+                     )
+          end
+        end
+      end)
+    end
+
+    defp switch_to_fallback(env, person) do
+      with_migrator(env, fn ->
+        assert {:ok, %{rows: [[key]]}} =
+                 Transaction.query(
+                   """
+                   SELECT key FROM harklight.principals WHERE person_id=$1 AND kind='owner' AND NOT revoked
+                   """,
+                   [person]
+                 )
+
+        authority = %{
+          deployment_mode: :self_hosted,
+          configured_owner_person: person,
+          person: person,
+          key: key
+        }
+
+        assert {:ok, %{algorithm_id: "jev-set"}} =
+                 InstanceSettings.save(authority, {"jev-set", "", ""}, 2_000_000_000_000)
+
+        assert {:ok, %{entries: :jev_fallback}} = SelectedRankView.state(person)
+        assert PrepareBulkSeen.available?(person)
       end)
     end
 

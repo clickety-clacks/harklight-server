@@ -20,7 +20,10 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
       |> Enum.sort()
       |> Enum.reduce_while({:ok, []}, fn [person], {:ok, accounts} ->
         with {:ok, %{"outcome" => outcome, "order_changed" => changed?}} <- recorded(person, import),
-             {:ok, digest} <- BaselineRanks.prepared_fingerprint(person) do
+             {:ok, %{attributes: settings}} <- Settings.for_person(person, true),
+             choice = Map.get(settings, :algorithm_choices, "baseline"),
+             :ok <- check_prepared_basis(person, choice, outcome),
+             {:ok, digest} <- BaselineRanks.prepared_fingerprint(person, choice) do
           {:cont, {:ok, [{person, outcome, changed?, digest} | accounts]}}
         else
           {:error, _} = error -> {:halt, error}
@@ -158,22 +161,30 @@ defmodule AttentionServer.Migration.PrepareBulkSeen do
   end
 
   defp basis_available?(person, import, settings) do
-    with {:ok, result} when is_map(result) <- recorded(person, import),
-         {:ok, settings} when is_map(settings) <- decode_settings(settings),
-         :ok <- InboxRanks.source_ready(person),
-         :ok <- InboxRanks.require_order(person),
-         {:ok, state} <- SelectedRankView.state(person) do
+    with {:ok, %{"outcome" => outcome}} <- recorded(person, import),
+         {:ok, settings} when is_map(settings) <- decode_settings(settings) do
       choice = Map.get(settings, :algorithm_choices, "baseline")
-
-      case {choice, state.entries} do
-        {"jev-set", entries} when is_list(entries) or entries == :jev_fallback -> true
-        {"baseline", :baseline} -> true
-        {"baseline", nil} -> result["outcome"] == "verified"
-        {"jev-set", nil} -> match?({:ok, :jev_fallback}, InboxRanks.verified_basis(person))
-        _ -> false
-      end
+      check_prepared_basis(person, choice, outcome) == :ok
     else
       _ -> false
+    end
+  end
+
+  defp check_prepared_basis(person, choice, outcome) do
+    with :ok <- InboxRanks.source_ready(person),
+         :ok <- InboxRanks.require_order(person),
+         {:ok, %{entries: entries}} <- SelectedRankView.state(person) do
+      case {choice, entries} do
+        {"jev-set", entries} when is_list(entries) or entries == :jev_fallback -> :ok
+        {"baseline", :baseline} -> :ok
+        {"baseline", nil} when outcome == "verified" -> :ok
+        {"jev-set", nil} ->
+          if InboxRanks.verified_basis(person) == {:ok, :jev_fallback},
+            do: :ok,
+            else: {:error, :rank_projection_unavailable}
+
+        _ -> {:error, :rank_projection_unavailable}
+      end
     end
   end
 
