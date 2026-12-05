@@ -1969,11 +1969,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         |> Base.decode16!(case: :lower)
 
       request_id = "original-default-request"
-      original = JSON.encode!(%{"error" => "already_answered", "retryable" => false, "request_id" => request_id})
+      original_body = %{"error" => "already_answered", "retryable" => false, "request_id" => request_id}
+      original = JSON.encode!(original_body)
+      send_attempt = make_ref()
+      observer = self()
+
       conn =
         Plug.Test.conn(:post, "/v2/items/#{item}/answer")
         |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
         |> Plug.Conn.assign(:client_api_request_id, request_id)
+        |> Plug.Conn.register_before_send(fn attempted ->
+          send(observer, {send_attempt, attempted.status})
+          attempted
+        end)
 
       body_address = Base.encode16(Attributes.key({person, key}), case: :lower)
       no_projection = fn _ -> flunk("an original response must not be reprojected") end
@@ -2003,23 +2011,16 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert {:ok, expected.outcome} == SeenAnswer.sweep_no_comment_default(item, principal, command, at)
             assert_due_default_projection(person, external, item, expected)
 
-            assert %{status: 409, resp_body: ^original} = Errors.send_error(conn, "already_answered")
-            assert {:ok, body} = JSON.decode_line(original <> "\n")
-            {:ok, 409, body}
+            assert {409, ^original_body} = Errors.error_response(conn, "already_answered")
+            {:ok, 409, original_body}
           end
 
           # Reuse the retained storage primitive inside this certificate fixture.
           case Operations.execute_native_client({person, key}, digest, at, write, no_projection) do
-            {:ok, {409, body, false}} ->
-              assert %{status: 409, resp_body: ^original} = first = Writes.respond(conn, {:ok, 409, body, false})
-              assert [] = Plug.Conn.get_resp_header(first, "idempotent-replayed")
-              assert {:ok, {409, {:encoded_json, ^original} = encoded, true}} =
+            {:ok, {409, ^original_body, false}} ->
+              assert {:ok, {409, {:encoded_json, ^original}, true}} =
                 Operations.execute_native_client({person, key}, digest, at,
                   fn -> flunk("replay must not settle the default again") end, no_projection)
-              replay_conn = Plug.Conn.put_resp_header(conn, "request-id", "retry-default-request")
-              assert %{status: 409, resp_body: ^original} = replay = Writes.respond(replay_conn, {:ok, 409, encoded, true})
-              assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
-              assert ["retry-default-request"] = Plug.Conn.get_resp_header(replay, "request-id")
               assert {:ok, %{rows: [["harklight_app_receipts", 409, true, nil]]}} = Transaction.query("""
                 SELECT namespace,status,original_response,expires_at_ms FROM harklight.operation_receipts
                 WHERE person_id=$1 AND operation_key=$2
@@ -2036,8 +2037,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert {:error, %Postgrex.Error{postgres: %{code: :check_violation, constraint: "refuse_retained_answer_body"}}} =
         run.(true)
+      refute_receive {^send_attempt, _status}, 0
       assert retained_default_snapshot(person) == before
       assert {:error, :rollback_retained_answer_control} = run.(false)
+      refute_receive {^send_attempt, _status}, 0
       assert retained_default_snapshot(person) == before
     end
 
