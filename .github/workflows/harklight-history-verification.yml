@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       proof_json:
-        description: 'Optional sanitized JSON containing the manifest and three actual client results'
+        description: 'Optional sanitized JSON containing the manifest and actual client results'
         required: false
         type: string
   pull_request:
@@ -39,6 +39,28 @@ jobs:
           scripts/build-package.sh "$dist"
           (cd "$dist" && sha256sum --check SHA256SUMS)
           tar -xzf "$dist"/harklight-server-*-linux-x86_64.tar.gz -C "$dist"
+      - name: Read bundled Web source
+        id: web
+        if: github.event_name == 'workflow_dispatch'
+        run: echo "commit=$(jq -r .source_commit priv/harklight-web/manifest.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          repository: clickety-clacks/harklight-web
+          ref: ${{ steps.web.outputs.commit }}
+          path: history-web
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          node-version: '24'
+      - name: Prepare existing headless Web runner
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: history-web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools
       - name: Rehearse stopped upgrade in a private network namespace
         shell: bash
         run: |
@@ -56,25 +78,34 @@ jobs:
               tar -xzf "$archive" --strip-components=1
             )
           done
-          candidate=("$packages"/harklight-server-*-linux-x86_64/)
-          fixture="$RUNNER_TEMP/history-fixture"
-          isolated() {
-            sudo systemd-run --quiet --wait --pipe --collect --property=PrivateNetwork=yes \
-              --property=MemoryMax=4G --property=MemorySwapMax=0 --uid="$(id -u)" \
-              /usr/bin/env ERL_FLAGS="$ERL_FLAGS" "$GITHUB_WORKSPACE/scripts/history-continuity/fixture.sh" "$@"
-          }
-          isolated init "$fixture" "$packages/0.1.49"
-          isolated upgrade "$fixture" "${candidate[0]}" "$packages/0.2.16"
+          sudo systemd-run --quiet --wait --pipe --collect --property=PrivateNetwork=yes \
+            --property=MemoryMax=4G --property=MemorySwapMax=0 --uid="$(id -u)" \
+            --working-directory="$GITHUB_WORKSPACE" \
+            /usr/bin/env ERL_FLAGS="$ERL_FLAGS" HOME="$HOME" PATH="$PATH" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" GITHUB_SHA="$GITHUB_SHA" \
+            HISTORY_CONNECTED_WEB="${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}" \
+            "$GITHUB_WORKSPACE/scripts/history-continuity/connected-web.sh" \
+            "$packages" "$RUNNER_TEMP/history-fixture" "$GITHUB_WORKSPACE/history-web"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: github.event_name == 'workflow_dispatch'
         with:
-          name: synthetic-server-history-only
-          path: ${{ runner.temp }}/history-fixture/results/*.json
+          name: accepted-connected-history-proof
+          path: ${{ runner.temp }}/history-dist/history-proof.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: history-failure-diagnostics
+          retention-days: 3
+          path: |
+            ${{ runner.temp }}/history-dist/diagnostic.txt
+            ${{ runner.temp }}/history-fixture/results/*.json
+
 
 
   connected-proof:
     if: github.event_name == 'workflow_dispatch' && inputs.proof_json != ''
-    name: Validate the exact candidate's connected iPhone, iPad and Web results
+    name: Validate supplied connected client results
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

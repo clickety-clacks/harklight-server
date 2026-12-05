@@ -1,11 +1,24 @@
 # Release history continuity
 
-Run **Harklight release history verification** on the exact Server candidate.
-Its artifact is a Server inventory. Complete the check by running the ordinary
-Web flow, and the iPhone and iPad flows when a macOS host is available, on a
-shared disposable fixture and validating their result files against that
-fixture's manifest. The release gate requires a passing Web result; any iPhone
-or iPad result supplied must also pass.
+Dispatch **Harklight release history verification** on the exact Server candidate
+ref with `proof_json` empty. On `ubuntu-24.04` it builds that commit, downloads
+published 0.1.49 and 0.2.16 Linux packages from GitHub Releases and verifies their
+SHA256SUMS, then runs the existing stopped upgrade and ordinary Web acceptance
+flow in one private network namespace. Chromium trusts the synthetic fixture CA.
+The Web runner comes from the source commit in `priv/harklight-web/manifest.json`
+and exercises the bundle served by the candidate, with no response replay.
+
+The manual run validates and uploads `accepted-connected-history-proof`, containing
+`history-proof.json` (manifest plus actual Web result). The publishing workflow
+accepts this artifact without changes. PR runs retain the Server inventory check
+only. Failure diagnostics contain the phase and synthetic result JSON, retained
+for three days; private keys, state, handoff URLs and browser logs are not uploaded.
+The required accepted proof receipt is retained on successful manual runs.
+
+The release gate requires a passing Web result; any iPhone or iPad result supplied
+must also pass, including cold relaunch. Native checks are manual/release-only.
+The supplied `proof_json` route remains available for results collected from the
+same shared disposable fixture and exact Server candidate.
 
 ## Fixture
 
@@ -54,10 +67,9 @@ result, including the ordinary view and history opened on that run.
     scripts/history-continuity/verify.py gate "$FIXTURE/results/manifest.json" \
       iphone.json ipad.json web.json
 
-The continuity check passes when the upgraded Server inventory and all three
-ordinary UI results pass on the same fixture and exact Server build.
-Captured-response replay is supplemental evidence. The workflow uploads
-synthetic inventories only.
+The continuity check passes when the upgraded Server inventory and Web result
+pass on the same fixture and exact Server build; supplied native results must pass too.
+Captured-response replay is supplemental evidence. The workflow uploads the sanitized accepted proof receipt.
 
 ## Required publication evidence
 
