@@ -1678,30 +1678,26 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
             capture = fn ->
               Errors.with_streamed_json(conn, put_in(current, path, capture_ref), fn file, digest ->
-                # The fixture decodes a bounded body for the current storage
-                # primitive. Capture itself only spools and hashes wire bytes.
                 with {:ok, stored} <- LargeText.store_file(file, file_digest_override || digest) do
                   raw = File.read!(file)
                   assert digest == :crypto.hash(:sha256, raw)
                   assert stored.sha256 == Base.encode16(digest, case: :lower)
                   assert stored.size == byte_size(raw)
-                  assert {:ok, body} = JSON.decode_line(raw <> "\n")
-                  assert raw == JSON.encode!(body)
                   assert raw == JSON.encode!(put_in(current, path, text))
-                  {:ok, body, file}
+                  {:ok, stored, file}
                 end
               end)
             end
 
-            with {:ok, body, file} <- Projection.capture(capture) do
+            with {:ok, stored, file} <- Projection.capture(capture) do
               refute File.exists?(Path.dirname(file))
-              {:ok, 200, body}
+              {:ok, 200, {:encoded_json_ref, stored}}
             end
           end
 
-          with {:ok, {200, body, false}} <-
+          with {:ok, {200, {:encoded_json_ref, stored}, false}} <-
                  Operations.execute_native_client({person, key}, digest, at, write, no_projection) do
-            {:ok, {pid, JSON.encode!(body)}}
+            {:ok, {pid, stored}}
           end
         end)
       end
@@ -1724,36 +1720,49 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                    EXISTS (SELECT 1 FROM harklight.large_text_chunks WHERE sha256=$1)
             """, [wrong_file_digest])
 
-          assert {:ok, {writer_pid, original}} = run.(ref, nil)
-          original_sha = :crypto.hash(:sha256, original) |> Base.encode16(case: :lower)
-          assert {:ok, storage_ref} = LargeText.reference(original_sha, byte_size(original))
+          assert {:ok, {writer_pid, storage_ref}} = run.(ref, nil)
           previous = Repo.put_dynamic_repo(reader)
 
           try do
             committed = retained_default_snapshot(person)
-            assert {:ok, :verified} = Transaction.run([], fn _ ->
+            replay_at = at + Idempotency.retention_ms() + 1
+            assert {:ok, {actor, replay_ref, expected}} = Transaction.run([], fn _ ->
               assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
               refute reader_pid == writer_pid
               assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
                 Auth.device(conn, {:postgres, :self_hosted})
               assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
               assert :ok = Settings.lock_client_write(person)
-              assert {:ok, %{rows: [["harklight_app_receipts", ^digest, 200, nil, true]]}} =
+              assert {:ok, %{rows: [["harklight_app_receipts", ^digest, 200, nil, true, body]]}} =
                 Transaction.query("""
-                  SELECT namespace,digest,status,expires_at_ms,original_response
+                  SELECT namespace,digest,status,expires_at_ms,original_response,response
                   FROM harklight.operation_receipts WHERE person_id=$1 AND origin_key='' AND operation_key=$2
                   """, [person, key])
-              assert {:ok, {200, {:encoded_json, ^original} = encoded, true}} =
-                Operations.lookup_person_client(person, key, digest, at + Idempotency.retention_ms() + 1, no_projection)
-              assert %{status: 200, resp_body: ^original} = replay =
-                Writes.respond(conn, {:ok, 200, encoded, true})
-              assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
-              assert [json_first, json_last] = Enum.to_list(LargeText.raw_stream(storage_ref))
-              assert byte_size(json_first) == chunk_size
-              assert json_first <> json_last == original
-              assert {:ok, %{"item" => %{"terminal" => %{"answer" => %{"kind" => "no_comment"}}}}} =
+              assert {:ok, {:encoded_json_ref, ^storage_ref}} = Attributes.decode(body)
+              assert {:ok, %{rows: [[raw]]}} = Transaction.query(
+                "SELECT body FROM harklight.compatibility_facts WHERE family='harklight_app_receipts' AND address=$1",
+                [Attributes.key({person, key})])
+              assert {:ok, [^person, ^key, ^hex_digest, 200, ^storage_ref, ^at, 1]} = Attributes.decode(raw)
+              assert {:ok, {200, {:encoded_json_ref, ^storage_ref = replay_ref}, true}} =
+                Operations.lookup_person_client(person, key, digest, replay_at, no_projection)
+              assert {:ok, %{"item" => %{"terminal" => %{"answer" => %{"kind" => "no_comment"}}}} = current} =
                 RecipientItems.item(:postgres, actor, item)
-              {:ok, :verified}
+              {:ok, {actor, replay_ref, JSON.encode!(put_in(current, path, text))}}
+            end)
+            assert [json_first, json_last] = Enum.to_list(LargeText.raw_stream(replay_ref))
+            assert byte_size(json_first) == chunk_size
+            assert json_first <> json_last == expected
+
+            assert {:error, :receipt_unavailable} = Transaction.run([], fn _ ->
+              assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
+              assert :ok = Settings.lock_client_write(person)
+              # Even a verified reference to the Item text cannot stand in
+              # for the captured response recorded by the receipt.
+              substitute = Attributes.encode([person, key, hex_digest, 200, ref, at, 1])
+              assert {:ok, %{num_rows: 1}} = Transaction.query(
+                "UPDATE harklight.compatibility_facts SET body=$2 WHERE family='harklight_app_receipts' AND address=$1",
+                [Attributes.key({person, key}), substitute])
+              Operations.lookup_person_client(person, key, digest, replay_at, no_projection)
             end)
             assert retained_default_snapshot(person) == committed
           after
