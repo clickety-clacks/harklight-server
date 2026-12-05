@@ -62,6 +62,8 @@ defmodule AttentionServer.ClientAPI.Auth do
           {:ok, key} ->
             case enrolled_principal(relay, key) do
               {:error, :unauthorized} -> refused(conn, :not_enrolled_or_revoked, key)
+              {:error, :certificate_disabled_by_migration} ->
+                refused(conn, :certificate_disabled_by_migration, key)
               result -> result
             end
 
@@ -75,25 +77,29 @@ defmodule AttentionServer.ClientAPI.Auth do
   end
 
   defp enrolled_principal({:postgres, mode}, key) do
-    case AttentionServer.Repository.Postgres.Certificates.resolve(key, mode) do
+    case AttentionServer.Repository.Postgres.Certificates.resolve(key, mode, true) do
       {:ok, person, kind} -> {:ok, %Principal{person: person, kind: kind, key: key}}
       {:error, :storage_unavailable} -> {:error, :unavailable}
       {:error, :unauthorized} -> {:error, :unauthorized}
+      {:error, :certificate_disabled_by_migration} = error -> error
     end
   end
 
   defp enrolled_principal(relay, key) do
-    case Relay.certificate_device_person(relay, key) do
+    case Relay.certificate_device_auth(relay, key) do
       {:ok, person} when is_binary(person) ->
         {:ok, %Principal{person: person, kind: :device, key: key}}
 
-      _ ->
+      device_error ->
         case Relay.agent_identity(relay, key) do
           {:ok, person, _id, _revision} ->
             {:ok, %Principal{person: person, kind: :agent, key: key}}
 
           _ ->
-            {:error, :unauthorized}
+            case device_error do
+              {:error, :certificate_disabled_by_migration} -> device_error
+              _ -> {:error, :unauthorized}
+            end
         end
     end
   end
@@ -141,11 +147,21 @@ defmodule AttentionServer.ClientAPI.Auth do
         end
 
       :missing ->
-        {:error, :unauthorized}
+        missing_web_credential(conn)
     end
   end
 
-  defp refused(conn, cause, key \\ nil) do
+  @doc false
+  def missing_web_credential(conn) do
+    if Enum.any?(Plug.Conn.get_req_header(conn, "authorization"), &String.starts_with?(&1, "Bearer ")) do
+      refused(conn, :native_session_invalid)
+    else
+      {:error, :unauthorized}
+    end
+  end
+
+  @doc false
+  def refused(conn, cause, key \\ nil) do
     fingerprint = if is_binary(key), do: " device_key_fingerprint=#{String.slice(key, 0, 12)}", else: ""
     request = if id = Errors.request_id(conn), do: " request_id=#{id}", else: ""
 

@@ -21,8 +21,10 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   WHERE principal.key = $1 AND NOT principal.revoked
   """
 
-  def resolve(key, mode) when mode in [:self_hosted, :saas] do
-    with {:ok, person, kind, _receipt_lane} <- resolve_scope(key, mode, @scope_sql),
+  def resolve(key, mode), do: resolve(key, mode, false)
+
+  def resolve(key, mode, diagnostic?) when mode in [:self_hosted, :saas] do
+    with {:ok, person, kind, _receipt_lane} <- resolve_scope(key, mode, @scope_sql, diagnostic?),
          do: {:ok, person, kind}
   end
 
@@ -41,13 +43,13 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
     end
   end
 
-  defp resolve_scope(key, mode, sql) do
+  defp resolve_scope(key, mode, sql, diagnostic? \\ false) do
     case Transaction.query(sql, [key, Attributes.key(1), Attributes.key(key)]) do
       {:ok, %{rows: [[person, "agent" | _]]}} ->
         {:ok, person, :agent, nil}
 
       {:ok, %{rows: [[person, "device", auth, roster, sender?, native?]]}} ->
-        device(key, person, mode, auth, roster, sender?, native?)
+        device(key, person, mode, auth, roster, sender?, native?, diagnostic?)
 
       {:ok, _} ->
         {:error, :unauthorized}
@@ -72,10 +74,10 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
 
   # FORMAT32 predates the auth generation on some stores. On those stores
   # an enrolled device certificate needs no roster or sender grant.
-  defp device(_key, person, _mode, nil, _roster, _sender?, _native?),
+  defp device(_key, person, _mode, nil, _roster, _sender?, _native?, _diagnostic?),
     do: {:ok, person, :device, :recent}
 
-  defp device(key, person, mode, auth, roster, sender?, native?) do
+  defp device(key, person, mode, auth, roster, sender?, native?, diagnostic?) do
     generation = AuthSchema.supported_generation()
 
     with {:ok, [1, ^generation, disabled]} when disabled in [0, 1] <- Attributes.decode(auth),
@@ -84,7 +86,7 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
         lane = if is_nil(migration), do: :recent, else: :retained
         {:ok, person, :device, lane}
       else
-        {:error, :unauthorized}
+        {:error, if(diagnostic?, do: :certificate_disabled_by_migration, else: :unauthorized)}
       end
     else
       _ -> {:error, :storage_unavailable}

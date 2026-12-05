@@ -272,9 +272,17 @@ defmodule AttentionServer.ClientAPI.Reads do
   def get_postgres_settings(conn, %Context{}) do
     result =
       case AttentionServer.ClientAPI.Auth.web_credential(conn) do
-        {:browser, cookie} -> AttentionServer.Repository.Postgres.Settings.browser(cookie)
-        {:native, bearer} -> AttentionServer.Repository.Postgres.Settings.native(bearer)
-        :missing -> {:error, :unauthorized}
+        {:browser, cookie} ->
+          AttentionServer.Repository.Postgres.Settings.browser(cookie)
+
+        {:native, bearer} ->
+          case AttentionServer.Repository.Postgres.Settings.native(bearer) do
+            {:error, :unauthorized} -> Auth.refused(conn, :native_session_invalid)
+            result -> result
+          end
+
+        :missing ->
+          Auth.missing_web_credential(conn)
       end
 
     respond(conn, result, &etag(&1["settings"]))
