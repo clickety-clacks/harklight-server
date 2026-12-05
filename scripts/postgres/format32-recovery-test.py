@@ -48,6 +48,7 @@ class RecoveryTest(unittest.TestCase):
         self.archive = self.base / "backup.tar"
         self.calls = []
         self.active = False
+        self.enablement = "enabled"
         self.mock = patch.object(recovery, "systemctl", self.systemctl)
         self.mock.start()
         self.addCleanup(self.mock.stop)
@@ -59,9 +60,25 @@ class RecoveryTest(unittest.TestCase):
                 self.assertEqual((self.dropins / recovery.HOLD).read_bytes(), recovery.HOLD_BYTES)
             return ""
         self.assertEqual(args[:2], ("show", recovery.UNIT))
-        return "\n".join(["LoadState=loaded", "ActiveState=" + ("active" if self.active else "inactive"),
-                          "MainPID=" + ("123" if self.active else "0"), "FragmentPath=" + str(self.unit),
-                          "UnitFileState=enabled"])
+        masked = self.enablement == "masked"
+        conditions = []
+        # Evaluate resets in the ordered persistent files. This double supplies
+        # observations only; it is not actual systemd inhibition evidence.
+        for path in sorted(self.dropins.glob("*.conf")):
+            for line in path.read_text().splitlines():
+                if line == "ExecCondition=":
+                    conditions = []
+                elif line.startswith("ExecCondition="):
+                    command = line.split("=", 1)[1]
+                    conditions.append("{ path=" + command.lstrip("-") + "; argv[]=" + command.lstrip("-")
+                                      + "; ignore_errors=" + ("yes" if command.startswith("-") else "no") + "; }")
+        return "\n".join(["LoadState=" + ("masked" if masked else "loaded"),
+                          "ActiveState=" + ("active" if self.active else "inactive"),
+                          "MainPID=" + ("123" if self.active else "0"),
+                          "FragmentPath=" + ("/dev/null" if masked else str(self.unit)),
+                          "UnitFileState=" + self.enablement, "Transient=no",
+                          "ExecCondition=" + " ".join(conditions),
+                          "DropInPaths=" + " ".join(str(p) for p in sorted(self.dropins.glob("*.conf")))])
 
     def backup(self):
         return recovery.backup(self.root, self.state, self.unit_dir, self.archive, [str(self.external)])
@@ -183,10 +200,216 @@ class RecoveryTest(unittest.TestCase):
         (self.root / "postgres").rmdir()
         unexpected = self.dropins / "50-candidate.conf"
         unexpected.write_text("candidate configuration")
+        (self.state / "relay.sqlite3").write_bytes(b"changed database")
+        (self.package / "run").write_bytes(b"changed package")
+        self.external.write_bytes(b"changed output")
+        before = recovery.archive.inventory([self.state, self.package, self.external, self.unit_dir])
+        entries = sorted(str(p) for p in self.base.rglob("*"))
         with self.assertRaisesRegex(recovery.archive.Refusal, "service_configuration_changed_preserve_for_repair"):
             self.restore()
+        self.assertEqual(recovery.archive.inventory([self.state, self.package, self.external, self.unit_dir]), before)
+        self.assertEqual(sorted(str(p) for p in self.base.rglob("*")), entries)
         self.assertTrue((self.dropins / recovery.HOLD).exists())
         self.assertEqual(unexpected.read_text(), "candidate configuration")
+
+    def test_changed_original_dropin_restores_and_retries_preserving_previous_bytes(self):
+        self.backup()
+        dropin = self.dropins / "10-original.conf"
+        dropin.write_text("changed override")
+        real_replace = os.replace
+        interrupted = False
+
+        def interrupt(source, destination):
+            nonlocal interrupted
+            real_replace(source, destination)
+            if Path(destination) == dropin and not interrupted:
+                interrupted = True
+                raise OSError("synthetic interruption after dropin publication")
+
+        with patch.object(recovery.os, "replace", interrupt):
+            with self.assertRaises(OSError):
+                self.restore()
+        self.assertTrue(interrupted)
+        self.assertTrue((self.dropins / recovery.HOLD).exists())
+        self.assertEqual(self.restore()["phase"], "restored")
+        self.assertEqual(dropin.read_text(), "original override")
+        previous = list(self.dropins.glob("10-original.conf.pre-restore-*"))
+        self.assertEqual(len(previous), 1)
+        self.assertEqual(previous[0].read_text(), "changed override")
+        self.assertEqual(self.restore()["phase"], "restored")
+        self.assertFalse((self.dropins / recovery.HOLD).exists())
+
+    def test_retargeted_parent_refuses_before_touching_either_destination(self):
+        original = self.state
+        parent = self.base / "selected"
+        disk_a = self.base / "disk-a"
+        disk_b = self.base / "disk-b"
+        disk_a.mkdir(); disk_b.mkdir()
+        original.rename(disk_a / "state")
+        parent.symlink_to(disk_a, target_is_directory=True)
+        self.state = parent / "state"
+        self.backup()
+        (disk_a / "state" / "relay.sqlite3").write_bytes(b"A changed")
+        (disk_b / "state").mkdir()
+        (disk_b / "state" / "relay.sqlite3").write_bytes(b"B unrelated")
+        parent.unlink(); parent.symlink_to(disk_b, target_is_directory=True)
+        before = recovery.archive.inventory([disk_a, disk_b])
+        entries = sorted(str(p) for p in self.base.rglob("*"))
+        with self.assertRaisesRegex(recovery.archive.Refusal, "restore_destination_alias_changed"):
+            self.restore()
+        self.assertEqual(recovery.archive.inventory([disk_a, disk_b]), before)
+        self.assertEqual(sorted(str(p) for p in self.base.rglob("*")), entries)
+
+    def test_later_dropin_cannot_reset_or_ignore_the_persistent_hold(self):
+        later = self.dropins / "zz-reset.conf"
+        for content in ("ExecCondition=\n", "ExecCondition=\nExecCondition=-/usr/bin/false\n"):
+            with self.subTest(content=content):
+                later.write_text(content)
+                with self.assertRaisesRegex(recovery.archive.Refusal, "service_hold_ineffective"):
+                    recovery.hold(self.unit_dir)
+                self.assertFalse(self.archive.exists())
+
+    def test_runtime_dropin_does_not_count_as_persistent_inhibition(self):
+        original = self.systemctl
+
+        def runtime_override(*args):
+            value = original(*args)
+            if args[0] == "show":
+                value += " /run/user/fixture/runtime.conf"
+            return value
+
+        with patch.object(recovery, "systemctl", runtime_override):
+            with self.assertRaisesRegex(recovery.archive.Refusal, "persistent_service_configuration_unproved"):
+                self.backup()
+        self.assertFalse(self.archive.exists())
+
+    def test_changed_enablement_refuses_before_data_restore_and_keeps_hold(self):
+        self.backup()
+        (self.state / "relay.sqlite3").write_bytes(b"later state")
+        self.enablement = "disabled"
+        before = recovery.archive.inventory([self.state])
+        with self.assertRaisesRegex(recovery.archive.Refusal, "original_service_state_changed"):
+            self.restore()
+        self.assertEqual(recovery.archive.inventory([self.state]), before)
+        self.assertTrue((self.dropins / recovery.HOLD).exists())
+        self.enablement = "enabled"
+        self.assertEqual(self.restore()["phase"], "restored")
+
+    def test_original_persistent_mask_is_preserved(self):
+        self.unit.unlink(); self.unit.symlink_to("/dev/null")
+        self.enablement = "masked"
+        self.backup()
+        self.external.write_bytes(b"changed")
+        self.assertEqual(self.restore()["phase"], "restored")
+        self.assertEqual(os.readlink(self.unit), "/dev/null")
+        self.assertEqual(self.enablement, "masked")
+        self.assertEqual(self.external.read_bytes(), b"original score output")
+
+    def test_first_journal_interruption_resumes_only_attributed_work(self):
+        real_save = recovery.save
+
+        def fail_first(path, value):
+            if Path(path).name == "backup.json":
+                Path(str(path) + ".partial").write_bytes(b"partial")
+                raise OSError("first journal interruption")
+            real_save(path, value)
+
+        with patch.object(recovery, "save", fail_first):
+            with self.assertRaises(OSError):
+                self.backup()
+        self.assertFalse((self.dropins / recovery.HOLD).exists())
+        self.assertEqual(self.backup()["phase"], "backed-up")
+
+    def test_interrupted_directory_creation_resumes_and_foreign_contents_refuse(self):
+        work = recovery.work_directory(self.root, self.archive)
+        real_mkdir = Path.mkdir
+
+        def interrupted(path, *args, **kwargs):
+            real_mkdir(path, *args, **kwargs)
+            if path == work:
+                raise OSError("interrupted immediately after mkdir")
+
+        with patch.object(Path, "mkdir", interrupted):
+            with self.assertRaises(OSError):
+                self.backup()
+        (work / "foreign").write_bytes(b"unrelated")
+        with self.assertRaisesRegex(recovery.archive.Refusal, "backup_work_directory_unowned"):
+            self.backup()
+        self.assertEqual((work / "foreign").read_bytes(), b"unrelated")
+        (work / "foreign").unlink()
+        self.assertEqual(self.backup()["phase"], "backed-up")
+
+    def test_unattributed_empty_work_directory_is_not_adopted(self):
+        work = recovery.work_directory(self.root, self.archive)
+        work.mkdir(parents=True)
+        with self.assertRaisesRegex(recovery.archive.Refusal, "backup_work_directory_unowned"):
+            self.backup()
+
+    def test_same_inode_open_under_another_name_is_refused(self):
+        link = self.base / "other-name"
+        os.link(self.state / "relay.sqlite3", link)
+        with open(link, "rb"):
+            with self.assertRaisesRegex(recovery.archive.Refusal, "source_store_open"):
+                self.backup()
+        self.assertFalse(self.archive.exists())
+
+    def test_incomplete_descriptor_observation_and_broad_file_access_refuse(self):
+        proc = self.base / "proc"
+        fds = proc / "123" / "fd"
+        fds.mkdir(parents=True)
+        (proc / "123" / "status").write_text("Uid:\t" + "\t".join([str(os.geteuid())] * 4) + "\n")
+        fd = fds / "4"
+        fd.symlink_to(self.state / "relay.sqlite3")
+        names = [str(self.state / "relay.sqlite3")]
+        real_iterdir, real_stat = Path.iterdir, Path.stat
+
+        def inaccessible_directory(path):
+            if path == fds:
+                raise PermissionError("unobservable descriptor directory")
+            return real_iterdir(path)
+
+        def inaccessible_descriptor(path, *args, **kwargs):
+            if path == fd:
+                raise PermissionError("unobservable descriptor")
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(Path, "iterdir", inaccessible_directory):
+            with self.assertRaisesRegex(recovery.archive.Refusal, "source_openers_unobservable"):
+                recovery.source_openers(names, proc)
+        with patch.object(Path, "stat", inaccessible_descriptor):
+            with self.assertRaisesRegex(recovery.archive.Refusal, "source_openers_unobservable"):
+                recovery.source_openers(names, proc)
+        (self.state / "relay.sqlite3").chmod(0o644)
+        with self.assertRaisesRegex(recovery.archive.Refusal, "source_observation_scope_unprovable"):
+            recovery.source_openers(names, proc)
+
+    def test_configured_aliases_restore_every_name_and_shared_target(self):
+        first, second = self.base / "alias-one", self.base / "alias-two"
+        first.symlink_to(self.external); second.symlink_to(self.external)
+        recovery.backup(self.root, self.state, self.unit_dir, self.archive, [str(first), str(second)])
+        first.unlink(); second.unlink(); self.external.write_bytes(b"changed")
+        self.restore()
+        self.assertEqual(os.readlink(first), str(self.external))
+        self.assertEqual(os.readlink(second), str(self.external))
+        self.assertEqual(first.read_bytes(), b"original score output")
+        self.assertEqual(second.read_bytes(), b"original score output")
+
+    def test_configured_file_in_unselected_release_is_not_omitted(self):
+        other = self.root / "releases" / "unselected"
+        other.mkdir()
+        configured = other / "provider-key"
+        configured.write_bytes(b"synthetic configured bytes")
+        recovery.backup(self.root, self.state, self.unit_dir, self.archive, [str(configured)])
+        configured.unlink()
+        self.restore()
+        self.assertEqual(configured.read_bytes(), b"synthetic configured bytes")
+
+    def test_missing_original_dropin_can_be_restored(self):
+        self.backup()
+        original = self.dropins / "10-original.conf"
+        original.unlink()
+        self.assertEqual(self.restore()["phase"], "restored")
+        self.assertEqual(original.read_text(), "original override")
 
     def test_installer_commands_select_format32_without_postgres_programs(self):
         # The real shell entrypoint and filesystem are used. This service
@@ -198,13 +421,33 @@ class RecoveryTest(unittest.TestCase):
         self.unit_dir = target
         self.unit = target / recovery.UNIT
         self.dropins = target / (recovery.UNIT + ".d")
-        (self.state / "server.env").write_text("export ATTENTION_SERVER_JEV_SCORE_RECORD_PATH='" + str(self.external) + "'\n")
+        (self.root / "backups").mkdir()
+        self.external.rename(self.root / "backups" / "score-output")
+        self.external = self.root / "backups" / "score-output"
+        key = self.state / "key"
+        key.write_bytes(b"synthetic key")
+        aliases = [self.base / "key-alias-one", self.base / "key-alias-two"]
+        for alias in aliases:
+            alias.symlink_to(key)
+        (self.state / "server.env").write_text(
+            "export ATTENTION_SERVER_JEV_SCORE_RECORD_PATH='" + str(self.external) + "'\n"
+            + "export ATTENTION_SERVER_JEV_KEY_PATH='" + str(aliases[0]) + "'\n"
+            + "export ATTENTION_SERVER_APNS_KEY_PATH='" + str(aliases[1]) + "'\n")
         fakebin = self.base / "fakebin"
         fakebin.mkdir()
         program = fakebin / "systemctl"
-        program.write_text("#!/usr/bin/env python3\nimport os,sys\n"
+        program.write_text("#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\n"
                            "if 'show' in sys.argv:\n"
-                           " print('LoadState=loaded\\nActiveState=inactive\\nMainPID=0\\nUnitFileState=enabled\\nFragmentPath=' + os.environ['TEST_UNIT'])\n")
+                           " unit = Path(os.environ['TEST_UNIT'])\n"
+                           " dropins = sorted(Path(str(unit)+'.d').glob('*.conf'))\n"
+                           " conditions = []\n"
+                           " for path in dropins:\n"
+                           "  for line in path.read_text().splitlines():\n"
+                           "   if line == 'ExecCondition=': conditions = []\n"
+                           "   elif line == 'ExecCondition=/usr/bin/false': conditions.append('{ path=/usr/bin/false ; argv[]=/usr/bin/false ; ignore_errors=no ; }')\n"
+                           " print('LoadState=loaded\\nActiveState=inactive\\nMainPID=0\\nUnitFileState=enabled\\nTransient=no\\nFragmentPath=' + str(unit))\n"
+                           " print('ExecCondition=' + ' '.join(conditions))\n"
+                           " print('DropInPaths=' + ' '.join(str(p) for p in dropins))\n")
         program.chmod(0o755)
         env = dict(os.environ, PATH=str(fakebin) + ":" + os.environ["PATH"],
                    XDG_CONFIG_HOME=str(config), TEST_UNIT=str(self.unit))
@@ -213,10 +456,16 @@ class RecoveryTest(unittest.TestCase):
         for command, extra in (("backup", []), ("restore", ["--replace"])):
             if command == "restore":
                 self.external.write_bytes(b"changed")
+                key.write_bytes(b"changed key")
+                for alias in aliases:
+                    alias.unlink()
             result = subprocess.run(["bash", tool, command, str(self.archive), *args, *extra],
                                     env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.external.read_bytes(), b"original score output")
+        for alias in aliases:
+            self.assertEqual(os.readlink(alias), str(key))
+            self.assertEqual(alias.read_bytes(), b"synthetic key")
         self.assertFalse((self.root / "postgres").exists())
         self.assertFalse((self.dropins / recovery.HOLD).exists())
 

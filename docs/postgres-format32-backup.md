@@ -8,6 +8,31 @@ persistently, records the original installation, and journals restored paths.
 It never starts a service or makes the PostgreSQL migration ready. Recovery of
 an existing PostgreSQL destination and the full migration driver remain separate.
 
+The pre-PostgreSQL wrapper checks the effective persistent service inhibition
+after reloading the user manager. A later override that clears or ignores the
+hold, runtime-only configuration, an unobservable service, or changed original
+enablement refuses recovery. An original persistent mask is preserved. Restore
+does not silently enable or disable a service to resolve a mismatch: restore its
+recorded service state while keeping it stopped, then retry the same command.
+Unknown service configuration and retargeted destination parents are checked
+before replacing any captured destination. Recovery-owned previous drop-in
+copies remain preserved and are not active `.conf` files.
+
+Source-open observation covers the service owner's processes, including the
+installer process, by device and inode identity. The store and sidecars must be
+private regular files owned by that user. An inaccessible process status or
+descriptor in that observation scope refuses the backup/restore; stop the other
+opener or resolve observation access and retry. Administrative tools must also
+be stopped by the operator. This is a user-service recovery path, not a claim
+that an unprivileged installer can observe privileged administrative activity.
+
+The operation's intent is synced before its work directory is created. A failed
+first journal write can resume from that intent at the same archive path; an
+unattributed directory or unrelated contents are preserved and refused. A
+configured file under an otherwise excluded backup or release directory is
+captured explicitly. Each configured symbolic-link name is preserved even when
+multiple links share bytes already covered by the state capture.
+
 The caller must first establish the durable Server hold and prove the source
 is stopped. The helper accepts an explicit private JSON plan, with
 `contract_version: 1`, an `operation_id`, and a `captures` list of distinct
