@@ -140,3 +140,11 @@ release-package proof. A native result may join a release receipt only when ever
 leg exercised the same actual fixture and passes the existing exact-candidate
 checks. Results from these separate macOS and Ubuntu fixtures cannot be joined.
 The manual native cloud run does not require a combined proof or new validator.
+
+The current stopped-store conversion CLI measures memory through Linux `/proc`
+interfaces. On macOS, native source builds and predecessor enrollment can run,
+but this conversion cannot measure host memory and the upgraded native checks
+cannot complete through the current CLI. `source-fixture.sh upgrade` preserves
+the exit status and prints a short constant diagnostic for measurement failures;
+full command output stays in private `ROOT/fixture/upgrade.log`. Do not upload it.
+This wrapper does not bypass conversion measurements or add macOS product support.

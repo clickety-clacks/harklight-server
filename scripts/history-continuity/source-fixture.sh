@@ -40,7 +40,25 @@ case "$action" in
     ;;
   init) exec "$script_dir/fixture.sh" init "$fixture" "$packages/0.1.49" "${3:-localhost}" ;;
   serve-old) exec "$script_dir/fixture.sh" serve "$fixture" "$packages/0.1.49" ;;
-  upgrade) exec "$script_dir/fixture.sh" upgrade "$fixture" "$packages/candidate" "$packages/0.2.16" ;;
+  upgrade)
+    if "$script_dir/fixture.sh" upgrade "$fixture" "$packages/candidate" "$packages/0.2.16" \
+      > "$fixture/upgrade.log" 2>&1; then
+      exit 0
+    else
+      status=$?
+      # Print constants only; private command output may contain fixture details.
+      if grep -Fq 'Could not measure available host memory.' "$fixture/upgrade.log"; then
+        echo 'Native fixture upgrade failed: candidate conversion cannot measure host memory on this platform.' >&2
+      elif grep -Fq 'Could not measure available cgroup memory.' "$fixture/upgrade.log"; then
+        echo 'Native fixture upgrade failed: candidate conversion cannot measure cgroup memory on this platform.' >&2
+      elif grep -Fq 'Could not measure available disk space.' "$fixture/upgrade.log"; then
+        echo 'Native fixture upgrade failed: candidate conversion cannot measure disk space on this platform.' >&2
+      else
+        echo 'Native fixture upgrade failed; details remain in the private fixture upgrade log.' >&2
+      fi
+      exit "$status"
+    fi
+    ;;
   serve-candidate) exec "$script_dir/fixture.sh" serve "$fixture" "$packages/candidate" ;;
   invitation|approve-fixture-device)
     source "$fixture/state/server.env"
