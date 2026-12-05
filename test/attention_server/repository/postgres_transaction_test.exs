@@ -1647,6 +1647,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         "INSERT INTO harklight.conversations (id,message_id,attributes) VALUES ($1,$1,$2)", [external, chat])
       put_certificate_fact("ordinary_item_availability", {person, item}, {"listening", nil})
       put_certificate_fact("ordinary_item_files", {person, item, 1}, [])
+      put_certificate_fact("device_subscription_heads", {person, device}, 1)
+      put_certificate_fact("device_subscription_senders", {person, device, 1, sender}, true)
 
       hex_digest = Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1})
       digest = Base.decode16!(hex_digest, case: :lower)
@@ -1668,7 +1670,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert {:ok, %{"terminal_kind" => "no_comment"}} =
               SeenAnswer.persist_no_comment(item, actor, command, at)
             assert {:ok, %{"rev" => head, "item" => %{
-              "item_id" => ^item, "rev" => revision, "request_revision" => 1,
+              "item_id" => ^item, "rev" => revision, "request_revision" => 1, "as" => "message",
               "message" => %{"body" => ^ref}, "terminal" => %{"answer" => %{"kind" => "no_comment"}}
             }} = current} = RecipientItems.item(:postgres, actor, item)
             assert head >= revision and revision > 4
