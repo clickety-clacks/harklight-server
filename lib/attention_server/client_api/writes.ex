@@ -2106,6 +2106,15 @@ defmodule AttentionServer.ClientAPI.Writes do
   def respond(conn, {:ok, status, {:encoded_json, body}, true}),
     do: conn |> replayed(true) |> Errors.send_encoded_json(status, body)
 
+  def respond(conn, {:ok, status, {:encoded_json_ref, ref}, replayed?}) do
+    case Projection.capture(fn ->
+           conn |> replayed(replayed?) |> Errors.send_encoded_json_ref(status, ref)
+         end) do
+      {:error, %Projection{} = fault} -> Errors.projection_error(conn, fault)
+      response -> response
+    end
+  end
+
   def respond(conn, {:ok, status, body, replayed?}),
     do: conn |> replayed(replayed?) |> Errors.send_json(status, body)
 
