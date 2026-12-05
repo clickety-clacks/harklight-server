@@ -675,7 +675,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          :ok <- authorize(state, scope, :send),
          :ok <- shared_send_fields(body),
          true <- Engine.shared_sender_allowed?(state.store.engine, person, origin, body["sender"]) ||
-                   {:error, :forbidden} do
+                   {:error,
+                    {"forbidden", sender_not_granted_details(state.store.engine, origin, body["sender"])},
+                    "sender"} do
       :ok
     end
   end
@@ -1007,7 +1009,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
        when is_map(attributes) do
     frame = Map.merge(attributes, %{"op_id" => op_id, :agent_api_v2 => true})
     {reply, next} = Relay.apply_agent_command(state, agent, frame, sources)
-    {command_result(reply, operation), next}
+    {sender_refusal(reply, state, agent, frame) || command_result(reply, operation), next}
   end
 
   defp apply_frame(state, agent, _operation, {:receipt, sequence, body}, op_id, _sources, _key) do
@@ -1351,6 +1353,37 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     end
   end
 
+  # A send whose sender ID this connection is not granted keeps the 403
+  # "forbidden" token and also says which sender was tried and what this
+  # connection is granted, so the agent can fix its sender ID.
+  defp sender_refusal({:error, "sender_not_authorized", _field, _terminal}, state, key, frame) do
+    sender = frame["sender_id"] || get_in(frame, ["message", "sender_id"])
+    {:error, {"forbidden", sender_not_granted_details(state.store.engine, key, sender)}, "sender_id"}
+  end
+
+  defp sender_refusal(_reply, _state, _key, _frame), do: nil
+
+  @doc false
+  def sender_not_granted_details(engine, key, sender) do
+    grants =
+      engine.sender_grants
+      |> Enum.flat_map(fn
+        {{_person, ^key}, patterns} -> Enum.to_list(patterns)
+        _ -> []
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    %{
+      "reason" => "sender_not_granted",
+      "message" =>
+        "This connection is not granted sender ID #{inspect(sender)}. Send with a granted sender ID, " <>
+          "or ask the account owner to grant this one in Devices.",
+      "sender_id" => sender,
+      "granted_senders" => grants
+    }
+  end
+
   defp command_result({:ok, fields}, _operation), do: {:ok, fields}
 
   defp command_result({:error, {:typed_message, _code, reason}, field, _terminal}, operation),
@@ -1453,6 +1486,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     do: Idempotency.save(state.store, scope, key, digest, 200, receipt)
 
   defp refusal({:error, %Projection{}} = error), do: error
+  defp refusal({:error, {token, details}, field}) when is_binary(token) and is_map(details),
+    do: {:error, {token, details}, field, false}
+
   defp refusal({:error, token, field}), do: {:error, to_string(token), field, false}
   defp refusal({:error, token}) when is_atom(token), do: {:error, to_string(token), nil, false}
   defp refusal(_), do: {:error, "storage_unavailable", nil, false}

@@ -4,8 +4,10 @@ defmodule AttentionServer.ClientAPI.Errors do
 
   An error body is `{error, field?, retryable, request_id}` (docs/client-api-v2.md
   §7). Tokens, statuses and `retryable` come only from the table below. Bodies
-  never carry free-form text, message content, tokens or identities. Every `503`
-  carries `Retry-After`.
+  never carry message content or credentials. A refusal may add a specific
+  `reason` with a fixed plain `message`; a sender-not-granted refusal also
+  names the sender tried and the connection's own grants. Every `503` carries
+  `Retry-After`.
 
   Handlers answer errors with `send_error/3` and successes with `send_json/3`.
   `token_for_reason/1` maps today's engine reasons to tokens.
@@ -122,7 +124,12 @@ defmodule AttentionServer.ClientAPI.Errors do
     body =
       %{"error" => token, "retryable" => retryable, "request_id" => request_id(conn)}
       |> maybe_put("field", Keyword.get(opts, :field))
-      |> Map.merge(Map.take(Keyword.get(opts, :details, %{}), ~w(organization_ids recipients terminal)))
+      |> Map.merge(
+        Map.take(
+          Keyword.get(opts, :details, %{}),
+          ~w(organization_ids recipients terminal reason message sender_id granted_senders)
+        )
+      )
 
     {status, body}
   end

@@ -237,8 +237,14 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a1"))
     assert :ok = Relay.owner_revoke_sender(relay, sender, owner, device, "app:test")
     assert {:ok, ^sender} = Relay.device_person(relay, device)
-    assert {403, %{"error" => "forbidden"}, _} = send_request(ctx, server, @key, plain, true)
-    assert {403, %{"error" => "forbidden"}, _} = send_request(ctx, server, @another_key, with_file, true)
+
+    assert {403, %{"error" => "forbidden", "reason" => "sender_not_granted", "sender_id" => "app:test",
+                   "granted_senders" => granted, "field" => "sender"}, _} =
+             send_request(ctx, server, @key, plain, true)
+
+    refute "app:test" in granted
+    assert {403, %{"error" => "forbidden", "reason" => "sender_not_granted"}, _} =
+             send_request(ctx, server, @another_key, with_file, true)
   end
 
   test "retained terminal uses the same retraction and clear projection after departure", ctx do

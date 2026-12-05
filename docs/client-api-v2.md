@@ -1036,18 +1036,25 @@ Silent sync pushes omit both members.
                             "account_paused"] },
         "field": { "type": "string" },
         "retryable": { "type": "boolean" },
-        "request_id": { "$ref": "#/$defs/OpaqueId" }
+        "request_id": { "$ref": "#/$defs/OpaqueId" },
+        "reason": { "type": "string", "description": "A specific cause for some refusals, e.g. sender_not_granted on 403 forbidden." },
+        "message": { "type": "string", "description": "A plain explanation of what failed and how to fix it. Present with reason." },
+        "sender_id": { "type": "string", "description": "With reason sender_not_granted: the sender ID that was tried." },
+        "granted_senders": { "type": "array", "items": { "type": "string" }, "description": "With reason sender_not_granted: the sender IDs and prefixes this connection is granted." }
       }
     }
   }
 }
 ```
 
+Clients must accept and may ignore the optional `reason`, `message`, `sender_id`
+and `granted_senders` members; the `error` token and status are unchanged.
+
 | `error` | Status | `retryable` | When (today's engine reason, where one exists) |
 |---|---|---|---|
 | `invalid_field` | 400 | false | Malformed body, unknown member or bad value (`invalid_field`, `bad_frame`) |
 | `unauthorized` | 401 | false | Browser session missing or expired. A device revoked while its connection is open (each request re-checks enrollment; HTTP/1.1 also gets `Connection: close`). New device connections fail at TLS instead. |
-| `forbidden` | 403 | false | The principal may not do this (`forbidden`, `not_person`, `not_origin`) |
+| `forbidden` | 403 | false | The principal may not do this (`forbidden`, `not_person`, `not_origin`). An agent send naming a sender ID its connection is not granted adds `reason: "sender_not_granted"`, `message`, `sender_id` and `granted_senders`, with `field` naming the sender member. |
 | `account_paused` | 403 | false | The account is paused (`inactive_account`). Every `/v2` request except `GET /v2/me` gets it; open feeds get `closing` with `account_paused`. |
 | `not_found` | 404 | false | Unknown or invisible item, entry or file (`unknown_message`, `not_found`) |
 | `stale_request` | 409 | false | `request_revision` is behind the item (`stale_revision`) |

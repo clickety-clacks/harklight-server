@@ -77,6 +77,17 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
   test "a send naming a sender the key is not granted is forbidden and stores nothing", ctx do
     refused = send_message(ctx, @origin, 1, %{}, "app:ungranted")
     assert_error(refused, 403, "forbidden")
+
+    # The refusal says what failed: the sender tried and this key's grants.
+    assert %{
+             "reason" => "sender_not_granted",
+             "sender_id" => "app:ungranted",
+             "granted_senders" => ["app:test"],
+             "field" => "sender_id",
+             "message" => message
+           } = decode(refused)
+
+    assert message =~ "app:ungranted"
     assert messages(ctx) == []
 
     # A sender granted to another account's key does not authorize this one.
