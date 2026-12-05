@@ -1280,10 +1280,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     test "due defaults match FORMAT32 for Seen, no-comment and certificate comment commands" do
-      alias AttentionServer.{ChangeLog, DeviceIdentity, Engine, JSON, Message, Placement, TLSFixtures}
-      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+      alias AttentionServer.{ChangeLog, DeviceIdentity, Engine, Message, TLSFixtures}
+      alias AttentionServer.ClientAPI.BulkSeen
       alias AttentionServer.Migration.ImportAnswers
-      alias AttentionServer.Repository.Postgres.{Certificates, InboxCounts, InboxRanks, OrdinarySeen, SeenAnswer, Streams}
+      alias AttentionServer.Repository.Postgres.{Certificates, InboxCounts, OrdinarySeen, SeenAnswer, Streams}
 
       at = 500
       handle = "4f9966fa-a087-4ff7-9f0b-0adbd8bddacf"
@@ -1357,38 +1357,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         expected_seen = if kind == :seen, do: 1
         %{high: 1, entries: %{1 => expected_entry}} = expected.origin_feeds[{person, origin}]
 
-        assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
-        assert {:ok, _} = Transaction.query("""
-          INSERT INTO harklight.principals (key, person_id, kind, revision)
-          VALUES ($1,$2,'agent',1),($3,$2,'device',1)
-          """, [origin, person, device])
+        seed_due_default_target(key, item, device, record)
         if kind == :certificate_comment do
           assert {:ok, _} = Transaction.query(
             "INSERT INTO harklight.sender_grants VALUES ($1, $2)", [device, sender])
           assert {:ok, ^person, :device} = Certificates.resolve(device, :self_hosted)
         end
-
-        assert {:ok, _} = Transaction.query(
-          "INSERT INTO harklight.origin_sessions (person_id,origin_key,handle) VALUES ($1,$2,$3)",
-          [person, origin, handle])
-        assert {:ok, _} = Transaction.query("""
-          INSERT INTO harklight.messages (id,person_id,origin_key,sender_id,message_id,session_handle,
-                                         revision,accepted_at_ms,accepted_position,attributes)
-          VALUES ($1,$2,$3,$4,$1,$5,1,10,1,$6)
-          """, [id, person, origin, sender, handle, Attributes.encode(%{})])
-        assert {:ok, _} = Transaction.query(
-          "INSERT INTO harklight.message_revisions VALUES ($1,1,10,$2)", [id, Attributes.encode(message)])
-        assert {:ok, _} = Transaction.query(
-          "INSERT INTO harklight.message_recipients VALUES ($1,$2,$3,NULL,$4)",
-          [id, person, item, Attributes.encode(%{visible: true, substantive_revision: 1})])
-        assert {:ok, _} = Transaction.query("""
-          INSERT INTO harklight.allocation_highs (person_id,origin_key,session_handle,kind,high)
-          VALUES ($1,'','','accepted',1)
-          """, [person])
-        assert {:ok, _} = Transaction.query(
-          "INSERT INTO harklight.stream_heads (person_id,origin_key,head) VALUES ($1,'',4)", [person])
-        put_certificate_fact(InboxCounts.family(), person, 1)
-        put_certificate_fact("client_rank_state", person, [person])
 
         run = fn ->
           Transaction.run([], fn _ ->
@@ -1408,25 +1382,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           """, [id])
         assert {:ok, [], false, 4} = Streams.person_page(person, 4, 20)
 
-        {items, replies} = Placement.ranking_projection(engine, person)
-        entries = Placement.place("baseline", items, [], nil)
-        {view, _} = Placement.client_view(engine, person, %{algorithm: "baseline", basis: "selected"},
-          entries, replies)
-        rank = Resources.ranks(engine, person, view)[item]
-        rank_row = [person, item, rank["key"], JSON.encode!(rank)]
-        put_certificate_fact(InboxRanks.state_family(), person, true)
-        put_certificate_fact("client_ranks", {person, item}, rank_row)
-        put_certificate_fact("client_rank_keys", {person, item}, [person, item, rank["key"]])
-        assert {:ok, {family, address, body}} = InboxRanks.ordered_fact(rank_row)
-        assert {:ok, _} = Transaction.query(
-          "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
-          [family, address, body])
+        rank = seed_due_default_rank(engine, person, item)
 
         if kind == :no_comment do
-          {items, replies} = Placement.ranking_projection(expected, person)
-          view = Placement.baseline_view(items)
-          {visible, _} = Placement.client_view(expected, person, view, view.entries, replies)
-          ranks = Resources.ranks(expected, person, visible, Resources.rank_unit_keys(%{item => rank}))
+          ranks = due_default_ranks(expected, person, item, rank)
 
           verify_retained_default_capture(certificate, actor, item, at, %{
             outcome: outcome,
@@ -1488,14 +1447,244 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
     end
 
+    test "legacy certificate replays a committed retained default Answer on a separate connection" do
+      alias AttentionServer.{ChangeLog, DeviceIdentity, Engine, JSON, Message, TLSFixtures}
+      alias AttentionServer.ClientAPI.{Auth, Errors, Idempotency, Writes}
+      alias AttentionServer.Migration.ImportAnswers
+      alias AttentionServer.Repository.Postgres.SeenAnswer
+      alias AttentionServer.Store.AuthSchema
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      certificate = TLSFixtures.certificate_der!(certs, "a2")
+      assert {:ok, device} = DeviceIdentity.from_certificate(certificate)
+
+      person = "committed-retained-default-person"
+      origin = "committed-retained-default-origin"
+      sender = "app:synthetic"
+      external = "committed-retained-default-item"
+      target = {person, sender, external}
+      item = "i1"
+      at = 500
+      key = "84fd40db-3766-4a03-ac7a-08266a19673d"
+      value = %{"acknowledgment" => "seen"}
+      message = %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor(),
+                  "default" => %{"at" => at, "value" => value}}
+      record = %{message: message, origin: origin, accepted_seq: 1, accepted_at: 10,
+                 session_handle: "cec01816-e79f-4717-98e6-b18bd8d4b099", revision: 1, terminal: nil}
+      engine = Engine.rebuild_route_b_index(%Engine{
+        persons: %{person => 1}, devices: %{device => %{person: person, revoked: false}},
+        messages: %{target => record}, events: %{{person, 1} => %{key: target, kind: :delivery}}
+      })
+      command = %{"type" => "answer_no_comment", "request_id" => external, "request_revision" => 1}
+      assert {settled, {:error, "closed", nil, closed}} = Engine.request_command(engine, device, command, at)
+      assert %{actor_kind: :server, actor: nil, op_id: nil, by: "default", answer: ^value, seq: 2} =
+        terminal = settled.messages[target].terminal
+      assert %{high: 1, entries: %{1 => entry}} = settled.origin_feeds[{person, origin}]
+
+      seed_due_default_target(target, item, device, record)
+      rank = seed_due_default_rank(engine, person, item)
+      expected = %{origin: origin, terminal: terminal, entry: entry, resource: ChangeLog.item_resource(target),
+                   ranks: due_default_ranks(settled, person, item, rank)}
+
+      digest_for = fn revision ->
+        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => revision})
+      end
+      hex_digest = digest_for.(1)
+      digest = Base.decode16!(hex_digest, case: :lower)
+      changed_digest = Base.decode16!(digest_for.(2), case: :lower)
+      request_id = "committed-default-request"
+      original_body = %{"error" => "already_answered", "retryable" => false, "request_id" => request_id}
+      original = JSON.encode!(original_body)
+      conn =
+        Plug.Test.conn(:post, "/v2/items/#{item}/answer")
+        |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+        |> Plug.Conn.assign(:client_api_request_id, request_id)
+        |> Plug.Conn.put_resp_header("request-id", request_id)
+
+      no_projection = fn _ -> flunk("an original response must not be reprojected") end
+      config = [name: nil, pool_size: 1, url: System.fetch_env!("HARKLIGHT_POSTGRES_TEST_URL")]
+      reader_repo = start_supervised!({Repo, config}, id: :retained_default_reader)
+
+      with_pg_auth_generation(AuthSchema.supported_generation(), fn ->
+        put_certificate_fact("harklight_migration_roster", device, [device, person, "legacy"])
+
+        try do
+          assert {:ok, {writer_pid, principal, {409, ^original_body, false}}} = Transaction.run([], fn _ ->
+            assert {:ok, %{rows: [[pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+            assert {:ok, %{person: ^person, key: ^device, kind: :device} = principal} =
+              Auth.device(conn, {:postgres, :self_hosted})
+            assert {:ok, %{key: ^target, record: %{terminal: nil} = open}, :retained} =
+              SeenAnswer.lock_certificate_target(principal, :self_hosted, item)
+            assert {:ok, nil} = Operations.lookup_person_client(person, key, digest, at, no_projection)
+            assert {:ok, ^command} = Writes.recipient_answer_frame(open, key, sender, external, 1, :no_comment)
+
+            write = fn ->
+              assert {:ok, {:closed, ^closed}} = SeenAnswer.sweep_no_comment_default(item, principal, command, at)
+              assert %{status: 409, resp_body: ^original} = Errors.send_error(conn, "already_answered")
+              assert {:ok, body} = JSON.decode_line(original <> "\n")
+              {:ok, 409, body}
+            end
+
+            with {:ok, result} <- Operations.execute_native_client({person, key}, digest, at, write, no_projection),
+                 do: {:ok, {pid, principal, result}}
+          end)
+
+          assert %{status: 409, resp_body: ^original} = first = Writes.respond(conn, {:ok, 409, original_body, false})
+          assert [] = Plug.Conn.get_resp_header(first, "idempotent-replayed")
+          previous = Repo.put_dynamic_repo(reader_repo)
+
+          try do
+            committed = retained_default_snapshot(person)
+            expires = at + Idempotency.retention_ms()
+            replay_conn = Plug.Conn.put_resp_header(conn, "request-id", "retry-committed-default-request")
+            assert {:ok, :verified} = Transaction.run([], fn _ ->
+              assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+              refute reader_pid == writer_pid
+              assert {:ok, ^principal} = Auth.device(replay_conn, {:postgres, :self_hosted})
+              assert {:ok, %{key: ^target, record: %{terminal: ^terminal}}, :retained} =
+                SeenAnswer.lock_certificate_target(principal, :self_hosted, item)
+              assert_due_default_projection(person, external, item, expected)
+              assert {:ok, %{rows: [[answer]]}} = Transaction.query(
+                "SELECT body FROM harklight.answers WHERE id=$1", [ImportAnswers.id(external, 1)])
+              assert {:ok, %{item_id: ^item, terminal: ^terminal}} = Attributes.decode(answer)
+
+              assert {:ok, %{rows: [["harklight_app_receipts", ^digest, 409, stored, ^at, nil, true]]}} =
+                Transaction.query("""
+                  SELECT namespace,digest,status,response,created_at_ms,expires_at_ms,original_response
+                  FROM harklight.operation_receipts WHERE person_id=$1 AND origin_key='' AND operation_key=$2
+                  """, [person, key])
+              assert {:ok, ^original_body} = Attributes.decode(stored)
+              assert {:ok, %{rows: [[raw]]}} = Transaction.query(
+                "SELECT body FROM harklight.compatibility_facts WHERE family='harklight_app_receipts' AND address=$1",
+                [Attributes.key({person, key})])
+              assert {:ok, [^person, ^key, ^hex_digest, 409, ^original, ^at, 1]} = Attributes.decode(raw)
+              assert {:ok, %{rows: []}} = Transaction.query(
+                "SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1",
+                [Attributes.key({:row, :receipts, {person, device, key}})])
+
+              for retry_at <- [expires, expires + 1] do
+                assert {:ok, {409, {:encoded_json, ^original} = encoded, true}} =
+                  Operations.lookup_person_client(person, key, digest, retry_at, no_projection)
+                assert %{status: 409, resp_body: ^original} = replay =
+                  Writes.respond(replay_conn, {:ok, 409, encoded, true})
+                assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+                assert ["retry-committed-default-request"] = Plug.Conn.get_resp_header(replay, "request-id")
+              end
+
+              assert {:error, :idempotency_conflict} =
+                Operations.lookup_person_client(person, key, changed_digest, expires + 1, no_projection)
+              {:ok, :verified}
+            end)
+            assert retained_default_snapshot(person) == committed
+
+            assert {:ok, %{num_rows: 1}} = Transaction.query(
+              "UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2", [person, device])
+            assert {:error, :unauthorized} = Auth.device(replay_conn, {:postgres, :self_hosted})
+            assert {:error, :unauthorized} = Transaction.run([], fn _ ->
+              with {:ok, _, :retained} <- SeenAnswer.lock_certificate_target(principal, :self_hosted, item) do
+                flunk("a revoked certificate must be refused before receipt lookup")
+              end
+            end)
+            assert retained_default_snapshot(person) == committed
+          after
+            Repo.put_dynamic_repo(previous)
+          end
+        after
+          assert {:ok, %{num_rows: 1}} = Transaction.query(
+            "DELETE FROM harklight.compatibility_facts WHERE family='harklight_migration_roster' AND address=$1",
+            [Attributes.key(device)])
+        end
+      end)
+    end
+
+    defp seed_due_default_target({person, sender, id}, item, device, record) do
+      alias AttentionServer.Repository.Postgres.InboxCounts
+
+      %{origin: origin, session_handle: handle, message: message} = record
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.principals (key, person_id, kind, revision)
+        VALUES ($1,$2,'agent',1),($3,$2,'device',1)
+        """, [origin, person, device])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.origin_sessions (person_id,origin_key,handle) VALUES ($1,$2,$3)",
+        [person, origin, handle])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.messages (id,person_id,origin_key,sender_id,message_id,session_handle,
+                                       revision,accepted_at_ms,accepted_position,attributes)
+        VALUES ($1,$2,$3,$4,$1,$5,1,10,1,$6)
+        """, [id, person, origin, sender, handle, Attributes.encode(%{})])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_revisions VALUES ($1,1,10,$2)", [id, Attributes.encode(message)])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.message_recipients VALUES ($1,$2,$3,NULL,$4)",
+        [id, person, item, Attributes.encode(%{visible: true, substantive_revision: 1})])
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.allocation_highs (person_id,origin_key,session_handle,kind,high)
+        VALUES ($1,'','','accepted',1)
+        """, [person])
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.stream_heads (person_id,origin_key,head) VALUES ($1,'',4)", [person])
+      put_certificate_fact(InboxCounts.family(), person, 1)
+      put_certificate_fact("client_rank_state", person, [person])
+    end
+
+    defp seed_due_default_rank(engine, person, item) do
+      alias AttentionServer.{JSON, Placement}
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.Postgres.InboxRanks
+
+      {items, replies} = Placement.ranking_projection(engine, person)
+      entries = Placement.place("baseline", items, [], nil)
+      {view, _} = Placement.client_view(engine, person, %{algorithm: "baseline", basis: "selected"}, entries, replies)
+      rank = Resources.ranks(engine, person, view)[item]
+      rank_row = [person, item, rank["key"], JSON.encode!(rank)]
+      put_certificate_fact(InboxRanks.state_family(), person, true)
+      put_certificate_fact("client_ranks", {person, item}, rank_row)
+      put_certificate_fact("client_rank_keys", {person, item}, [person, item, rank["key"]])
+      assert {:ok, {family, address, body}} = InboxRanks.ordered_fact(rank_row)
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
+        [family, address, body])
+      rank
+    end
+
+    defp due_default_ranks(engine, person, item, prior_rank) do
+      alias AttentionServer.Placement
+      alias AttentionServer.ClientAPI.Resources
+
+      {items, replies} = Placement.ranking_projection(engine, person)
+      view = Placement.baseline_view(items)
+      {visible, _} = Placement.client_view(engine, person, view, view.entries, replies)
+      Resources.ranks(engine, person, visible, Resources.rank_unit_keys(%{item => prior_rank}))
+    end
+
+    defp retained_default_snapshot(person) do
+      assert {:ok, snapshot} = Transaction.snapshot(fn ->
+        rows =
+          for table <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries
+                          stream_heads stream_changes stream_resource_revisions operation_receipts jobs) do
+            column = if table == "people", do: "id", else: "person_id"
+            assert {:ok, %{rows: rows}} = Transaction.query(
+              "SELECT to_jsonb(row) FROM harklight.#{table} AS row WHERE #{column}=$1 ORDER BY 1", [person])
+            rows
+          end
+
+        assert {:ok, %{rows: facts}} = Transaction.query(
+          "SELECT family,address,body FROM harklight.compatibility_facts ORDER BY family,address", [])
+        {:ok, {rows, facts}}
+      end)
+      snapshot
+    end
+
     defp verify_retained_default_capture(certificate, actor, item, at, expected) do
       alias AttentionServer.JSON
       alias AttentionServer.ClientAPI.{Auth, Errors, Idempotency, Writes}
-      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, SeenAnswer, Streams}
+      alias AttentionServer.Repository.Postgres.SeenAnswer
       alias AttentionServer.Store.AuthSchema
 
       %{person: person, key: device} = actor
-      %{origin: origin, resource: resource, terminal: terminal, entry: entry, ranks: ranks} = expected
       key = "3ea27a82-8dcc-4b3a-84fa-f5f149c301fb"
       revision = 1
       digest =
@@ -1511,24 +1700,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       body_address = Base.encode16(Attributes.key({person, key}), case: :lower)
       no_projection = fn _ -> flunk("an original response must not be reprojected") end
-      snapshot = fn ->
-        Transaction.snapshot(fn ->
-          rows =
-            for table <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries
-                            stream_heads stream_changes stream_resource_revisions operation_receipts jobs) do
-              column = if table == "people", do: "id", else: "person_id"
-              assert {:ok, %{rows: rows}} = Transaction.query(
-                "SELECT to_jsonb(row) FROM harklight.#{table} AS row WHERE #{column}=$1 ORDER BY 1", [person])
-              rows
-            end
-
-          assert {:ok, %{rows: facts}} = Transaction.query(
-            "SELECT family,address,body FROM harklight.compatibility_facts ORDER BY family,address", [])
-          {:ok, {rows, facts}}
-        end)
-      end
-
-      assert {:ok, _} = before = snapshot.()
+      before = retained_default_snapshot(person)
 
       run = fn fail? ->
         Transaction.run([], fn _ ->
@@ -1552,24 +1724,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
           write = fn ->
             assert {:ok, expected.outcome} == SeenAnswer.sweep_no_comment_default(item, principal, command, at)
-            assert {:ok, %{rows: [[stored]]}} = Transaction.query(
-              "SELECT terminal FROM harklight.messages WHERE person_id=$1 AND message_id=$2", [person, external])
-            assert {:ok, ^terminal} = Attributes.decode(stored)
-            assert {:ok, %{rows: [[stored]]}} = Transaction.query(
-              "SELECT body FROM harklight.origin_feed_entries WHERE person_id=$1 AND origin_key=$2 AND position=1",
-              [person, origin])
-            assert {:ok, ^entry} = Attributes.decode(stored)
-            assert {:ok, %{"unresolved" => 0}} = InboxCounts.read(person)
-            assert :ok = InboxRanks.verify_order(&Transaction.query/2, person, ranks)
-            expected_rank =
-              for {^item, rank} <- ranks, do: [Attributes.encode([person, item, rank["key"], JSON.encode!(rank)])]
-            assert {:ok, %{rows: ^expected_rank}} = Transaction.query(
-              "SELECT body FROM harklight.compatibility_facts WHERE family='client_ranks' AND address=$1",
-              [Attributes.key({person, item})])
-            assert {:ok, [%{kind: "counts"}, %{kind: "item", resource_id: ^resource}], false, 7} =
-              Streams.person_page(person, 4, 20)
-            assert {:ok, [%{kind: "message", resource_id: ^resource}], false, 1} =
-              Streams.agent_page({person, origin}, 0, 20, nil, true)
+            assert_due_default_projection(person, external, item, expected)
 
             assert %{status: 409, resp_body: ^original} = Errors.send_error(conn, "already_answered")
             assert {:ok, body} = JSON.decode_line(original <> "\n")
@@ -1604,9 +1759,34 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert {:error, %Postgrex.Error{postgres: %{code: :check_violation, constraint: "refuse_retained_answer_body"}}} =
         run.(true)
-      assert snapshot.() == before
+      assert retained_default_snapshot(person) == before
       assert {:error, :rollback_retained_answer_control} = run.(false)
-      assert snapshot.() == before
+      assert retained_default_snapshot(person) == before
+    end
+
+    defp assert_due_default_projection(person, external, item, expected) do
+      alias AttentionServer.JSON
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks, Streams}
+
+      %{origin: origin, resource: resource, terminal: terminal, entry: entry, ranks: ranks} = expected
+      assert {:ok, %{rows: [[stored]]}} = Transaction.query(
+        "SELECT terminal FROM harklight.messages WHERE person_id=$1 AND message_id=$2", [person, external])
+      assert {:ok, ^terminal} = Attributes.decode(stored)
+      assert {:ok, %{rows: [[stored]]}} = Transaction.query(
+        "SELECT body FROM harklight.origin_feed_entries WHERE person_id=$1 AND origin_key=$2 AND position=1",
+        [person, origin])
+      assert {:ok, ^entry} = Attributes.decode(stored)
+      assert {:ok, %{"unresolved" => 0}} = InboxCounts.read(person)
+      assert :ok = InboxRanks.verify_order(&Transaction.query/2, person, ranks)
+      expected_rank =
+        for {^item, rank} <- ranks, do: [Attributes.encode([person, item, rank["key"], JSON.encode!(rank)])]
+      assert {:ok, %{rows: ^expected_rank}} = Transaction.query(
+        "SELECT body FROM harklight.compatibility_facts WHERE family='client_ranks' AND address=$1",
+        [Attributes.key({person, item})])
+      assert {:ok, [%{kind: "counts"}, %{kind: "item", resource_id: ^resource}], false, 7} =
+        Streams.person_page(person, 4, 20)
+      assert {:ok, [%{kind: "message", resource_id: ^resource}], false, 1} =
+        Streams.agent_page({person, origin}, 0, 20, nil, true)
     end
 
     @tag :tmp_dir
