@@ -1785,9 +1785,21 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                 WHERE sha256=$1 AND chunk_number=1
                 """, [hash])
 
-              damaged = Plug.Conn.assign(conn, :client_api_request_id, "damaged-receipt")
+              send_attempt = make_ref()
+              observer = self()
+
+              damaged =
+                conn
+                |> Plug.Conn.assign(:client_api_request_id, "damaged-receipt")
+                |> Plug.Conn.register_before_send(fn attempted ->
+                  send(observer, {send_attempt, attempted.status})
+                  attempted
+                end)
+
               assert %{status: 500, resp_body: error_body} = response =
                 Writes.respond(damaged, {:ok, 200, {:encoded_json_ref, replay_ref}, true})
+              assert_receive {^send_attempt, 500}, 0
+              refute_receive {^send_attempt, _status}, 0
               assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
               assert {:ok, %{"error" => "internal_error", "request_id" => "damaged-receipt",
                              "retryable" => false}} = JSON.decode_line(error_body <> "\n")
