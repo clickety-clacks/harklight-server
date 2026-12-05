@@ -1168,6 +1168,153 @@ defmodule AttentionServer.ClientAPIWritesTest do
     GenServer.stop(relay)
   end
 
+  test "S1 legacy certificate retains the no-comment refusal that settles a due default", %{path: path} do
+    alias AttentionServer.{Message, Store, TLSFixtures}
+    alias AttentionServer.ClientAPI.{Idempotency, Router}
+    alias AttentionServer.Repository.RecipientItems
+    alias AttentionServer.Store.AuthSchema
+
+    certs = TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+    certificate = TLSFixtures.certificate_der!(certs, "a2")
+    accepted_at = System.system_time(:millisecond)
+    due_at = accepted_at + 3_600_000
+    {:ok, clock} = Agent.start_link(fn -> accepted_at end)
+    clock_opts = [clock: fn -> Agent.get(clock, & &1) end, deployment_mode: :self_hosted]
+    relay = scripted_relay(path, clock_opts)
+    assert {:ok, device} = Relay.setup_device_certificate(relay, "A", certificate)
+    external = "retained-due-default"
+    value = "approved"
+
+    assert %{"type" => "ok", "seq" => accepted_seq} = request(relay, "origin", %{
+      "type" => "forward",
+      "op_id" => op(310),
+      "session_handle" => @handle,
+      "message" => %{
+        "sender_id" => "app:test", "message_id" => external, "title" => "Due default",
+        "created_at" => accepted_at, "message_type" => "request",
+        "answer_ui" => %{
+          "schema" => "attention-client.actions/1",
+          "actions" => [%{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => value}]
+        },
+        "default" => %{"value" => value, "at" => due_at}
+      }
+    })
+
+    fyi_id = "retained-answer-unopened-fyi"
+    assert %{"type" => "ok", "seq" => fyi_seq} = request(relay, "origin", %{
+      "type" => "forward",
+      "op_id" => op(311),
+      "message" => %{
+        "sender_id" => "app:test", "message_id" => fyi_id, "title" => "Unopened FYI",
+        "created_at" => accepted_at, "message_type" => "fyi",
+        "answer_ui" => Message.seen_descriptor()
+      }
+    })
+    :ok = GenServer.stop(relay)
+
+    assert {:ok, store} = Store.open_relay(path)
+    try do
+      assert {:ok, %{minimum_generation: 1}} = AuthSchema.initialize(store.db, store.engine, [device])
+    after
+      :ok = Store.close(store)
+    end
+
+    relay = start(path, clock_opts)
+    opts = Router.init(relay: relay, deployment_mode: :self_hosted)
+    route = ["items", "i#{accepted_seq}", "answer"]
+    idempotency_key = key()
+    submit = fn route, revision, key ->
+      Plug.Test.conn(:post, "/v2/" <> Enum.join(route, "/"), JSON.encode!(%{"request_revision" => revision}))
+      |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("idempotency-key", key)
+      |> Router.call(opts)
+    end
+    answer = &submit.(route, &1, idempotency_key)
+
+    target = {"A", "app:test", external}
+    snapshot = fn ->
+      store = :sys.get_state(relay).store
+      engine = store.engine
+      {:ok, retained} = Idempotency.lookup_retained(store.db, "A", idempotency_key)
+      {:ok, recent} = Idempotency.lookup(store, "A", idempotency_key)
+      {engine.messages[target].terminal, engine.persons["A"], engine.origin_feeds[{"A", "origin"}],
+       ChangeLog.head(store, "A"), store.version, retained, recent}
+    end
+
+    Agent.update(clock, fn _ -> due_at end)
+    assert {nil, before_seq, before_feed, _, _, nil, nil} = snapshot.()
+    assert %{status: 409, resp_body: original} = response = answer.(1)
+    assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+    assert [request_id] = Plug.Conn.get_resp_header(response, "request-id")
+    assert {:ok, %{"error" => "already_answered", "retryable" => false, "request_id" => ^request_id}} =
+      JSON.decode_line(original <> "\n")
+
+    digest = Idempotency.digest("POST", route, %{"request_revision" => 1})
+    assert {terminal, accepted_high, feed, _, _, retained, nil} = settled = snapshot.()
+    assert accepted_high == before_seq + 1
+    assert %{
+      state: "answered", by: "default", answer: ^value, actor_kind: :server,
+      actor: nil, op_id: nil, at: ^due_at, seq: ^accepted_high
+    } = terminal
+    assert feed.high == before_feed.high + 1
+    assert %{
+      "kind" => "terminal", "message_id" => ^external, "terminal_seq" => ^accepted_high,
+      "by" => "default", "answer" => ^value
+    } = feed.entries[feed.high]
+    assert %{status: 409, body: ^original, digest: ^digest, original_response: true} = retained
+
+    assert %{status: 409, resp_body: ^original} = replay = answer.(1)
+    assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+    assert [replay_request_id] = Plug.Conn.get_resp_header(replay, "request-id")
+    refute replay_request_id == request_id
+    assert snapshot.() == settled
+
+    assert %{status: 409, resp_body: conflict} = refused = answer.(2)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "idempotency_conflict", "retryable" => false}} =
+      JSON.decode_line(conflict <> "\n")
+    assert snapshot.() == settled
+
+    fyi = "i#{fyi_seq}"
+    fyi_target = {"A", "app:test", fyi_id}
+    state = :sys.get_state(relay)
+    assert {:ok, ^fyi_target, %{terminal: nil}} = RecipientItems.fetch(state.store.engine, "A", fyi)
+    assert %{revisions: %{1 => %{selection: %{"decision" => "pending", "due_at_ms" => bounce_at}}}} =
+      state.store.engine.bounce_revisions[fyi_target]
+    assert bounce_at > due_at
+    Agent.update(clock, fn _ -> bounce_at end)
+    send(relay, {:bounce_due, state.bounce_deadline_generation})
+
+    store = :sys.get_state(relay).store
+    assert %{"full_bounced_at_ms" => ^bounce_at, terminal: nil} = bounced =
+      store.engine.messages[fyi_target]
+    assert {:error, :not_found} = RecipientItems.fetch(store.engine, "A", fyi)
+    after_bounce = snapshot.()
+
+    hidden_route = ["items", fyi, "answer"]
+    assert %{status: 409, resp_body: conflict} = refused = submit.(hidden_route, 1, idempotency_key)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "idempotency_conflict", "retryable" => false}} =
+      JSON.decode_line(conflict <> "\n")
+
+    fresh = key()
+    assert %{status: 404, resp_body: missing} = refused = submit.(hidden_route, 1, fresh)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "not_found", "retryable" => false}} = JSON.decode_line(missing <> "\n")
+    assert %{status: 409, resp_body: ^original} = replay = answer.(1)
+    assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+
+    store = :sys.get_state(relay).store
+    assert {:ok, nil} = Idempotency.lookup_retained(store.db, "A", fresh)
+    assert {:ok, nil} = Idempotency.lookup(store, "A", fresh)
+    assert store.engine.messages[fyi_target] == bounced
+    assert snapshot.() == after_bounce
+    :ok = GenServer.stop(relay)
+    :ok = Agent.stop(clock)
+  end
+
   test "S1 app receipt and reply commit together, and a marked retry can replace only its files",
        %{path: path} do
     relay = scripted_relay(path)

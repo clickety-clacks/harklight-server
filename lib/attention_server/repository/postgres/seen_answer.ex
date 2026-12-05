@@ -1,18 +1,22 @@
 defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Conversation, Engine, JSON}
-  alias AttentionServer.ClientAPI.{BulkSeen, Writes}
+  alias AttentionServer.{AgentChangeLog, BounceDecision, ChangeLog, Conversation, Engine, JSON, Message}
+  alias AttentionServer.ClientAPI.{BulkSeen, Idempotency, Writes}
   alias AttentionServer.Migration.ImportAnswers
+  alias AttentionServer.Repository.RecipientItems
 
   alias AttentionServer.Repository.Postgres.{
     AgentMessage,
     Attributes,
     BaselineRanks,
+    Certificates,
     InboxCounts,
+    Operations,
     OrdinarySeen,
     Repo,
     SeenMarker,
+    Settings,
     Transaction
   }
 
@@ -40,6 +44,267 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     end
   end
 
+  def lock_certificate_target(actor, mode, item) do
+    with {:ok, person, lane} <- lock_certificate_account(actor, mode, item),
+         {:ok, row} <- lock_visible_target(person, item) do
+      {:ok, row, lane}
+    end
+  end
+
+  # Hold certificate authority and the account write lock across receipt
+  # lookup and any subsequent target write.
+  defp lock_certificate_account(%{kind: :device, person: person, key: key} = actor, mode, item)
+      when mode in [:self_hosted, :saas] and is_binary(person) and is_binary(key) and
+             is_binary(item) do
+    with true <- Repo.in_transaction?() || {:error, :transaction_required},
+         {:ok, receipt_lane} <- Certificates.lock_recipient_device(actor, mode),
+         :ok <- Settings.lock_client_write(person) do
+      {:ok, person, receipt_lane}
+    end
+  end
+
+  defp lock_certificate_account(_, _, _), do: {:error, :unauthorized}
+
+  defp lock_visible_target(person, item) do
+    with true <- not String.contains?(item, <<0>>) || {:error, :not_found},
+         {:ok, row} <- OrdinarySeen.lock_target(person, item),
+         :ok <- visible(row.record) do
+      {:ok, row}
+    end
+  end
+
+  # Stage the ordinary certificate comment writer. Resolve an existing
+  # person-wide receipt before locking a target for a fresh command.
+  def apply_certificate_comment(actor, mode, item, revision, comment, key, at)
+      when is_binary(comment) and is_integer(revision) and revision > 0 and is_integer(at) do
+    with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
+         {:ok, person, :recent} <- lock_certificate_account(actor, mode, item) do
+      digest =
+        Idempotency.digest("POST", ["items", item, "answer"], %{
+          "request_revision" => revision,
+          "comment" => comment
+        })
+        |> Base.decode16!(case: :lower)
+
+      project = fn
+        %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
+        _ -> {:error, :receipt_unavailable}
+      end
+
+      with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
+           {:ok, %{key: {^person, sender, external}} = row} <- lock_visible_target(person, item),
+           {:ok, command} <-
+             Writes.recipient_answer_frame(
+               row.record, key, sender, external, revision, {:comment, comment}
+             ) do
+        if Engine.due_default?(row.record, at) do
+          sweep_explicit_default(row, actor, command, at)
+        else
+          Operations.execute_client(
+            {person, "", key},
+            digest,
+            at,
+            fn ->
+              with {:ok, _seq} <- persist_explicit(row, actor, command, at) do
+                {:ok, 200, %{"item_id" => item}}
+              end
+            end,
+            project
+          )
+        end
+      end
+    else
+      {:ok, _person, :retained} -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  def apply_certificate_comment(_, _, _, _, _, _, _), do: {:error, :unsupported}
+
+  # Stage the recent certificate lane for a single raw, visible no-comment
+  # target. Resolve retries before the planner's revision fence or a sweep.
+  def apply_certificate_no_comment(actor, mode, item, revision, key, at)
+      when is_integer(revision) and revision > 0 and is_integer(at) do
+    with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
+         {:ok, person, :recent} <- lock_certificate_account(actor, mode, item) do
+      digest =
+        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => revision})
+        |> Base.decode16!(case: :lower)
+
+      project = fn
+        %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
+        _ -> {:error, :receipt_unavailable}
+      end
+
+      with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
+           {:ok, %{key: {^person, sender, external}} = row} <- lock_visible_target(person, item),
+           {:ok, command} <-
+             Writes.recipient_answer_frame(row.record, key, sender, external, revision, :no_comment),
+           {:ok, row} <- OrdinarySeen.lock_sole_no_comment_target(person, item, external) do
+        apply_fresh_certificate_no_comment(row, actor, item, command, key, digest, at, project)
+      end
+    else
+      {:ok, _person, :retained} -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  def apply_certificate_no_comment(_, _, _, _, _, _), do: {:error, :unsupported}
+
+  defp apply_fresh_certificate_no_comment(
+         %{key: {person, _, _}, record: record} = row,
+         actor,
+         item,
+         %{"type" => "answer_no_comment", "request_revision" => revision},
+         key,
+         digest,
+         at,
+         project
+       ) do
+    if Engine.due_default?(record, at) do
+      persist_closed_default(row, actor, at)
+    else
+      Operations.execute_client(
+        {person, "", key},
+        digest,
+        at,
+        fn ->
+          with {:ok, _reply} <- persist_no_comment_row(row, actor, revision, at),
+               do: {:ok, 200, %{"item_id" => item}}
+        end,
+        project
+      )
+    end
+  end
+
+  # The planner emits a qualified answer for an already answered item. Older
+  # engine receipts are outside this staged path.
+  defp apply_fresh_certificate_no_comment(
+         %{key: {person, _, _}, record: %{terminal: %{state: "answered"}} = record} = row,
+         actor,
+         _item,
+         %{"type" => "answer"},
+         key,
+         _digest,
+         _at,
+         _project
+       ) do
+    address = Attributes.key({:row, :receipts, {person, actor.key, key}})
+
+    case Transaction.query(
+           "SELECT 1 FROM harklight.compatibility_facts WHERE family = 'receipts' AND address = $1",
+           [address]
+         ) do
+      {:ok, %{rows: []}} -> {:ok, {:closed, Engine.project_terminal(record, row.key, actor.key)}}
+      {:ok, _} -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp apply_fresh_certificate_no_comment(_, _, _, _, _, _, _, _), do: {:error, :unsupported}
+
+  # Staged explicit typed answers. The caller owns the authorized, locked item
+  # and the client operation reservation. No-comment and a due-default command
+  # sweep have distinct receipt semantics and are not admitted through this path.
+  def persist_explicit(row, actor, frame, at) do
+    with :ok <- explicit_answer_scope(row, actor, frame),
+         false <- Engine.due_default?(row.record, at) do
+      actor = Map.put_new(actor, :id, actor.key)
+      persist_frame(row, actor, frame, at, &BaselineRanks.refresh_current/4)
+    else
+      true -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  # The caller selects this path for a fresh typed request before reserving a
+  # success receipt. A closed response still commits the server-authored default.
+  def sweep_explicit_default(row, actor, frame, at) do
+    with :ok <- explicit_answer_scope(row, actor, frame),
+         true <- Engine.due_default?(row.record, at) do
+      persist_closed_default(row, actor, at)
+    else
+      false -> {:ok, :not_due}
+      {:error, _} = error -> error
+    end
+  end
+
+  # This staged sweep covers a well-formed unqualified request bound to a
+  # single visible item. FORMAT32 settles the due default before checking the
+  # request revision, and the closed response carries no success receipt.
+  def sweep_no_comment_default(item, actor, frame, at) do
+    with {:ok, {person, request_id, _revision}} <- no_comment_request(actor, frame),
+         {:ok, row} <- OrdinarySeen.lock_sole_no_comment_target(person, item, request_id),
+         :ok <- visible(row.record),
+         true <- Engine.due_default?(row.record, at) do
+      persist_closed_default(row, actor, at)
+    else
+      false -> {:ok, :not_due}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp persist_closed_default(row, actor, at) do
+    persist_default(row, at, fn row, terminal ->
+      record = %{row.record | terminal: terminal}
+      {:ok, {:closed, Engine.project_terminal(record, row.key, actor.key)}}
+    end)
+  end
+
+  # The client receipt wraps this operation. The engine frame carries no
+  # operation ID and creates no separate engine success receipt.
+  def persist_no_comment(item, actor, frame, at) do
+    with {:ok, {person, request_id, revision}} <- no_comment_request(actor, frame),
+         {:ok, row} <- OrdinarySeen.lock_no_comment_target(person, item, request_id),
+         false <- Engine.due_default?(row.record, at) do
+      persist_no_comment_row(row, actor, revision, at)
+    else
+      true -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp persist_no_comment_row(row, actor, revision, at) do
+    case Engine.no_comment_decision(row.record, row.key, actor, revision) do
+      :commit ->
+        build = &Engine.no_comment_terminal(actor, nil, &1, at)
+        follow = fn _row, terminal ->
+          {:ok, %{"seq" => terminal.seq, "terminal_kind" => "no_comment"}}
+        end
+
+        commit(row, build, follow, at, &BaselineRanks.refresh_current/4)
+
+      {:duplicate, reply} -> {:ok, reply}
+      {:error, reason, field, terminal} -> {:error, {reason, field, terminal}}
+    end
+  end
+
+  defp no_comment_request(
+         %{person: person, kind: kind, key: key},
+         %{"type" => "answer_no_comment", "request_id" => request_id, "request_revision" => revision} = frame
+       )
+       when kind in [:device, :browser] and is_binary(key) and is_binary(request_id) and
+              request_id != "" and is_integer(revision) and revision > 0 and map_size(frame) == 3,
+       do: {:ok, {person, request_id, revision}}
+
+  defp no_comment_request(_, _), do: {:error, :unsupported}
+
+  defp visible(record) do
+    if BounceDecision.person_visible?(record), do: :ok, else: {:error, :not_found}
+  end
+
+  defp explicit_answer_scope(
+         %{key: {person, sender, message}, record: %{terminal: nil, revision: revision} = record},
+         %{person: person, kind: kind, key: key},
+         %{"type" => "answer", "sender_id" => sender, "message_id" => message,
+           "request_revision" => revision, "op_id" => op, "answer" => _, "answer_path" => path}
+       )
+       when is_binary(key) and kind in [:device, :browser] and path in ["choice", "comment", "result"] do
+    if Message.uuid?(op), do: visible(record), else: {:error, :invalid_operation}
+  end
+
+  defp explicit_answer_scope(_, _, _), do: {:error, :unsupported}
+
   defp persist_frame(
          %{key: {person, _, _}} = row,
          %{key: actor_key} = actor,
@@ -65,8 +330,6 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   # operation. A typed answer is then closed, while an open marker can
   # proceed. Both use the terminal transaction's single resource update.
   def settle_default(%{record: record} = row, actor, op, at) do
-    build = &Engine.default_terminal_record(record, &1, at)
-
     follow =
       case BulkSeen.operation(record) do
         :answer ->
@@ -78,6 +341,11 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
           end
       end
 
+    persist_default(row, at, follow)
+  end
+
+  defp persist_default(%{record: record} = row, at, follow) do
+    build = &Engine.default_terminal_record(record, &1, at)
     commit(row, build, follow, at, &BaselineRanks.refresh_current/4)
   end
 

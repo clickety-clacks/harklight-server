@@ -21,13 +21,21 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   WHERE principal.key = $1 AND NOT principal.revoked
   """
 
-  def resolve(key, mode) when mode in [:self_hosted, :saas],
-    do: resolve_scope(key, mode, @scope_sql)
+  def resolve(key, mode) when mode in [:self_hosted, :saas] do
+    with {:ok, person, kind, _receipt_lane} <- resolve_scope(key, mode, @scope_sql),
+         do: {:ok, person, kind}
+  end
 
-  def lock_device(%{kind: :device, person: person, key: key}, mode)
+  def lock_device(principal, mode) do
+    with {:ok, _receipt_lane} <- lock_recipient_device(principal, mode), do: :ok
+  end
+
+  # FORMAT32 uses retained original-response receipts for eligible
+  # migration devices. Read the lane with the same authority check.
+  def lock_recipient_device(%{kind: :device, person: person, key: key}, mode)
       when mode in [:self_hosted, :saas] do
     case resolve_scope(key, mode, @scope_sql <> " FOR SHARE OF principal") do
-      {:ok, ^person, :device} -> :ok
+      {:ok, ^person, :device, receipt_lane} -> {:ok, receipt_lane}
       {:error, _} = error -> error
       _ -> {:error, :unauthorized}
     end
@@ -36,7 +44,7 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   defp resolve_scope(key, mode, sql) do
     case Transaction.query(sql, [key, Attributes.key(1), Attributes.key(key)]) do
       {:ok, %{rows: [[person, "agent" | _]]}} ->
-        {:ok, person, :agent}
+        {:ok, person, :agent, nil}
 
       {:ok, %{rows: [[person, "device", auth, roster, sender?, native?]]}} ->
         device(key, person, mode, auth, roster, sender?, native?)
@@ -64,7 +72,8 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
 
   # FORMAT32 predates the auth generation on some stores. On those stores
   # an enrolled device certificate needs no roster or sender grant.
-  defp device(_key, person, _mode, nil, _roster, _sender?, _native?), do: {:ok, person, :device}
+  defp device(_key, person, _mode, nil, _roster, _sender?, _native?),
+    do: {:ok, person, :device, :recent}
 
   defp device(key, person, mode, auth, roster, sender?, native?) do
     generation = AuthSchema.supported_generation()
@@ -72,7 +81,8 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
     with {:ok, [1, ^generation, disabled]} when disabled in [0, 1] <- Attributes.decode(auth),
          {:ok, migration} <- roster_row(roster, key) do
       if eligible?(migration, person, mode, disabled, sender?, native?) do
-        {:ok, person, :device}
+        lane = if is_nil(migration), do: :recent, else: :retained
+        {:ok, person, :device, lane}
       else
         {:error, :unauthorized}
       end
