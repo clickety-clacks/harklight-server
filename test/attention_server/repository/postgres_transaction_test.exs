@@ -1656,8 +1656,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
              |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
       no_projection = fn _ -> flunk("original response replay must not reproject the item") end
       path = ["item", "message", "body"]
+      wrong_file_digest = :crypto.hash(:sha256, "wrong retained JSON digest")
 
-      run = fn capture_ref ->
+      run = fn capture_ref, file_digest_override ->
         Transaction.run([], fn _ ->
           assert {:ok, %{rows: [[pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
           assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
@@ -1679,12 +1680,16 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
               Errors.with_streamed_json(conn, put_in(current, path, capture_ref), fn file, digest ->
                 # The fixture decodes a bounded body for the current storage
                 # primitive. Capture itself only spools and hashes wire bytes.
-                raw = File.read!(file)
-                assert digest == :crypto.hash(:sha256, raw)
-                assert {:ok, body} = JSON.decode_line(raw <> "\n")
-                assert raw == JSON.encode!(body)
-                assert raw == JSON.encode!(put_in(current, path, text))
-                {:ok, body, file}
+                with {:ok, stored} <- LargeText.store_file(file, file_digest_override || digest) do
+                  raw = File.read!(file)
+                  assert digest == :crypto.hash(:sha256, raw)
+                  assert stored.sha256 == Base.encode16(digest, case: :lower)
+                  assert stored.size == byte_size(raw)
+                  assert {:ok, body} = JSON.decode_line(raw <> "\n")
+                  assert raw == JSON.encode!(body)
+                  assert raw == JSON.encode!(put_in(current, path, text))
+                  {:ok, body, file}
+                end
               end)
             end
 
@@ -1709,10 +1714,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
         try do
           before = retained_default_snapshot(person)
-          assert {:error, %Projection{key: {:item, ^item}}} = run.(missing_ref)
+          assert {:error, %Projection{key: {:item, ^item}}} = run.(missing_ref, nil)
           assert retained_default_snapshot(person) == before
 
-          assert {:ok, {writer_pid, original}} = run.(ref)
+          assert {:error, :large_text_checksum_mismatch} = run.(ref, wrong_file_digest)
+          assert retained_default_snapshot(person) == before
+          assert {:ok, %{rows: [[false, false]]}} = Transaction.query("""
+            SELECT EXISTS (SELECT 1 FROM harklight.large_texts WHERE sha256=$1),
+                   EXISTS (SELECT 1 FROM harklight.large_text_chunks WHERE sha256=$1)
+            """, [wrong_file_digest])
+
+          assert {:ok, {writer_pid, original}} = run.(ref, nil)
+          original_sha = :crypto.hash(:sha256, original) |> Base.encode16(case: :lower)
+          assert {:ok, storage_ref} = LargeText.reference(original_sha, byte_size(original))
           previous = Repo.put_dynamic_repo(reader)
 
           try do
@@ -1734,6 +1748,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
               assert %{status: 200, resp_body: ^original} = replay =
                 Writes.respond(conn, {:ok, 200, encoded, true})
               assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+              assert [json_first, json_last] = Enum.to_list(LargeText.raw_stream(storage_ref))
+              assert byte_size(json_first) == chunk_size
+              assert json_first <> json_last == original
               assert {:ok, %{"item" => %{"terminal" => %{"answer" => %{"kind" => "no_comment"}}}}} =
                 RecipientItems.item(:postgres, actor, item)
               {:ok, :verified}
