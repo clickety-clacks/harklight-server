@@ -26,6 +26,8 @@ install -m 755 scripts/check-store-compatibility.py "$stage/$name/bin/harklight-
 install -m 755 scripts/start-server-checked.sh "$stage/$name/bin/harklight-start-server-checked"
 install -m 755 scripts/harklight-postgres.sh "$stage/$name/bin/harklight-postgres"
 install -d "$stage/$name/libexec"
+install -m 644 scripts/postgres/format32-backup.py "$stage/$name/libexec/format32-backup.py"
+install -m 644 scripts/postgres/format32-recovery.py "$stage/$name/libexec/format32-recovery.py"
 install -m 644 scripts/postgres/validation-report.py "$stage/$name/libexec/validation-report.py"
 install -m 644 SELF_HOST.md "$stage/$name/SELF_HOST.md"
 install -m 644 GUIDED_JOIN.md "$stage/$name/GUIDED_JOIN.md"
