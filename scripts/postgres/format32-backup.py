@@ -63,6 +63,9 @@ def capture_plan(plan):
         name, path = capture.get("name"), capture.get("path")
         require(isinstance(name, str) and name and name not in names, "backup_capture_name")
         require(isinstance(path, str) and os.path.isabs(path), "backup_capture_path")
+        # A trailing separator must not turn the final symlink into a parent
+        # to resolve. Preserve the caller's spelling in the plan itself.
+        path = path.rstrip(os.sep) or os.sep
         require(os.path.lexists(path), "backup_capture_missing")
         # Resolve the parent, retaining a final symlink as a captured link.
         path = os.path.normpath(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
