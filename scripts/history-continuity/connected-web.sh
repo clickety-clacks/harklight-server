@@ -18,11 +18,11 @@ HISTORY_DASHBOARD_PORT=18447 "$script_dir/fixture.sh" serve "$fixture" "${candid
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
 for attempt in {1..60}; do
-  if curl --silent --cacert "$fixture/state/tls/ca.pem" https://localhost:18447/app/ -o /dev/null; then break; fi
+  if curl --silent --cacert "$fixture/state/tls/ca.pem" https://localhost:18447/sign-in -o /dev/null; then break; fi
   kill -0 "$server_pid"
   sleep 1
 done
-curl --fail --silent --cacert "$fixture/state/tls/ca.pem" https://localhost:18447/app/ -o /dev/null
+curl --fail --silent --cacert "$fixture/state/tls/ca.pem" https://localhost:18447/sign-in -o /dev/null
 phase browser-handoff
 "$script_dir/fixture.sh" browser-handoff "$fixture" "${candidate[0]}" "$fixture/handoff.txt"
 # Chromium on Linux uses the user's NSS trust store. This is an ephemeral runner.
