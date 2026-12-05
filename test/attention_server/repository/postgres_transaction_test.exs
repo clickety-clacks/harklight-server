@@ -1496,11 +1496,18 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       request_id = "committed-default-request"
       original_body = %{"error" => "already_answered", "retryable" => false, "request_id" => request_id}
       original = JSON.encode!(original_body)
+      send_attempt = make_ref()
+      observer = self()
+
       conn =
         Plug.Test.conn(:post, "/v2/items/#{item}/answer")
         |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
         |> Plug.Conn.assign(:client_api_request_id, request_id)
         |> Plug.Conn.put_resp_header("request-id", request_id)
+        |> Plug.Conn.register_before_send(fn attempted ->
+          send(observer, {send_attempt, attempted.status, Repo.in_transaction?()})
+          attempted
+        end)
 
       no_projection = fn _ -> flunk("an original response must not be reprojected") end
       config = [name: nil, pool_size: 1, url: System.fetch_env!("HARKLIGHT_POSTGRES_TEST_URL")]
@@ -1521,24 +1528,31 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
             write = fn ->
               assert {:ok, {:closed, ^closed}} = SeenAnswer.sweep_no_comment_default(item, principal, command, at)
-              assert %{status: 409, resp_body: ^original} = Errors.send_error(conn, "already_answered")
-              assert {:ok, body} = JSON.decode_line(original <> "\n")
-              {:ok, 409, body}
+              {status, body} = Errors.error_response(conn, "already_answered")
+              {:ok, status, body}
             end
 
             with {:ok, result} <- Operations.execute_native_client({person, key}, digest, at, write, no_projection),
                  do: {:ok, {pid, principal, result}}
           end)
 
+          refute_receive {^send_attempt, _, _}, 0
           assert %{status: 409, resp_body: ^original} = first = Writes.respond(conn, {:ok, 409, original_body, false})
+          assert_receive {^send_attempt, 409, false}, 0
           assert [] = Plug.Conn.get_resp_header(first, "idempotent-replayed")
+          assert [^request_id] = Plug.Conn.get_resp_header(first, "request-id")
           previous = Repo.put_dynamic_repo(reader_repo)
 
           try do
             committed = retained_default_snapshot(person)
             expires = at + Idempotency.retention_ms()
-            replay_conn = Plug.Conn.put_resp_header(conn, "request-id", "retry-committed-default-request")
-            assert {:ok, :verified} = Transaction.run([], fn _ ->
+            retry_request_id = "retry-committed-default-request"
+            replay_conn =
+              conn
+              |> Plug.Conn.assign(:client_api_request_id, retry_request_id)
+              |> Plug.Conn.put_resp_header("request-id", retry_request_id)
+
+            assert {:ok, [expiration_replay, later_replay]} = Transaction.run([], fn _ ->
               assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
               refute reader_pid == writer_pid
               assert {:ok, ^principal} = Auth.device(replay_conn, {:postgres, :self_hosted})
@@ -1563,19 +1577,27 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                 "SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1",
                 [Attributes.key({:row, :receipts, {person, device, key}})])
 
-              for retry_at <- [expires, expires + 1] do
-                assert {:ok, {409, {:encoded_json, ^original} = encoded, true}} =
-                  Operations.lookup_person_client(person, key, digest, retry_at, no_projection)
-                assert %{status: 409, resp_body: ^original} = replay =
-                  Writes.respond(replay_conn, {:ok, 409, encoded, true})
-                assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
-                assert ["retry-committed-default-request"] = Plug.Conn.get_resp_header(replay, "request-id")
-              end
+              replies =
+                for retry_at <- [expires, expires + 1] do
+                  assert {:ok, {409, {:encoded_json, ^original}, true} = result} =
+                    Operations.lookup_person_client(person, key, digest, retry_at, no_projection)
+                  result
+                end
 
               assert {:error, :idempotency_conflict} =
                 Operations.lookup_person_client(person, key, changed_digest, expires + 1, no_projection)
-              {:ok, :verified}
+              {:ok, replies}
             end)
+
+            refute_receive {^send_attempt, _, _}, 0
+            for {status, body, replayed?} <- [expiration_replay, later_replay] do
+              assert %{status: 409, resp_body: ^original} = replay =
+                Writes.respond(replay_conn, {:ok, status, body, replayed?})
+              assert_receive {^send_attempt, 409, false}, 0
+              assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+              assert [^retry_request_id] = Plug.Conn.get_resp_header(replay, "request-id")
+            end
+            refute_receive {^send_attempt, _, _}, 0
             assert retained_default_snapshot(person) == committed
 
             assert {:ok, %{num_rows: 1}} = Transaction.query(

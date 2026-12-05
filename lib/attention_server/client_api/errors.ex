@@ -100,12 +100,7 @@ defmodule AttentionServer.ClientAPI.Errors do
   """
   @spec send_error(Plug.Conn.t(), token(), keyword()) :: Plug.Conn.t()
   def send_error(conn, token, opts \\ []) do
-    {status, retryable} = Map.fetch!(@tokens, token)
-
-    body =
-      %{"error" => token, "retryable" => retryable, "request_id" => request_id(conn)}
-      |> maybe_put("field", Keyword.get(opts, :field))
-      |> Map.merge(Map.take(Keyword.get(opts, :details, %{}), ~w(organization_ids recipients terminal)))
+    {status, body} = error_response(conn, token, opts)
 
     conn =
       if status == 503 do
@@ -118,6 +113,18 @@ defmodule AttentionServer.ClientAPI.Errors do
     conn
     |> assign(:client_api_error, token)
     |> send_encoded_json(status, JSON.encode!(body))
+  end
+
+  @doc false
+  def error_response(conn, token, opts \\ []) do
+    {status, retryable} = Map.fetch!(@tokens, token)
+
+    body =
+      %{"error" => token, "retryable" => retryable, "request_id" => request_id(conn)}
+      |> maybe_put("field", Keyword.get(opts, :field))
+      |> Map.merge(Map.take(Keyword.get(opts, :details, %{}), ~w(organization_ids recipients terminal)))
+
+    {status, body}
   end
 
   @doc "Send a JSON body with `status`."
