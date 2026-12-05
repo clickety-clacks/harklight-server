@@ -1,3 +1,17 @@
+# Harklight Server v0.2.41
+
+Upgrades from older Servers no longer fail while converting the store when
+uploaded files carry an internal staging reference. Versions 0.2.39 and
+0.2.40 stopped such upgrades during conversion and restored the previous
+release, so no data was changed; installing this release completes the
+upgrade.
+
+This release continues internal groundwork for a future PostgreSQL storage
+option that remains disabled and leaves existing installs on FORMAT32.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web
+is 0.2.14.
+
 # Harklight Server v0.2.40
 
 Hosted Harklight can now set up a phone from its Setup page. Hosted issues a
