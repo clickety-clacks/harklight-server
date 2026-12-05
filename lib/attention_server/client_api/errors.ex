@@ -133,6 +133,24 @@ defmodule AttentionServer.ClientAPI.Errors do
   # chunk follows the normal projection error path.
   def send_streamed_json(conn, status, body, prepare \\ fn conn, _digest -> {:send, conn} end)
       when is_map(body) do
+    with_streamed_json(conn, body, fn path, digest ->
+      case prepare.(conn, digest) do
+        {:send, conn} ->
+          conn
+          |> put_resp_content_type("application/json", "utf-8")
+          |> send_file(status, path)
+
+        {:not_modified, conn} ->
+          send_resp(conn, 304, "")
+      end
+    end)
+  end
+
+  @doc false
+  # Offer verified wire bytes without sending a response. The private file
+  # exists only while the caller's callback runs.
+  def with_streamed_json(conn, body, use_file)
+      when is_map(body) and is_function(use_file, 2) do
     body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
     key = Projection.response_key(body)
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
@@ -155,15 +173,7 @@ defmodule AttentionServer.ClientAPI.Errors do
         end)
       end)
 
-      case prepare.(conn, digest) do
-        {:send, conn} ->
-          conn
-          |> put_resp_content_type("application/json", "utf-8")
-          |> send_file(status, path)
-
-        {:not_modified, conn} ->
-          send_resp(conn, 304, "")
-      end
+      use_file.(path, digest)
     after
       _ = File.rm(path)
       _ = File.rmdir(directory)
