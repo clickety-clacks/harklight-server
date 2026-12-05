@@ -151,9 +151,26 @@ ok "verified original archive and service hold precede setup"
 
 # A failure after import leaves everything recoverable and activates nothing.
 export FAKE_FAIL_AT=validate
+# strace follows the cluster created by migrate as well as the command. Stop
+# that private cluster inside the traced wrapper so the tracer can finish;
+# restart the same bytes outside tracing for the subsequent resume checks.
+cat > "$scratch/traced-migrate.sh" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+pg_bin=$1; data=$2; shift 2
+rc=0
+"$@" || rc=$?
+"$pg_bin/pg_ctl" -D "$data" -m fast -t 30 -w stop >/dev/null || exit 1
+exit "$rc"
+SH
 expect_fail "migrate stops at a failed validation with resume guidance" "migrate --resume" \
   strace -f -yy -s 4096 -e trace=fsync,execve -o "$scratch/create.trace" \
-    "$tool" migrate "${args[@]}" --migration-bin "$fake"
+    bash "$scratch/traced-migrate.sh" "$pg_bin" "$root/postgres/data" \
+      "$tool" migrate "${args[@]}" --migration-bin "$fake"
+if "$pg_bin/pg_ctl" -D "$root/postgres/data" status >/dev/null 2>&1; then
+  bad "traced private cluster did not stop"
+fi
+"$pg_bin/pg_ctl" -D "$root/postgres/data" -l "$root/postgres/postgres.log" -t 30 -w start >/dev/null
 wd="$(workdirs | head -n 1)"; wd="${wd%/}"
 [[ "$(m -c 'select phase from harklight.import_state')" == loading ]] || bad "phase moved on after a failed validate"
 [[ "$(envsha)" == "$before_env" ]] || bad "failure edited server.env"
