@@ -1602,7 +1602,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       alias AttentionServer.{DeviceIdentity, Engine, JSON, TLSFixtures}
       alias AttentionServer.ClientAPI.{Auth, Errors, Idempotency, Projection, Writes}
       alias AttentionServer.Repository.RecipientItems
-      alias AttentionServer.Repository.Postgres.{Certificates, LargeText, SeenAnswer, Settings}
+      alias AttentionServer.Repository.Postgres.{Certificates, LargeText, OrdinarySeen, SeenAnswer, Settings}
       alias AttentionServer.Store.AuthSchema
 
       certs = TLSFixtures.create!()
@@ -1650,7 +1650,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       put_certificate_fact("device_subscription_heads", {person, device}, 1)
       put_certificate_fact("device_subscription_senders", {person, device, 1, sender}, true)
 
-      hex_digest = Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1})
+      digest_for = fn item_id ->
+        Idempotency.digest("POST", ["items", item_id, "answer"], %{"request_revision" => 1})
+      end
+      hex_digest = digest_for.(item)
       digest = Base.decode16!(hex_digest, case: :lower)
       conn = Plug.Test.conn(:post, "/v2/items/#{item}/answer")
              |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
@@ -1658,16 +1661,24 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       path = ["item", "message", "body"]
       wrong_file_digest = :crypto.hash(:sha256, "wrong retained JSON digest")
 
+      execute_original = fn actor, item_id, operation_key, operation_at, write ->
+        with {:ok, :retained} <- Certificates.lock_recipient_device(actor, :self_hosted),
+             :ok <- Settings.lock_client_write(person) do
+          request_digest = Base.decode16!(digest_for.(item_id), case: :lower)
+          Operations.execute_native_client(
+            {person, operation_key}, request_digest, operation_at, write, no_projection)
+        end
+      end
+
       run = fn capture_ref, file_digest_override ->
         Transaction.run([], fn _ ->
           assert {:ok, %{rows: [[pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
           assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
             Auth.device(conn, {:postgres, :self_hosted})
-          assert {:ok, %{key: ^target, record: open}, :retained} =
-            SeenAnswer.lock_certificate_target(actor, :self_hosted, item)
-          assert {:ok, command} = Writes.recipient_answer_frame(open, key, sender, external, 1, :no_comment)
-
           write = fn ->
+            assert {:ok, %{key: ^target, record: open}} =
+              OrdinarySeen.lock_no_comment_target(person, item, external)
+            assert {:ok, command} = Writes.recipient_answer_frame(open, key, sender, external, 1, :no_comment)
             assert {:ok, %{"terminal_kind" => "no_comment"}} =
               SeenAnswer.persist_no_comment(item, actor, command, at)
             assert {:ok, %{"rev" => head, "item" => %{
@@ -1696,7 +1707,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           end
 
           with {:ok, {200, {:encoded_json_ref, stored}, false}} <-
-                 Operations.execute_native_client({person, key}, digest, at, write, no_projection) do
+                 execute_original.(actor, item, key, at, write) do
             {:ok, {pid, stored}}
           end
         end)
@@ -1730,13 +1741,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           try do
             committed = retained_default_snapshot(person)
             replay_at = at + Idempotency.retention_ms() + 1
+            no_write = fn -> flunk("retained replay must not attempt a fresh target write") end
             assert {:ok, {actor, replay_ref, expected}} = Transaction.run([], fn _ ->
               assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
               refute reader_pid == writer_pid
               assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
                 Auth.device(conn, {:postgres, :self_hosted})
-              assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
-              assert :ok = Settings.lock_client_write(person)
               assert {:ok, %{rows: [["harklight_app_receipts", ^digest, 200, nil, true, body]]}} =
                 Transaction.query("""
                   SELECT namespace,digest,status,expires_at_ms,original_response,response
@@ -1748,7 +1758,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                 [Attributes.key({person, key})])
               assert {:ok, [^person, ^key, ^hex_digest, 200, ^storage_ref, ^at, 1]} = Attributes.decode(raw)
               assert {:ok, {200, {:encoded_json_ref, ^storage_ref = replay_ref}, true}} =
-                Operations.lookup_person_client(person, key, digest, replay_at, no_projection)
+                execute_original.(actor, item, key, replay_at, no_write)
               assert {:ok, %{"item" => %{"terminal" => %{"answer" => %{"kind" => "no_comment"}}}} = current} =
                 RecipientItems.item(:postgres, actor, item)
               {:ok, {actor, replay_ref, JSON.encode!(put_in(current, path, text))}}
@@ -1762,6 +1772,30 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
               Writes.respond(conn, {:ok, 200, {:encoded_json_ref, replay_ref}, true})
             assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
             assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(replay, "content-type")
+
+            missing_item = "i99"
+            target_attempt = make_ref()
+            missing_write = fn ->
+              send(self(), target_attempt)
+              OrdinarySeen.lock_target(person, missing_item)
+            end
+
+            assert {:error, :idempotency_conflict} = Transaction.run([], fn _ ->
+              execute_original.(actor, missing_item, key, replay_at, missing_write)
+            end)
+            refute_receive ^target_attempt, 0
+
+            fresh_key = "17e16e67-263a-4577-bde9-ca6cca008c48"
+            assert {:error, :not_found} = Transaction.run([], fn _ ->
+              execute_original.(actor, missing_item, fresh_key, replay_at, missing_write)
+            end)
+            assert_receive ^target_attempt, 0
+
+            assert {:error, :unauthorized} = Transaction.run([], fn _ ->
+              assert {:ok, %{num_rows: 1}} = Transaction.query(
+                "UPDATE harklight.principals SET revoked=true WHERE key=$1", [device])
+              execute_original.(actor, missing_item, key, replay_at, no_write)
+            end)
 
             assert {:error, :receipt_unavailable} = Transaction.run([], fn _ ->
               assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
