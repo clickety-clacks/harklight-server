@@ -15,6 +15,7 @@ defmodule AttentionServer.ClientAPI.Errors do
 
   alias AttentionServer.JSON
   alias AttentionServer.ClientAPI.Projection
+  alias AttentionServer.Repository.Postgres.LargeText
 
   # token => {status, retryable}
   @tokens %{
@@ -136,14 +137,23 @@ defmodule AttentionServer.ClientAPI.Errors do
     with_streamed_json(conn, body, fn path, digest ->
       case prepare.(conn, digest) do
         {:send, conn} ->
-          conn
-          |> put_resp_content_type("application/json", "utf-8")
-          |> send_file(status, path)
+          send_json_file(conn, status, path)
 
         {:not_modified, conn} ->
           send_resp(conn, 304, "")
       end
     end)
+  end
+
+  @doc false
+  def send_encoded_json_ref(conn, status, ref) do
+    write = fn file ->
+      ref
+      |> LargeText.raw_stream()
+      |> Enum.each(fn chunk -> :ok = IO.binwrite(file, chunk) end)
+    end
+
+    with_json_file(:response, write, fn path, :ok -> send_json_file(conn, status, path) end)
   end
 
   @doc false
@@ -153,31 +163,43 @@ defmodule AttentionServer.ClientAPI.Errors do
       when is_map(body) and is_function(use_file, 2) do
     body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
     key = Projection.response_key(body)
+
+    write = fn file ->
+      body
+      |> JSON.encode_stream()
+      |> Enum.reduce(:crypto.hash_init(:sha256), fn chunk, hash ->
+        :ok = IO.binwrite(file, chunk)
+        :crypto.hash_update(hash, chunk)
+      end)
+      |> :crypto.hash_final()
+    end
+
+    with_json_file(key, write, use_file)
+  end
+
+  defp with_json_file(key, write, use_file) do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
     directory = Path.join(System.tmp_dir!(), "harklight-json-response-" <> suffix)
     path = Path.join(directory, "response.json")
     Projection.run(key, fn -> File.mkdir!(directory) end)
 
     try do
-      digest = Projection.run(key, fn ->
+      result = Projection.run(key, fn ->
         File.chmod!(directory, 0o700)
-
-        File.open!(path, [:write, :binary, :exclusive], fn file ->
-          body
-          |> JSON.encode_stream()
-          |> Enum.reduce(:crypto.hash_init(:sha256), fn chunk, hash ->
-            :ok = IO.binwrite(file, chunk)
-            :crypto.hash_update(hash, chunk)
-          end)
-          |> :crypto.hash_final()
-        end)
+        File.open!(path, [:write, :binary, :exclusive], write)
       end)
 
-      use_file.(path, digest)
+      use_file.(path, result)
     after
       _ = File.rm(path)
       _ = File.rmdir(directory)
     end
+  end
+
+  defp send_json_file(conn, status, path) do
+    conn
+    |> put_resp_content_type("application/json", "utf-8")
+    |> send_file(status, path)
   end
 
   @doc false

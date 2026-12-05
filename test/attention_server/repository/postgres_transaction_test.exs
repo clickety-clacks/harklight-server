@@ -1721,6 +1721,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             """, [wrong_file_digest])
 
           assert {:ok, {writer_pid, storage_ref}} = run.(ref, nil)
+          refute Repo.in_transaction?()
+          assert %{status: 200} = initial =
+            Writes.respond(conn, {:ok, 200, {:encoded_json_ref, storage_ref}, false})
+          assert [] = Plug.Conn.get_resp_header(initial, "idempotent-replayed")
           previous = Repo.put_dynamic_repo(reader)
 
           try do
@@ -1752,6 +1756,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert [json_first, json_last] = Enum.to_list(LargeText.raw_stream(replay_ref))
             assert byte_size(json_first) == chunk_size
             assert json_first <> json_last == expected
+            assert initial.resp_body == expected
+            refute Repo.in_transaction?()
+            assert %{status: 200, resp_body: ^expected} = replay =
+              Writes.respond(conn, {:ok, 200, {:encoded_json_ref, replay_ref}, true})
+            assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+            assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(replay, "content-type")
 
             assert {:error, :receipt_unavailable} = Transaction.run([], fn _ ->
               assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
@@ -1764,6 +1774,27 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                 [Attributes.key({person, key}), substitute])
               Operations.lookup_person_client(person, key, digest, replay_at, no_projection)
             end)
+
+            # Keep the manifest and chunk length valid so only verification
+            # of the complete encoded response detects the damaged bytes.
+            assert {:error, :restore_test_chunk} = Transaction.run([], fn _ ->
+              hash = Base.decode16!(replay_ref.sha256, case: :lower)
+              assert {:ok, %{num_rows: 1}} = Transaction.query("""
+                UPDATE harklight.large_text_chunks
+                SET bytes=set_byte(bytes, 0, (get_byte(bytes, 0) + 1) % 256)
+                WHERE sha256=$1 AND chunk_number=1
+                """, [hash])
+
+              damaged = Plug.Conn.assign(conn, :client_api_request_id, "damaged-receipt")
+              assert %{status: 500, resp_body: error_body} = response =
+                Writes.respond(damaged, {:ok, 200, {:encoded_json_ref, replay_ref}, true})
+              assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+              assert {:ok, %{"error" => "internal_error", "request_id" => "damaged-receipt",
+                             "retryable" => false}} = JSON.decode_line(error_body <> "\n")
+              {:error, :restore_test_chunk}
+            end)
+
+            assert Enum.to_list(LargeText.raw_stream(replay_ref)) == [json_first, json_last]
             assert retained_default_snapshot(person) == committed
           after
             Repo.put_dynamic_repo(previous)
