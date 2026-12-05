@@ -1169,8 +1169,9 @@ defmodule AttentionServer.ClientAPIWritesTest do
   end
 
   test "S1 legacy certificate retains the no-comment refusal that settles a due default", %{path: path} do
-    alias AttentionServer.{Store, TLSFixtures}
+    alias AttentionServer.{Message, Store, TLSFixtures}
     alias AttentionServer.ClientAPI.{Idempotency, Router}
+    alias AttentionServer.Repository.RecipientItems
     alias AttentionServer.Store.AuthSchema
 
     certs = TLSFixtures.create!()
@@ -1199,6 +1200,17 @@ defmodule AttentionServer.ClientAPIWritesTest do
         "default" => %{"value" => value, "at" => due_at}
       }
     })
+
+    fyi_id = "retained-answer-unopened-fyi"
+    assert %{"type" => "ok", "seq" => fyi_seq} = request(relay, "origin", %{
+      "type" => "forward",
+      "op_id" => op(311),
+      "message" => %{
+        "sender_id" => "app:test", "message_id" => fyi_id, "title" => "Unopened FYI",
+        "created_at" => accepted_at, "message_type" => "fyi",
+        "answer_ui" => Message.seen_descriptor()
+      }
+    })
     :ok = GenServer.stop(relay)
 
     assert {:ok, store} = Store.open_relay(path)
@@ -1212,13 +1224,14 @@ defmodule AttentionServer.ClientAPIWritesTest do
     opts = Router.init(relay: relay, deployment_mode: :self_hosted)
     route = ["items", "i#{accepted_seq}", "answer"]
     idempotency_key = key()
-    answer = fn revision ->
+    submit = fn route, revision, key ->
       Plug.Test.conn(:post, "/v2/" <> Enum.join(route, "/"), JSON.encode!(%{"request_revision" => revision}))
       |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
       |> Plug.Conn.put_req_header("content-type", "application/json")
-      |> Plug.Conn.put_req_header("idempotency-key", idempotency_key)
+      |> Plug.Conn.put_req_header("idempotency-key", key)
       |> Router.call(opts)
     end
+    answer = &submit.(route, &1, idempotency_key)
 
     target = {"A", "app:test", external}
     snapshot = fn ->
@@ -1263,6 +1276,41 @@ defmodule AttentionServer.ClientAPIWritesTest do
     assert {:ok, %{"error" => "idempotency_conflict", "retryable" => false}} =
       JSON.decode_line(conflict <> "\n")
     assert snapshot.() == settled
+
+    fyi = "i#{fyi_seq}"
+    fyi_target = {"A", "app:test", fyi_id}
+    state = :sys.get_state(relay)
+    assert {:ok, ^fyi_target, %{terminal: nil}} = RecipientItems.fetch(state.store.engine, "A", fyi)
+    assert %{revisions: %{1 => %{selection: %{"decision" => "pending", "due_at_ms" => bounce_at}}}} =
+      state.store.engine.bounce_revisions[fyi_target]
+    assert bounce_at > due_at
+    Agent.update(clock, fn _ -> bounce_at end)
+    send(relay, {:bounce_due, state.bounce_deadline_generation})
+
+    store = :sys.get_state(relay).store
+    assert %{"full_bounced_at_ms" => ^bounce_at, terminal: nil} = bounced =
+      store.engine.messages[fyi_target]
+    assert {:error, :not_found} = RecipientItems.fetch(store.engine, "A", fyi)
+    after_bounce = snapshot.()
+
+    hidden_route = ["items", fyi, "answer"]
+    assert %{status: 409, resp_body: conflict} = refused = submit.(hidden_route, 1, idempotency_key)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "idempotency_conflict", "retryable" => false}} =
+      JSON.decode_line(conflict <> "\n")
+
+    fresh = key()
+    assert %{status: 404, resp_body: missing} = refused = submit.(hidden_route, 1, fresh)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "not_found", "retryable" => false}} = JSON.decode_line(missing <> "\n")
+    assert %{status: 409, resp_body: ^original} = replay = answer.(1)
+    assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+
+    store = :sys.get_state(relay).store
+    assert {:ok, nil} = Idempotency.lookup_retained(store.db, "A", fresh)
+    assert {:ok, nil} = Idempotency.lookup(store, "A", fresh)
+    assert store.engine.messages[fyi_target] == bounced
+    assert snapshot.() == after_bounce
     :ok = GenServer.stop(relay)
     :ok = Agent.stop(clock)
   end
