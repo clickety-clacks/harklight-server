@@ -106,6 +106,9 @@ jobs:
       - name: Stopped FORMAT32 backup archive and recovery staging
         run: timeout --signal=TERM --kill-after=30s 2m python3 -I scripts/postgres/format32-backup-test.py
 
+      - name: FORMAT32 recovery journal (controlled service observations)
+        run: timeout --signal=TERM --kill-after=30s 3m sudo -n bash scripts/postgres/format32-recovery-test.sh
+
       - name: Backup, restore and refusal self-test
         run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 

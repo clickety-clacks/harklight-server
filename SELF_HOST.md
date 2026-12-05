@@ -657,7 +657,33 @@ operate.
     "$PACKAGE/bin/harklight-postgres" restore /safe/place/harklight-2026-11-28.tar --replace
 
 Stop Harklight Server first; both commands refuse to run while
-`harklight-server.service` is active. `backup` writes one mode-0600 archive
+`harklight-server.service` is active.
+
+Before PostgreSQL is configured, the same commands back up and restore the
+stopped FORMAT32 installation without requiring PostgreSQL programs. Pass the
+original `--root` and `--state` explicitly if they are not the defaults. This
+archive includes the selected original package, launchers and configuration,
+the explicit state directory even outside the install root, the user service
+configuration, and configured external files including score output. It contains
+private bytes and must be protected. Backup adds a persistent service hold and
+leaves the Server stopped; it does not set up PostgreSQL or select a candidate.
+Retry an interrupted backup with the same archive path. A completed matching
+archive is verified and reused, never overwritten.
+
+Use `restore ARCHIVE --replace` at the same installation paths to restore it.
+The command verifies the archive, journals each restored path, keeps replaced
+files beside their destinations, and removes its hold only after the complete
+restore is verified. The Server remains stopped. Retry that same command after
+an interruption; keep the archive and recovery journal under `ROOT/migration`.
+The archive also contains the original recovery metadata if that journal is
+lost. A possibly-served marker, changed package selection, unknown service
+configuration or existing PostgreSQL setup refuses this early recovery path
+and preserves the data. Migration-aware recovery of a newly created cluster is
+still being integrated; this component does not make `migrate` available or
+authorize rollback after serving clients. Do not remove its hold to bypass a
+refusal.
+
+For an already configured PostgreSQL installation, `backup` writes one mode-0600 archive
 holding a PostgreSQL dump of the Harklight database, the whole state directory
 (configuration, TLS and owner keys, every other file Harklight keeps there,
 including any `*.password` file), copies of any regular files `server.env`
@@ -671,7 +697,7 @@ itself. Only `postgres.env` and the cluster's own database passwords are left
 out, because they belong to the cluster, not the data; an operator-supplied
 database's password file is yours to keep.
 
-`restore` verifies the checksums and the archive's contents before changing
+For a PostgreSQL archive, `restore` verifies the checksums and the archive's contents before changing
 anything. A database that already holds data is refused unless you pass
 `--replace`; files outside the state directory that already exist with different
 content are refused the same way, and with `--replace` they are kept beside as
