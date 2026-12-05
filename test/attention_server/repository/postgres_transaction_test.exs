@@ -1598,6 +1598,153 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end)
     end
 
+    test "retained Answer capture commits verified text or rolls back the Answer" do
+      alias AttentionServer.{DeviceIdentity, Engine, JSON, TLSFixtures}
+      alias AttentionServer.ClientAPI.{Auth, Errors, Idempotency, Projection, Writes}
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{Certificates, LargeText, SeenAnswer, Settings}
+      alias AttentionServer.Store.AuthSchema
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      certificate = TLSFixtures.certificate_der!(certs, "a2")
+      assert {:ok, device} = DeviceIdentity.from_certificate(certificate)
+
+      person = "retained-success-person"
+      origin = "retained-success-origin"
+      sender = "app:synthetic"
+      external = "retained-success-item"
+      target = {person, sender, external}
+      item = "i1"
+      key = "2c80c33a-40a7-4cf0-be62-7007e591e320"
+      at = 500
+      chunk_size = LargeText.chunk_bytes()
+      text = :binary.copy("x", chunk_size - 1) <> "💡\"\\\n"
+      <<first::binary-size(chunk_size), last::binary>> = text
+      hash = :crypto.hash(:sha256, text) |> Base.encode16(case: :lower)
+      assert {:ok, ref} = LargeText.reference(hash, byte_size(text))
+      assert :ok = LargeText.stage(ref)
+      assert :ok = LargeText.put_chunk(ref, 0, first)
+      assert :ok = LargeText.put_chunk(ref, 1, last)
+      assert :ok = LargeText.complete(ref)
+      assert {:ok, missing_ref} = LargeText.reference(String.duplicate("a", 64), ref.size)
+
+      message = %{"message_id" => external, "sender_id" => sender, "title" => "Retained Answer", "body" => ref}
+      record = %{message: message, origin: origin, accepted_seq: 1, accepted_at: 10,
+                 session_handle: "95d328ef-cafc-4967-af96-9c1dc018681f", revision: 1, terminal: nil}
+      engine = Engine.rebuild_route_b_index(%Engine{
+        persons: %{person => 1}, devices: %{device => %{person: person, revoked: false}},
+        messages: %{target => record}, events: %{{person, 1} => %{key: target, kind: :delivery}}
+      })
+      seed_due_default_target(target, item, device, record)
+      seed_due_default_rank(engine, person, item)
+
+      attrs = Attributes.encode(%{visible: true, substantive_revision: 1, origin_result: nil})
+      assert {:ok, %{num_rows: 1}} = Transaction.query(
+        "UPDATE harklight.message_recipients SET attributes=$2 WHERE message_id=$1", [external, attrs])
+      chat = Attributes.encode(%{chat_started: false, latest_origin_reply_seq: nil, unread_replies: 0})
+      assert {:ok, %{num_rows: 1}} = Transaction.query(
+        "INSERT INTO harklight.conversations (id,message_id,attributes) VALUES ($1,$1,$2)", [external, chat])
+      put_certificate_fact("ordinary_item_availability", {person, item}, {"listening", nil})
+      put_certificate_fact("ordinary_item_files", {person, item, 1}, [])
+
+      hex_digest = Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1})
+      digest = Base.decode16!(hex_digest, case: :lower)
+      conn = Plug.Test.conn(:post, "/v2/items/#{item}/answer")
+             |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+      no_projection = fn _ -> flunk("original response replay must not reproject the item") end
+      path = ["item", "message", "body"]
+
+      run = fn capture_ref ->
+        Transaction.run([], fn _ ->
+          assert {:ok, %{rows: [[pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+          assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
+            Auth.device(conn, {:postgres, :self_hosted})
+          assert {:ok, %{key: ^target, record: open}, :retained} =
+            SeenAnswer.lock_certificate_target(actor, :self_hosted, item)
+          assert {:ok, command} = Writes.recipient_answer_frame(open, key, sender, external, 1, :no_comment)
+
+          write = fn ->
+            assert {:ok, %{"terminal_kind" => "no_comment"}} =
+              SeenAnswer.persist_no_comment(item, actor, command, at)
+            assert {:ok, %{"rev" => head, "item" => %{
+              "item_id" => ^item, "rev" => revision, "request_revision" => 1,
+              "message" => %{"body" => ^ref}, "terminal" => %{"answer" => %{"kind" => "no_comment"}}
+            }} = current} = RecipientItems.item(:postgres, actor, item)
+            assert head >= revision and revision > 4
+
+            # The Plug test adapter captures the response in memory. No
+            # network response is sent from inside the database transaction.
+            case Projection.capture(fn ->
+                   Errors.send_streamed_json(conn, 200, put_in(current, path, capture_ref))
+                 end) do
+              %{status: 200, resp_body: raw} ->
+                assert {:ok, body} = JSON.decode_line(raw <> "\n")
+                assert raw == JSON.encode!(body)
+                assert raw == JSON.encode!(put_in(current, path, text))
+                {:ok, 200, body}
+
+              {:error, %Projection{}} = error ->
+                error
+            end
+          end
+
+          with {:ok, {200, body, false}} <-
+                 Operations.execute_native_client({person, key}, digest, at, write, no_projection) do
+            {:ok, {pid, JSON.encode!(body)}}
+          end
+        end)
+      end
+
+      config = [name: nil, pool_size: 1, url: System.fetch_env!("HARKLIGHT_POSTGRES_TEST_URL")]
+      reader = start_supervised!({Repo, config}, id: :retained_success_reader)
+
+      with_pg_auth_generation(AuthSchema.supported_generation(), fn ->
+        put_certificate_fact("harklight_migration_roster", device, [device, person, "legacy"])
+
+        try do
+          before = retained_default_snapshot(person)
+          assert {:error, %Projection{key: {:item, ^item}}} = run.(missing_ref)
+          assert retained_default_snapshot(person) == before
+
+          assert {:ok, {writer_pid, original}} = run.(ref)
+          previous = Repo.put_dynamic_repo(reader)
+
+          try do
+            committed = retained_default_snapshot(person)
+            assert {:ok, :verified} = Transaction.run([], fn _ ->
+              assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+              refute reader_pid == writer_pid
+              assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
+                Auth.device(conn, {:postgres, :self_hosted})
+              assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
+              assert :ok = Settings.lock_client_write(person)
+              assert {:ok, %{rows: [["harklight_app_receipts", ^digest, 200, nil, true]]}} =
+                Transaction.query("""
+                  SELECT namespace,digest,status,expires_at_ms,original_response
+                  FROM harklight.operation_receipts WHERE person_id=$1 AND origin_key='' AND operation_key=$2
+                  """, [person, key])
+              assert {:ok, {200, {:encoded_json, ^original} = encoded, true}} =
+                Operations.lookup_person_client(person, key, digest, at + Idempotency.retention_ms() + 1, no_projection)
+              assert %{status: 200, resp_body: ^original} = replay =
+                Writes.respond(conn, {:ok, 200, encoded, true})
+              assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+              assert {:ok, %{"item" => %{"terminal" => %{"answer" => %{"kind" => "no_comment"}}}}} =
+                RecipientItems.item(:postgres, actor, item)
+              {:ok, :verified}
+            end)
+            assert retained_default_snapshot(person) == committed
+          after
+            Repo.put_dynamic_repo(previous)
+          end
+        after
+          assert {:ok, %{num_rows: 1}} = Transaction.query(
+            "DELETE FROM harklight.compatibility_facts WHERE family='harklight_migration_roster' AND address=$1",
+            [Attributes.key(device)])
+        end
+      end)
+    end
+
     defp seed_due_default_target({person, sender, id}, item, device, record) do
       alias AttentionServer.Repository.Postgres.InboxCounts
 
