@@ -80,3 +80,11 @@ primitive does not authorize rollback after the possibly-served cutoff.
 bytes, including state outside the root, external output, executable modes,
 links, missing files, corruption, source changes and write failure/retry. It
 does not prove installer recovery, service isolation or client compatibility.
+
+The canonical Linux recovery component suite is
+`sudo bash scripts/postgres/format32-recovery-test.sh` on a disposable test runner.
+It creates a temporary service user and private copied test source, bounds the
+suite with a hard timeout, and verifies process/user/scratch teardown. This keeps
+unrelated runner processes out of the service-owner observation scope without
+disabling source-open checks. It includes a real same-owner non-dumpable opener
+that must refuse observation, as well as the controlled service observations.

@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import select
 import subprocess
 import tempfile
 import unittest
@@ -352,6 +353,24 @@ class RecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(recovery.archive.Refusal, "source_store_open"):
                 self.backup()
         self.assertFalse(self.archive.exists())
+
+    def test_real_nondumpable_source_owner_process_refuses_observation(self):
+        # A real same-owner opener whose descriptors become unreadable, even
+        # when Linux changes its proc directory owner after PR_SET_DUMPABLE.
+        code = ("import ctypes,sys; f=open(sys.argv[1], 'rb'); "
+                "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)==0; "
+                "print('ready', flush=True); sys.stdin.buffer.read(1)")
+        child = subprocess.Popen(["python3", "-I", "-c", code, str(self.state / "relay.sqlite3")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([child.stdout], [], [], 5)[0], "child readiness timeout")
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            with self.assertRaisesRegex(recovery.archive.Refusal, "source_openers_unobservable"):
+                self.backup()
+            self.assertFalse(self.archive.exists())
+        finally:
+            child.kill()
+            child.communicate(timeout=5)
 
     def test_incomplete_descriptor_observation_and_broad_file_access_refuse(self):
         proc = self.base / "proc"
