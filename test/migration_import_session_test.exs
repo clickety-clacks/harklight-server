@@ -717,6 +717,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         if retained_answer do
           verify_imported_original_answer(fixture, retained_answer)
           verify_imported_original_answer(fixture, retained_refusal)
+          verify_imported_hidden_answer_target(fixture, advisory, retained_refusal)
           assert :crypto.hash(:sha256, File.read!(source_path)) == source_hash
           assert {:ok, ^manifest, ^sealed_summary} = Bundle.verify(bundle)
         end
@@ -1336,6 +1337,59 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+    end
+
+    defp verify_imported_hidden_answer_target(fixture, advisory, receipt) do
+      alias AttentionServer.BounceDecision
+      alias AttentionServer.ClientAPI.Resources
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{Items, Settings}
+
+      %{person: person, device: device, item: original_item, key: key, status: 409, original: original} = receipt
+      %{scope: {^person, origin, _session}, source_engine: engine, first: %{"sender_id" => sender}} = advisory
+      external = "synthetic-advisory-2"
+      target = {person, sender, external}
+      assert %{"full_bounced_at_ms" => bounced_at, terminal: nil, origin: ^origin, revision: 1,
+               message: %{"message_type" => "fyi"}} = record = Map.fetch!(engine.messages, target)
+      assert is_integer(bounced_at)
+      refute BounceDecision.opened?(engine, target, 1)
+      item = Resources.item_id(record)
+      refute item == original_item
+      assert {:error, :not_found} = RecipientItems.fetch(engine, person, item)
+
+      conn = original_answer_request(fixture, item, key)
+      digest = Base.decode16!(receipt.digest, case: :lower)
+      hidden_digest =
+        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1})
+        |> Base.decode16!(case: :lower)
+      refute hidden_digest == digest
+      fresh = "9a272efa-bf93-4f4b-8381-50802fe85002"
+      refute fresh == key
+      at = System.system_time(:millisecond)
+      no_projection = fn _ -> flunk("this comparison must not reproject a receipt") end
+
+      assert {:ok, :verified} = Transaction.snapshot(fn ->
+        assert {:ok, %{person: ^person, key: ^device, kind: :device}} =
+          Auth.device(conn, {:postgres, :self_hosted})
+        assert :ok = Settings.check_active(person)
+        assert {:error, :idempotency_conflict} =
+          Operations.lookup_person_client(person, key, hidden_digest, at, no_projection)
+        assert {:ok, nil} =
+          Operations.lookup_person_client(person, fresh, hidden_digest, at, no_projection)
+        assert {:error, :not_found} = Items.recipient_item(person, item)
+        assert {:ok, %{rows: [[attrs, nil]]}} = Transaction.query("""
+          SELECT recipient.attributes, message.terminal
+          FROM harklight.message_recipients AS recipient
+          JOIN harklight.messages AS message
+            ON message.id=recipient.message_id AND message.person_id=recipient.person_id
+          WHERE recipient.person_id=$1 AND recipient.item_id=$2 AND message.sender_id=$3
+            AND message.message_id=$4 AND message.origin_key=$5
+          """, [person, item, sender, external, origin])
+        assert {:ok, %{visible: false}} = Attributes.decode(attrs)
+        assert {:ok, {409, {:encoded_json, ^original}, true}} =
+          Operations.lookup_person_client(person, key, digest, at, no_projection)
+        {:ok, :verified}
+      end)
     end
 
     defp original_answer_request(fixture, item, key) do
