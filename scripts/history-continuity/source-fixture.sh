@@ -2,7 +2,7 @@
 # Job-local native fixture layouts; not distributable release packages.
 set -euo pipefail
 umask 077
-action="${1:?expected build, init, serve-old, upgrade, or serve-candidate}"
+action="${1:?expected build, init, serve-old, upgrade, or serve-candidate, invitation, approve-fixture-device, or web}"
 root="$(realpath -m "${2:?expected new job-local directory}")"
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 fixture="$root/fixture"
@@ -42,5 +42,48 @@ case "$action" in
   serve-old) exec "$script_dir/fixture.sh" serve "$fixture" "$packages/0.1.49" ;;
   upgrade) exec "$script_dir/fixture.sh" upgrade "$fixture" "$packages/candidate" "$packages/0.2.16" ;;
   serve-candidate) exec "$script_dir/fixture.sh" serve "$fixture" "$packages/candidate" ;;
+  invitation|approve-fixture-device)
+    source "$fixture/state/server.env"
+    owner=("$packages/0.1.49/bin/harklight" owner)
+    endpoint=(--connect 127.0.0.1 --name "$ATTENTION_SERVER_JOIN_NAME"
+      --port "$ATTENTION_SERVER_OWNER_PORT" --ca "$fixture/state/tls/ca.pem"
+      --cert "$fixture/state/owner/identity.pem" --key "$fixture/state/owner/identity.key"
+      --person "$(cat "$fixture/state/person-id")")
+    if [[ "$action" == invitation ]]; then
+      "${owner[@]}" invite "${endpoint[@]}" --output "$fixture/invitation.json" \
+        > "$fixture/invitation.log" 2>&1
+    else
+      code_file="${3:?expected private simulator approval code file}"
+      code="$(tr -d '\r\n' < "$code_file")"
+      # Ordinary owner lookup displays the device label in this private log;
+      # the real pending code selects the request and the CLI binds its exact key.
+      printf 'APPROVE\n' | "${owner[@]}" approve "${endpoint[@]}" --code "$code" \
+        > "$fixture/approval.log" 2>&1
+    fi
+    ;;
+  web)
+    web="$(realpath "${3:?expected pinned Web source checkout with dependencies}")"
+    "$script_dir/fixture.sh" browser-handoff "$fixture" "$packages/candidate" "$fixture/handoff.txt" \
+      > "$fixture/handoff.log" 2>&1
+    client_build="$(git -C "$web" rev-parse HEAD)"
+    expected_build="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' \
+      "$root/sources/candidate/priv/harklight-web/manifest.json")"
+    [[ "$client_build" == "$expected_build" ]]
+    python3 - "$fixture/results/manifest.json" "$fixture/metadata.json" "$client_build" <<'PYWEB'
+import json, sys
+manifest = json.load(open(sys.argv[1]))
+manifest["client_build"] = sys.argv[3]
+with open(sys.argv[2], "w") as output:
+    json.dump(manifest, output)
+PYWEB
+    export UPGRADE_HISTORY_HANDOFF_URL="$(cat "$fixture/handoff.txt")"
+    export UPGRADE_HISTORY_METADATA="$fixture/metadata.json"
+    export UPGRADE_HISTORY_REPORT="$fixture/results/web.json"
+    (cd "$web" && npx playwright test --config playwright.upgrade.config.ts) \
+      > "$fixture/browser.log" 2>&1 || {
+        echo 'Web history check failed; browser output remains private.' >&2
+        exit 1
+      }
+    ;;
   *) echo 'unknown source fixture action' >&2; exit 2 ;;
 esac

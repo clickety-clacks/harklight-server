@@ -123,3 +123,24 @@ the existing manifest is `fixture/results/manifest.json`. Package layouts are
 job-local. Native results use that manifest's pins and expected fields and add
 `relaunch: "pass"`; only sanitized results may enter the supplied proof receipt.
 macOS feasibility requires readback of an actual App job, not this wrapper alone.
+
+While the predecessor is serving, `source-fixture.sh invitation ROOT` uses the
+ordinary owner CLI to write the private `ROOT/fixture/invitation.json` for the
+synthetic person. `source-fixture.sh approve-fixture-device ROOT CODE_FILE` reads
+the real simulator pending approval code, uses ordinary owner lookup and approval
+of that exact request/key, and retains label/readback in private `fixture/approval.log`.
+Neither command prints invitation or code. Run approval for each simulator before
+stopping the predecessor. Do not upload these files or logs.
+
+To combine native results with Web, run Web against this **same** macOS fixture,
+with the candidate serving and `HISTORY_DASHBOARD_PORT=18447`. Check out Web at
+`ROOT/sources/candidate/priv/harklight-web/manifest.json`'s `source_commit`, run
+`npm ci` and `npx playwright install chromium` there, and trust the fixture CA for
+Chromium on the ephemeral runner (on macOS, `sudo security add-trusted-cert -d -r
+trustRoot -k /Library/Keychains/System.keychain ROOT/fixture/state/tls/ca.pem`).
+Then `source-fixture.sh web ROOT WEB_CHECKOUT` runs the unchanged acceptance driver
+and writes `ROOT/fixture/results/web.json`. It verifies the Web checkout matches
+the candidate's bundle pin. Assemble the manifest and actual Web/iPhone/iPad
+results into the existing proof JSON and run `verify.py release-gate` before
+submitting via `proof_json` at that exact Server ref. Separate fixtures cannot
+share one receipt; the Linux Web-only receipt remains independently usable.
