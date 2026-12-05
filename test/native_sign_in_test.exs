@@ -346,9 +346,24 @@ defmodule AttentionServer.NativeSignInTest do
     authenticated = fn conn -> Plug.Conn.put_req_header(conn, "authorization", "Bearer " <> new_bearer) end
     assert post("/v2/auth/sign-out", %{}) |> authenticated.() |> Router.call(router) |> Map.fetch!(:status) == 403
 
+    wrong_signature = sign(dir, DeviceProof.activation_bytes(initial_hash), replacement)
+    refused = post("/v2/auth/migration-complete", %{"signature" => wrong_signature}) |> authenticated.()
+    refused_log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:refused, Router.call(refused, router)}) end)
+    assert_receive {:refused, %{status: 401} = refused_response}
+    assert [line] = auth_log_lines(refused_log)
+    assert line =~ "cause=migration_activation_unauthorized outcome=unauthorized"
+    assert line =~ "device_key_fingerprint=#{String.slice(device, 0, 12)}"
+    assert line =~ "request_id=#{refused_response.assigns.client_api_request_id}"
+    refute refused_log =~ device
+    refute refused_log =~ new_bearer
+    refute refused_log =~ wrong_signature
+    assert {:ok, %{pending: true}} = Relay.native_session(relay, new_bearer)
+
     signature = sign(dir, DeviceProof.activation_bytes(new_hash), replacement)
     complete = post("/v2/auth/migration-complete", %{"signature" => signature}) |> authenticated.()
-    assert Router.call(complete, router).status == 204
+    complete_log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:complete, Router.call(complete, router)}) end)
+    assert_receive {:complete, %{status: 204}}
+    assert auth_log_lines(complete_log) == []
     assert Router.call(complete, router).status == 204
     assert {:ok, %{pending: false}} = Relay.native_session(relay, new_bearer)
     assert {:error, :unauthorized} = Relay.certificate_device_person(relay, device)
@@ -547,6 +562,12 @@ defmodule AttentionServer.NativeSignInTest do
   end
 
   defp post(path, body), do: Plug.Test.conn(:post, path, JSON.encode!(body))
+
+  defp auth_log_lines(log) do
+    log
+    |> String.split("\n")
+    |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+  end
 
   defp json(conn) do
     {:ok, value} = JSON.decode_line(conn.resp_body <> "\n")

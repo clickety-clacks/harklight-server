@@ -35,6 +35,9 @@ defmodule AttentionServer.ClientAPI.SignIn do
       conn, %{"signature" => signature} when is_binary(signature) ->
         case Relay.finish_migration(ctx.relay, ctx.principal, signature) do
           :ok -> send_resp(conn, 204, "")
+          {:error, :unauthorized} ->
+            Auth.refused(conn, :migration_activation_unauthorized, ctx.principal.key)
+            Errors.send_error(conn, "unauthorized")
           error -> send_failure(conn, error)
         end
 
