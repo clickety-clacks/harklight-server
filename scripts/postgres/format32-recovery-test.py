@@ -289,7 +289,7 @@ class RecoveryTest(unittest.TestCase):
 
     def test_enabled_unit_success_exit_status_cannot_accept_false(self):
         before = recovery.archive.inventory([self.state, self.package, self.external])
-        for statuses in ("1", "0 1 2 SIGTERM"):
+        for statuses in ("1", "0 1 2 TERM RTMIN+3"):
             with self.subTest(statuses=statuses):
                 self.success_exit_status = statuses
                 with self.assertRaisesRegex(recovery.archive.Refusal, "service_hold_ineffective"):
@@ -297,8 +297,19 @@ class RecoveryTest(unittest.TestCase):
                 self.assertFalse(self.archive.exists())
                 self.assertEqual(recovery.archive.inventory([self.state, self.package, self.external]), before)
                 self.assertEqual(self.enablement, "enabled")
-        self.success_exit_status = "0 2 SIGTERM"
+        self.success_exit_status = "0 2 TERM RTMIN+3 RTMAX-3"
         self.assertEqual(self.backup()["phase"], "backed-up")
+
+    def test_systemctl_signal_spellings_allow_effective_hold_and_restore(self):
+        # systemctl v255 prints signal_to_string(), without the SIG prefix.
+        for statuses in ("TERM", "RTMIN+3", "RTMAX-3", "0 2 TERM RTMIN+3"):
+            with self.subTest(statuses=statuses):
+                self.success_exit_status = statuses
+                recovery.hold(self.unit_dir)
+        # Begin a fresh backup after inspecting the effective hold above.
+        (self.dropins / recovery.HOLD).unlink()
+        self.assertEqual(self.backup()["phase"], "backed-up")
+        self.assertEqual(self.restore()["phase"], "restored")
 
     def test_missing_success_exit_status_observation_refuses(self):
         original = self.systemctl
@@ -527,6 +538,74 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.restore()["phase"], "restored")
         self.assertEqual(os.readlink(parent), str(directory))
         self.assertEqual(configured.read_bytes(), b"synthetic provider key")
+
+    def external_directory_selection(self):
+        keys = self.base / "keys"
+        original = keys / "v1"
+        original.mkdir(parents=True)
+        leaf = original / "key"
+        leaf.write_bytes(b"selected original key")
+        sibling = original / "unrelated"
+        sibling.write_bytes(b"unselected bytes")
+        link = keys / "current"
+        link.symlink_to("v1")
+        configured = link / "key"
+        result = recovery.backup(self.root, self.state, self.unit_dir, self.archive, [str(configured)])
+        manifest = recovery.archive.verify(self.archive, result["archive_sha256"])
+        roots = manifest["resolved_capture_roots"]
+        self.assertIn(str(link), roots)
+        self.assertIn(str(leaf), roots)
+        self.assertNotIn(str(original), roots)
+        self.assertNotIn(str(sibling), roots)
+        self.assertFalse(any(r.get("sha256") == recovery.archive.file_digest(sibling)
+                             for r in manifest["inventory"]))
+        self.assertIn(str(configured), [c.get("configured_path") for c in manifest["plan"]["captures"]])
+        return link, leaf, sibling, configured
+
+    def test_external_directory_alias_restores_selected_leaf_without_siblings(self):
+        link, leaf, sibling, configured = self.external_directory_selection()
+        link.unlink()
+        leaf.write_bytes(b"changed selected file")
+        sibling.write_bytes(b"later unrelated bytes")
+        self.assertEqual(self.restore()["phase"], "restored")
+        self.assertEqual(os.readlink(link), "v1")
+        self.assertEqual(configured.read_bytes(), b"selected original key")
+        self.assertEqual(sibling.read_bytes(), b"later unrelated bytes")
+        self.assertFalse((self.dropins / recovery.HOLD).exists())
+
+    def test_directory_symlink_replacement_resumes_after_preserving_previous_link(self):
+        link, leaf, sibling, configured = self.external_directory_selection()
+        other = link.parent / "v2"
+        other.mkdir()
+        (other / "key").write_bytes(b"different target key")
+        link.unlink(); link.symlink_to("v2")
+        before = recovery.archive.inventory([other, sibling])
+        real_link = os.link
+        interrupted = False
+
+        def interrupt(source, destination, *args, **kwargs):
+            nonlocal interrupted
+            real_link(source, destination, *args, **kwargs)
+            if Path(source) == link and not interrupted:
+                interrupted = True
+                self.assertFalse(kwargs["follow_symlinks"])
+                self.assertTrue(Path(destination).is_symlink())
+                raise OSError("synthetic interruption after previous symlink preserved")
+
+        with patch.object(recovery.os, "link", interrupt):
+            with self.assertRaisesRegex(OSError, "previous symlink preserved"):
+                self.restore()
+        self.assertTrue(interrupted)
+        self.assertEqual(os.readlink(link), "v2")
+        self.assertTrue((self.dropins / recovery.HOLD).exists())
+        self.assertEqual(self.restore()["phase"], "restored")
+        self.assertEqual(configured.read_bytes(), b"selected original key")
+        previous = list(link.parent.glob("current.pre-restore-*"))
+        self.assertEqual(len(previous), 1)
+        self.assertTrue(previous[0].is_symlink())
+        self.assertEqual(os.readlink(previous[0]), "v2")
+        self.assertEqual(recovery.archive.inventory([other, sibling]), before)
+        self.assertEqual(self.restore()["phase"], "restored")
 
     def test_missing_original_dropin_can_be_restored(self):
         self.backup()

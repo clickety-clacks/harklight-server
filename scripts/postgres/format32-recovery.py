@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -155,8 +156,10 @@ def hold(unit_dir):
         # ExecCondition also accepts SuccessExitStatus. systemctl show renders
         # numeric exit codes and signal names; false exits with code 1.
         statuses = observed.get("SuccessExitStatus")
+        signal_names = {name.removeprefix("SIG") for name in signal.Signals.__members__}
         require(statuses is not None and all(
-            (s.isdecimal() and 0 <= int(s) <= 255) or re.fullmatch(r"SIG[A-Z0-9]+", s)
+            (s.isdecimal() and 0 <= int(s) <= 255) or s in signal_names
+            or re.fullmatch(r"RT(?:MIN\+|MAX-)\d+", s)
             for s in statuses.split()), "service_success_status_unobservable")
         require(not any(s.isdecimal() and int(s) == 1 for s in statuses.split()),
                 "service_hold_ineffective")
@@ -238,6 +241,7 @@ def capture_paths(root, state, package, unit_dir, output, externals):
                 return True
         return False
 
+    selected_leaves = {}
     for path in externals:
         require(Path(path).is_file(), "external_file_missing")
         links, real = link_chain(path)
@@ -245,7 +249,12 @@ def capture_paths(root, state, package, unit_dir, output, externals):
         # Coverage of a configured spelling and coverage of its bytes are
         # separate: two aliases need two links even when their target is shared.
         if not covered(path):
-            captures.append({"name": "external-path-" + str(len(captures)), "path": path})
+            # Publish the selected leaf at its captured physical location, not
+            # through a parent link that this same archive may need to repair.
+            captures.append({"name": "external-path-" + str(len(captures)),
+                             "path": physical_root(path), "configured_path": path})
+        for link in links:
+            selected_leaves.setdefault(link, set()).add(real)
         for dependency in [*links, real]:
             if not covered(dependency):
                 captures.append({"name": "external-target-" + str(len(captures)), "path": str(dependency)})
@@ -262,7 +271,12 @@ def capture_paths(root, state, package, unit_dir, output, externals):
                 if path == unit_dir / UNIT and os.readlink(path) == "/dev/null":
                     continue  # A persistent original systemd mask, not file data.
                 links, target = link_chain(path)
-                require(all(covered(p) for p in [*links, target]),
+                # A directory alias used to select a configured file requires
+                # its links and that leaf, not unrelated directory siblings.
+                selected_directory = target.is_dir() and any(
+                    target in leaf.parents and covered(leaf)
+                    for leaf in selected_leaves.get(Path(physical_root(path)), set()))
+                require(all(covered(p) for p in links) and (covered(target) or selected_directory),
                         "backup_external_link_target_uncaptured")
     return captures
 
@@ -494,7 +508,8 @@ def restore(root, state, unit_dir, output, replace):
             require(matches(temp, rows), "restore_copy_mismatch")
             if os.path.lexists(path):
                 if os.path.lexists(previous):
-                    require(not path.is_dir() and archive.inventory([path]) == archive.inventory([previous]),
+                    require((not path.is_dir() or path.is_symlink())
+                            and archive.inventory([path]) == archive.inventory([previous]),
                             "restore_destination_ambiguous")
                 elif path.is_dir() and not path.is_symlink():
                     os.rename(path, previous)

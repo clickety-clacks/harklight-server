@@ -92,6 +92,10 @@ that must refuse observation, as well as the controlled service observations.
 The persistent hold verifies the effective `SuccessExitStatus` as well as the
 loaded condition: a unit that accepts the condition's exit code 1 is refused.
 Configured external aliases retain their intermediate links, not only the first
-name and final bytes. Link dependencies outside the captured set still refuse
-backup. Restore can recreate a missing drop-in directory and verify its hold
+name and final bytes. A directory alias selecting a configured file captures
+the link and that file without copying unrelated siblings. The selected leaf
+has a pinned physical destination so the directory alias can itself be repaired;
+the configured spelling is also retained in the plan. Other link dependencies
+outside the captured set still refuse backup. Restore can recreate a missing
+drop-in directory and verify its hold
 before copying captured data; an unreadable directory is not treated as empty.
