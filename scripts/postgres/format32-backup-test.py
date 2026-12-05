@@ -99,6 +99,56 @@ class Format32BackupTest(unittest.TestCase):
                 backup.stage(self.archive, sha, self.state / "recovery")
             mkdir.assert_not_called()
 
+    def test_final_symlink_state_or_package_refused_with_or_without_slashes(self):
+        current = self.root / "current"
+        current.symlink_to("releases/original", target_is_directory=True)
+        for index in (0, 1):
+            original = self.plan["captures"][index]["path"]
+            for suffix in ("", "/", "///"):
+                with self.subTest(capture=index, suffix=suffix):
+                    self.plan["captures"][index]["path"] = str(current) + suffix
+                    with patch.object(backup.tempfile, "mkstemp") as create_scratch:
+                        with self.assertRaisesRegex(backup.Refusal, "backup_state_or_package_not_directory"):
+                            self.create()
+                        create_scratch.assert_not_called()
+                    self.assertFalse(self.archive.exists())
+            self.plan["captures"][index]["path"] = original
+
+    def test_root_capture_still_refused_after_stripping_separators(self):
+        for spelling in ("/", "///"):
+            with self.subTest(spelling=spelling):
+                self.plan["captures"][0]["path"] = spelling
+                with patch.object(backup.tempfile, "mkstemp") as create_scratch:
+                    with self.assertRaisesRegex(backup.Refusal, "backup_capture_root"):
+                        self.create()
+                    create_scratch.assert_not_called()
+
+    def test_final_symlink_capture_keeps_link_type_with_or_without_slashes(self):
+        current = self.root / "current"
+        current.symlink_to("releases/original", target_is_directory=True)
+        self.plan["captures"].append({"name": "current-link", "path": str(current)})
+        for index, suffix in enumerate(("", "/", "///")):
+            with self.subTest(suffix=suffix):
+                spelling = str(current) + suffix
+                self.plan["captures"][-1]["path"] = spelling
+                self.archive = self.base / f"link-{index}.tar"
+                sha = self.create()
+                manifest = backup.verify(self.archive, sha)
+                self.assertEqual(manifest["plan"]["captures"][-1]["path"], spelling)
+                self.assertEqual(manifest["resolved_capture_roots"][-1], str(current))
+                row = next(r for r in manifest["inventory"] if r["member"] == "payload/5")
+                self.assertEqual(row["kind"], "symlink")
+                self.assertEqual(row["target"], "releases/original")
+                with tarfile.open(self.archive) as archive:
+                    self.assertTrue(archive.getmember("payload/5").issym())
+                    self.assertEqual(archive.getmember("payload/5").linkname, "releases/original")
+                    self.assertFalse(any(m.name.startswith("payload/5/") for m in archive))
+                destination = self.base / f"link-stage-{index}"
+                backup.stage(self.archive, sha, destination)
+                restored = destination / "payload/5"
+                self.assertTrue(restored.is_symlink())
+                self.assertEqual(os.readlink(restored), "releases/original")
+
     def test_existing_archive_and_stage_are_never_overwritten(self):
         sha = self.create()
         with self.assertRaisesRegex(backup.Refusal, "backup_already_exists"):
