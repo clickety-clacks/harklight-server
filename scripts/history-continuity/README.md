@@ -2,8 +2,10 @@
 
 Run **Harklight release history verification** on the exact Server candidate.
 Its artifact is a Server inventory. Complete the check by running the ordinary
-iPhone, iPad and Web flows on a shared disposable fixture and validating their
-three result files against that fixture's manifest.
+Web flow, and the iPhone and iPad flows when a macOS host is available, on a
+shared disposable fixture and validating their result files against that
+fixture's manifest. The release gate requires a passing Web result; any iPhone
+or iPad result supplied must also pass.
 
 ## Fixture
 
