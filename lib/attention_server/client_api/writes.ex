@@ -2170,6 +2170,9 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   def respond(conn, {:error, %Projection{} = fault}), do: Errors.projection_error(conn, fault)
 
+  def respond(conn, {:error, {token, details}, field, replayed?}) when is_map(details),
+    do: conn |> replayed(replayed?) |> Errors.send_error(token, field: field, details: details)
+
   def respond(conn, {:error, token, field, replayed?}),
     do: conn |> replayed(replayed?) |> Errors.send_error(token, field: field)
 
