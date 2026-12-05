@@ -1495,7 +1495,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       try do
         hidden = original_answer_rows(person, key)
-        assert {:error, :not_found} = RecipientItems.item(:postgres, actor, item)
+        assert {:error, :not_found} =
+          Transaction.snapshot(fn -> RecipientItems.item(:postgres, actor, item) end)
         assert %{status: 202, resp_body: json} = response =
           fixture |> original_answer_request(item, key) |> replay.()
         assert_receive {^attempted_send, 202, false}, 0
