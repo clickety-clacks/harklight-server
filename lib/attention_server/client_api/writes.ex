@@ -60,7 +60,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     Uploads
   }
 
-  alias AttentionServer.Repository.Postgres.{Identities, SeenAnswer, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{Identities, Repo, SeenAnswer, Settings, Transaction}
   alias AttentionServer.Repository.Postgres.BulkSeen, as: PostgresBulkSeen
 
   # Today's request frame limit (TlsRelay packet_size), so a UI/1 result or a
@@ -350,15 +350,16 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   @doc false
-  # Staged certificate replay. A miss leaves the response unsent and never
-  # falls through to a fresh Answer.
+  # Staged certificate replay owns its transaction. A nested call or a miss
+  # leaves the response unsent.
   def replay_postgres_certificate_no_comment(
         %Plug.Conn{method: "POST", path_info: ["v2", "items", "i" <> _ = item, "answer"]} = conn,
         mode,
         at
       )
       when mode in [:self_hosted, :saas] do
-    with {:ok, principal} <- Auth.device(conn, {:postgres, mode}),
+    with false <- Repo.in_transaction?(),
+         {:ok, principal} <- Auth.device(conn, {:postgres, mode}),
          :ok <- Settings.check_active(principal.person),
          :ok <- device_only(principal),
          {:ok, key} <- required_key(conn),
@@ -370,6 +371,7 @@ defmodule AttentionServer.ClientAPI.Writes do
          end) do
       respond_postgres_answer_replay(conn, replay)
     else
+      true -> {:error, :nested_transaction, conn}
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
       {:error, reason} when reason in [:unauthorized, :account_paused, :idempotency_conflict, :unsupported] ->

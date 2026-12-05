@@ -1369,6 +1369,20 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end)
       end
 
+      assert {:error, :rollback_nested_replay} = Transaction.run([], fn _ ->
+        assert Repo.in_transaction?()
+
+        for revision <- [1, 0] do
+          conn = request.(key, revision)
+          assert {:error, :nested_transaction, ^conn} =
+            Writes.replay_postgres_certificate_no_comment(conn, :self_hosted, at)
+        end
+
+        refute_receive {^attempted_send, _, _}, 0
+        {:error, :rollback_nested_replay}
+      end)
+      refute_receive {^attempted_send, _, _}, 0
+
       assert %{status: ^status, resp_body: ^original} = response =
         request.(key, 1) |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
       assert_receive {^attempted_send, ^status, false}, 0
@@ -1456,8 +1470,18 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         {:error, :restore_compact_visibility}
       end)
 
+      attempted_send = make_ref()
+      observer = self()
+      compact_conn =
+        Plug.Conn.register_before_send(conn, fn response ->
+          send(observer, {attempted_send, response.status, Repo.in_transaction?()})
+          response
+        end)
+
       assert %{status: 200, resp_body: json} = response =
-        Writes.replay_postgres_certificate_no_comment(conn, :self_hosted, after_recent_expiry)
+        Writes.replay_postgres_certificate_no_comment(compact_conn, :self_hosted, after_recent_expiry)
+      assert_receive {^attempted_send, 200, false}, 0
+      refute_receive {^attempted_send, _, _}, 0
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert json == JSON.encode!(current)
