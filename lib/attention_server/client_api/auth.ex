@@ -42,8 +42,11 @@ defmodule AttentionServer.ClientAPI.Auth do
     web origin, as the existing browser routes do.
   """
 
+  require Logger
+
   alias AttentionServer.{BrowserOrigin, DeviceIdentity, Relay}
-  alias AttentionServer.ClientAPI.Principal
+
+  alias AttentionServer.ClientAPI.{Errors, Principal}
   alias AttentionServer.Repository.Postgres.NativeSessions
 
   @cookie "__Host-harklight"
@@ -53,11 +56,21 @@ defmodule AttentionServer.ClientAPI.Auth do
   @spec device(Plug.Conn.t(), GenServer.server() | {:postgres, :self_hosted | :saas}) ::
           {:ok, Principal.t()} | {:error, :unauthorized | :unavailable}
   def device(conn, relay) do
-    with %{ssl_cert: der} when is_binary(der) <- Plug.Conn.get_peer_data(conn),
-         {:ok, key} <- DeviceIdentity.from_certificate(der) do
-      enrolled_principal(relay, key)
-    else
-      _ -> {:error, :unauthorized}
+    case Plug.Conn.get_peer_data(conn) do
+      %{ssl_cert: der} when is_binary(der) ->
+        case DeviceIdentity.from_certificate(der) do
+          {:ok, key} ->
+            case enrolled_principal(relay, key) do
+              {:error, :unauthorized} -> refused(conn, :not_enrolled_or_revoked, key)
+              result -> result
+            end
+
+          _ ->
+            refused(conn, :not_device_identity)
+        end
+
+      _ ->
+        refused(conn, :no_certificate)
     end
   end
 
@@ -124,12 +137,24 @@ defmodule AttentionServer.ClientAPI.Auth do
           {:ok, %Principal{kind: :device, key: device, person: person, session_id: hash, pending: pending}}
         else
           {:error, :storage_unavailable} -> {:error, :unavailable}
-          _ -> {:error, :unauthorized}
+          _ -> refused(conn, :native_session_invalid)
         end
 
       :missing ->
         {:error, :unauthorized}
     end
+  end
+
+  defp refused(conn, cause, key \\ nil) do
+    fingerprint = if is_binary(key), do: " device_key_fingerprint=#{String.slice(key, 0, 12)}", else: ""
+    request = if id = Errors.request_id(conn), do: " request_id=#{id}", else: ""
+
+    Logger.warning(
+      "event=harklight_failure operation=client_api_auth phase=device_auth cause=#{cause} outcome=unauthorized" <>
+        fingerprint <> request
+    )
+
+    {:error, :unauthorized}
   end
 
   @doc false

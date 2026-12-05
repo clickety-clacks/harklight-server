@@ -4010,8 +4010,27 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           assert Auth.device(conn, {:postgres, mode}) == actual
 
           old = Router.call(conn, current)
-          new = Router.call(conn, postgres)
+          log = ExUnit.CaptureLog.capture_log(fn ->
+            new = Router.call(conn, postgres)
+            send(self(), {:certificate_response, new})
+          end)
+          assert_receive {:certificate_response, new}
           assert old.status == new.status
+
+          lines =
+            log
+            |> String.split("\n")
+            |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+
+          if kind == :denied do
+            assert [line] = lines
+            assert line =~ "cause=not_enrolled_or_revoked outcome=unauthorized"
+            assert line =~ "device_key_fingerprint=#{String.slice(key, 0, 12)}"
+            assert line =~ "request_id=#{new.assigns.client_api_request_id}"
+            refute line =~ key
+          else
+            assert lines == []
+          end
 
           if new.status == 200 do
             assert {:ok, expected} = JSON.decode_line(old.resp_body <> "\n")
