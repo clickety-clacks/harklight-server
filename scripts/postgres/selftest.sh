@@ -91,6 +91,50 @@ expect_fail "preflight refuses a busy port" "already in use" "$tool" preflight "
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 
+# Exercise the stopped-listener condition deterministically, without waiting
+# for an incidental PostgreSQL connection to finish on the server side first.
+python3 - "$tool" "${args[@]}" <<'PY_PORT' || bad "stopped listener port reuse regression"
+import errno, socket, subprocess, sys
+
+def preflight(port):
+    return subprocess.run([sys.argv[1], 'preflight', *sys.argv[2:], '--port', str(port)],
+                          capture_output=True, text=True, timeout=20)
+
+with socket.socket() as listener, socket.socket() as client:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.settimeout(5)
+    client.settimeout(5)
+    listener.bind(('127.0.0.1', 0))
+    address = listener.getsockname()
+    listener.listen(1)
+    result = preflight(address[1])
+    assert result.returncode != 0 and 'already in use' in result.stderr
+    client.connect(address)
+    accepted, _ = listener.accept()
+    # Server sends FIN first, leaving its local port in TIME_WAIT.
+    accepted.close()
+    assert client.recv(1) == b''
+    client.close()
+    listener.close()
+    with socket.socket() as old_probe:
+        try:
+            old_probe.bind(address)
+        except OSError as error:
+            assert error.errno == errno.EADDRINUSE
+        else:
+            raise AssertionError('fixture did not establish the old probe refusal')
+    result = preflight(address[1])
+    assert result.returncode == 0, result.stderr
+    # The reusable address can really serve again, and must then be refused.
+    with socket.socket() as restarted:
+        restarted.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        restarted.bind(address)
+        restarted.listen(1)
+        result = preflight(address[1])
+        assert result.returncode != 0 and 'already in use' in result.stderr
+PY_PORT
+ok "preflight accepts stopped listener TIME_WAIT and still refuses a restarted listener"
+
 # Setup.
 "$tool" setup "${args[@]}" --port "$port" >"$scratch/setup.out"
 grep -q 'privilege boundary verified' "$scratch/setup.out" || bad "setup did not verify the privilege boundary"

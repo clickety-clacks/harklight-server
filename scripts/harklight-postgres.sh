@@ -185,6 +185,9 @@ port_in_use() {
   python3 - "$1" <<'PY'
 import socket, sys
 s = socket.socket()
+# Match PostgreSQL's listener: a stopped server's TIME_WAIT connections must
+# not prevent immediate recovery, while a live listener still prevents bind.
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 try:
     s.bind(("127.0.0.1", int(sys.argv[1])))
 except OSError:
