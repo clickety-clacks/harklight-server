@@ -1336,10 +1336,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_imported_original_answer(fixture, receipt) do
+      alias AttentionServer.Repository.RecipientItems
       alias AttentionServer.Repository.Postgres.SeenAnswer
 
       %{person: person, device: device, item: item, key: key, status: status, original: original, terminal: terminal} = receipt
-      digest = Base.decode16!(receipt.digest, case: :lower)
       conflicting_digest = Base.decode16!(receipt.conflicting_digest, case: :lower)
       at = System.system_time(:millisecond)
       assert {:ok, %{rows: recent}} = Transaction.query("""
@@ -1356,22 +1356,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
 
       conn = original_answer_request(fixture, item, key)
-      replay = fn key, hash ->
+      replay = fn operation_key, revision ->
         Transaction.run([], fn _ ->
           assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
             Auth.device(conn, {:postgres, :self_hosted})
-          assert {:ok, %{record: %{terminal: ^terminal}}, :retained} =
-            SeenAnswer.lock_certificate_target(actor, :self_hosted, item)
-          Operations.lookup_person_client(person, key, hash, at, fn _ ->
-            flunk("an imported original response must not reproject")
-          end)
+          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, revision, operation_key, at)
         end)
       end
 
       before = original_answer_rows(person, key)
-      assert {:ok, {^status, {:encoded_json, ^original} = body, true}} = replay.(key, digest)
-      assert {:error, :idempotency_conflict} = replay.(key, conflicting_digest)
-      assert {:ok, nil} = replay.("a012a37e-a157-4c79-8d49-e143e59d611b", digest)
+      assert {:ok, {^status, {:encoded_json, ^original} = body, true}} = replay.(key, 1)
+      assert {:error, :idempotency_conflict} = replay.(key, 2)
+      assert {:ok, nil} = replay.("a012a37e-a157-4c79-8d49-e143e59d611b", 1)
+      assert {:ok, _, %{terminal: ^terminal}} = RecipientItems.fetch(:postgres, person, item)
       assert original_answer_rows(person, key) == before
 
       transport_id = "synthetic-import-replay"
@@ -1392,23 +1389,18 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp verify_imported_compact_answer(fixture, receipt) do
       alias AttentionServer.ClientAPI.Errors
       alias AttentionServer.Repository.RecipientItems
-      alias AttentionServer.Repository.Postgres.{Certificates, Settings}
+      alias AttentionServer.Repository.Postgres.SeenAnswer
 
       %{person: person, device: device, item: item, key: key, source_item: source_item} = receipt
       compact_evidence = %{"item_id" => item}
       fallback = %{"code" => "accepted_reconcile"}
       conn = original_answer_request(fixture, item, key)
       digest = Base.decode16!(receipt.digest, case: :lower)
-      changed_digest =
-        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 2})
-        |> Base.decode16!(case: :lower)
       before = original_answer_rows(person, key)
 
-      assert {:ok, current} = Transaction.run([], fn _ ->
+      assert {:ok, {actor, current, after_recent_expiry}} = Transaction.run([], fn _ ->
         assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
           Auth.device(conn, {:postgres, :self_hosted})
-        assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
-        assert :ok = Settings.lock_client_write(person)
         assert {:ok, %{rows: [[^digest, 200, evidence, false, expires],
                                [^digest, 200, evidence, false, nil]]}} = Transaction.query("""
           SELECT digest,status,response,original_response,expires_at_ms FROM harklight.operation_receipts
@@ -1420,18 +1412,27 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         after_recent_expiry = expires + 1
         assert {:ok, current} = RecipientItems.item(:postgres, actor, item)
         assert {:ok, {200, ^current, true}} =
-          Operations.lookup_person_client(person, key, digest, after_recent_expiry, fn %{"item_id" => ^item} ->
-            RecipientItems.item(:postgres, actor, item)
-          end)
+          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 1, key, after_recent_expiry)
+        {:ok, {actor, current, after_recent_expiry}}
+      end)
+
+      assert {:error, :restore_compact_visibility} = Transaction.run([], fn _ ->
+        assert {:ok, {200, ^current, true}} =
+          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 1, key, after_recent_expiry)
+
+        assert {:ok, %{rows: [[encoded]]}} = Transaction.query(
+          "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2",
+          [person, item])
+        assert {:ok, %{visible: true} = attrs} = Attributes.decode(encoded)
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2",
+          [person, item, Attributes.encode(%{attrs | visible: false})])
+
         assert {:ok, {202, ^fallback, true}} =
-          Operations.lookup_person_client(person, key, digest, after_recent_expiry, fn %{"item_id" => ^item} ->
-            {:error, :not_found}
-          end)
+          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 1, key, after_recent_expiry)
         assert {:error, :idempotency_conflict} =
-          Operations.lookup_person_client(person, key, changed_digest, after_recent_expiry, fn _ ->
-            flunk("a changed compact request must not project an item")
-          end)
-        {:ok, current}
+          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 2, key, after_recent_expiry)
+        {:error, :restore_compact_visibility}
       end)
 
       conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
@@ -1454,7 +1455,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       alias AttentionServer.BounceDecision
       alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Repository.RecipientItems
-      alias AttentionServer.Repository.Postgres.{Certificates, Items, OrdinarySeen, Settings}
+      alias AttentionServer.Repository.Postgres.{Certificates, Items, OrdinarySeen, SeenAnswer, Settings}
 
       %{person: person, device: device, item: original_item, key: key, status: 409, original: original} = receipt
       %{scope: {^person, origin, _session}, source_engine: engine, first: %{"sender_id" => sender}} = advisory
@@ -1503,20 +1504,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end)
 
       before = original_answer_rows(person, key)
-      lookup_then_target = fn item, operation_key, hash ->
-        with {:ok, :retained} <- Certificates.lock_recipient_device(actor, :self_hosted),
-             :ok <- Settings.lock_client_write(person),
-             {:ok, nil} <- Operations.lookup_person_client(person, operation_key, hash, at, no_projection) do
+      lookup_then_target = fn item, operation_key ->
+        with {:ok, nil} <-
+               SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 1, operation_key, at) do
           OrdinarySeen.lock_target(person, item)
         end
       end
 
       assert {:error, :idempotency_conflict} =
-        Transaction.run([], fn _ -> lookup_then_target.(item, key, hidden_digest) end)
+        Transaction.run([], fn _ -> lookup_then_target.(item, key) end)
       assert {:error, :not_found} =
-        Transaction.run([], fn _ -> lookup_then_target.(item, fresh, hidden_digest) end)
+        Transaction.run([], fn _ -> lookup_then_target.(item, fresh) end)
       assert {:ok, {409, {:encoded_json, ^original}, true}} =
-        Transaction.run([], fn _ -> lookup_then_target.(original_item, key, digest) end)
+        Transaction.run([], fn _ -> lookup_then_target.(original_item, key) end)
 
       # The same digest conflict is reachable with current authority. Neither
       # denial below should proceed far enough to return that conflict.
@@ -1524,19 +1524,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
         assert {:ok, %{num_rows: 1}} = Transaction.query(
           "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
-        assert {:error, :account_paused} = lookup_then_target.(item, key, hidden_digest)
+        assert {:error, :account_paused} = lookup_then_target.(item, key)
         {:error, :rollback_pause_probe}
       end)
 
       assert {:error, :rollback_revocation_probe} = Transaction.run([], fn _ ->
         assert {:ok, %{num_rows: 1}} = Transaction.query(
           "UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2", [person, device])
-        assert {:error, :unauthorized} = lookup_then_target.(item, key, hidden_digest)
+        assert {:error, :unauthorized} = lookup_then_target.(item, key)
         {:error, :rollback_revocation_probe}
       end)
 
       assert {:error, :idempotency_conflict} =
-        Transaction.run([], fn _ -> lookup_then_target.(item, key, hidden_digest) end)
+        Transaction.run([], fn _ -> lookup_then_target.(item, key) end)
       assert original_answer_rows(person, key) == before
     end
 

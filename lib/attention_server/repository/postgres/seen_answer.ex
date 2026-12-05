@@ -73,6 +73,23 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     end
   end
 
+  # A retained certificate may replay an existing no-comment receipt without
+  # admitting a fresh Answer. The caller owns the transaction.
+  def lookup_retained_certificate_no_comment(actor, mode, item, revision, key, at)
+      when is_integer(revision) and revision > 0 and is_integer(at) do
+    with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
+         {:ok, person, :retained} <- lock_certificate_account(actor, mode, item) do
+      Operations.lookup_person_client(
+        person, key, no_comment_digest(item, revision), at, &project_answer_receipt(actor, item, &1)
+      )
+    else
+      {:ok, _person, :recent} -> {:error, :unsupported}
+      {:error, _} = error -> error
+    end
+  end
+
+  def lookup_retained_certificate_no_comment(_, _, _, _, _, _), do: {:error, :unsupported}
+
   # Stage the ordinary certificate comment writer. Resolve an existing
   # person-wide receipt before locking a target for a fresh command.
   def apply_certificate_comment(actor, mode, item, revision, comment, key, at)
@@ -86,10 +103,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
         })
         |> Base.decode16!(case: :lower)
 
-      project = fn
-        %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
-        _ -> {:error, :receipt_unavailable}
-      end
+      project = &project_answer_receipt(actor, item, &1)
 
       with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
            {:ok, %{key: {^person, sender, external}} = row} <- lock_visible_target(person, item),
@@ -127,14 +141,8 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
       when is_integer(revision) and revision > 0 and is_integer(at) do
     with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
          {:ok, person, :recent} <- lock_certificate_account(actor, mode, item) do
-      digest =
-        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => revision})
-        |> Base.decode16!(case: :lower)
-
-      project = fn
-        %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
-        _ -> {:error, :receipt_unavailable}
-      end
+      digest = no_comment_digest(item, revision)
+      project = &project_answer_receipt(actor, item, &1)
 
       with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
            {:ok, %{key: {^person, sender, external}} = row} <- lock_visible_target(person, item),
@@ -150,6 +158,16 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   end
 
   def apply_certificate_no_comment(_, _, _, _, _, _), do: {:error, :unsupported}
+
+  defp no_comment_digest(item, revision) do
+    Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => revision})
+    |> Base.decode16!(case: :lower)
+  end
+
+  defp project_answer_receipt(actor, item, %{"item_id" => item}),
+    do: RecipientItems.item(:postgres, actor, item)
+
+  defp project_answer_receipt(_, _, _), do: {:error, :receipt_unavailable}
 
   defp apply_fresh_certificate_no_comment(
          %{key: {person, _, _}, record: record} = row,
