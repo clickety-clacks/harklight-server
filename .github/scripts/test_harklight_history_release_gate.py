@@ -24,10 +24,23 @@ class ReleaseHistoryGateTest(unittest.TestCase):
             ],
         }
 
-    def test_requires_three_matching_connected_results(self):
+    def test_accepts_all_three_matching_connected_results(self):
         verify.release_gate(self.proof, self.version, self.commit)
-        self.proof["results"].pop()
-        with self.assertRaisesRegex(ValueError, "all required"):
+
+    def test_web_alone_is_sufficient(self):
+        self.proof["results"] = [r for r in self.proof["results"] if r["platform"] == "Web"]
+        verify.release_gate(self.proof, self.version, self.commit)
+
+    def test_native_results_are_optional_but_still_checked(self):
+        self.proof["results"].pop(1)
+        verify.release_gate(self.proof, self.version, self.commit)
+        self.proof["results"][0]["relaunch"] = "fail"
+        with self.assertRaisesRegex(ValueError, "iPhone: cold relaunch"):
+            verify.release_gate(self.proof, self.version, self.commit)
+
+    def test_web_result_is_required(self):
+        self.proof["results"] = [r for r in self.proof["results"] if r["platform"] != "Web"]
+        with self.assertRaisesRegex(ValueError, "Web result is required"):
             verify.release_gate(self.proof, self.version, self.commit)
 
     def test_rejects_server_commit_mismatch(self):

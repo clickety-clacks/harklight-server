@@ -1416,9 +1416,7 @@ defmodule AttentionServer.Engine do
         commit_no_comment(
           engine,
           actor.person,
-          actor.key,
-          actor.id,
-          :agent,
+          actor,
           message_key,
           record,
           op,
@@ -4263,7 +4261,7 @@ defmodule AttentionServer.Engine do
 
   defp answer_no_comment(
          engine,
-         %{person: person, key: actor, kind: kind} = principal,
+         %{person: person, key: _actor, kind: kind} = principal,
          request_id,
          request_revision,
          op_id
@@ -4276,37 +4274,20 @@ defmodule AttentionServer.Engine do
 
       case matches do
         [{key, record}] ->
-          case valid_no_comment_revision(record, request_revision) do
-            {:error, current} ->
-              failure("stale_revision", "request_revision", %{"current_revision" => current})
+          case no_comment_decision(record, key, principal, request_revision, op_id) do
+            :commit ->
+              commit_no_comment(
+                engine,
+                person,
+                principal,
+                key,
+                record,
+                op_id,
+                Map.get(principal, :request_at, System.system_time(:millisecond))
+              )
 
-            :ok ->
-              cond do
-                is_nil(record.terminal) ->
-                  commit_no_comment(
-                    engine,
-                    person,
-                    actor,
-                    Map.get(principal, :id, actor),
-                    kind,
-                    key,
-                    record,
-                    op_id,
-                    Map.get(principal, :request_at, System.system_time(:millisecond))
-                  )
-
-                Map.get(record.terminal, :kind) == "no_comment" and
-                    not distinct_no_comment_operation?(record.terminal, actor, kind, op_id) ->
-                  {:ok, engine,
-                   %{
-                     "seq" => record.terminal.seq,
-                     "terminal_kind" => "no_comment",
-                     "duplicate" => true
-                   }}
-
-                true ->
-                  failure("closed", nil, project_terminal(record, key, actor))
-              end
+            {:duplicate, reply} -> {:ok, engine, reply}
+            error -> error
           end
 
         _ ->
@@ -4319,6 +4300,27 @@ defmodule AttentionServer.Engine do
 
   defp answer_no_comment(_engine, _principal, _request_id, _request_revision, _op_id),
     do: failure("forbidden")
+
+  @doc false
+  def no_comment_decision(record, key, %{key: actor, kind: kind}, revision, op_id \\ nil) do
+    case valid_no_comment_revision(record, revision) do
+      {:error, current} ->
+        failure("stale_revision", "request_revision", %{"current_revision" => current})
+
+      :ok ->
+        case record.terminal do
+          nil -> :commit
+          %{kind: "no_comment", seq: seq} = terminal ->
+            if distinct_no_comment_operation?(terminal, actor, kind, op_id) do
+              failure("closed", nil, project_terminal(record, key, actor))
+            else
+              {:duplicate, %{"seq" => seq, "terminal_kind" => "no_comment", "duplicate" => true}}
+            end
+
+          _ -> failure("closed", nil, project_terminal(record, key, actor))
+        end
+    end
+  end
 
   defp valid_no_comment_revision(record, supplied) do
     if is_nil(record.terminal) do
@@ -4350,10 +4352,9 @@ defmodule AttentionServer.Engine do
   # Keep compatible recovery, including a direct retry after reconciliation.
   defp distinct_no_comment_operation?(_terminal, _actor, _kind, _op_id), do: false
 
-  defp commit_no_comment(engine, person, actor, actor_id, kind, key, record, op_id, committed_at) do
-    {next, seq} = next_seq(engine, person)
-
-    terminal = %{
+  @doc false
+  def no_comment_terminal(%{key: actor, kind: kind} = principal, op_id, seq, committed_at) do
+    %{
       state: "answered",
       kind: "no_comment",
       at: committed_at,
@@ -4361,11 +4362,16 @@ defmodule AttentionServer.Engine do
       answer_present: false,
       answer: nil,
       actor: actor,
-      actor_id: actor_id,
+      actor_id: Map.get(principal, :id, actor),
       actor_kind: kind,
       op_id: op_id,
       seq: seq
     }
+  end
+
+  defp commit_no_comment(engine, person, principal, key, record, op_id, committed_at) do
+    {next, seq} = next_seq(engine, person)
+    terminal = no_comment_terminal(principal, op_id, seq, committed_at)
 
     next =
       next
@@ -6039,7 +6045,8 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp project_terminal(record, {_, sender, id}, device) do
+  @doc false
+  def project_terminal(record, {_, sender, id}, device) do
     terminal = record.terminal
 
     frame = %{

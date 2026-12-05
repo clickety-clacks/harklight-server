@@ -1,3 +1,46 @@
+# Harklight Server v0.2.41
+
+Upgrades from older Servers no longer fail while converting the store when
+uploaded files carry an internal staging reference. Versions 0.2.39 and
+0.2.40 stopped such upgrades during conversion and restored the previous
+release, so no data was changed; installing this release completes the
+upgrade.
+
+This release continues internal groundwork for a future PostgreSQL storage
+option that remains disabled and leaves existing installs on FORMAT32.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web
+is 0.2.14.
+
+# Harklight Server v0.2.40
+
+Hosted Harklight can now set up a phone from its Setup page. Hosted issues a
+single-use phone setup link that expires after ten minutes and is tied to the
+signed-in account; the phone redeems it through the existing device sign-in.
+The feature is off by default and is offered only on Hosted Servers that turn
+it on.
+
+Hosted connectors can now be granted scoped access to send messages, read
+updates and replies for their own messages, and be revoked, through Hosted's
+private interface. A revoked grant cannot be reopened. Self-hosted Servers are
+unchanged.
+
+Encrypted connections now prefer the hybrid post-quantum key exchange
+X25519MLKEM768 when the Server's runtime supports it, and fall back to the
+existing classical key exchange otherwise. This covers the device, enrollment,
+owner and dashboard listeners and the Server's own outgoing connections.
+Runtimes without hybrid support behave as before.
+
+Release history checks can now run on standard GitHub runners, and a release
+needs a passing Web history check; iPhone and iPad results are checked when
+they are supplied.
+
+This release continues internal groundwork for a future PostgreSQL storage
+option that remains disabled and leaves existing installs on FORMAT32.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web
+is 0.2.14.
+
 # Harklight Server v0.2.39
 
 Progress is now its own message type instead of a kind of FYI. Updated apps

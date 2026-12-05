@@ -81,19 +81,75 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
 
   def answer(_person, _item, _revision, _actor, _op, _at, _project), do: {:ok, :ineligible}
 
-  defp eligible_item(person, "i" <> _ = item, revision, transition) do
-    if Repo.in_transaction?() do
-      with {:ok, row} <- target(person, item),
-           :eligible <- BulkSeen.eligible(row.record, revision),
-           :ok <- unseen(row) do
-        transition.(row)
-      else
-        {:error, :not_found} -> {:ok, :ineligible}
-        {:error, _} = error -> error
-        outcome when outcome in [:already_seen, :stale, :ineligible] -> {:ok, outcome}
-      end
+  def lock_target(person, "i" <> _ = item) do
+    if Repo.in_transaction?(), do: target(person, item), else: {:error, :transaction_required}
+  end
+
+  def lock_target(_, _), do: {:error, :not_found}
+
+  # The item lookup and the engine request ID bind different things. The
+  # request ID must identify exactly one visible ordinary item for this person.
+  def lock_no_comment_target(person, item, request_id) do
+    with {:ok, %{key: {^person, _, ^request_id}} = row} <- lock_target(person, item),
+         {:ok, %{rows: candidates}} <- Transaction.query(
+           """
+           SELECT recipient.item_id, recipient.attributes
+           FROM harklight.messages AS message
+           JOIN harklight.message_recipients AS recipient
+             ON recipient.person_id = message.person_id AND recipient.message_id = message.id
+           WHERE message.person_id = $1 AND message.kind = 'ordinary' AND message.message_id = $2
+           """,
+           [person, request_id]
+         ),
+         {:ok, [^item]} <- visible_candidates(candidates) do
+      {:ok, row}
     else
-      {:error, :transaction_required}
+      {:ok, _} -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
+  end
+
+  # The default sweep resolves the raw request ID before the command
+  # resolves visible items. A hidden match still makes the sweep ambiguous.
+  def lock_sole_no_comment_target(person, item, request_id) do
+    with {:ok, %{key: {^person, _, ^request_id}, id: id} = row} <- lock_target(person, item),
+         {:ok, %{rows: [[^id]]}} <-
+           Transaction.query(
+                          """
+             SELECT id FROM harklight.messages
+             WHERE person_id = $1 AND kind = 'ordinary' AND message_id = $2
+             LIMIT 2
+             """,
+             [person, request_id]
+           ) do
+      {:ok, row}
+    else
+      {:ok, %{rows: _}} -> {:error, :unsupported}
+      {:ok, _} -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp visible_candidates(candidates) do
+    Enum.reduce_while(candidates, {:ok, []}, fn [item, attributes], {:ok, visible} ->
+      case Items.recipient_attributes(attributes) do
+        {:ok, _} when visible == [] -> {:cont, {:ok, [item]}}
+        {:ok, _} -> {:halt, {:error, :not_found}}
+        {:error, :not_found} -> {:cont, {:ok, visible}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp eligible_item(person, "i" <> _ = item, revision, transition) do
+    with {:ok, row} <- lock_target(person, item),
+         :eligible <- BulkSeen.eligible(row.record, revision),
+         :ok <- unseen(row) do
+      transition.(row)
+    else
+      {:error, :not_found} -> {:ok, :ineligible}
+      {:error, _} = error -> error
+      outcome when outcome in [:already_seen, :stale, :ineligible] -> {:ok, outcome}
     end
   end
 

@@ -40,7 +40,8 @@ defmodule AttentionServer.Store do
     Persistence,
     RecordCodec,
     RecordTable,
-    SnapshotEncoding
+    SnapshotEncoding,
+    StoredTerms
   }
 
   @format_version 30
@@ -2621,24 +2622,7 @@ defmodule AttentionServer.Store do
       {:ok, [version, payload, checksum]} when is_integer(version) and is_binary(payload) ->
         if :crypto.hash(:sha256, payload) == checksum do
           try do
-            # Safe decoding accepts only atoms already loaded by this VM.
-            # Load the modules that define persisted record fields before a
-            # cold release reads snapshots containing invitations, browser
-            # sign-ins, JSON decimal values or provider state.
-            for module <- [
-                  Engine,
-                  BounceDecision,
-                  Conversation,
-                  GuidedJoin,
-                  BrowserSignIn,
-                  AttentionServer.JSON.DecimalToken,
-                  APNS,
-                  AttentionServer.AgentAccess,
-                  AttentionServer.Message
-                ] do
-              {:module, ^module} = Code.ensure_loaded(module)
-            end
-
+            :ok = StoredTerms.load_atoms()
             _ = RecordCodec.identity()
 
             case :erlang.binary_to_term(payload, [:safe]) do

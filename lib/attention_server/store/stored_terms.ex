@@ -11,7 +11,8 @@ defmodule AttentionServer.Store.StoredTerms do
     Engine,
     GuidedJoin,
     JSON.DecimalToken,
-    Message
+    Message,
+    Repository.Command
   }
 
   # Safe ETF decoding can only use atoms already present in the VM.
@@ -26,7 +27,8 @@ defmodule AttentionServer.Store.StoredTerms do
           DecimalToken,
           APNS,
           AgentAccess,
-          Message
+          Message,
+          Command
         ] do
       {:module, ^module} = Code.ensure_loaded(module)
     end
