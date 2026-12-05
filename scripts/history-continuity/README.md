@@ -90,3 +90,36 @@ that run and rechecks the artifact against the tag's exact commit and version
 before building or uploading a release. If the candidate commit changes,
 use connected evidence from that new candidate. The Server-only inventory
 artifact does not satisfy publication.
+
+## Job-local macOS native fixture
+
+`source-fixture.sh` assembles disposable native Mix releases from the two published
+source tags and an exact candidate commit. These layouts are fixture inputs, not
+Linux release assets or published packages. It calls `fixture.sh` for the same
+bootstrap, seed, inventory and stopped upgrade; it does not implement App tests.
+Use a standard manual macOS job with Erlang/OTP 27.3.3, Elixir 1.19.5, Python 3,
+OpenSSL, and GNU coreutils (`brew install coreutils`, with its `libexec/gnubin`
+on PATH for `realpath -m` and `sha256sum`). Install Hex before building.
+
+    runner=scripts/history-continuity/source-fixture.sh
+    "$runner" build "$RUNNER_TEMP/native-history" "$EXACT_SERVER_COMMIT"
+    "$runner" init "$RUNNER_TEMP/native-history"
+    "$runner" serve-old "$RUNNER_TEMP/native-history" > "$RUNNER_TEMP/old-server.log" 2>&1 &
+    old_pid=$!
+
+Enroll the fresh simulators on the predecessor using the ordinary App flow,
+retaining their profiles, and capture predecessor history. Stop the sole Server
+before the upgrade; the App worker owns the UI sequence and simulator lifecycle.
+
+    kill "$old_pid"
+    wait "$old_pid" || true
+    "$runner" upgrade "$RUNNER_TEMP/native-history"
+    "$runner" serve-candidate "$RUNNER_TEMP/native-history"
+
+Paths relative to `$RUNNER_TEMP/native-history`: fixture state and CA are in
+`fixture/state` (CA `tls/ca.pem`); owner certificate/key are in `fixture/state/owner`;
+the existing manifest is `fixture/results/manifest.json`. Package layouts are
+`packages/{0.1.49,0.2.16,candidate}`. Keep private state, logs and enrollment links
+job-local. Native results use that manifest's pins and expected fields and add
+`relaunch: "pass"`; only sanitized results may enter the supplied proof receipt.
+macOS feasibility requires readback of an actual App job, not this wrapper alone.
