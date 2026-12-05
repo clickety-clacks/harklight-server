@@ -1343,7 +1343,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       alias AttentionServer.BounceDecision
       alias AttentionServer.ClientAPI.Resources
       alias AttentionServer.Repository.RecipientItems
-      alias AttentionServer.Repository.Postgres.{Items, Settings}
+      alias AttentionServer.Repository.Postgres.{Certificates, Items, OrdinarySeen, Settings}
 
       %{person: person, device: device, item: original_item, key: key, status: 409, original: original} = receipt
       %{scope: {^person, origin, _session}, source_engine: engine, first: %{"sender_id" => sender}} = advisory
@@ -1368,8 +1368,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       at = System.system_time(:millisecond)
       no_projection = fn _ -> flunk("this comparison must not reproject a receipt") end
 
-      assert {:ok, :verified} = Transaction.snapshot(fn ->
-        assert {:ok, %{person: ^person, key: ^device, kind: :device}} =
+      assert {:ok, actor} = Transaction.snapshot(fn ->
+        assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
           Auth.device(conn, {:postgres, :self_hosted})
         assert :ok = Settings.check_active(person)
         assert {:error, :idempotency_conflict} =
@@ -1388,8 +1388,45 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, %{visible: false}} = Attributes.decode(attrs)
         assert {:ok, {409, {:encoded_json, ^original}, true}} =
           Operations.lookup_person_client(person, key, digest, at, no_projection)
-        {:ok, :verified}
+        {:ok, actor}
       end)
+
+      before = original_answer_rows(person, key)
+      lookup_then_target = fn item, operation_key, hash ->
+        with {:ok, :retained} <- Certificates.lock_recipient_device(actor, :self_hosted),
+             :ok <- Settings.lock_client_write(person),
+             {:ok, nil} <- Operations.lookup_person_client(person, operation_key, hash, at, no_projection) do
+          OrdinarySeen.lock_target(person, item)
+        end
+      end
+
+      assert {:error, :idempotency_conflict} =
+        Transaction.run([], fn _ -> lookup_then_target.(item, key, hidden_digest) end)
+      assert {:error, :not_found} =
+        Transaction.run([], fn _ -> lookup_then_target.(item, fresh, hidden_digest) end)
+      assert {:ok, {409, {:encoded_json, ^original}, true}} =
+        Transaction.run([], fn _ -> lookup_then_target.(original_item, key, digest) end)
+
+      # The same digest conflict is reachable with current authority. Neither
+      # denial below should proceed far enough to return that conflict.
+      assert {:error, :rollback_pause_probe} = Transaction.run([], fn _ ->
+        assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
+        assert {:error, :account_paused} = lookup_then_target.(item, key, hidden_digest)
+        {:error, :rollback_pause_probe}
+      end)
+
+      assert {:error, :rollback_revocation_probe} = Transaction.run([], fn _ ->
+        assert {:ok, %{num_rows: 1}} = Transaction.query(
+          "UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2", [person, device])
+        assert {:error, :unauthorized} = lookup_then_target.(item, key, hidden_digest)
+        {:error, :rollback_revocation_probe}
+      end)
+
+      assert {:error, :idempotency_conflict} =
+        Transaction.run([], fn _ -> lookup_then_target.(item, key, hidden_digest) end)
+      assert original_answer_rows(person, key) == before
     end
 
     defp original_answer_request(fixture, item, key) do
