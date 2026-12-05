@@ -98,8 +98,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end
 
         source_path = Path.join(fixture.root, "relay.sqlite3")
-        {retained_answer, retained_refusal} =
-          if answer_target, do: commit_source_original_answers(fixture, answer_target), else: {nil, nil}
+        {retained_answer, retained_refusal, compact_answer} =
+          if answer_target, do: commit_source_original_answers(fixture, answer_target), else: {nil, nil, nil}
         advisory = seed_advisory(source_path, if(epoch == 1, do: 258, else: 1))
         seed_historical_messages(source_path)
         seed_long_conversation(source_path)
@@ -718,6 +718,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           verify_imported_original_answer(fixture, retained_answer)
           verify_imported_original_answer(fixture, retained_refusal)
           verify_imported_hidden_answer_target(fixture, advisory, retained_refusal)
+          verify_imported_compact_answer(fixture, compact_answer)
           assert :crypto.hash(:sha256, File.read!(source_path)) == source_hash
           assert {:ok, ^manifest, ^sealed_summary} = Bundle.verify(bundle)
         end
@@ -1214,10 +1215,30 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       success = send_target.(frame, "7c07d4d8-adaa-44d4-9767-944b12b04859")
       refusal = send_target.(refusal_frame, "7839f554-1b41-4922-ae0d-b188c1bc02ef")
-      {success, refusal, due_at, value}
+      compact_frame = %{frame |
+        "op_id" => "7cb87c71-e00c-40db-954e-34be02dfb021",
+        "message" => %{frame["message"] | "message_id" => "synthetic-compact-answer", "title" => "Synthetic compact answer"}}
+      compact = send_target.(compact_frame, "290cf800-e9b6-43fd-8000-dbb75b2583f6")
+      compact = capture_source_compact_answer(relay, fixture, compact)
+      {success, refusal, compact, due_at, value}
     end
 
-    defp commit_source_original_answers(fixture, {success, refusal, due_at, value}) do
+    defp capture_source_compact_answer(relay, fixture, target) do
+      alias AttentionServer.Store.AuthSchema
+
+      %{person: person, item: item, key: key} = target
+      assert {:ok, nil} = AuthSchema.read(:sys.get_state(relay).store.db)
+      opts = Router.init(relay: relay, deployment_mode: :self_hosted)
+      assert %{status: 200} = response = fixture |> original_answer_request(item, key) |> Router.call(opts)
+      assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+      digest = Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1})
+      store = :sys.get_state(relay).store
+      assert {:ok, %{digest: ^digest, status: 200, body: %{"item_id" => ^item}}} =
+        Idempotency.lookup(store, person, key)
+      Map.put(target, :digest, digest)
+    end
+
+    defp commit_source_original_answers(fixture, {success, refusal, compact, due_at, value}) do
       alias AttentionServer.{DeviceMigration, Store}
       alias AttentionServer.Store.AuthSchema
 
@@ -1258,11 +1279,33 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert %{state: "answered", by: "default", actor_kind: :server, actor: nil, op_id: nil,
           answer: ^value, at: ^due_at} = refusal.terminal
 
-        {success, Map.put(refusal, :request_id, request_id)}
+        compact = verify_source_compact_answer(relay, fixture, opts, compact)
+        {success, Map.put(refusal, :request_id, request_id), compact}
       after
         GenServer.stop(relay)
         Agent.update(fixture.clock, fn _ -> accepted_at end)
       end
+    end
+
+    defp verify_source_compact_answer(relay, fixture, opts, target) do
+      %{person: person, item: item, key: key, digest: digest} = target
+      store = :sys.get_state(relay).store
+      assert {:ok, %{digest: ^digest, status: 200, body: evidence, original_response: false}} =
+        Idempotency.lookup_retained(store.db, person, key)
+      assert {:ok, %{"item_id" => ^item}} = JSON.decode_line(evidence <> "\n")
+
+      assert %{status: 200, resp_body: body} = replay =
+        fixture |> original_answer_request(item, key) |> Router.call(opts)
+      assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+      assert %{status: 200, resp_body: ^body} =
+        Plug.Test.conn(:get, "/v2/items/#{item}")
+        |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
+        |> Router.call(opts)
+      assert {:ok, %{"item" => %{"item_id" => ^item, "request_revision" => 1,
+          "terminal" => %{"state" => "answered", "answer" => %{"kind" => "no_comment"}}} = current}} =
+        JSON.decode_line(body <> "\n")
+      assert :sys.get_state(relay).store.version == store.version
+      Map.put(target, :source_item, Map.take(current, ["item_id", "request_revision", "message", "terminal"]))
     end
 
     defp capture_source_original_answer(fixture, relay, opts, target, status) do
@@ -1337,6 +1380,62 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+    end
+
+    defp verify_imported_compact_answer(fixture, receipt) do
+      alias AttentionServer.ClientAPI.Errors
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{Certificates, Settings}
+
+      %{person: person, device: device, item: item, key: key, source_item: source_item} = receipt
+      conn = original_answer_request(fixture, item, key)
+      digest = Base.decode16!(receipt.digest, case: :lower)
+      changed_digest =
+        Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 2})
+        |> Base.decode16!(case: :lower)
+      at = System.system_time(:millisecond)
+      before = original_answer_rows(person, key)
+
+      assert {:ok, {current, fallback}} = Transaction.run([], fn _ ->
+        assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
+          Auth.device(conn, {:postgres, :self_hosted})
+        assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
+        assert :ok = Settings.lock_client_write(person)
+        assert {:ok, %{rows: [[^digest, 200, evidence, false, nil]]}} = Transaction.query("""
+          SELECT digest,status,response,original_response,expires_at_ms FROM harklight.operation_receipts
+          WHERE person_id=$1 AND origin_key='' AND namespace='harklight_app_receipts' AND operation_key=$2
+          """, [person, key])
+        assert {:ok, %{"item_id" => ^item}} = Attributes.decode(evidence)
+        assert {:ok, current} = RecipientItems.item(:postgres, actor, item)
+        assert {:ok, {200, ^current, true}} =
+          Operations.lookup_person_client(person, key, digest, at, fn %{"item_id" => ^item} ->
+            RecipientItems.item(:postgres, actor, item)
+          end)
+        assert {:ok, {202, %{"code" => "accepted_reconcile"} = fallback, true}} =
+          Operations.lookup_person_client(person, key, digest, at, fn %{"item_id" => ^item} ->
+            {:error, :not_found}
+          end)
+        assert {:error, :idempotency_conflict} =
+          Operations.lookup_person_client(person, key, changed_digest, at, fn _ ->
+            flunk("a changed compact request must not project an item")
+          end)
+        {:ok, {current, fallback}}
+      end)
+
+      conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
+      assert %{status: 200, resp_body: json} = response = Errors.send_streamed_json(conn, 200, current)
+      assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+      assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
+      assert json == JSON.encode!(current)
+      assert {:ok, %{"item" => projected}} = JSON.decode_line(json <> "\n")
+      # The fixture appends history after the source replay. Its final cursor and
+      # rank can advance, while the answered item's content and terminal stay fixed.
+      assert Map.take(projected, Map.keys(source_item)) == source_item
+
+      assert %{status: 202, resp_body: json} = response = Errors.send_streamed_json(conn, 202, fallback)
+      assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+      assert {:ok, ^fallback} = JSON.decode_line(json <> "\n")
+      assert original_answer_rows(person, key) == before
     end
 
     defp verify_imported_hidden_answer_target(fixture, advisory, receipt) do
