@@ -1675,19 +1675,22 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             }} = current} = RecipientItems.item(:postgres, actor, item)
             assert head >= revision and revision > 4
 
-            # The Plug test adapter captures the response in memory. No
-            # network response is sent from inside the database transaction.
-            case Projection.capture(fn ->
-                   Errors.send_streamed_json(conn, 200, put_in(current, path, capture_ref))
-                 end) do
-              %{status: 200, resp_body: raw} ->
+            capture = fn ->
+              Errors.with_streamed_json(conn, put_in(current, path, capture_ref), fn file, digest ->
+                # The fixture decodes a bounded body for the current storage
+                # primitive. Capture itself only spools and hashes wire bytes.
+                raw = File.read!(file)
+                assert digest == :crypto.hash(:sha256, raw)
                 assert {:ok, body} = JSON.decode_line(raw <> "\n")
                 assert raw == JSON.encode!(body)
                 assert raw == JSON.encode!(put_in(current, path, text))
-                {:ok, 200, body}
+                {:ok, body, file}
+              end)
+            end
 
-              {:error, %Projection{}} = error ->
-                error
+            with {:ok, body, file} <- Projection.capture(capture) do
+              refute File.exists?(Path.dirname(file))
+              {:ok, 200, body}
             end
           end
 
