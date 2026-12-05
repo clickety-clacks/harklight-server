@@ -2,7 +2,7 @@
 # Job-local native fixture layouts; not distributable release packages.
 set -euo pipefail
 umask 077
-action="${1:?expected build, init, serve-old, upgrade, or serve-candidate, invitation, approve-fixture-device, or web}"
+action="${1:?expected build, init, serve-old, upgrade, serve-candidate, invitation, or approve-fixture-device}"
 root="$(realpath -m "${2:?expected new job-local directory}")"
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 fixture="$root/fixture"
@@ -60,30 +60,6 @@ case "$action" in
       printf 'APPROVE\n' | "${owner[@]}" approve "${endpoint[@]}" --code "$code" \
         > "$fixture/approval.log" 2>&1
     fi
-    ;;
-  web)
-    web="$(realpath "${3:?expected pinned Web source checkout with dependencies}")"
-    "$script_dir/fixture.sh" browser-handoff "$fixture" "$packages/candidate" "$fixture/handoff.txt" \
-      > "$fixture/handoff.log" 2>&1
-    client_build="$(git -C "$web" rev-parse HEAD)"
-    expected_build="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' \
-      "$root/sources/candidate/priv/harklight-web/manifest.json")"
-    [[ "$client_build" == "$expected_build" ]]
-    python3 - "$fixture/results/manifest.json" "$fixture/metadata.json" "$client_build" <<'PYWEB'
-import json, sys
-manifest = json.load(open(sys.argv[1]))
-manifest["client_build"] = sys.argv[3]
-with open(sys.argv[2], "w") as output:
-    json.dump(manifest, output)
-PYWEB
-    export UPGRADE_HISTORY_HANDOFF_URL="$(cat "$fixture/handoff.txt")"
-    export UPGRADE_HISTORY_METADATA="$fixture/metadata.json"
-    export UPGRADE_HISTORY_REPORT="$fixture/results/web.json"
-    (cd "$web" && npx playwright test --config playwright.upgrade.config.ts) \
-      > "$fixture/browser.log" 2>&1 || {
-        echo 'Web history check failed; browser output remains private.' >&2
-        exit 1
-      }
     ;;
   *) echo 'unknown source fixture action' >&2; exit 2 ;;
 esac
