@@ -157,6 +157,47 @@ defmodule AttentionServer.Store.KeyedRetainedUploadsTest do
     end)
   end
 
+  test "cold stopped conversion preserves a retained upload's staged file ID", %{
+    path: path,
+    upload_path: file,
+    id: id
+  } do
+    update_snapshot(path, fn engine ->
+      uploads = Map.update!(engine.uploads, id, &Map.put(&1, :staged_file_id, @handle))
+
+      # The FORMAT30 writer omitted derived indexes and transient write tracking.
+      %{engine | uploads: uploads}
+      |> Map.drop([:open_default_index, :advisory_id_index, :route_b_index, :touched_keys])
+    end)
+
+    # The writer VM already knows the field atom. The converter must load it itself.
+    script = """
+    :ok = AttentionServer.CLI.start_application!()
+    path = System.fetch_env!("COLD_CONVERSION_TEST_PATH")
+    budget = %{memory: 2 * 1024 * 1024 * 1024, disk: 2 * 1024 * 1024 * 1024}
+    {:ok, :converted} = AttentionServer.Store.convert_stopped(path, budget, 30)
+    """
+
+    {output, status} =
+      System.cmd("mix", ["run", "--no-start", "--no-compile", "-e", script],
+        env: [
+          {"MIX_ENV", "test"},
+          {"ERL_FLAGS", "+S 2:2"},
+          {"ATTENTION_SERVER_ENABLE", "0"},
+          {"COLD_CONVERSION_TEST_PATH", path}
+        ],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, output
+
+    with_db(path, fn db ->
+      assert {:ok, engine, _version} = KeyedMigration.load(db)
+      assert %{staged_file_id: @handle} = upload = engine.uploads[id]
+      assert :ok = Store.verify_upload(file, upload)
+    end)
+  end
+
   defp issue(relay, actor, frame) do
     assert {:ok, reply} =
              Relay.request_line(relay, actor, JSON.encode_line(Map.put(frame, "v", 1)))
@@ -192,10 +233,14 @@ defmodule AttentionServer.Store.KeyedRetainedUploadsTest do
   end
 
   defp remove_upload_metadata(path, id) do
+    update_snapshot(path, &%{&1 | uploads: Map.delete(&1.uploads, id)})
+  end
+
+  defp update_snapshot(path, update) do
     with_db(path, fn db ->
       assert [[payload]] = query(db, "SELECT payload FROM relay_state WHERE id = 1")
       {:attention_relay_state, 30, engine} = :erlang.binary_to_term(payload, [:safe])
-      engine = %{engine | uploads: Map.delete(engine.uploads, id)}
+      engine = update.(engine)
       next = :erlang.term_to_binary({:attention_relay_state, 30, engine})
       assert {:ok, stmt} = Sqlite3.prepare(db, "UPDATE relay_state SET payload = ?, checksum = ?")
 
