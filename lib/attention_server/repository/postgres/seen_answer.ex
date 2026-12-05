@@ -44,30 +44,41 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     end
   end
 
-  # Staged certificate admission. Authority, account state and the item
-  # remain locked for the caller's receipt lookup and terminal write.
-  def lock_certificate_target(%{kind: :device, person: person, key: key} = actor, mode, item)
+  def lock_certificate_target(actor, mode, item) do
+    with {:ok, person, lane} <- lock_certificate_account(actor, mode, item),
+         {:ok, row} <- lock_visible_target(person, item) do
+      {:ok, row, lane}
+    end
+  end
+
+  # Hold certificate authority and the account write lock across receipt
+  # lookup and any subsequent target write.
+  defp lock_certificate_account(%{kind: :device, person: person, key: key} = actor, mode, item)
       when mode in [:self_hosted, :saas] and is_binary(person) and is_binary(key) and
              is_binary(item) do
     with true <- Repo.in_transaction?() || {:error, :transaction_required},
          {:ok, receipt_lane} <- Certificates.lock_recipient_device(actor, mode),
-         :ok <- Settings.lock_client_write(person),
-         true <- not String.contains?(item, <<0>>) || {:error, :not_found},
-         {:ok, row} <- OrdinarySeen.lock_target(person, item),
-         :ok <- visible(row.record) do
-      {:ok, row, receipt_lane}
+         :ok <- Settings.lock_client_write(person) do
+      {:ok, person, receipt_lane}
     end
   end
 
-  def lock_certificate_target(_, _, _), do: {:error, :unauthorized}
+  defp lock_certificate_account(_, _, _), do: {:error, :unauthorized}
+
+  defp lock_visible_target(person, item) do
+    with true <- not String.contains?(item, <<0>>) || {:error, :not_found},
+         {:ok, row} <- OrdinarySeen.lock_target(person, item),
+         :ok <- visible(row.record) do
+      {:ok, row}
+    end
+  end
 
   # Stage the ordinary certificate comment writer. Resolve an existing
-  # receipt before planning a new terminal command from the locked record.
+  # person-wide receipt before locking a target for a fresh command.
   def apply_certificate_comment(actor, mode, item, revision, comment, key, at)
       when is_binary(comment) and is_integer(revision) and revision > 0 and is_integer(at) do
     with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
-         {:ok, %{key: {person, sender, external}} = row, :recent} <-
-           lock_certificate_target(actor, mode, item) do
+         {:ok, person, :recent} <- lock_certificate_account(actor, mode, item) do
       digest =
         Idempotency.digest("POST", ["items", item, "answer"], %{
           "request_revision" => revision,
@@ -75,30 +86,35 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
         })
         |> Base.decode16!(case: :lower)
 
-      frame = fn ->
-        Writes.recipient_answer_frame(row.record, key, sender, external, revision, {:comment, comment})
-      end
-
       project = fn
         %{"item_id" => ^item} -> RecipientItems.item(:postgres, actor, item)
         _ -> {:error, :receipt_unavailable}
       end
 
-      if Engine.due_default?(row.record, at) do
-        with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
-             {:ok, command} <- frame.() do
+      with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
+           {:ok, %{key: {^person, sender, external}} = row} <- lock_visible_target(person, item),
+           {:ok, command} <-
+             Writes.recipient_answer_frame(
+               row.record, key, sender, external, revision, {:comment, comment}
+             ) do
+        if Engine.due_default?(row.record, at) do
           sweep_explicit_default(row, actor, command, at)
+        else
+          Operations.execute_client(
+            {person, "", key},
+            digest,
+            at,
+            fn ->
+              with {:ok, _seq} <- persist_explicit(row, actor, command, at) do
+                {:ok, 200, %{"item_id" => item}}
+              end
+            end,
+            project
+          )
         end
-      else
-        Operations.execute_client({person, "", key}, digest, at, fn ->
-          with {:ok, command} <- frame.(),
-               {:ok, _seq} <- persist_explicit(row, actor, command, at) do
-            {:ok, 200, %{"item_id" => item}}
-          end
-        end, project)
       end
     else
-      {:ok, _row, :retained} -> {:error, :unsupported}
+      {:ok, _person, :retained} -> {:error, :unsupported}
       {:error, _} = error -> error
     end
   end
@@ -110,8 +126,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
   def apply_certificate_no_comment(actor, mode, item, revision, key, at)
       when is_integer(revision) and revision > 0 and is_integer(at) do
     with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
-         {:ok, %{key: {person, sender, external}} = row, :recent} <-
-           lock_certificate_target(actor, mode, item) do
+         {:ok, person, :recent} <- lock_certificate_account(actor, mode, item) do
       digest =
         Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => revision})
         |> Base.decode16!(case: :lower)
@@ -122,13 +137,14 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
       end
 
       with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
+           {:ok, %{key: {^person, sender, external}} = row} <- lock_visible_target(person, item),
            {:ok, command} <-
              Writes.recipient_answer_frame(row.record, key, sender, external, revision, :no_comment),
            {:ok, row} <- OrdinarySeen.lock_sole_no_comment_target(person, item, external) do
         apply_fresh_certificate_no_comment(row, actor, item, command, key, digest, at, project)
       end
     else
-      {:ok, _row, :retained} -> {:error, :unsupported}
+      {:ok, _person, :retained} -> {:error, :unsupported}
       {:error, _} = error -> error
     end
   end

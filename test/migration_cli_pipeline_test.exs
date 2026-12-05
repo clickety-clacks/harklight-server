@@ -408,22 +408,22 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         case intent do
           {:comment, text} ->
             key = "3cc06ae5-9182-4ee4-8769-17efbab3d5a4"
-            write = fn comment, at ->
-              SeenAnswer.apply_certificate_comment(actor, :self_hosted, item, 1, comment, key, at)
+            write = fn target, comment, operation_key, at ->
+              SeenAnswer.apply_certificate_comment(actor, :self_hosted, target, 1, comment, operation_key, at)
             end
             {key, 2_000_000_000_010, %{"request_revision" => 1, "comment" => text}, text,
              "Different committed intent", write}
 
           :no_comment ->
             key = "da9aced3-25b0-4c2e-b9fb-a0d3b6ff2901"
-            write = fn revision, at ->
-              SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, revision, key, at)
+            write = fn target, revision, operation_key, at ->
+              SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, target, revision, operation_key, at)
             end
             {key, 2_000_000_000_020, %{"request_revision" => 1}, 1, 2, write}
         end
 
-      answer = fn value, at ->
-        Transaction.run([], fn _ -> submit.(value, at) end)
+      answer = fn target, value, operation_key, at ->
+        Transaction.run([], fn _ -> submit.(target, value, operation_key, at) end)
       end
 
       digest = Idempotency.digest("POST", ["items", item, "answer"], body) |> Base.decode16!(case: :lower)
@@ -436,7 +436,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       Repo.checkout(fn ->
         assert {:ok, %{rows: [[writer_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
-        assert {:ok, {200, response, false} = fresh} = answer.(original, at)
+        assert {:ok, {200, response, false} = fresh} = answer.(item, original, key, at)
 
         observer = Task.async(fn ->
           Repo.checkout(fn ->
@@ -485,15 +485,28 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             assert Enum.any?(agent_changes, &match?(%{kind: "message", resource_id: ^resource}, &1))
 
             committed = selected_seen_rows()
-            assert {:ok, {200, ^response, true} = replay} = answer.(original, at + 1)
-            assert {:error, :idempotency_conflict} = answer.(changed, at + 1)
+            assert {:ok, {200, ^response, true} = replay} = answer.(item, original, key, at + 1)
+            assert {:error, :idempotency_conflict} = answer.(item, changed, key, at + 1)
+
+            unavailable = "i9223372036854775807"
+            fresh_key = "93ad77ed-98eb-49cd-83a0-b1e8a2a5cc39"
+            assert {:error, :not_found} = Items.recipient_item(person, unavailable)
+            assert {:error, :idempotency_conflict} = answer.(unavailable, original, key, at + 1)
+            assert {:error, :not_found} = answer.(unavailable, original, fresh_key, at + 1)
             assert selected_seen_rows() == committed
+
+            assert {:error, :account_paused} = Transaction.run([], fn _ ->
+              assert {:ok, %{num_rows: 1}} = Transaction.query(
+                "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
+              submit.(unavailable, original, key, at + 2)
+            end)
 
             assert {:ok, %{num_rows: 1}} = Transaction.query("""
               UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2
               """, [person, reader])
             try do
-              assert {:error, :unauthorized} = answer.(original, at + 2)
+              assert {:error, :unauthorized} = answer.(item, original, key, at + 2)
+              assert {:error, :unauthorized} = answer.(unavailable, original, key, at + 2)
               assert selected_seen_rows() == committed
             after
               assert {:ok, %{num_rows: 1}} = Transaction.query("""
