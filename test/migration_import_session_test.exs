@@ -1227,15 +1227,20 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       alias AttentionServer.Store.AuthSchema
 
       %{person: person, item: item, key: key} = target
+      compact_evidence = %{"item_id" => item}
       assert {:ok, nil} = AuthSchema.read(:sys.get_state(relay).store.db)
       opts = Router.init(relay: relay, deployment_mode: :self_hosted)
-      assert %{status: 200} = response = fixture |> original_answer_request(item, key) |> Router.call(opts)
+      assert %{status: 200, resp_body: body} = response =
+        fixture |> original_answer_request(item, key) |> Router.call(opts)
       assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+      assert {:ok, %{"rev" => initial_head, "item" => %{"item_id" => ^item}}} =
+        JSON.decode_line(body <> "\n")
+      assert is_integer(initial_head)
       digest = Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 1})
       store = :sys.get_state(relay).store
-      assert {:ok, %{digest: ^digest, status: 200, body: %{"item_id" => ^item}}} =
+      assert {:ok, %{digest: ^digest, status: 200, body: ^compact_evidence}} =
         Idempotency.lookup(store, person, key)
-      Map.put(target, :digest, digest)
+      Map.merge(target, %{digest: digest, initial_head: initial_head})
     end
 
     defp commit_source_original_answers(fixture, {success, refusal, compact, due_at, value}) do
@@ -1288,11 +1293,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_source_compact_answer(relay, fixture, opts, target) do
-      %{person: person, item: item, key: key, digest: digest} = target
+      %{person: person, item: item, key: key, digest: digest, initial_head: initial_head} = target
+      compact_evidence = %{"item_id" => item}
       store = :sys.get_state(relay).store
       assert {:ok, %{digest: ^digest, status: 200, body: evidence, original_response: false}} =
         Idempotency.lookup_retained(store.db, person, key)
-      assert {:ok, %{"item_id" => ^item}} = JSON.decode_line(evidence <> "\n")
+      assert {:ok, ^compact_evidence} = JSON.decode_line(evidence <> "\n")
 
       assert %{status: 200, resp_body: body} = replay =
         fixture |> original_answer_request(item, key) |> Router.call(opts)
@@ -1301,9 +1307,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         Plug.Test.conn(:get, "/v2/items/#{item}")
         |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
         |> Router.call(opts)
-      assert {:ok, %{"item" => %{"item_id" => ^item, "request_revision" => 1,
+      assert {:ok, %{"rev" => current_head, "item" => %{"item_id" => ^item, "request_revision" => 1,
           "terminal" => %{"state" => "answered", "answer" => %{"kind" => "no_comment"}}} = current}} =
         JSON.decode_line(body <> "\n")
+      assert is_integer(current_head) and current_head > initial_head
       assert :sys.get_state(relay).store.version == store.version
       Map.put(target, :source_item, Map.take(current, ["item_id", "request_revision", "message", "terminal"]))
     end
@@ -1388,38 +1395,43 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       alias AttentionServer.Repository.Postgres.{Certificates, Settings}
 
       %{person: person, device: device, item: item, key: key, source_item: source_item} = receipt
+      compact_evidence = %{"item_id" => item}
+      fallback = %{"code" => "accepted_reconcile"}
       conn = original_answer_request(fixture, item, key)
       digest = Base.decode16!(receipt.digest, case: :lower)
       changed_digest =
         Idempotency.digest("POST", ["items", item, "answer"], %{"request_revision" => 2})
         |> Base.decode16!(case: :lower)
-      at = System.system_time(:millisecond)
       before = original_answer_rows(person, key)
 
-      assert {:ok, {current, fallback}} = Transaction.run([], fn _ ->
+      assert {:ok, current} = Transaction.run([], fn _ ->
         assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
           Auth.device(conn, {:postgres, :self_hosted})
         assert {:ok, :retained} = Certificates.lock_recipient_device(actor, :self_hosted)
         assert :ok = Settings.lock_client_write(person)
-        assert {:ok, %{rows: [[^digest, 200, evidence, false, nil]]}} = Transaction.query("""
+        assert {:ok, %{rows: [[^digest, 200, evidence, false, expires],
+                               [^digest, 200, evidence, false, nil]]}} = Transaction.query("""
           SELECT digest,status,response,original_response,expires_at_ms FROM harklight.operation_receipts
-          WHERE person_id=$1 AND origin_key='' AND namespace='harklight_app_receipts' AND operation_key=$2
+          WHERE person_id=$1 AND origin_key='' AND operation_key=$2
+          AND namespace IN ('client_idempotency','harklight_app_receipts') ORDER BY namespace
           """, [person, key])
-        assert {:ok, %{"item_id" => ^item}} = Attributes.decode(evidence)
+        assert {:ok, ^compact_evidence} = Attributes.decode(evidence)
+        assert is_integer(expires)
+        after_recent_expiry = expires + 1
         assert {:ok, current} = RecipientItems.item(:postgres, actor, item)
         assert {:ok, {200, ^current, true}} =
-          Operations.lookup_person_client(person, key, digest, at, fn %{"item_id" => ^item} ->
+          Operations.lookup_person_client(person, key, digest, after_recent_expiry, fn %{"item_id" => ^item} ->
             RecipientItems.item(:postgres, actor, item)
           end)
-        assert {:ok, {202, %{"code" => "accepted_reconcile"} = fallback, true}} =
-          Operations.lookup_person_client(person, key, digest, at, fn %{"item_id" => ^item} ->
+        assert {:ok, {202, ^fallback, true}} =
+          Operations.lookup_person_client(person, key, digest, after_recent_expiry, fn %{"item_id" => ^item} ->
             {:error, :not_found}
           end)
         assert {:error, :idempotency_conflict} =
-          Operations.lookup_person_client(person, key, changed_digest, at, fn _ ->
+          Operations.lookup_person_client(person, key, changed_digest, after_recent_expiry, fn _ ->
             flunk("a changed compact request must not project an item")
           end)
-        {:ok, {current, fallback}}
+        {:ok, current}
       end)
 
       conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
