@@ -38,7 +38,7 @@ jobs:
             git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/server-ci-changes"
             while IFS= read -r -d '' path; do
               case "$path" in
-                lib/attention_server/migration/*|lib/attention_server/repository/*|lib/attention_server/store/*|priv/postgres/*|scripts/migration/*|scripts/postgres/*|scripts/build-package.sh|test/attention_server/repository/postgres_transaction_test.exs|rel/*|config/*|mix.exs|mix.lock|.github/workflows/server-ci.yml)
+                lib/attention_server/migration/*|lib/attention_server/repository/*|lib/attention_server/store/*|priv/postgres/*|scripts/migration/*|scripts/postgres/*|scripts/build-package.sh|test/attention_server/repository/postgres_transaction_test.exs|test/migration_import_session_test.exs|rel/*|config/*|mix.exs|mix.lock|.github/workflows/server-ci.yml)
                   build=true
                   postgres=true
                   ;;
