@@ -14,12 +14,22 @@ pass=0
 args=(--root "$root" --no-service)
 
 cleanup() {
+  local status=$? rc=0
   if [[ -x "${pg_bin:-/nonexistent}/pg_ctl" && -d "$root/postgres/data" ]]; then
     "$pg_bin/pg_ctl" -D "$root/postgres/data" -m immediate stop >/dev/null 2>&1 || true
+    "$pg_bin/pg_ctl" -D "$root/postgres/data" status >/dev/null 2>&1 || rc=$?
+    if ((rc != 3)); then
+      printf 'FAIL - private PostgreSQL teardown could not be verified; scratch preserved\n' >&2
+      exit 1
+    fi
   fi
   rm -rf -- "$scratch"
+  printf 'cleanup verified: private PostgreSQL stopped and scratch removed\n'
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 ok() { pass=$((pass + 1)); printf 'ok %d - %s\n' "$pass" "$1"; }
 bad() { printf 'FAIL - %s\n' "$1" >&2; exit 1; }
@@ -81,9 +91,74 @@ expect_fail "preflight refuses a busy port" "already in use" "$tool" preflight "
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 
+# Exercise the stopped-listener condition deterministically, without waiting
+# for an incidental PostgreSQL connection to finish on the server side first.
+python3 - "$tool" "${args[@]}" <<'PY_PORT' || bad "stopped listener port reuse regression"
+import errno, socket, subprocess, sys
+
+def preflight(port):
+    return subprocess.run([sys.argv[1], 'preflight', *sys.argv[2:], '--port', str(port)],
+                          capture_output=True, text=True, timeout=20)
+
+with socket.socket() as listener, socket.socket() as client:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.settimeout(5)
+    client.settimeout(5)
+    listener.bind(('127.0.0.1', 0))
+    address = listener.getsockname()
+    listener.listen(1)
+    result = preflight(address[1])
+    assert result.returncode != 0 and 'already in use' in result.stderr
+    client.connect(address)
+    accepted, _ = listener.accept()
+    # Server sends FIN first, leaving its local port in TIME_WAIT.
+    accepted.close()
+    assert client.recv(1) == b''
+    client.close()
+    listener.close()
+    with socket.socket() as old_probe:
+        try:
+            old_probe.bind(address)
+        except OSError as error:
+            assert error.errno == errno.EADDRINUSE
+        else:
+            raise AssertionError('fixture did not establish the old probe refusal')
+    result = preflight(address[1])
+    assert result.returncode == 0, result.stderr
+    # The reusable address can really serve again, and must then be refused.
+    with socket.socket() as restarted:
+        restarted.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        restarted.bind(address)
+        restarted.listen(1)
+        result = preflight(address[1])
+        assert result.returncode != 0 and 'already in use' in result.stderr
+PY_PORT
+ok "preflight accepts stopped listener TIME_WAIT and still refuses a restarted listener"
+
 # Setup.
 "$tool" setup "${args[@]}" --port "$port" >"$scratch/setup.out"
 grep -q 'privilege boundary verified' "$scratch/setup.out" || bad "setup did not verify the privilege boundary"
+setup_journal="$root/postgres-setup.json"
+cluster_id() { "$pg_bin/pg_controldata" "$root/postgres/data" | sed -n 's/^Database system identifier: *//p'; }
+first_cluster="$(cluster_id)"
+"$tool" setup "${args[@]}" --port "$port" --resume "$setup_journal" >/dev/null
+[[ "$(cluster_id)" == "$first_cluster" ]] || bad "completed setup resume replaced the cluster"
+ok "completed setup resume verifies the actual cluster and roles without replacing it"
+expect_fail "setup resume refuses changed pinned options" "identity check refused" \
+  "$tool" setup "${args[@]}" --port "$(free_port)" --resume "$setup_journal"
+
+# Model interruption after role creation but before durable setup completion.
+# The database and ownership are real; the fixture changes only the journal phase.
+python3 - "$setup_journal" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d['phase']='started'
+with open(p, 'w') as f: json.dump(d, f)
+PY
+rm "$state/postgres.env"
+"$tool" setup "${args[@]}" --port "$port" --resume "$setup_journal" >/dev/null
+[[ "$(cluster_id)" != "$first_cluster" ]] || bad "empty incomplete setup was not recovered"
+[[ "$(statehash)" == "$(cat "$scratch/state.sha")" ]] || bad "setup recovery changed source state"
+ok "owned empty incomplete setup is inspected, stopped and recreated without changing source state"
 read_var() { (set +u; source "$1" >/dev/null 2>&1; printf '%s' "${!2}"); }
 url="$(read_var "$state/postgres.env" ATTENTION_SERVER_POSTGRES_URL)"
 pwfile="$(read_var "$state/postgres.env" ATTENTION_SERVER_POSTGRES_PASSWORD_FILE)"
@@ -123,6 +198,24 @@ denied "delete from harklight.server_identity"
 denied "create table harklight.intruder(i int)"
 denied "drop table harklight.schema_migrations"
 ok "runtime role cannot TRUNCATE, ALTER, disable the import trigger, write lifecycle tables or create objects"
+
+preserved_cluster="$(cluster_id)"
+python3 - "$setup_journal" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d['phase']='started'
+with open(p, 'w') as f: json.dump(d, f)
+PY
+expect_fail "partial setup recovery preserves application objects" "contains application objects" \
+  "$tool" setup "${args[@]}" --port "$port" --resume "$setup_journal"
+[[ "$(cluster_id)" == "$preserved_cluster" ]] || bad "claimed destination was replaced"
+"$pg_bin/pg_ctl" -D "$root/postgres/data" -l "$root/postgres/postgres.log" -w start >/dev/null
+python3 - "$setup_journal" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d['phase']='complete'
+with open(p, 'w') as f: json.dump(d, f)
+PY
+q -c 'select count(*) from harklight.import_state' >/dev/null
+ok "refused recovery leaves the original schema and cluster intact"
 
 # Application data created by the owner is usable by the runtime role.
 m -c "create table harklight.synth_messages(id bigint primary key, body text not null);

@@ -602,8 +602,21 @@ authentication, listening on `127.0.0.1` only (default port 15432, not the
 usual 5432, so it does not collide with a PostgreSQL you already run), a
 private password file per role, and a `harklight-postgres.service` user service
 with automatic restart. It orders `harklight-server.service` after it. It never
-reuses an existing data directory and never touches another PostgreSQL on the
-machine; if setup fails partway it removes only what that run created.
+reuses an unrecorded data directory and never touches another PostgreSQL on the
+machine. Before creating the cluster it durably records its operation, paths,
+owner and options in `ROOT/postgres-setup.json`. If setup fails, it tries to stop
+the owned cluster and preserves its files even if stopping cannot be confirmed.
+
+To resume, repeat the original options and add
+`--resume ROOT/postgres-setup.json` to `setup`. A completed setup is checked
+against its actual cluster and roles without replacement. An incomplete one
+must match the recorded owner, paths, PostgreSQL programs, port and service
+files. Recovery inspects the actual databases and refuses to replace a cluster
+with application objects or unexpected databases. Only a positively owned,
+stopped, unclaimed setup may be recreated; unknown or uninspectable state is
+preserved for repair. This does not yet integrate setup into the stopped-source
+migration driver: the original installation must be backed up before conversion,
+and migration readiness remains false.
 
 **Two roles.** `harklight_migrator` owns the `harklight` database and schema and
 is the only role that runs migrations and import activation. `harklight` is the
@@ -657,7 +670,33 @@ operate.
     "$PACKAGE/bin/harklight-postgres" restore /safe/place/harklight-2026-11-28.tar --replace
 
 Stop Harklight Server first; both commands refuse to run while
-`harklight-server.service` is active. `backup` writes one mode-0600 archive
+`harklight-server.service` is active.
+
+Before PostgreSQL is configured, the same commands back up and restore the
+stopped FORMAT32 installation without requiring PostgreSQL programs. Pass the
+original `--root` and `--state` explicitly if they are not the defaults. This
+archive includes the selected original package, launchers and configuration,
+the explicit state directory even outside the install root, the user service
+configuration, and configured external files including score output. It contains
+private bytes and must be protected. Backup adds a persistent service hold and
+leaves the Server stopped; it does not set up PostgreSQL or select a candidate.
+Retry an interrupted backup with the same archive path. A completed matching
+archive is verified and reused, never overwritten.
+
+Use `restore ARCHIVE --replace` at the same installation paths to restore it.
+The command verifies the archive, journals each restored path, keeps replaced
+files beside their destinations, and removes its hold only after the complete
+restore is verified. The Server remains stopped. Retry that same command after
+an interruption; keep the archive and recovery journal under `ROOT/migration`.
+The archive also contains the original recovery metadata if that journal is
+lost. A possibly-served marker, changed package selection, unknown service
+configuration or existing PostgreSQL setup refuses this early recovery path
+and preserves the data. Migration-aware recovery of a newly created cluster is
+still being integrated; this component does not make `migrate` available or
+authorize rollback after serving clients. Do not remove its hold to bypass a
+refusal.
+
+For an already configured PostgreSQL installation, `backup` writes one mode-0600 archive
 holding a PostgreSQL dump of the Harklight database, the whole state directory
 (configuration, TLS and owner keys, every other file Harklight keeps there,
 including any `*.password` file), copies of any regular files `server.env`
@@ -671,7 +710,7 @@ itself. Only `postgres.env` and the cluster's own database passwords are left
 out, because they belong to the cluster, not the data; an operator-supplied
 database's password file is yours to keep.
 
-`restore` verifies the checksums and the archive's contents before changing
+For a PostgreSQL archive, `restore` verifies the checksums and the archive's contents before changing
 anything. A database that already holds data is refused unless you pass
 `--replace`; files outside the state directory that already exist with different
 content are refused the same way, and with `--replace` they are kept beside as
