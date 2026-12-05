@@ -60,7 +60,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     Uploads
   }
 
-  alias AttentionServer.Repository.Postgres.{Identities, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{Identities, SeenAnswer, Settings, Transaction}
   alias AttentionServer.Repository.Postgres.BulkSeen, as: PostgresBulkSeen
 
   # Today's request frame limit (TlsRelay packet_size), so a UI/1 result or a
@@ -348,6 +348,54 @@ defmodule AttentionServer.ClientAPI.Writes do
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
     end
   end
+
+  @doc false
+  # Staged certificate replay. A miss leaves the response unsent and never
+  # falls through to a fresh Answer.
+  def replay_postgres_certificate_no_comment(
+        %Plug.Conn{method: "POST", path_info: ["v2", "items", "i" <> _ = item, "answer"]} = conn,
+        mode,
+        at
+      )
+      when mode in [:self_hosted, :saas] do
+    with {:ok, principal} <- Auth.device(conn, {:postgres, mode}),
+         :ok <- Settings.check_active(principal.person),
+         :ok <- device_only(principal),
+         {:ok, key} <- required_key(conn),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision"]),
+         {:ok, revision} <- request_revision(body),
+         {:ok, replay} <- Transaction.run([], fn _ ->
+           SeenAnswer.lookup_retained_certificate_no_comment(principal, mode, item, revision, key, at)
+         end) do
+      respond_postgres_answer_replay(conn, replay)
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      {:error, reason} when reason in [:unauthorized, :account_paused, :idempotency_conflict, :unsupported] ->
+        Errors.send_error(conn, Atom.to_string(reason))
+
+      {:error, reason} when reason in [:unavailable, :retry_later] ->
+        Errors.send_error(conn, "retry_later")
+
+      {:error, _reason} ->
+        Errors.send_error(conn, "storage_unavailable")
+    end
+  end
+
+  defp respond_postgres_answer_replay(conn, nil), do: {:miss, conn}
+
+  defp respond_postgres_answer_replay(conn, {status, %{} = body, true}) do
+    case Projection.capture(fn ->
+           conn |> replayed(true) |> Errors.send_streamed_json(status, body)
+         end) do
+      {:error, %Projection{} = fault} -> Errors.projection_error(conn, fault)
+      response -> response
+    end
+  end
+
+  defp respond_postgres_answer_replay(conn, {status, body, true}),
+    do: respond(conn, {:ok, status, body, true})
 
   @doc false
   def put_priority_levels(conn, %Context{} = ctx) do

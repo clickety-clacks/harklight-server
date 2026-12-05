@@ -1337,9 +1337,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp verify_imported_original_answer(fixture, receipt) do
       alias AttentionServer.Repository.RecipientItems
-      alias AttentionServer.Repository.Postgres.SeenAnswer
 
-      %{person: person, device: device, item: item, key: key, status: status, original: original, terminal: terminal} = receipt
+      %{person: person, item: item, key: key, status: status, original: original, terminal: terminal} = receipt
       conflicting_digest = Base.decode16!(receipt.conflicting_digest, case: :lower)
       at = System.system_time(:millisecond)
       assert {:ok, %{rows: recent}} = Transaction.query("""
@@ -1355,26 +1354,24 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert recent == []
       end
 
-      conn = original_answer_request(fixture, item, key)
-      replay = fn operation_key, revision ->
-        Transaction.run([], fn _ ->
-          assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
-            Auth.device(conn, {:postgres, :self_hosted})
-          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, revision, operation_key, at)
+      before = original_answer_rows(person, key)
+      transport_id = "synthetic-import-replay"
+      attempted_send = make_ref()
+      observer = self()
+      request = fn operation_key, revision ->
+        fixture
+        |> original_answer_request(item, operation_key, revision)
+        |> Plug.Conn.assign(:client_api_request_id, transport_id)
+        |> Plug.Conn.put_resp_header("request-id", transport_id)
+        |> Plug.Conn.register_before_send(fn response ->
+          send(observer, {attempted_send, response.status, Repo.in_transaction?()})
+          response
         end)
       end
 
-      before = original_answer_rows(person, key)
-      assert {:ok, {^status, {:encoded_json, ^original} = body, true}} = replay.(key, 1)
-      assert {:error, :idempotency_conflict} = replay.(key, 2)
-      assert {:ok, nil} = replay.("a012a37e-a157-4c79-8d49-e143e59d611b", 1)
-      assert {:ok, _, %{terminal: ^terminal}} = RecipientItems.fetch(:postgres, person, item)
-      assert original_answer_rows(person, key) == before
-
-      transport_id = "synthetic-import-replay"
-      conn = Plug.Conn.put_resp_header(conn, "request-id", transport_id)
       assert %{status: ^status, resp_body: ^original} = response =
-        Writes.respond(conn, {:ok, status, body, true})
+        request.(key, 1) |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      assert_receive {^attempted_send, ^status, false}, 0
       assert [^transport_id] = Plug.Conn.get_resp_header(response, "request-id")
       if status == 409 do
         request_id = receipt.request_id
@@ -1384,6 +1381,30 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+
+      assert %{status: 409, resp_body: conflict} = response =
+        request.(key, 2) |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      assert_receive {^attempted_send, 409, false}, 0
+      assert {:ok, %{"error" => "idempotency_conflict"}} = JSON.decode_line(conflict <> "\n")
+      assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+
+      assert {:miss, %{state: :unset}} =
+        request.("a012a37e-a157-4c79-8d49-e143e59d611b", 1)
+        |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      refute_receive {^attempted_send, _, _}, 0
+
+      assert %{status: 400, resp_body: invalid} =
+        request.(key, 0) |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      assert_receive {^attempted_send, 400, false}, 0
+      assert {:ok, %{"error" => "invalid_field", "field" => "request_revision"}} =
+        JSON.decode_line(invalid <> "\n")
+
+      opts = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      assert %{status: 404} = Router.call(request.(key, 1), opts)
+      assert_receive {^attempted_send, 404, false}, 0
+      refute_receive {^attempted_send, _, _}, 0
+      assert {:ok, _, %{terminal: ^terminal}} = RecipientItems.fetch(:postgres, person, item)
+      assert original_answer_rows(person, key) == before
     end
 
     defp verify_imported_compact_answer(fixture, receipt) do
@@ -1435,8 +1456,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         {:error, :restore_compact_visibility}
       end)
 
-      conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
-      assert %{status: 200, resp_body: json} = response = Errors.send_streamed_json(conn, 200, current)
+      assert %{status: 200, resp_body: json} = response =
+        Writes.replay_postgres_certificate_no_comment(conn, :self_hosted, after_recent_expiry)
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert json == JSON.encode!(current)
@@ -1445,7 +1466,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       # rank can advance, while the answered item's content and terminal stay fixed.
       assert Map.take(projected, Map.keys(source_item)) == source_item
 
-      assert %{status: 202, resp_body: json} = response = Errors.send_streamed_json(conn, 202, fallback)
+      fallback_conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
+      assert %{status: 202, resp_body: json} = response = Errors.send_streamed_json(fallback_conn, 202, fallback)
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
       assert {:ok, ^fallback} = JSON.decode_line(json <> "\n")
       assert original_answer_rows(person, key) == before
@@ -1540,8 +1562,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert original_answer_rows(person, key) == before
     end
 
-    defp original_answer_request(fixture, item, key) do
-      Plug.Test.conn(:post, "/v2/items/#{item}/answer", JSON.encode!(%{"request_revision" => 1}))
+    defp original_answer_request(fixture, item, key, revision \\ 1) do
+      Plug.Test.conn(:post, "/v2/items/#{item}/answer", JSON.encode!(%{"request_revision" => revision}))
       |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
       |> Plug.Conn.put_req_header("content-type", "application/json")
       |> Plug.Conn.put_req_header("idempotency-key", key)
