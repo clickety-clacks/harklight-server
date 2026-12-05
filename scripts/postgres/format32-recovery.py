@@ -47,7 +47,7 @@ def systemctl(*args):
 
 def stopped():
     fields = dict(line.split("=", 1) for line in systemctl(
-        "show", UNIT, "--property=LoadState,ActiveState,MainPID,FragmentPath,UnitFileState,ExecCondition,DropInPaths,Transient").splitlines())
+        "show", UNIT, "--property=LoadState,ActiveState,MainPID,FragmentPath,UnitFileState,ExecCondition,SuccessExitStatus,DropInPaths,Transient").splitlines())
     require(fields.get("LoadState") in ("loaded", "masked"), "server_unit_unavailable")
     require(fields.get("ActiveState") in ("inactive", "failed") and fields.get("MainPID") == "0",
             "server_must_be_stopped")
@@ -100,7 +100,7 @@ def source_openers(names, proc=Path("/proc")):
             if str(os.geteuid()) not in uid_rows[0] and os.geteuid() != 0:
                 continue
             fds = list((process / "fd").iterdir())
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             continue  # The process exited; permission failures are not exits.
         except PermissionError:
             raise archive.Refusal("source_openers_unobservable")
@@ -152,6 +152,14 @@ def hold(unit_dir):
         # drop-in's bytes. A later drop-in can reset ExecCondition.
         require(re.search(r"\{\s*path=/usr/bin/false\s*;[^}]*ignore_errors=no\s*;", observed.get("ExecCondition", "")),
                 "service_hold_ineffective")
+        # ExecCondition also accepts SuccessExitStatus. systemctl show renders
+        # numeric exit codes and signal names; false exits with code 1.
+        statuses = observed.get("SuccessExitStatus")
+        require(statuses is not None and all(
+            (s.isdecimal() and 0 <= int(s) <= 255) or re.fullmatch(r"SIG[A-Z0-9]+", s)
+            for s in statuses.split()), "service_success_status_unobservable")
+        require(not any(s.isdecimal() and int(s) == 1 for s in statuses.split()),
+                "service_hold_ineffective")
         # No runtime drop-in may be the reason this persistent hold appears to
         # work now but disappears at reboot. Unusual escaped paths refuse.
         expected = {str(p) for p in directory.glob("*.conf")}
@@ -177,6 +185,28 @@ def work_directory(root, output):
     import hashlib
     key = hashlib.sha256(str(output).encode()).hexdigest()[:24]
     return root / "migration" / ("format32-" + key)
+
+
+def link_chain(path):
+    """Return every physical link traversed, including parent links, and target."""
+    require(os.path.isabs(path), "backup_capture_path")
+    pending = str(path).split("/")
+    current, links = Path("/"), []
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        current = current / part
+        if stat.S_ISLNK(current.lstat().st_mode):
+            links.append(current)
+            require(len(links) <= 40, "external_link_chain_unresolvable")
+            target = os.readlink(current)
+            current = Path("/") if os.path.isabs(target) else current.parent
+            pending = target.split("/") + pending
+    return links, current
 
 
 def capture_paths(root, state, package, unit_dir, output, externals):
@@ -209,19 +239,19 @@ def capture_paths(root, state, package, unit_dir, output, externals):
         return False
 
     for path in externals:
-        real = os.path.realpath(path)
-        require(Path(real).is_file(), "external_file_missing")
+        require(Path(path).is_file(), "external_file_missing")
+        links, real = link_chain(path)
+        require(real.is_file(), "external_file_missing")
         # Coverage of a configured spelling and coverage of its bytes are
         # separate: two aliases need two links even when their target is shared.
         if not covered(path):
             captures.append({"name": "external-path-" + str(len(captures)), "path": path})
-        if not covered(real):
-            captures.append({"name": "external-target-" + str(len(captures)), "path": real})
+        for dependency in [*links, real]:
+            if not covered(dependency):
+                captures.append({"name": "external-target-" + str(len(captures)), "path": str(dependency)})
     # A symlink is not a copy of its target. Refuse an otherwise incomplete
     # archive when a tree depends on bytes outside the explicitly captured set.
     roots = [Path(c["path"]) for c in captures]
-    directories = [Path(physical_root(p)) for p in roots if p.is_dir() and not p.is_symlink()]
-    files = {p.resolve() for p in roots if p.is_file() and not p.is_symlink()}
     for root_path in roots:
         candidates = [root_path]
         if root_path.is_dir() and not root_path.is_symlink():
@@ -231,8 +261,8 @@ def capture_paths(root, state, package, unit_dir, output, externals):
             if path.is_symlink() and path.exists():
                 if path == unit_dir / UNIT and os.readlink(path) == "/dev/null":
                     continue  # A persistent original systemd mask, not file data.
-                target = path.resolve()
-                require(target in files or any(target == d or d in target.parents for d in directories),
+                links, target = link_chain(path)
+                require(all(covered(p) for p in [*links, target]),
                         "backup_external_link_target_uncaptured")
     return captures
 
@@ -372,7 +402,14 @@ def restore_service_configuration(unit_dir, captures, journal, operation_id):
         if capture["name"].startswith("service-dropin-"):
             name = Path(capture["path"]).name
             permitted.update({name + ".restore-" + operation_id, name + ".pre-restore-" + operation_id})
-    actual = {p.name for p in (unit_dir / (UNIT + ".d")).iterdir()}
+    directory = unit_dir / (UNIT + ".d")
+    try:
+        actual = {p.name for p in directory.iterdir()}
+    except FileNotFoundError:
+        # Known absence is recoverable; a dangling alias or an unreadable
+        # directory is not evidence of an empty configuration.
+        require(not os.path.lexists(directory), "service_dropins_unobservable")
+        actual = set()
     require(actual <= permitted,
             "service_configuration_changed_preserve_for_repair")
 

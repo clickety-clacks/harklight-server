@@ -88,3 +88,10 @@ suite with a hard timeout, and verifies process/user/scratch teardown. This keep
 unrelated runner processes out of the service-owner observation scope without
 disabling source-open checks. It includes a real same-owner non-dumpable opener
 that must refuse observation, as well as the controlled service observations.
+
+The persistent hold verifies the effective `SuccessExitStatus` as well as the
+loaded condition: a unit that accepts the condition's exit code 1 is refused.
+Configured external aliases retain their intermediate links, not only the first
+name and final bytes. Link dependencies outside the captured set still refuse
+backup. Restore can recreate a missing drop-in directory and verify its hold
+before copying captured data; an unreadable directory is not treated as empty.
