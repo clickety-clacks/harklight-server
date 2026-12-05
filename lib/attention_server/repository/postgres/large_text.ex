@@ -158,16 +158,28 @@ defmodule AttentionServer.Repository.Postgres.LargeText do
     )
   end
 
-  defp open_stream(ref) do
+  def verify_reference(ref) do
+    with {:ok, _hash} <- verified_hash(ref), do: :ok
+  end
+
+  defp verified_hash(ref) do
     with {:ok, hash} <- address(ref),
          {:ok, %{rows: [[true]]}} <-
            Transaction.query(
              "SELECT verified FROM harklight.large_texts WHERE sha256 = $1 AND size_bytes = $2",
              [hash, ref.size]
            ) do
-      {hash, 0, :crypto.hash_init(:sha256)}
+      {:ok, hash}
     else
-      _ -> raise ArgumentError, "large text unavailable"
+      {:error, _} = error -> error
+      _ -> {:error, :large_text_unavailable}
+    end
+  end
+
+  defp open_stream(ref) do
+    case verified_hash(ref) do
+      {:ok, hash} -> {hash, 0, :crypto.hash_init(:sha256)}
+      {:error, _} -> raise ArgumentError, "large text unavailable"
     end
   end
 
