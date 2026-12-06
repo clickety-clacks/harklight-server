@@ -1612,8 +1612,9 @@ defmodule AttentionServer.HostedAccountTest do
       assert join.resp_body =~
                "This invitation is for adding an iPhone to your existing Hosted account."
 
-      assert join.resp_body =~ "If you already have a compatible Harklight app"
-      refute join.resp_body =~ "Install a supported Harklight iPhone app first"
+      assert join.resp_body =~ "If you have the Harklight iPhone app"
+      refute join.resp_body =~ "Install the Harklight iPhone app first"
+      refute join.resp_body =~ "compatible"
       assert join.resp_body =~ "reopen the original invitation"
       assert join.resp_body =~ ~s(<a href="/account/setup#phone">Hosted iPhone setup steps</a>)
       assert join.resp_body =~

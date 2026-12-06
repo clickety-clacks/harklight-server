@@ -91,6 +91,8 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ "<h2>Add your iPhone</h2>"
     assert html =~ ~s(<a href="#{url}">Install the Harklight iPhone app with TestFlight</a>, then sign in with your Harklight account.)
     assert html =~ ~s(one-tap setup link in <a href="/account/setup#phone">Setup</a>)
+    assert html =~ "The iPhone app is optional."
+    assert html =~ ~s(Harklight works in <a href="/app/">Harklight Web</a>.)
     assert html =~ "<summary>Add a device without signing in</summary>"
     assert html =~ ~s(<button class="button" type="submit">Create invitation</button>)
     refute html =~ "compatible"

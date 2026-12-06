@@ -150,6 +150,7 @@ defmodule AttentionServer.DashboardView do
         <h2>Add your iPhone</h2>
         <p>#{install}, then sign in with your Harklight account.</p>
         <p>Already have the app? Use the one-tap setup link in <a href="/account/setup#phone">Setup</a>.</p>
+        <p>The iPhone app is optional. If you prefer the web, you don’t need it: Harklight works in <a href="/app/">Harklight Web</a>.</p>
       </section>
       """
     else
@@ -392,7 +393,7 @@ defmodule AttentionServer.DashboardView do
       if Keyword.get(chrome, :agent_enrollment_only, false) do
         ~s(<p>This invitation connects an Agent. Share or copy the invitation, then use the setup command below.</p>)
       else
-        ~s(<h2>Connect on iPhone</h2><p>Install a supported Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Devices. The account owner must approve that request separately.</p>)
+        ~s(<h2>Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Devices. The account owner must approve that request separately.</p>)
       end
 
     body =
