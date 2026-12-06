@@ -29,6 +29,7 @@ defmodule AttentionServer.Relay do
     ConnectorGrants,
     Conversation,
     ConversationFiles,
+    DashboardConnections,
     Diagnostics,
     DeviceIdentity,
     DeviceMigration,
@@ -439,6 +440,23 @@ defmodule AttentionServer.Relay do
       GenServer.call(
         server,
         {:owner_revoke_device, person, verified_owner_key, device_key},
+        :infinity
+      )
+
+  @doc """
+  Removes one of the person's connections for the dashboard's Devices page:
+  a device or agent connection, or a Hosted connector grant. Requires the
+  person's current owner key.
+  """
+  def owner_connection_remove(server, person, verified_owner_key, id),
+    do: GenServer.call(server, {:owner_connection_remove, person, verified_owner_key, id}, :infinity)
+
+  @doc "Renames one of the person's connections. Requires the current owner key."
+  def owner_connection_rename(server, person, verified_owner_key, id, name),
+    do:
+      GenServer.call(
+        server,
+        {:owner_connection_rename, person, verified_owner_key, id, name},
         :infinity
       )
 
@@ -2294,6 +2312,44 @@ defmodule AttentionServer.Relay do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp dispatch_call({:owner_connection_remove, person, owner_key, id}, from, state) do
+    engine = state.store.engine
+
+    with {:ok, _revision} <- Engine.owner_revision(engine, person, owner_key) do
+      case DashboardConnections.lookup(engine, person, id) do
+        {_, %{revoked: true}} -> {:reply, :ok, state}
+        {:device, _} -> dispatch_call({:owner_revoke_device, person, owner_key, id}, from, state)
+        {:connector, _} -> dispatch_call({:connector_grant, :revoke, id, nil}, from, state)
+        nil -> {:reply, {:error, :not_found}, state}
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp dispatch_call({:owner_connection_rename, person, owner_key, id, name}, _from, state) do
+    engine = state.store.engine
+
+    with {:ok, _revision} <- Engine.owner_revision(engine, person, owner_key),
+         {:ok, name} <- DashboardConnections.normalize_name(name) |> invalid_connection_name(),
+         {:ok, next} <- DashboardConnections.rename(engine, person, id, name) do
+      if next == engine do
+        {:reply, :ok, state}
+      else
+        case commit(state.store, next, %{
+               person: person,
+               actor: owner_key,
+               action: "owner_connection_rename"
+             }) do
+          {:ok, store} -> {:reply, :ok, %{state | store: store}}
+          _ -> {:reply, {:error, :storage_unavailable}, state}
+        end
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -4336,6 +4392,9 @@ defmodule AttentionServer.Relay do
   end
 
   defp authorize_enrollment_account(_state, _person, _code), do: :ok
+
+  defp invalid_connection_name(:error), do: {:error, :invalid_name}
+  defp invalid_connection_name(ok), do: ok
 
   # After S1 a phone or other person device signs in; only agent
   # connections are approved by the owner.

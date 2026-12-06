@@ -40,144 +40,280 @@ defmodule AttentionServer.DashboardView do
   defp invitation_label(false, true), do: "Create a new invitation"
   defp invitation_label(false, false), do: "Create invitation"
 
-  @spec devices(String.t(), list(map()), list(map()), String.t() | nil, keyword()) :: String.t()
-  def devices(person_name, devices, waiting, new_request_id \\ nil, chrome \\ [])
+  @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
+
+  @kinds %{
+    "device" => {"Device", "phone"},
+    "agent" => {"Agent connection", "term"},
+    "connector" => {"MCP client", "plug"}
+  }
+
+  @doc """
+  The Devices page. `page` may carry `:refusal` (a modal drawn over the page,
+  see `refusal/1`), `:notice` (a confirmation banner) and `:open_rename`
+  (`{id, typed_name}`, the rename left open after a refused name).
+  """
+  @spec devices(String.t(), list(map()), list(map()), String.t() | nil, keyword(), keyword()) ::
+          String.t()
+  def devices(person_name, devices, waiting, new_request_id \\ nil, chrome \\ [], page \\ [])
       when is_list(devices) and is_list(waiting) do
-    rows =
-      devices
-      |> Enum.map(&device_row/1)
-      |> Enum.join()
-
-    pending =
-      waiting
-      |> Enum.map(&waiting_row/1)
-      |> Enum.join()
-
-    body =
-      if devices == [] and waiting == [] do
-        ~s(<section class="empty"><h2>No devices yet</h2></section>)
-      else
-        ~s(<section><h2>Waiting for approval</h2><ul class="waiting">#{pending}</ul></section>) <>
-          ~s(<section><h2>Devices</h2><table><thead><tr><th>Device</th><th>Person</th><th>Status</th><th>Connection</th><th>Action</th></tr></thead><tbody>#{rows}</tbody></table><p class="note">Enrolled means the device's key was approved. It does not say whether the device is reachable. Connection is unknown until the server has a supported presence reading.</p></section>)
-      end
-
     agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
-    invitation_label = invitation_label(agent_only?, false)
+    hosted? = Keyword.get(chrome, :hosted, false)
 
     invitation_action =
       if is_binary(new_request_id) do
         new_invitation_form(new_request_id, invitation_label(agent_only?, true))
       else
-        invitation_form(invitation_label)
+        invitation_form(invitation_label(agent_only?, false))
       end
 
-    connection_steps = device_connection_steps(chrome, agent_only?, invitation_action)
+    waiting_card =
+      if waiting == [] do
+        ""
+      else
+        ~s(<section class="card wait" aria-labelledby="waiting-heading"><div class="card-h"><h2 id="waiting-heading">Waiting for your approval</h2></div><ul class="rows" style="margin-top:12px">) <>
+          Enum.map_join(waiting, &waiting_row(&1, person_name)) <> ~s(</ul></section>)
+      end
+
+    open_rename = Keyword.get(page, :open_rename)
+
+    list_card =
+      if devices == [] do
+        ~s(<section class="card"><div class="empty"><p><b style="font-weight:500">No devices yet</b></p><p class="muted small">Devices and agent connections appear here once they’re approved for your account.</p></div></section>)
+      else
+        rows =
+          devices
+          |> Enum.with_index(1)
+          |> Enum.map_join(fn {device, index} -> device_row(device, index, person_name, open_rename) end)
+
+        ~s(<section class="card" aria-labelledby="list-heading"><div class="card-h"><h2 id="list-heading">Devices and connections</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>)
+      end
+
+    empty? = devices == [] and waiting == []
+
+    adding =
+      hosted_phone_card(chrome, empty?) <>
+        device_connection_steps(hosted?, agent_only?, invitation_action)
 
     sign_in_action =
       if Keyword.get(chrome, :local_sign_in_code, false) do
-        ~s(<form action="/devices/sign-in-code" method="post"><input type="hidden" name="confirm" value="create_code"><button class="button" type="submit">Create one-time code</button></form><p><a href="/devices/passkey">Set up a passkey</a></p>)
+        ~s(<div class="actions"><form action="/devices/sign-in-code" method="post"><input type="hidden" name="confirm" value="create_code"><button class="btn btn-secondary" type="submit">Create one-time code</button></form><a href="/devices/passkey">Set up a passkey</a></div>)
       else
         ""
       end
 
-    layout(
-      person_name,
-      "Devices",
-      ~s(<header class="page-head"><div><h1>Devices</h1><p>Your devices approved to receive Harklight messages.</p></div>#{sign_in_action}</header>) <>
-        connection_steps <> body,
-      chrome
+    back =
+      case Keyword.get(chrome, :account_url) do
+        url when is_binary(url) -> back_link(url, "Your account")
+        _ -> ""
+      end
+
+    content =
+      back <>
+        ~s(<div class="hk-head"><div><h1>Devices</h1><p class="sub">The devices and agent connections approved for your Harklight account.</p></div>#{sign_in_action}</div>) <>
+        notice(Keyword.get(page, :notice)) <>
+        ~s(<div class="stack">#{waiting_card}#{list_card}#{adding}</div>)
+
+    layout(person_name, "Devices", content, chrome, page: "devices-page", refusal: Keyword.get(page, :refusal), current: "/devices")
+  end
+
+  defp notice(text) when is_binary(text),
+    do: ~s(<div class="banners"><div class="note ok" role="status">#{icon("check")}<div>#{escape(text)}</div></div></div>)
+
+  defp notice(_), do: ""
+
+  defp back_link(href, label),
+    do: ~s(<a class="hk-back" href="#{escape(href)}">#{icon("back")}#{escape(label)}</a>)
+
+  defp device_connection_steps(_hosted?, true, invitation_action) do
+    fold(
+      "Connect an agent",
+      "Create an invitation for the agent, then approve it here.",
+      [
+        ~s(Follow <a href="/components">Agent Install</a> on the computer where your agent runs.),
+        ~s(Create an invitation for the agent. On <strong>Invitation ready</strong>, copy the setup command and run it on that computer.<div>#{invitation_action}</div>),
+        ~s(Back on this page, the agent appears under <strong>Waiting for your approval</strong>. Choose <strong>Review and approve</strong>, match the code shown by setup, check the connection name, then approve the connection.),
+        ~s(Check that the agent appears in the list as <strong>Active</strong>. Answer <strong>Harklight is connected</strong> in your Harklight client and check that setup prints <strong>Connected.</strong>)
+      ]
     )
   end
 
-  defp device_connection_steps(chrome, true, invitation_action) do
-    hosted_phone_section(chrome) <>
-      """
-      <section>
-        <h2>Connect an agent</h2>
-        <ol class="setup-steps">
-          <li>Follow <a href="/components">Agent Install</a> on the computer where your agent runs.</li>
-          <li>Create an invitation for the agent. On <strong>Invitation ready</strong>,
-            copy the setup command and run it on that computer.#{invitation_action}</li>
-          <li>Return to Devices and choose <strong>Review exact request</strong>.
-            Match the code shown by setup, check the connection name, then approve the connection.</li>
-          <li>Check that the agent appears here as <strong>Enrolled</strong>. Answer
-            <strong>Harklight is connected</strong> in your Harklight client and check
-            that setup prints <strong>Connected.</strong></li>
-        </ol>
-      </section>
-      """
+  defp device_connection_steps(true, false, invitation_action) do
+    fold(
+      "Add a device without signing in",
+      "Send the device an invitation link, then approve it here.",
+      invitation_steps("Install the Harklight app on the device you’re adding.", invitation_action)
+    )
   end
 
-  defp device_connection_steps(chrome, false, invitation_action) do
-    if Keyword.get(chrome, :hosted, false) do
-      hosted_phone_section(chrome) <>
-        """
-        <section>
-          <details>
-            <summary>Add a device without signing in</summary>
-            #{invitation_steps("Install the Harklight app on the device you want to add.", invitation_action)}
-          </details>
-        </section>
-        """
-    else
-      """
-      <section>
-        <h2>Connect a device</h2>
-        <p>Use these steps to add a device to the account you’re using now.
-          For a coding agent, see <a href="/components">Agent Install</a>.</p>
-        #{invitation_steps("Install the Harklight app on the device you want to add. Your server administrator can tell you where to get it.", invitation_action)}
-      </section>
-      """
-    end
+  defp device_connection_steps(false, false, invitation_action) do
+    ~s(<section class="card" aria-labelledby="connect-heading"><div class="card-h"><h2 id="connect-heading">Connect a device</h2></div><div class="card-b"><p class="muted">Use these steps to add a device to the account you’re using now. For a coding agent, see <a href="/components">Agent Install</a>.</p><ol class="steps">) <>
+      steps(
+        invitation_steps(
+          "Install the Harklight app on the device you’re adding. Your server administrator can tell you where to get it.",
+          invitation_action
+        )
+      ) <> ~s(</ol></div></section>)
   end
 
-  # Hosted accounts sign in directly in the iPhone app.
-  defp hosted_phone_section(chrome) do
+  defp invitation_steps(install, invitation_action) do
+    [
+      install,
+      ~s(Create an invitation and open its link on that device. Choose <strong>Open in Harklight</strong>, check the server and account the app shows, then join.<div>#{invitation_action}</div>),
+      ~s(Back on this page, the device appears under <strong>Waiting for your approval</strong>. Match the code shown in the app, then approve the connection. It then joins the list above.)
+    ]
+  end
+
+  defp fold(title, sub, items) do
+    ~s(<details class="card fold"><summary class="linkrow"><span><span style="display:block">#{escape(title)}</span><span class="muted small">#{escape(sub)}</span></span>#{icon("chev")}</summary><div class="card-b"><ol class="steps">#{steps(items)}</ol></div></details>)
+  end
+
+  defp steps(items) do
+    items
+    |> Enum.with_index(1)
+    |> Enum.map_join(fn {item, number} -> ~s(<li><i>#{number}</i><div>#{item}</div></li>) end)
+  end
+
+  # Hosted accounts sign in directly in the iPhone app, from the public TestFlight.
+  defp hosted_phone_card(chrome, empty?) do
     if Keyword.get(chrome, :hosted, false) do
-      install =
+      tone = if empty?, do: "btn-primary", else: "btn-secondary"
+
+      button =
         case Keyword.get(chrome, :testflight_url) do
           url when is_binary(url) ->
-            ~s(<a href="#{escape(url)}">Install the Harklight iPhone app with TestFlight</a>)
+            ~s(<a class="btn #{tone}" href="#{escape(url)}">Get the iPhone app#{icon("ext")}</a>)
 
           _ ->
-            "Install the Harklight iPhone app"
+            ~s(<a class="btn #{tone}" href="/account/setup#phone">Get the iPhone app</a>)
         end
 
-      """
-      <section>
-        <h2>Add your iPhone</h2>
-        <p>#{install}, then sign in with your Harklight account.</p>
-        <p>Already have the app? Use the one-tap setup link in <a href="/account/setup#phone">Setup</a>.</p>
-        <p>The iPhone app is optional. If you prefer the web, you don’t need it: Harklight works in <a href="/app/">Harklight Web</a>.</p>
-      </section>
-      """
+      ~s(<section class="card phone-card" aria-labelledby="iphone-heading"><div class="card-h"><h2 id="iphone-heading">Add your iPhone</h2></div><div class="card-b">) <>
+        ~s(<p>Install the Harklight iPhone app from TestFlight, then sign in with your Harklight account.</p>) <>
+        ~s(<p class="muted small">Already have the app? Use the one-tap setup link on <a href="/account/setup#phone">Setup</a>.</p>) <>
+        ~s(<div class="actions">#{button}</div>) <>
+        ~s(<div class="note" role="note">#{icon("info")}<div>The iPhone app is optional. Harklight works in the <a href="/app/">web app</a>.</div></div>) <>
+        ~s(</div></section>)
     else
       ""
     end
   end
 
-  defp invitation_steps(install, invitation_action) do
-    """
-    <ol class="setup-steps">
-      <li>#{install}</li>
-      <li>Create an invitation and open the original link on the device you’re adding.
-        Choose <strong>Open in Harklight</strong>, check the server and account shown
-        in the app, then join.#{invitation_action}</li>
-      <li>Return to Devices and choose <strong>Review exact request</strong>.
-        Match the code shown in the app before approving the connection request.</li>
-      <li>Check that the new device appears here as <strong>Enrolled</strong>.
-        Ask a connected agent to send your account a Harklight message and open it
-        on the new device to confirm it can receive messages.</li>
-    </ol>
-    """
+  defp kind(row) do
+    case Map.get(row, :kind) || Map.get(row, "kind") do
+      kind when is_map_key(@kinds, kind) -> kind
+      _ -> "device"
+    end
   end
+
+  defp agent_kind?(row), do: kind(row) in ["agent", "connector"]
+
+  # Who the row belongs to, only when it is not the signed-in person (the
+  # self-hosted owner's account-wide view).
+  defp other_person(row, person_name) do
+    case row[:person_name] || row["person_name"] do
+      name when is_binary(name) and name != "" and name != person_name -> [escape(name)]
+      _ -> []
+    end
+  end
+
+  defp device_row(device, index, person_name, open_rename) do
+    name = device[:label] || device["label"] || "Unnamed device"
+    label = escape(name)
+    device_id = device[:device_id] || device["device_id"]
+    revoked? = device[:revoked] || device["revoked"]
+    {kind_label, kind_icon} = Map.fetch!(@kinds, kind(device))
+
+    line =
+      Enum.join([kind_label | other_person(device, person_name)] ++ added(device[:added_at]), " · ")
+
+    status = if revoked?, do: ~s(<span class="tag">Removed</span>), else: ~s(<span class="pill ok">Active</span>)
+
+    removable? = device[:can_revoke] == true and is_binary(device_id)
+    gone = if revoked?, do: " gone", else: ""
+
+    {actions, panels} =
+      if removable? do
+        id = escape(device_id)
+        {rename_value, rename_open?} =
+          case open_rename do
+            {^device_id, typed} -> {typed, true}
+            _ -> {name, false}
+          end
+
+        name_label = if agent_kind?(device), do: "Connection name", else: "Device name"
+        hidden = if rename_open?, do: "", else: " hidden"
+        after_refusal = if rename_open?, do: " data-after-refusal", else: ""
+
+        question =
+          if agent_kind?(device),
+            do: "Remove <b>#{label}</b>? Agents using it stop reaching you right away. To use it again, connect it again.",
+            else: "Remove <b>#{label}</b>? It stops getting your Harklight messages right away. To use it again, add it again."
+
+        remove_label = if agent_kind?(device), do: "Remove connection", else: "Remove device"
+
+        menu =
+          ~s(<details class="rowmenu"><summary class="btn btn-secondary btn-sm" aria-label="Actions for #{label}">Actions#{icon("down")}</summary><div class="rowmenu-list">) <>
+            ~s(<a class="item" href="/devices/rename/#{id}" data-rename="rename-#{index}">Rename</a><div class="sep" role="presentation"></div>) <>
+            ~s(<a class="item danger" href="/devices/remove/#{id}" data-confirm="remove-#{index}" aria-label="Remove #{label}">Remove…</a></div></details>)
+
+        panels =
+          ~s(<form method="post" action="/devices/rename/#{id}" class="rename" id="rename-#{index}"#{hidden}><div class="field"><label for="rename-#{index}-name">#{name_label}</label><input type="text" id="rename-#{index}-name" name="name" value="#{escape(rename_value)}" maxlength="200" required autocomplete="off"#{after_refusal}></div><span class="actions"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary" data-rename-cancel>Cancel</button></span></form>) <>
+            ~s(<form method="post" action="/devices/remove/#{id}" class="confirm" id="remove-#{index}" role="group" aria-labelledby="remove-#{index}-q" hidden><input type="hidden" name="confirm" value="remove"><span id="remove-#{index}-q">#{question}</span><span class="actions"><button type="submit" class="btn btn-danger btn-sm">#{remove_label}</button><button type="button" class="btn btn-secondary btn-sm" data-confirm-cancel>Cancel</button></span></form>)
+
+        {menu, panels}
+      else
+        {"", ""}
+      end
+
+    has_menu = if removable?, do: " has-menu", else: ""
+
+    ~s(<li class="member dev#{has_menu}#{gone}"><span class="ini" aria-hidden="true">#{icon(kind_icon)}</span><span class="who"><span><b>#{label}</b><span class="sub2">#{line}</span></span>#{status}</span><span class="acts">#{actions}</span>#{panels}</li>)
+  end
+
+  defp waiting_row(item, person_name) do
+    label = escape(item[:label] || item["label"] || "Unnamed device")
+    code = escape(item[:code] || item["code"] || "")
+    {kind_label, kind_icon} = Map.fetch!(@kinds, kind(item))
+
+    line =
+      Enum.join([kind_label | other_person(item, person_name)] ++ [~s(Code on the device <span class="mono">#{code}</span>)], " · ")
+
+    review =
+      if item[:can_review],
+        do: ~s(<a class="btn btn-primary btn-sm" href="/devices/waiting/#{code}">Review and approve</a>),
+        else: ~s(<span class="muted small">Its account owner approves it</span>)
+
+    ~s(<li class="member dev"><span class="ini" aria-hidden="true">#{icon(kind_icon)}</span><span class="who"><span><b>#{label}</b><span class="sub2">#{line}</span></span></span><span class="acts">#{review}</span></li>)
+  end
+
+  # "Added today", "Added yesterday", "Added Dec 2" or "Added Dec 2, 2025", in UTC.
+  defp added(ms) when is_integer(ms) and ms > 0 do
+    day = ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
+    today = Date.utc_today()
+
+    text =
+      cond do
+        day == today -> "today"
+        day == Date.add(today, -1) -> "yesterday"
+        day.year == today.year -> "#{Calendar.strftime(day, "%b")} #{day.day}"
+        true -> "#{Calendar.strftime(day, "%b")} #{day.day}, #{day.year}"
+      end
+
+    ["Added " <> text]
+  end
+
+  defp added(_), do: []
 
   def one_time_code(person_name, code, chrome) do
     layout(
       person_name,
       "One-time code",
-      ~s(<h1>One-time code</h1><p>Use this code within ten minutes.</p><p><code>#{escape(code)}</code></p><p><a href="/devices">Back to Devices</a></p>),
-      chrome
+      back_link("/devices", "Devices") <>
+        ~s(<section class="card dialog-card"><h1>One-time code</h1><div class="codebox"><span class="eyebrow">Use this code within ten minutes</span><p class="code">#{escape(code)}</p></div></section>),
+      chrome,
+      page: "narrow devices-page",
+      current: "/devices"
     )
   end
 
@@ -217,7 +353,7 @@ defmodule AttentionServer.DashboardView do
         <li>In <a href="/devices">Devices</a>, choose #{invitation_action}.
           On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
           Run the command on the computer running the agent.</li>
-        <li>Return to <a href="/devices">Devices</a> and open <strong>Review exact request</strong>.
+        <li>Return to <a href="/devices">Devices</a> and open <strong>Review and approve</strong>.
           Match the code in the browser to the one printed by setup, check the
           <strong>Connection name</strong> and choose <strong>Approve this connection</strong>.</li>
         <li>Keep setup running and answer <strong>Harklight is connected</strong> in your
@@ -363,20 +499,127 @@ defmodule AttentionServer.DashboardView do
     ~s(<section><h2>#{escape(title)}</h2><p>#{escape(description)}</p>#{version_line}<p><a href="#{escape(path)}">Read the #{escape(name)} skill</a></p></section>)
   end
 
-  def invitation_failure(person, message, action \\ :retry, new_request_id \\ nil, chrome \\ []) do
-    action_form =
-      case action do
-        :retry -> invitation_form("Try again")
-        :new -> new_invitation_form(new_request_id)
-        :none -> ""
-      end
-
-    body =
-      ~s(<h1>Invitation unavailable</h1><section><p>#{escape(message)}</p>#{action_form}</section>) <>
-        ~s(<p><a href="/devices">Back to devices</a></p>)
-
-    layout(person, "Invitation unavailable", body, chrome)
+  @doc """
+  A modal drawn over a page: `title`, `body`, `tone` (`:warn` or `:bad`), an
+  optional `action` (`{:link, label, href}` or `{:post, label, path, fields}`)
+  and `close_href`, where Close leads without JavaScript.
+  """
+  def refusal(title, body, opts \\ []) do
+    %{
+      title: title,
+      body: body,
+      tone: Keyword.get(opts, :tone, :warn),
+      action: Keyword.get(opts, :action),
+      close_href: Keyword.get(opts, :close_href, "/devices")
+    }
   end
+
+  @doc "The modal for a refused or failed approval decision."
+  def approval_refusal(:storage_unavailable, code),
+    do:
+      refusal("Your decision was not saved", "Harklight couldn’t save it just now. The request is still waiting.",
+        tone: :bad,
+        action: {:link, "Try again", "/devices/waiting/" <> code},
+        close_href: "/devices/waiting/" <> code
+      )
+
+  def approval_refusal(:approval_request_changed, _code),
+    do:
+      refusal(
+        "This request is no longer available",
+        "It was already approved or declined, or it timed out. If the device still needs to connect, start again on the device."
+      )
+
+  def approval_refusal(:approval_refused, _code),
+    do:
+      refusal(
+        "This connection was not approved",
+        "Harklight could not approve this request, and nothing was changed. To connect the device, start again on the device.",
+        tone: :bad
+      )
+
+  def approval_refusal(_unverifiable, _code), do: out_of_date()
+
+  defp out_of_date,
+    do:
+      refusal("This page is out of date", "Nothing was changed. Reload the page and try again.",
+        action: {:link, "Reload", "/devices"}
+      )
+
+  @doc """
+  The modal for a refused or failed invitation. `new_request_id` names the
+  request a "Create a new invitation" action starts.
+  """
+  def invitation_refusal(reason, new_request_id, chrome \\ []) do
+    create_new = {:post, "Create a new invitation", "/devices/invitation/new", new_invitation_fields(new_request_id)}
+
+    case reason do
+      :unverified ->
+        out_of_date()
+
+      :recovery ->
+        refusal(
+          "This invitation couldn’t be reopened",
+          "Harklight couldn’t reopen your invitation from this browser. Use the original link if you still have it. Create a new invitation only if you need another link.",
+          action: create_new
+        )
+
+      :expired ->
+        refusal("This invitation has expired", "Create a new one to add the device.", action: create_new)
+
+      :used ->
+        refusal(
+          "This invitation was already used",
+          "Each invitation adds one device. Create a new one to add another.",
+          action: create_new
+        )
+
+      :not_usable ->
+        refusal("This invitation can’t be used", "Create a new one to add the device.", action: create_new)
+
+      :capacity ->
+        refusal(
+          "No more invitations right now",
+          "The limit on open invitations has been reached. Try again once an earlier one has been used or has expired."
+        )
+
+      :forbidden ->
+        if Keyword.get(chrome, :hosted, false) do
+          refusal("Sign in again", "Your access to this account changed. Sign in to continue.",
+            action: {:link, "Sign in", Keyword.get(chrome, :account_url) || "/devices"}
+          )
+        else
+          refusal("Sign in again", "Your owner access changed. Sign in again with a new owner link.")
+        end
+
+      _unavailable ->
+        refusal("The invitation was not created", "Harklight couldn’t create it just now.",
+          tone: :bad,
+          action: {:post, "Try again", "/devices/add", [{"confirm", "invite"}]}
+        )
+    end
+  end
+
+  @doc "The modal for a refused or failed rename or removal of `name`."
+  def connection_refusal(:not_found, name, _operation),
+    do: refusal("#{name} is no longer connected", "It was already removed, so there was nothing to change.")
+
+  def connection_refusal(:invalid_name, name, :rename),
+    do:
+      refusal(
+        "That name can’t be used",
+        "A name needs at least one character and at most 200. #{name} keeps its name for now."
+      )
+
+  def connection_refusal(_failed, name, {:remove, id}),
+    do:
+      refusal("#{name} was not removed", "Harklight couldn’t save the change just now. Nothing was changed.",
+        tone: :bad,
+        action: {:post, "Try again", "/devices/remove/" <> id, [{"confirm", "remove"}]}
+      )
+
+  def connection_refusal(_failed, name, _rename),
+    do: refusal("#{name} was not renamed", "Harklight couldn’t save the change just now. Nothing was changed.", tone: :bad)
 
   def invitation(person, invitation, new_request_id, chrome \\ []) do
     join_url = invitation["join_url"] || ""
@@ -391,106 +634,108 @@ defmodule AttentionServer.DashboardView do
       if Keyword.get(chrome, :agent_enrollment_only, false) do
         ~s(<p>This invitation connects an Agent. Share or copy the invitation, then use the setup command below.</p>)
       else
-        ~s(<h2>Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Devices. The account owner must approve that request separately.</p>)
+        ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Devices. The account owner must approve that request separately.</p>)
       end
 
     body =
-      ~s(<h1>Invitation ready</h1>) <>
-        ~s(<section><h2>Destination</h2><p>This invitation configures the Harklight server and account for you. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>#{instructions}<label for="tappable-link">Tappable invitation link</label><input id="tappable-link" readonly value="#{tappable}" style="width:100%"><p><button class="button" id="share-invitation" type="button">Share invitation</button> <button class="button" id="copy-invitation" type="button">Copy tappable link</button></p><label for="join-link">Full invitation for Paste</label><input id="join-link" readonly value="#{link}" style="width:100%"><p><button class="button" id="copy-full-invitation" type="button">Copy full link</button></p><p id="share-status" role="status" aria-live="polite"></p></section>) <>
-        ~s(<section><h2>Agent CLI setup</h2><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><p><button class="button" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></p></section>) <>
-        ~s(#{new_invitation_form(new_request_id)}<p><a href="/devices">Back to devices</a></p><script src="/invitation-share.js" defer></script>)
+      back_link("/devices", "Devices") <>
+        ~s(<section class="card dialog-card"><h1>Invitation ready</h1>) <>
+        ~s(<h2 class="h">Destination</h2><p>This invitation configures the Harklight server and account for you. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>#{instructions}) <>
+        ~s(<div class="field"><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" type="text" readonly value="#{tappable}"></div><div class="actions"><button class="btn btn-primary" id="share-invitation" type="button">Share invitation</button><button class="btn btn-secondary" id="copy-invitation" type="button">Copy tappable link</button></div>) <>
+        ~s(<div class="field"><label for="join-link">Full invitation for Paste</label><input id="join-link" type="text" readonly value="#{link}"></div><div class="actions"><button class="btn btn-secondary" id="copy-full-invitation" type="button">Copy full link</button></div><p class="muted small" id="share-status" role="status" aria-live="polite"></p>) <>
+        ~s(<h2 class="h">Agent CLI setup</h2><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><div class="actions"><button class="btn btn-secondary" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></div>) <>
+        ~s(<div class="actions">#{new_invitation_form(new_request_id)}</div></section><script src="/invitation-share.js" defer></script>)
 
-    layout(person, "Invitation ready", body, chrome)
+    layout(person, "Invitation ready", body, chrome, page: "narrow devices-page", current: "/devices")
   end
 
-  def approval_failure(person, message, chrome) do
-    body =
-      ~s(<h1>Request not updated</h1><section><p role="alert">#{escape(message)}</p><p><a href="/devices">Back to Devices</a></p></section>)
-
-    layout(person, "Request not updated", body, chrome)
-  end
-
-  def review_pending(person, code, request, chrome \\ []) do
+  def review_pending(person, code, request, chrome \\ [], page \\ []) do
     key = request[:key]
     deadline = request[:expires_at]
     escaped_code = escape(code)
-    escaped_key = escape(key)
+    name = request[:label]
+
+    asking =
+      if is_binary(name) and name != "",
+        do: ~s(<strong>#{escape(name)}</strong> is),
+        else: "A device is"
 
     body =
-      ~s(<h1>Approve this connection?</h1>) <>
-        ~s(<section><p>Joins as: #{escape(person)}</p><p>Code on device: <strong>#{escaped_code}</strong></p>#{closes(deadline)}<details><summary>Exact device key</summary><code>#{escaped_key}</code></details></section>) <>
-        ~s(<section>) <>
-        action_form(code, "approve", key, deadline, "Approve this connection", {:name, request[:label] || ""}) <>
-        action_form(code, "decline", key, deadline, "Decline") <>
-        ~s(</section><p><a href="/devices">Back to devices</a></p>)
+      back_link("/devices", "Devices") <>
+        ~s(<section class="card dialog-card"><h1>Approve this connection?</h1>) <>
+        ~s(<p>#{asking} asking to connect to your Harklight account, #{escape(person)}.</p>) <>
+        ~s(<div class="codebox"><span class="eyebrow">Code on the device</span><p class="code">#{escaped_code}</p><p class="muted small">Approve only if the device or its setup shows this same code.</p></div>) <>
+        ~s(<form action="/devices/waiting/#{escaped_code}/approve" method="post">#{decision_fields(key, deadline)}) <>
+        ~s(<div class="field"><label for="label">Connection name</label><input id="label" name="label" type="text" autocomplete="off" maxlength="200" value="#{escape(name || "")}" aria-describedby="label-hint"><span class="hint" id="label-hint">#{@help}</span></div>) <>
+        ~s(<div class="actions"><button class="btn btn-primary" type="submit">Approve this connection</button><button class="btn btn-secondary" type="submit" form="decline-form">Decline</button></div></form>) <>
+        ~s(<form id="decline-form" action="/devices/waiting/#{escaped_code}/decline" method="post" hidden>#{decision_fields(key, deadline)}</form>) <>
+        closes(deadline) <>
+        ~s(<details class="keyfold"><summary>Connection key</summary><code>#{escape(key)}</code></details></section>)
 
-    layout(person, "Review connection", body, chrome)
+    layout(person, "Approve this connection?", body, chrome,
+      page: "narrow devices-page",
+      refusal: Keyword.get(page, :refusal),
+      current: "/devices"
+    )
   end
 
+  defp decision_fields(key, deadline),
+    do: ~s(<input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">)
+
+  @doc "The page Remove… opens without JavaScript."
   def remove_device_confirmation(person, device, chrome \\ []) do
-    label = escape(device[:label] || device["label"] || "Unnamed device")
+    name = device[:label] || device["label"] || "Unnamed device"
+    label = escape(name)
     device_id = escape(device[:device_id] || device["device_id"] || "")
+    agent? = agent_kind?(device)
+
+    effect =
+      if agent?,
+        do: "Agents using it stop reaching you right away. To use it again, connect it again.",
+        else: "It stops getting your Harklight messages right away. To use it again, add it again."
 
     body =
-      ~s(<h1>Remove this device?</h1>) <>
-        ~s(<section><p>Device: <strong>#{label}</strong></p><p>Key fingerprint: <code class="fingerprint">#{device_id}</code></p><p class="notice" role="alert">Removal is permanent. To use this device again, you must enroll it again.</p><form action="/devices/remove/#{device_id}" method="post"><input type="hidden" name="confirm" value="remove"><button class="button danger" type="submit">Remove device permanently</button></form></section>) <>
-        ~s(<p><a href="/devices">Cancel and return to devices</a></p>)
+      back_link("/devices", "Devices") <>
+        ~s(<section class="card dialog-card"><h1>Remove #{label}?</h1><p>#{effect}</p>) <>
+        ~s(<form action="/devices/remove/#{device_id}" method="post" class="actions"><input type="hidden" name="confirm" value="remove"><button class="btn btn-danger" type="submit">#{if agent?, do: "Remove connection", else: "Remove device"}</button><a class="btn btn-secondary" href="/devices">Cancel</a></form></section>)
 
-    layout(person, "Remove device", body, chrome)
+    layout(person, "Remove #{name}?", body, chrome, page: "narrow devices-page", current: "/devices")
   end
 
-  defp action_form(code, action, key, deadline, label, name_field \\ nil) do
-    name_input =
-      case name_field do
-        {:name, value} ->
-          ~s(<label for="label">Connection name</label><input id="label" name="label" type="text" autocomplete="off" value="#{escape(value)}" aria-describedby="label-hint"><p id="label-hint">Names this connection, the device or agent tool you're approving. Several agents can share one connection, and each picks its own name on its messages.</p>)
+  @doc "The page Rename opens without JavaScript."
+  def rename_device(person, device, chrome \\ []) do
+    name = device[:label] || device["label"] || "Unnamed device"
+    device_id = escape(device[:device_id] || device["device_id"] || "")
+    name_label = if agent_kind?(device), do: "Connection name", else: "Device name"
 
-        nil ->
-          ""
-      end
+    body =
+      back_link("/devices", "Devices") <>
+        ~s(<section class="card dialog-card"><h1>Rename #{escape(name)}</h1>) <>
+        ~s(<form action="/devices/rename/#{device_id}" method="post"><div class="field"><label for="rename-name">#{name_label}</label><input type="text" id="rename-name" name="name" value="#{escape(name)}" maxlength="200" required autocomplete="off"></div>) <>
+        ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/devices">Cancel</a></div></form></section>)
 
-    ~s(<form action="/devices/waiting/#{escape(code)}/#{action}" method="post"><input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">#{name_input}<button class="button" type="submit">#{escape(label)}</button></form>)
+    layout(person, "Rename #{name}", body, chrome, page: "narrow devices-page", current: "/devices")
   end
 
   defp invitation_form(label) do
-    ~s(<form action="/devices/add" method="post"><input type="hidden" name="confirm" value="invite"><button class="button" type="submit">#{escape(label)}</button></form>)
+    ~s(<form action="/devices/add" method="post"><input type="hidden" name="confirm" value="invite"><button class="btn btn-secondary" type="submit">#{escape(label)}</button></form>)
   end
 
   defp new_invitation_form(request_id, label \\ "Start a new invitation") do
-    ~s(<form action="/devices/invitation/new" method="post"><input type="hidden" name="confirm" value="new_invitation"><input type="hidden" name="request_id" value="#{escape(request_id)}"><button class="button" type="submit">#{escape(label)}</button></form>)
+    fields = Enum.map_join(new_invitation_fields(request_id), &hidden_field/1)
+    ~s(<form action="/devices/invitation/new" method="post">#{fields}<button class="btn btn-secondary" type="submit">#{escape(label)}</button></form>)
   end
 
-  defp device_row(device) do
-    label = escape(device[:label] || device["label"] || "Unnamed device")
-    person = escape(device[:person_name] || device["person_name"] || "")
-    device_id = device[:device_id] || device["device_id"]
-    status = if device[:revoked] || device["revoked"], do: "Revoked", else: "Enrolled"
+  defp new_invitation_fields(request_id),
+    do: [{"confirm", "new_invitation"}, {"request_id", request_id}]
 
-    action =
-      if device[:can_revoke] == true and is_binary(device_id) do
-        ~s(<a class="button" href="/devices/remove/#{escape(device_id)}" aria-label="Remove #{label}">Remove</a>)
-      else
-        ""
-      end
+  defp hidden_field({name, value}),
+    do: ~s(<input type="hidden" name="#{escape(name)}" value="#{escape(value)}">)
 
-    ~s(<tr><td>#{label}</td><td>#{person}</td><td>#{status}</td><td>Unknown</td><td>#{action}</td></tr>)
+  defp closes(deadline) when is_integer(deadline) do
+    time = deadline |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%-I:%M %p")
+    ~s(<p class="muted small" style="margin-top:18px">This request closes at #{escape(time)} UTC.</p>)
   end
-
-  defp waiting_row(item) do
-    label = escape(item[:label] || item["label"] || "Unnamed device")
-    person = escape(item[:person_name] || item["person_name"] || "")
-    code = escape(item[:code] || item["code"] || "")
-
-    review =
-      if item[:can_review],
-        do: ~s(<a href="/devices/waiting/#{code}">Review exact request</a>),
-        else: "Current person owner approval required"
-
-    ~s(<li><span>#{label} · #{person}</span><span>Code on device: #{code}</span><span>#{review}</span></li>)
-  end
-
-  defp closes(deadline) when is_integer(deadline),
-    do: ~s(<p>Closes: #{escape(time(deadline))}</p>)
 
   defp closes(_), do: ""
 
@@ -502,55 +747,143 @@ defmodule AttentionServer.DashboardView do
 
   defp time(_), do: "unknown time"
 
-  # `chrome` adds hosted-only navigation: `:account_url` links the hosted
-  # account page and `:sign_out` shows the Sign out control. Without it the
-  # page is exactly the self-hosted page.
-  defp layout(person_name, title, content, chrome) do
-    account_link =
-      case Keyword.get(chrome, :account_url) do
-        url when is_binary(url) -> ~s(<a href="#{escape(url)}">Account</a>)
-        _ -> ""
+  defp refusal_modal(nil), do: ""
+
+  defp refusal_modal(%{} = refusal) do
+    close_href = escape(refusal.close_href)
+    tone = if refusal.tone == :bad, do: " bad", else: ""
+
+    action =
+      case refusal.action do
+        {:link, label, href} ->
+          ~s(<a class="btn btn-primary" href="#{escape(href)}" data-modal-primary>#{escape(label)}</a>)
+
+        {:post, label, path, fields} ->
+          ~s(<form method="post" action="#{escape(path)}" class="actions">#{Enum.map_join(fields, &hidden_field/1)}<button type="submit" class="btn btn-primary" data-modal-primary>#{escape(label)}</button></form>)
+
+        nil ->
+          ""
+      end
+
+    ~s(<div class="scrim" data-refusal><div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="refusal-title" aria-describedby="refusal-body" tabindex="-1"><div class="modal-t"><span class="modal-ic#{tone}">#{icon("alert")}</span><h2 id="refusal-title">#{escape(refusal.title)}</h2></div><p id="refusal-body">#{escape(refusal.body)}</p><div class="actions">#{action}<a class="btn btn-secondary" href="#{close_href}" data-modal-close>Close</a></div></div></div>)
+  end
+
+  defp icon(name), do: ~s(<svg class="ic" aria-hidden="true"><use href="#i-#{name}"/></svg>)
+
+  @icons ~s(<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">) <>
+           ~s(<symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.8-5.2"/></symbol>) <>
+           ~s(<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5"/><path d="M12 17.2v.1"/></symbol>) <>
+           ~s(<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.8v.1"/></symbol>) <>
+           ~s(<symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></symbol>) <>
+           ~s(<symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>) <>
+           ~s(<symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>) <>
+           ~s(<symbol id="i-ext" viewBox="0 0 24 24"><path d="M8 16 17 7"/><path d="M9.5 7H17v7.5"/></symbol>) <>
+           ~s(<symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.2h2"/></symbol>) <>
+           ~s(<symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6.5 8h11v3a5.5 5.5 0 0 1-11 0V8Z"/><path d="M12 16.5V21"/></symbol>) <>
+           ~s(<symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M13 14.8h3.5"/></symbol>) <>
+           ~s(</svg>)
+
+  # Every dashboard page uses Harklight's account-pages design: dark by
+  # default, light when the browser asks. `chrome` adds the hosted-only parts:
+  # `:account_url` (the Hosted account, the brand and back links), `:nav`
+  # (Hosted's main navigation, `[{label, href}]`) and `:sign_out`. Without it
+  # the page is the self-hosted page with the Server's own links.
+  defp layout(person_name, title, content, chrome, opts \\ []) do
+    hosted? = Keyword.get(chrome, :hosted, false)
+    current = Keyword.get(opts, :current)
+
+    links =
+      if hosted? do
+        Keyword.get(chrome, :nav, [])
+      else
+        [{"Devices", "/devices"}, {"Setup", "/components"}] ++
+          if(Keyword.get(chrome, :prioritization) == true, do: [{"Prioritization", "/prioritization"}], else: [])
+      end
+
+    nav =
+      if links == [] do
+        ""
+      else
+        items =
+          Enum.map_join(links, fn {label, href} ->
+            current_attr = if href == current or URI.parse(href).path == current, do: ~s( aria-current="page"), else: ""
+            ~s(<a href="#{escape(href)}"#{current_attr}>#{escape(label)}</a>)
+          end)
+
+        ~s(<nav class="hk-nav" aria-label="Main">#{items}</nav>)
       end
 
     sign_out =
       if Keyword.get(chrome, :sign_out) == true,
         do:
-          ~s(<form action="/sign-out" method="post"><input type="hidden" name="confirm" value="sign_out"><button class="button" type="submit">Sign out</button></form>),
+          ~s(<form action="/sign-out" method="post"><input type="hidden" name="confirm" value="sign_out"><button class="btn btn-quiet" type="submit">Sign out</button></form>),
         else: ""
 
-    prioritization_link =
-      if Keyword.get(chrome, :prioritization) == true,
-        do: ~s(<a href="/prioritization">Prioritization</a>),
+    brand_href = escape(Keyword.get(chrome, :account_url) || "/devices")
+
+    fonts =
+      if hosted?,
+        do: ~s(<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400&display=swap" rel="stylesheet">),
         else: ""
 
-    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}<style>#{css()}</style></head><body><div class="shell"><aside>#{DashboardBrand.lockup()}<nav><a href="/devices">Devices</a><a href="/components">Setup</a>#{prioritization_link}#{account_link}</nav><div class="account">#{escape(person_name)}#{sign_out}</div></aside><main>#{content}</main></div></body></html>)
+    page_class = Keyword.get(opts, :page, "legacy")
+
+    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}#{fonts}<style>#{css()}</style></head>) <>
+      ~s(<body class="hk">#{@icons}<header class="hk-top"><a class="hk-brand" href="#{brand_href}">#{DashboardBrand.picture()}</a>#{nav}<div class="hk-who"><span>Signed in as #{escape(person_name)}</span>#{sign_out}</div></header>) <>
+      ~s(<main class="hk-page #{page_class}">#{content}</main>#{refusal_modal(Keyword.get(opts, :refusal))}<script src="/dashboard.js" defer></script></body></html>)
   end
 
-  defp css do
-    base_css() <>
-      ".notice{padding:12px;background:#fff3d8;border-radius:8px}" <>
-      ".notice[role=alert]{color:#6b1717;background:#fff0ef}" <>
-      ".button:disabled{opacity:.6;cursor:not-allowed}" <>
-      ".button.danger{background:#a12828}" <>
-      ".fingerprint{overflow-wrap:anywhere;word-break:break-word}" <>
-      "label{display:block;margin-top:18px;font-weight:600}" <>
-      "input,select{box-sizing:border-box;width:100%;max-width:620px;padding:10px;margin-top:6px;font:inherit;border:1px solid #b9c2cd;border-radius:6px}" <>
-      "main{box-sizing:border-box;max-width:100%;min-width:0}" <>
-      ".status.version{text-transform:none;letter-spacing:normal}" <>
-      ".install-command{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}" <>
-      ".install-command pre,.wrapped-command{box-sizing:border-box;width:100%;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f6f8;border:1px solid #dce1e7;border-radius:8px;padding:14px;margin:0}" <>
-      ".install-command code,.wrapped-command code{font:14px ui-monospace,SFMono-Regular,monospace}" <>
+  @hk_styles_path Path.expand("../../priv/dashboard/hk_styles.css", __DIR__)
+  @external_resource @hk_styles_path
+  # Harklight's account-pages stylesheet, as Hosted serves it.
+  @hk_styles File.read!(@hk_styles_path)
+
+  defp css, do: @hk_styles <> server_css()
+
+  # The Server's additions: its top-bar links, the folding card and numbered
+  # steps on Devices, and the Setup and Prioritization pages' older markup.
+  defp server_css do
+    ".hk-nav{display:flex;flex-wrap:wrap;gap:6px 22px;margin:0 auto 0 28px;font-size:.9375rem}" <>
+      ".hk-nav a{color:var(--muted);text-decoration:none;padding:4px 0;border-bottom:2px solid transparent}" <>
+      ".hk-nav a:hover{color:var(--fg)}" <>
+      ".hk-nav a[aria-current]{color:var(--fg);font-weight:600;border-bottom-color:var(--amber)}" <>
+      ".hk .fold > summary{list-style:none;cursor:pointer;border-radius:12px}" <>
+      ".hk .fold > summary::-webkit-details-marker{display:none}" <>
+      ".hk .fold > summary svg.ic{transition:transform .15s}" <>
+      ".hk .fold[open] > summary{border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}" <>
+      ".hk .fold[open] > summary svg.ic{transform:rotate(90deg)}" <>
+      ".hk .steps > li{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 12px;padding:18px 0;border-top:1px solid var(--line)}" <>
+      ".hk .steps > li > i{font:300 1.75rem/1 var(--serif);font-style:normal;color:var(--muted)}" <>
+      ".hk .steps > li:first-child{border-top:0;padding-top:4px}.hk .steps > li:last-child{padding-bottom:4px}" <>
+      ".hk .steps .btn{margin-top:12px}.hk .steps strong{font-weight:600}" <>
+      ".hk .card-b > p.muted + .steps{margin-top:10px}" <>
+      ".hk-head .actions a{font-size:.875rem}" <>
+      ".hk .dialog-card h2.h{margin-top:22px}.hk .dialog-card h2.h + p{margin-top:8px}" <>
+      ".hk .dialog-card .actions + .field{margin-top:20px}.hk .dialog-card .field + .actions{margin-top:12px}" <>
+      ".hk .dialog-card pre{margin:8px 0 0}" <>
+      ".hk .invitation-destination{overflow-wrap:anywhere}" <>
+      ".hk .wrapped-command,.hk .install-command pre{box-sizing:border-box;width:100%;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:14px;margin:0}" <>
+      ".hk .wrapped-command code,.hk .install-command code{font:14px ui-monospace,SFMono-Regular,monospace}" <>
       ".install-command code .brew-namespace{white-space:nowrap}" <>
-      ".invitation-destination{overflow-wrap:anywhere}@media(max-width:680px){nav{flex-wrap:wrap}}" <>
-      ".reference-heading{margin:32px 0 0}.setup-steps{padding-left:24px}.setup-steps>li+li{margin-top:12px}.install-command{margin-top:8px}" <>
+      ".install-command{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:8px}" <>
       ".install-command .button{justify-self:start;margin:0}" <>
-      ".copy-status{min-height:1.25em;color:#5f6874;font-size:14px;margin:0}"
+      ".copy-status{min-height:1.25em;color:var(--muted);font-size:14px;margin:0}" <>
+      ".status.version{text-transform:none;letter-spacing:normal}" <>
+      ".hk .legacy section{margin-top:16px;padding:18px 22px 20px;border:1px solid var(--line);border-radius:12px;background:var(--raised)}" <>
+      ".hk .legacy h1{margin:0}.hk .legacy h2{font:400 1.3rem/1.3 var(--serif);letter-spacing:-.01em;margin:0 0 8px}" <>
+      ".hk .legacy .reference-heading{margin:32px 0 0}" <>
+      ".hk .legacy p{margin:8px 0 0}.hk .legacy section > p:first-child,.hk .legacy h2 + p{margin-top:0}" <>
+      ".hk .legacy .page-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:14px 24px;margin-bottom:8px}" <>
+      ".hk .legacy .page-head p{color:var(--muted)}" <>
+      ".hk .legacy .setup-steps{padding-left:24px;list-style:decimal}.hk .legacy .setup-steps>li+li{margin-top:12px}" <>
+      ".hk .legacy .button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border:1px solid var(--line-strong);border-radius:8px;background:transparent;color:var(--fg);font:500 .9375rem/1.2 var(--sans);cursor:pointer;white-space:nowrap}" <>
+      ".hk .legacy .button:hover{background:var(--hover)}.hk .legacy form .button{margin-top:16px}" <>
+      ".hk .legacy label{margin:16px 0 6px}" <>
+      ".hk .legacy .status{display:inline-block;color:var(--muted);font-size:14px;margin:0}" <>
+      ".hk .legacy .notice{padding:12px 16px;border:1px solid var(--edge-warn);border-radius:12px;background:var(--tint-warn)}" <>
+      ".hk .legacy code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" <>
+      "@media (max-width: 760px){.hk-top{flex-wrap:wrap}.hk-nav{order:3;width:100%;margin:2px 0 0}}"
   end
-
-  defp base_css do
-    "body{margin:0;background:#f5f6f8;color:#202632;font:16px system-ui,-apple-system,sans-serif}.shell{display:flex;min-height:100vh}aside{width:210px;background:white;border-right:1px solid #dce1e7;padding:28px;display:flex;flex-direction:column;gap:32px}nav{display:grid;gap:12px}a{color:#1265b0;text-decoration:none}.account{margin-top:auto;color:#5f6874;font-size:14px}main{width:min(100%,900px);padding:40px}.page-head{display:flex;justify-content:space-between;align-items:center;gap:20px}h1{margin:0}h2{font-size:18px}.page-head p,.note{color:#5f6874}.status{display:inline-block;color:#5f6874;font-size:14px;text-transform:uppercase;letter-spacing:.04em;margin:0}.button{background:#1465b5;color:white;border:0;border-radius:20px;padding:10px 18px;white-space:nowrap;font:inherit;cursor:pointer}section{background:white;border:1px solid #dce1e7;border-radius:14px;padding:20px;margin-top:24px}.empty{max-width:480px}.waiting{list-style:none;padding:0}.waiting li{display:flex;gap:20px;justify-content:space-between;border-top:1px solid #e7e9ed;padding:12px 0}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:12px;border-bottom:1px solid #e7e9ed}th{color:#5f6874;font-size:14px}@media(max-width:680px){.shell{display:block}aside{width:auto;gap:12px;padding:16px}nav{display:flex;gap:20px}.account{margin:0}main{padding:20px}.page-head,.waiting li{display:block}.button{display:inline-block;margin-top:10px}}"
-  end
-
   defp escape(value) do
     value
     |> to_string()

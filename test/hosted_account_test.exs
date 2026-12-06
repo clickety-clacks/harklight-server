@@ -1558,13 +1558,14 @@ defmodule AttentionServer.HostedAccountTest do
     } do
       page = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(addressed)
       assert page.status == 200
-      assert page.resp_body =~ ~s(<a href="#{@origin}/account">Account</a>)
+      assert page.resp_body =~ ~s(<a class="hk-back" href="#{@origin}/account">)
+      assert page.resp_body =~ "Your account</a>"
       assert page.resp_body =~ ~s(<form action="/sign-out" method="post">)
       assert page.resp_body =~ "Sign out"
 
       # The account link is the hosted side's; without an address none is rendered.
       page = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(hosted)
-      refute page.resp_body =~ "Account</a>"
+      refute page.resp_body =~ "Your account</a>"
       assert page.resp_body =~ "Sign out"
 
       # Self-hosted: no hosted redirect or chrome, and sign-out returns to local help.
@@ -1572,7 +1573,7 @@ defmodule AttentionServer.HostedAccountTest do
       own = "/devices" |> secure_get("plain-session") |> DashboardReadHTTP.call(plain)
       assert own.status == 200
       refute own.resp_body =~ "Sign out"
-      refute own.resp_body =~ "Account</a>"
+      refute own.resp_body =~ "Your account</a>"
       refute own.resp_body =~ "/sign-out"
       sign_out = sign_out_post(plain, "https://www.example.com", "plain-session")
       assert sign_out.status == 303
@@ -1608,7 +1609,7 @@ defmodule AttentionServer.HostedAccountTest do
         form_post(hosted, "/devices/invitation/new", request_id, @origin, "hosted-session")
 
       assert failure.status == 403
-      assert failure.resp_body =~ "Your access changed."
+      assert failure.resp_body =~ "Your access to this account changed."
       assert failure.resp_body =~ "Alice"
       refute failure.resp_body =~ "owner"
 
@@ -1678,7 +1679,7 @@ defmodule AttentionServer.HostedAccountTest do
       accepted =
         form_post(hosted, "/devices/invitation/new", request_id(), @origin, "hosted-session")
 
-      assert accepted.resp_body =~ "Your access changed."
+      assert accepted.resp_body =~ "Your access to this account changed."
 
       refused =
         form_post(
@@ -1690,7 +1691,7 @@ defmodule AttentionServer.HostedAccountTest do
         )
 
       assert refused.status == 403
-      assert refused.resp_body =~ "could not be verified"
+      assert refused.resp_body =~ "This page is out of date"
 
       resolve = fn token ->
         %{
@@ -1730,7 +1731,7 @@ defmodule AttentionServer.HostedAccountTest do
       foreign =
         form_post(plain, "/devices/invitation/new", request_id(), @origin, "plain-session")
 
-      assert foreign.resp_body =~ "could not be verified"
+      assert foreign.resp_body =~ "This page is out of date"
 
       join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
       assert join.resp_body =~ "approve that request separately."
