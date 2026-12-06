@@ -77,7 +77,9 @@ defmodule AttentionServer.ClientAPI.Router do
   Options:
 
   - `relay` (required)
-  - `auth`: `:device`, or `{:browser, backend, expected_origin}`
+  - `auth`: `:device`, `:connector` (the Hosted loopback listener: a
+    connector grant's agent connection, named by `Harklight-Connector-Grant`),
+    or `{:browser, backend, expected_origin}`
   - `deployment_mode`: `:self_hosted` or `:saas` for explicit PostgreSQL device reads
   - `routes`: route modules, replacing `@route_modules` (tests)
   - `max_in_flight`: concurrent non-stream requests before `503 retry_later`
@@ -511,6 +513,9 @@ defmodule AttentionServer.ClientAPI.Router do
         |> close_after_device_refusal(opts.auth)
         |> Errors.send_error("unauthorized")
 
+      {:error, :grant_revoked} ->
+        Errors.send_error(conn, "grant_revoked")
+
       {:error, :unavailable} ->
         Errors.send_error(conn, "retry_later")
     end
@@ -524,6 +529,12 @@ defmodule AttentionServer.ClientAPI.Router do
 
   defp authenticate(conn, %{auth: :device, relay: relay}) do
     Auth.device(conn, relay)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  defp authenticate(conn, %{auth: :connector, relay: relay}) do
+    Auth.connector(conn, relay)
   catch
     :exit, _reason -> {:error, :unavailable}
   end
@@ -678,6 +689,7 @@ defmodule AttentionServer.ClientAPI.Router do
   end
 
   defp auth_option(:device), do: :device
+  defp auth_option(:connector), do: :connector
 
   defp auth_option({:browser, backend, origin}) when is_binary(origin) or is_nil(origin),
     do: {:browser, backend, origin}

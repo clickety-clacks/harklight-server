@@ -1069,7 +1069,7 @@ Silent sync pushes omit both members.
                             "already_retracted", "already_closed", "not_answered", "idempotency_conflict", "precondition_failed",
                             "cursor_expired", "unauthorized", "forbidden", "retry_later",
                             "storage_unavailable", "internal_error", "payload_too_large", "unsupported",
-                            "account_paused"] },
+                            "account_paused", "grant_revoked"] },
         "field": { "type": "string" },
         "retryable": { "type": "boolean" },
         "request_id": { "$ref": "#/$defs/OpaqueId" },
@@ -1101,6 +1101,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `idempotency_conflict` | 409 | false | Same key, different request (`operation_conflict`) |
 | `precondition_failed` | 412 | false | `If-Match` does not match. Also a superseded push `revision` (`stale_push_binding`). |
 | `cursor_expired` | 410 | false | `after` is older than retention |
+| `grant_revoked` | 410 | false | Hosted loopback only: the `Harklight-Connector-Grant` named a revoked connector grant |
 | `payload_too_large` | 413 | false | Body or file over the limit (`too_large`, `upload_cap_exceeded`) |
 | `unsupported` | 400 | false | The server does not serve this here: push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a registered agent's answer |
 | `internal_error` | 500 | false | An unexpected server fault during request handling, projection, or rendering. Includes `Request-Id` and has no `Retry-After`. |
