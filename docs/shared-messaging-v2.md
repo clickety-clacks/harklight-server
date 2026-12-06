@@ -229,6 +229,9 @@ SharedAnswerChange = {rev: Rev, kind: "answer", data: {item_id: OpaqueId,
 ```
 
 Person and Agent answer terminal extensions apply only to state answered.
+Both build on Terminal and AgentTerminal, so a UI/1 answer sent with
+`selections` (features.ui1_selections) carries them in every answer
+terminal, including each `answers[]` entry.
 Non-answer terminals use the existing schema and carry no answer identity.
 In a shared advisory add `people: Speaker[]` for the subjects of a grouped
 personal reminder. A shared send request uses the existing sender, session,

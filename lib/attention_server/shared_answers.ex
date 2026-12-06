@@ -8,10 +8,12 @@ defmodule AttentionServer.SharedAnswers do
     with :ok <- answer_precondition(engine, record, recipient, person, revision),
          {:ok, raw, outcome} <- format_answer(record.message, value) do
       id = answer_id(record.id, person, revision)
-      answer = %{
-        id: id, shared_id: record.id, person: person, request_revision: revision,
-        at_ms: at, speaker: PeopleProfiles.speaker(engine, person), raw: raw, outcome: outcome
-      }
+      answer =
+        %{
+          id: id, shared_id: record.id, person: person, request_revision: revision,
+          at_ms: at, speaker: PeopleProfiles.speaker(engine, person), raw: raw, outcome: outcome
+        }
+        |> put_selections(value)
 
       {:ok, put_answer(engine, record, recipient, answer), id}
     end
@@ -164,7 +166,20 @@ defmodule AttentionServer.SharedAnswers do
       "speaker" => answer.speaker, "answer" => answer.outcome,
       "by_this_person" => answer.speaker["kind"] == "person" and answer.person == viewer
     }
+    |> with_selections(answer)
   end
+
+  # UI/1 selections (features.ui1_selections), under a string key so an older
+  # Server can still read the stored answer.
+  defp put_selections(answer, {:result, _value, selections}),
+    do: Map.put(answer, "selections", selections)
+
+  defp put_selections(answer, _value), do: answer
+
+  defp with_selections(terminal, %{"selections" => selections}),
+    do: Map.put(terminal, "selections", selections)
+
+  defp with_selections(terminal, _answer), do: terminal
 
   def sender_terminal(answer) do
     delivery = Map.merge(%{"delivered" => Map.get(answer, :served, false)}, Map.get(answer, :handoff, %{}))
@@ -172,6 +187,7 @@ defmodule AttentionServer.SharedAnswers do
       "state" => "answered", "at_ms" => answer.at_ms, "answer_id" => answer.id,
       "speaker" => answer.speaker, "outcome" => answer.outcome, "delivery" => delivery
     }
+    |> with_selections(answer)
 
     case answer.raw do
       :absent -> result
@@ -242,6 +258,8 @@ defmodule AttentionServer.SharedAnswers do
 
   defp format_answer(%{"answer_ui" => %{"schema" => "attention-client.ui/1"}}, {:result, value}),
     do: {:ok, {:stored, value}, %{"kind" => "result", "value" => value}}
+
+  defp format_answer(message, {:result, value, _selections}), do: format_answer(message, {:result, value})
 
   defp format_answer(%{"answer_ui" => %{"actions" => actions}}, {:choice, id}) when is_list(actions) do
     case Enum.find(actions, &match?(%{"id" => ^id, "kind" => "value", "value" => _}, &1)) do

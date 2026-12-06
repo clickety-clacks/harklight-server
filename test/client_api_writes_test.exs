@@ -802,7 +802,53 @@ defmodule AttentionServer.ClientAPIWritesTest do
         assert stored_terminal(relay, id).answer == result
       end
 
+      # A UI/1 result may carry the person's selections (features.ui1_selections),
+      # stored unchanged beside the answer and served on the terminal.
+      forward_message(
+        relay,
+        44,
+        %{"message_id" => "form-picked", "message_type" => "request", "answer_ui" => @form},
+        [%{"name" => "cover.png", "data_base64" => Base.encode64("not image bytes")}]
+      )
+
+      picked = item_id(relay, "form-picked")
+
+      selections = [
+        %{"input" => "cover", "action" => "blue", "note" => "The darker blue"},
+        %{"input" => "why", "text" => "Brighter"},
+        %{"input" => "spot", "point" => %{"x" => 12.5, "y" => 40}}
+      ]
+
+      assert {:ok, 200, %{"item" => %{"terminal" => %{"selections" => ^selections}}}, false} =
+               Writes.answer(relay, "reader", picked, 1, {:result, %{"choice" => "blue"}, selections}, key())
+
+      assert stored_terminal(relay, "form-picked").answer == %{"choice" => "blue"}
+      assert stored_terminal(relay, "form-picked")["selections"] == selections
+
+      assert {:ok, %{"item" => %{"terminal" => %{"selections" => ^selections}}}} =
+               Reads.item(relay, "reader", picked)
+
+      refute Map.has_key?(elem(Reads.item(relay, "reader", form), 1)["item"]["terminal"], "selections")
+
       GenServer.stop(relay)
+    end
+
+    test "selections go only with a UI/1 result and must be an array of objects" do
+      result = %{"request_revision" => 1, "result" => %{"a" => 1}}
+
+      assert {:ok, {:result, %{"a" => 1}, [%{"input" => "x"}]}} =
+               Writes.answer_value(Map.put(result, "selections", [%{"input" => "x"}]))
+
+      assert {:ok, {:result, %{"a" => 1}, []}} = Writes.answer_value(Map.put(result, "selections", []))
+
+      for body <- [
+            Map.put(result, "selections", %{"input" => "x"}),
+            Map.put(result, "selections", ["x"]),
+            %{"request_revision" => 1, "choice" => "a", "selections" => []},
+            %{"request_revision" => 1, "selections" => []}
+          ] do
+        assert {:error, "invalid_field", "selections"} = Writes.answer_value(body), inspect(body)
+      end
     end
 
     test "an FYI's Seen is its answer, as today; a retracted item is already_retracted",

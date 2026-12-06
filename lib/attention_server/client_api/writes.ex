@@ -327,7 +327,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   def post_answer(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
-         :ok <- only_members(body, ["request_revision", "choice", "comment", "result"]),
+         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections"]),
          {:ok, _revision} <- request_revision(body),
          {:ok, _value} <- answer_value(body) do
       SharedChat.respond(conn, ctx, :person, :answer, body, key)
@@ -340,7 +340,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   def post_answer(conn, %Context{} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
-         :ok <- only_members(body, ["request_revision", "choice", "comment", "result"]),
+         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections"]),
          {:ok, revision} <- request_revision(body),
          {:ok, value} <- answer_value(body) do
       respond(conn, answer(ctx.relay, ctx.principal, ctx.params.item_id, revision, value, key))
@@ -626,6 +626,7 @@ defmodule AttentionServer.ClientAPI.Writes do
         {:choice, id, note} -> %{"choice" => id, "comment" => note}
         {:comment, text} -> %{"comment" => text}
         {:result, result} -> %{"result" => result}
+        {:result, result, selections} -> %{"result" => result, "selections" => selections}
         :no_comment -> %{}
       end
 
@@ -1632,6 +1633,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   # Which answer path stored the value, so a UI/1 result and a plain-text
   # answer stay distinguishable (contract rulings round 16 addendum).
   defp answer_path({:result, _}), do: "result"
+  defp answer_path({:result, _, _}), do: "result"
   defp answer_path({:comment, _}), do: "comment"
   defp answer_path({:choice, _}), do: "choice"
   defp answer_path({:choice, _, _}), do: "choice"
@@ -1639,6 +1641,11 @@ defmodule AttentionServer.ClientAPI.Writes do
   # A choice's optional note travels beside the choice's raw value, so
   # `answer` keeps exactly the shape existing senders parse.
   defp put_answer_note(frame, {:choice, _id, note}), do: Map.put(frame, "answer_note", note)
+
+  # The UI/1 selections the client sent with its result (features.ui1_selections).
+  defp put_answer_note(frame, {:result, _result, selections}),
+    do: Map.put(frame, "answer_selections", selections)
+
   defp put_answer_note(frame, _value), do: frame
 
   defp answer_frame(key, sender, message_id, revision, answer) do
@@ -1715,6 +1722,9 @@ defmodule AttentionServer.ClientAPI.Writes do
         else: {:error, :invalid_field, "comment"}
     end
   end
+
+  defp stored_answer(record, {:result, result, _selections}),
+    do: stored_answer(record, {:result, result})
 
   defp stored_answer(record, {:result, result}) do
     case Map.get(record.message, "answer_ui") do
@@ -1870,8 +1880,19 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   # At most one of choice, comment and result, counted by presence; none is no
   # comment. A result is any JSON value, null included, stored unchanged
-  # (contract rulings round 16).
+  # (contract rulings round 16). A UI/1 result may carry `selections`, an
+  # array of objects stored unchanged (features.ui1_selections).
   @doc false
+  def answer_value(%{"selections" => selections} = body) do
+    with true <- is_list(selections) and Enum.all?(selections, &is_map/1),
+         {:ok, {:result, result}} <- answer_value(Map.delete(body, "selections")) do
+      {:ok, {:result, result, selections}}
+    else
+      {:error, _, _} = error -> error
+      _ -> {:error, "invalid_field", "selections"}
+    end
+  end
+
   def answer_value(body) do
     case Map.take(body, ["choice", "comment", "result"]) |> Map.to_list() |> Enum.sort() do
       [] ->
