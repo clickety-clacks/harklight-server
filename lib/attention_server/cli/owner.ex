@@ -4,10 +4,10 @@ defmodule AttentionServer.CLI.Owner do
 
       mix attention.owner approve --connect 127.0.0.1 --name relay.test --port 8444 --ca ca.pem --cert owner.pem --key owner.key --person UUID --code CODE
 
-  The command displays the stored label with unsafe bytes visibly escaped and the device-key fingerprint and
-  requires typing `APPROVE` before a one-use approval. Optional `--senders`
-  accepts comma-separated sender grants: a grant ending in `/` matches sender IDs
-  with that literal prefix; every other grant matches exactly. Absent means no sender grant.
+  The command displays the connection name the request sent, with unsafe bytes visibly escaped, and the
+  device-key fingerprint, and requires typing `APPROVE` before a one-use approval. Agents pick
+  their own sender names on each message, so approval names no senders. An older `--senders`
+  option is accepted and ignored.
   With the same `--connect`, `--name`, `--port`, `--ca`, `--cert`, `--key` and
   `--person` options, additional commands are:
 
@@ -16,8 +16,6 @@ defmodule AttentionServer.CLI.Owner do
   * `sign-in-code` (displays a one-use code valid for ten minutes)
   * `browser-sign-in --output /private/directory/sign-in-link.txt` (pre-S1 only)
   * `decline --code CODE` (requires typing `DECLINE` for the stored exact request)
-  * `grant-sender --device SPKI --sender ID`
-  * `revoke-sender --device SPKI --sender ID`
   * `grant-read --connector SPKI --grant UUID --source ID --target-kind device|agent --target-id ID --target-key SPKI`
   * `revoke-read --grant UUID`
   * `grant-maintainer --grant UUID --grantee PERSON --scopes devices,senders`
@@ -203,12 +201,6 @@ defmodule AttentionServer.CLI.Owner do
     person = required!(options, :person)
     code = required!(options, :code)
 
-    senders =
-      case Keyword.get(options, :senders) do
-        nil -> []
-        value -> String.split(value, ",", trim: true)
-      end
-
     AttentionServer.CLI.start_application!()
 
     if HeadlessTLS.certificate_lifecycle(certificate) != :ok,
@@ -220,7 +212,7 @@ defmodule AttentionServer.CLI.Owner do
     case HeadlessOwner.lookup(endpoint, certificate, key, person, code) do
       {:ok, %{"label" => label, "device_id" => device, "expires_at" => deadline}} ->
         AttentionServer.CLI.shell().info(
-          "Account: #{person}\nDevice label (unsafe bytes escaped): #{display_label(label)}\nPublic-key fingerprint: #{device}#{expiry_line(deadline)}"
+          "Account: #{person}\nConnection name (unsafe bytes escaped): #{display_label(label)}\nPublic-key fingerprint: #{device}#{expiry_line(deadline)}"
         )
 
         if String.trim(
@@ -235,7 +227,7 @@ defmodule AttentionServer.CLI.Owner do
                  code,
                  device,
                  deadline,
-                 senders
+                 []
                ) do
             {:ok, %{"device_id" => ^device}} ->
               AttentionServer.CLI.shell().info("approved #{device}")
@@ -261,8 +253,6 @@ defmodule AttentionServer.CLI.Owner do
   def run([command | args])
       when command in [
              "revoke-device",
-             "grant-sender",
-             "revoke-sender",
              "grant-read",
              "revoke-read",
              "grant-maintainer",
@@ -283,7 +273,6 @@ defmodule AttentionServer.CLI.Owner do
           key: :string,
           person: :string,
           device: :string,
-          sender: :string,
           connector: :string,
           grant: :string,
           source: :string,
@@ -325,26 +314,6 @@ defmodule AttentionServer.CLI.Owner do
                "REVOKE",
              do: HeadlessOwner.revoke_device(endpoint, certificate, key, person, device),
              else: {:error, :cancelled}
-
-        "grant-sender" ->
-          HeadlessOwner.grant_sender(
-            endpoint,
-            certificate,
-            key,
-            person,
-            required!(options, :device),
-            required!(options, :sender)
-          )
-
-        "revoke-sender" ->
-          HeadlessOwner.revoke_sender(
-            endpoint,
-            certificate,
-            key,
-            person,
-            required!(options, :device),
-            required!(options, :sender)
-          )
 
         "grant-read" ->
           target = %{

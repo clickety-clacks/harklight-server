@@ -7,7 +7,7 @@ installation and dashboard setup.
 The authenticated owner creates a person-bound invitation. The app keeps its
 fresh device private key and submits a public certificate. Redemption creates a
 pending request; the current owner separately approves its exact code, SPKI and
-deadline, optionally naming sender grants. Existing enrollment status and a current
+deadline, and may change the connection name. Existing enrollment status and a current
 device-port access proof complete the server side of the flow.
 
 ## Operator configuration and owner commands
@@ -33,7 +33,7 @@ Use a private destination directory. The invitation command creates a new
 private file and displays its path and expiry, keeping its bearer token out of
 terminal output. Approval and decline display the stored label, exact public-key
 fingerprint and deadline and require the deliberate `APPROVE` or `DECLINE` input.
-Guided approval accepts the owner's optional `--senders`, as manual approval does. These commands use the existing
+Approval names no senders; an older `--senders` option is accepted and ignored. These commands use the existing
 owner certificate authority boundary. The optional dashboard provides the
 same current-owner review and approval operations; see SELF_HOST.md.
 
@@ -121,8 +121,8 @@ a historical approval does not override revocation.
 
 Owner decline uses `type: "pending_decline"`, `approval_code`,
 `expected_device_id` (SPKI) and `expected_expires_at` alongside `v` and
-`person_id`. Existing `pending_approve` has the same exact binding and accepts the
-owner’s optional `sender_grants` for guided requests.
+`person_id`. Existing `pending_approve` has the same exact binding. An older
+owner’s `sender_grants` member is accepted and ignored.
 
 ## Requester cancellation and own-device removal
 

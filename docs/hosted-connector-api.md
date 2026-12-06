@@ -21,7 +21,7 @@ operation ID for each new send or reply and keep it for retries.
 
 | Route | Request | Success |
 | --- | --- | --- |
-| `POST /connector-grants` | `{account_ref, grant_id}` | `200 {"grant_id": "..."}` |
+| `POST /connector-grants` | `{account_ref, grant_id, label?}` | `200 {"grant_id": "..."}` |
 | `POST /connector-grants/{grant_id}/send` | `{op_id, message}` | `200 {"conversation": "...", "item_id": "..."}` |
 | `POST /connector-grants/{grant_id}/updates` | `{conversation, after?, limit?}` | `200 {"events": [], "next_cursor": null, "has_more": false}` |
 | `POST /connector-grants/{grant_id}/reply` | `{conversation, item_id, in_reply_to, text, op_id}` | `200 {"entry_id": "..."}` |
@@ -29,6 +29,14 @@ operation ID for each new send or reply and keep it for retries.
 
 Provision replays return the same grant. A grant ID bound to another account
 cannot be reused.
+
+`label` is optional: the connector's friendly name, normally the MCP client's
+registered name. The Server trims it and collapses whitespace runs; an empty
+result is the same as absent. It keeps up to 200 characters and cuts longer
+values. A replay with the same `grant_id` and another label is not a conflict:
+the stored label becomes the latest one. Label never takes part in the binding
+comparison. Items and replies the connector sends carry
+`via: {kind: "connector", label, id}`, with `label` defaulting to `Connector`.
 
 Send creates one ordinary item in a new conversation. Message content requires
 a nonempty string `title` and integer `created_at` in milliseconds. It accepts

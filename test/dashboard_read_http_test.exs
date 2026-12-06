@@ -384,7 +384,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
                 "releases_url" => "https://github.com/clickety-clacks/harklight-agent/releases/latest",
                 "devices_url" => "/devices",
                 "invitation_label" => "Create Agent invitation",
-                "sender_prefix" => "app:agent/",
                 "enrollment_mode" => "agent_only",
                 "agent_connected" => nil,
                 "skills" => [

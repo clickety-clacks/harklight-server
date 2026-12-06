@@ -189,7 +189,7 @@ defmodule AttentionServer.DashboardViewTest do
        "Connect an agent to your Hosted account and send a test question.", "v0.2.0",
        "/agent-skills/harklight-agent-saas/SKILL.md"},
       {"For developers integrating with Harklight",
-       "Look up how identities, sender grants, messages, replies, and Chat work.", nil,
+       "Look up how identities, connections, messages, replies, and Chat work.", nil,
        "/agent-skills/core.md"}
     ]
 
