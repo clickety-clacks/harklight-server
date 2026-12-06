@@ -6,7 +6,8 @@ defmodule AttentionServer.Repository.Postgres.Via do
 
   @hosted_notice_origin AttentionServer.Message.hosted_notice_sender()
 
-  # The `via` for a recorded origin key, read from the principal row.
+  # The `via` for a recorded origin key, read from the principal row. The
+  # owner's own device is a device here too, as in the FORMAT32 engine.
   def origin(@hosted_notice_origin), do: {:ok, Via.harklight()}
 
   def origin(key) when is_binary(key) do
@@ -14,7 +15,7 @@ defmodule AttentionServer.Repository.Postgres.Via do
            "SELECT kind, attributes FROM harklight.principals WHERE key = $1",
            [key]
          ) do
-      {:ok, %{rows: [[kind, attributes]]}} when kind in ["device", "agent"] ->
+      {:ok, %{rows: [[kind, attributes]]}} when kind in ["owner", "device", "agent"] ->
         label =
           case Attributes.decode(attributes) do
             {:ok, %{label: label}} -> label
