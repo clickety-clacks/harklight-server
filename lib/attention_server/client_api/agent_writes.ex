@@ -767,9 +767,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     with true <- SharedCapability.readable?(state, person, capability) || {:error, :unsupported},
          :ok <- authorize(state, scope, operation),
          %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[id],
-         true <- SharedCapability.visible?(record, capability) || {:error, :not_found},
-         true <- Engine.shared_sender_allowed?(engine, person, origin, record.sender_id) ||
-                   {:error, :not_found} do
+         true <- SharedCapability.visible?(record, capability) || {:error, :not_found} do
       {:ok, record}
     else
       result when is_nil(result) or is_map(result) -> {:error, :not_found}

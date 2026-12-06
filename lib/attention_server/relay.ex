@@ -592,7 +592,8 @@ defmodule AttentionServer.Relay do
 
         initialized =
           with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
-               do: initialize_shared_affiliation(cleaned, opts)
+               {:ok, marked} <- backfill_agent_connections(cleaned),
+               do: initialize_shared_affiliation(marked, opts)
 
         case initialized do
           {:ok, store} ->
@@ -670,6 +671,23 @@ defmodule AttentionServer.Relay do
 
       {:error, reason} ->
         {:stop, reason}
+    end
+  end
+
+  # Sender grants used to mark which certificate devices are agent
+  # connections. Carry that over to the explicit marker once.
+  defp backfill_agent_connections(store) do
+    next = Engine.backfill_agent_connections(store.engine)
+
+    if next === store.engine do
+      {:ok, store}
+    else
+      audit = %{person: "system", actor: "local_operator", action: "backfill_agent_connections"}
+
+      case Store.commit(store, next, audit) do
+        {:ok, marked} -> {:ok, marked}
+        {:error, reason, _} -> {:error, reason}
+      end
     end
   end
 
@@ -4271,7 +4289,7 @@ defmodule AttentionServer.Relay do
         mode == :self_hosted and not schema.device_certificates_disabled
 
       {:error, :unknown_device} ->
-        sender_certificate?(db, engine, person, key)
+        agent_certificate?(db, engine, person, key)
 
       _ ->
         false
@@ -4283,7 +4301,7 @@ defmodule AttentionServer.Relay do
          {:ok, %{"state" => "approved", "person_id" => person, "device_id" => key}} = status
        ) do
     if DeviceMigration.phase(db, key) == {:error, :unknown_device} and
-         sender_certificate?(db, engine, person, key),
+         agent_certificate?(db, engine, person, key),
        do: status,
        else: {:error, :not_found}
   end
@@ -4303,11 +4321,13 @@ defmodule AttentionServer.Relay do
 
   defp authorize_enrollment_account(_state, _person, _code), do: :ok
 
-  defp sender_certificate?(db, engine, person, key) do
-    grants = Map.get(engine.sender_grants, {person, key}, MapSet.new())
+  # An agent connection keeps its certificate after S1; invitation-joined
+  # phones sign in instead.
+  defp agent_certificate?(db, engine, person, key) do
     # Late recovery replaces the certificate with a native session. Its removal
     # revokes the device or atomically replaces the session.
-    MapSet.size(grants) > 0 and NativeSignIn.device_session_hash(db, key) == {:ok, nil}
+    Engine.agent_connection?(engine, person, key) and
+      NativeSignIn.device_session_hash(db, key) == {:ok, nil}
   end
 
   defp legacy_removal_identity(state, key) do

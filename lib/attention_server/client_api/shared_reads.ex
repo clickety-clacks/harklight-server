@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.SharedReads do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Engine, SharedMessages}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, SharedMessages}
   alias AttentionServer.ClientAPI.{Auth, Errors, Reads, SharedCapability}
   alias AttentionServer.Repository.RecipientItems
   alias AttentionServer.Repository.Postgres.{Identities, Settings, SharedAccess, Transaction}
@@ -120,7 +120,6 @@ defmodule AttentionServer.ClientAPI.SharedReads do
 
     with %{sender_person: ^person, sender_key: ^origin} = message <- store.engine.shared_messages[id],
          true <- SharedCapability.visible?(message, capability),
-         true <- Engine.shared_sender_allowed?(store.engine, person, origin, message.sender_id),
          {:ok, head} <- AgentChangeLog.head(store, scope),
          {:ok, rev} <- AgentChangeLog.rev(store, scope, {:shared_message, id}) do
       historical = SharedMessages.historical_record(message, Map.get(message, :sender_frozen_revision))

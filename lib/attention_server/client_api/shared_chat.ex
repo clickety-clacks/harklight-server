@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.SharedChat do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Engine, Relay, SharedAnswers, SharedMessages, SharedReminders}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, Relay, SharedAnswers, SharedMessages, SharedReminders}
   alias AttentionServer.ClientAPI.{Errors, Idempotency, PeopleProfiles, Reads, SharedAttachments, SharedCapability, Writes}
 
   def respond(conn, ctx, direction, operation, body, key) do
@@ -117,8 +117,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
        do: SharedMessages.recipient_message(engine, person, item)
 
   defp locate(engine, %{kind: :device, person: person, key: actor}, :sender, item) do
-    with %{sender_person: ^person, sender_key: ^actor} = record <- engine.shared_messages[item],
-         true <- Engine.shared_sender_allowed?(engine, person, actor, record.sender_id) do
+    with %{sender_person: ^person, sender_key: ^actor} = record <- engine.shared_messages[item] do
       {:ok, record, nil}
     else
       _ -> {:error, :not_found}
