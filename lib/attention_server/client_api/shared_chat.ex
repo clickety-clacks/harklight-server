@@ -145,7 +145,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     result =
       with :ok <- room_authority(state.store.engine, chat, record, recipient),
-           :ok <- SharedMessages.replyable(record),
+           :ok <- SharedMessages.replyable(state.store.engine, record, chat.now),
            :ok <- SharedAttachments.validate_ids(body["file_ids"]),
            {:ok, prepared} <- SharedAttachments.prepare(state.store, {chat.person, chat.actor}, body["file_ids"], attrs) do
         {:ok, state.store.upload_dir, prepared}
@@ -353,7 +353,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     with {:ok, head} <- AgentChangeLog.head(store, scope),
          {:ok, rev} <- AgentChangeLog.rev(store, scope, {:shared_entry, id}) do
-      body = %{"rev" => head, "entry" => SharedMessages.sender_entry(record, entry, rev, SharedMessages.via(engine, record))}
+      body = %{"rev" => head, "entry" => SharedMessages.sender_entry(engine, record, entry, rev)}
       {:ok, Map.merge(body, Map.get(chat, :outcome, %{}))}
     end
   end

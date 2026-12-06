@@ -211,7 +211,7 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
           is_nil(Map.get(record, :sender_frozen_entry_high)) or position <= record.sender_frozen_entry_high,
           {:ok, rev} <- [AgentChangeLog.rev(store, scope, {:shared_entry, entry_id})],
           rev > page.shared_after and rev <= page.rev,
-          do: {rev, change("entry", SharedMessages.sender_entry(record, entry, rev, SharedMessages.via(engine, record))), {:shared_entry, entry.id}}
+          do: {rev, change("entry", SharedMessages.sender_entry(engine, record, entry, rev)), {:shared_entry, entry.id}}
 
     answers =
       for %{shared_id: id, id: answer_id} = answer <- Map.values(engine.shared_answers),

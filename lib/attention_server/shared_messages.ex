@@ -238,10 +238,8 @@ defmodule AttentionServer.SharedMessages do
 
   def retract(%Engine{} = engine, record, now) do
     with :ok <- writable_sender(record) do
-      updated =
-        record
-        |> Map.put(:terminal, %{"state" => "retracted", "at_ms" => now})
-        |> Map.put(:chat_open, false)
+      # Chat stays open for 10 minutes after the retraction, as after any close.
+      updated = Map.put(record, :terminal, %{"state" => "retracted", "at_ms" => now})
 
       {:ok, Engine.put_row(engine, :shared_messages, record.id, updated)}
     end
@@ -258,9 +256,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def reply(%Engine{} = engine, record, author, attrs) do
-    with :ok <- replyable(record),
-         true <- not ChatWindow.passed?(chat_closes_at(engine, record), Map.get(attrs, :at_ms) || ChatWindow.now()) ||
-                   {:error, :already_closed},
+    with :ok <- replyable(engine, record, Map.get(attrs, :at_ms) || ChatWindow.now()),
          :ok <- notify_target(engine, record.id, attrs[:notify_person_id]) do
       position = Map.get(record, :entry_high, 0) + 1
 
@@ -296,18 +292,28 @@ defmodule AttentionServer.SharedMessages do
 
   @doc """
   When the shared message's Chat closes: 10 minutes after the message closes
-  (its resolved answer, or its clearing), or nil while it is open.
+  (its resolved answer, clearing or retraction), or nil while it is open.
   """
-  def chat_closes_at(engine, record) do
+  def chat_closes_at(engine, record), do: ChatWindow.closes_at(terminal_at(engine, record))
+
+  @doc "Whether the shared Chat accepts entries now."
+  def chat_writable?(engine, record), do: replyable(engine, record, ChatWindow.now()) == :ok
+
+  defp terminal_at(engine, record) do
     case SharedAnswers.sender_projection(engine, record) do
-      %{terminal: %{"at_ms" => at}} -> ChatWindow.closes_at(at)
+      %{terminal: %{"at_ms" => at}} -> at
       _ -> nil
     end
   end
 
-  def replyable(%{terminal: %{"state" => "retracted"}}), do: {:error, :already_retracted}
-  def replyable(%{chat_open: false}), do: {:error, :already_closed}
-  def replyable(_record), do: :ok
+  @doc "Whether Chat accepts an entry at `now`: not closed by the agent, and within its window."
+  def replyable(_engine, %{chat_open: false}, _now), do: {:error, :already_closed}
+
+  def replyable(engine, record, now) do
+    if ChatWindow.passed?(chat_closes_at(engine, record), now),
+      do: {:error, :already_closed},
+      else: :ok
+  end
 
   defp notify_target(_engine, _id, nil), do: :ok
 
@@ -339,11 +345,23 @@ defmodule AttentionServer.SharedMessages do
     |> Via.put_entry(via)
   end
 
-  def sender_entry(record, entry, rev, via \\ nil) do
+  def sender_entry(%Engine{} = engine, record, entry, rev) do
     entry_wire(record.id, entry.id, entry, rev)
     |> add_sender_delivery(entry)
-    |> Via.put_entry(via)
+    |> Via.put_entry(via(engine, record))
+    |> put_chat_window(engine, record, entry)
   end
+
+  # A person Chat entry written after the message closed tells the agent how
+  # long Chat stays open.
+  defp put_chat_window(wire, engine, record, %{author: {:person, _}, at_ms: at}) do
+    case ChatWindow.entry_window(terminal_at(engine, record), at, ChatWindow.now()) do
+      nil -> wire
+      window -> Map.put(wire, "chat_window", window)
+    end
+  end
+
+  defp put_chat_window(wire, _engine, _record, _entry), do: wire
 
   defp entry_wire(item_id, entry_id, entry, rev) do
     %{
@@ -446,7 +464,7 @@ defmodule AttentionServer.SharedMessages do
       {id, %{group_id: ^group_id} = record}, next ->
         next = freeze_recipients(engine, next, id, record, departing)
 
-        if record.chat_open, do: join_open_group(next, id, joining), else: next
+        if chat_writable?(engine, record), do: join_open_group(next, id, joining), else: next
 
       _, next ->
         next
@@ -597,7 +615,7 @@ defmodule AttentionServer.SharedMessages do
     record = if frozen, do: replace_terminal(record, frozen.terminal), else: record
 
     active? = is_nil(frozen) and MapSet.member?(organizations(engine, person), record.organization_id)
-    open? = active? and record.chat_open
+    open? = active? and chat_writable?(engine, record)
     can_answer = active? and SharedAnswers.available?(engine, record, recipient, person)
     answers = SharedAnswers.person_projection(engine, record, recipient, person)
 
@@ -708,7 +726,7 @@ defmodule AttentionServer.SharedMessages do
         "shared_id" => record.id,
         "organization_id" => record.organization_id,
         "answer_policy" => answer_policy(record.answer_policy),
-        "chat_open" => is_nil(frozen) and record.chat_open,
+        "chat_open" => is_nil(frozen) and chat_writable?(engine, record),
         "answers" => answers.answers
       }
     }

@@ -581,6 +581,75 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, %{"changes" => []}, _} = get_request(ctx, server, "a1", feed_path, [])
   end
 
+  test "shared Chat stays open 10 minutes after retraction and tells the agent the minutes left", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+
+    assert {200, %{"message" => %{"item_id" => open}}, _} =
+             send_request(ctx, server, op_key(201), body([first]), true)
+
+    assert {200, %{"message" => %{"item_id" => late}}, _} =
+             send_request(ctx, server, op_key(202), body([first]), true)
+
+    {open_path, _} = recipient_paths(relay, open, first, first)
+    {late_path, _} = recipient_paths(relay, late, first, first)
+
+    assert {200, %{"message" => %{"terminal" => %{"state" => "retracted", "at_ms" => retracted_at}}}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> open <> "/retract",
+               op_key(203), %{}, headers)
+
+    closes_at = retracted_at + 600_000
+
+    assert {200, %{"item" => %{"chat" => chat, "shared" => %{"chat_writable" => true}}}, _} =
+             get_request(ctx, server, "a2", open_path, headers)
+
+    assert %{"closes_at_ms" => ^closes_at} = chat
+    refute Map.has_key?(chat, "closed")
+
+    assert {200, %{"entry" => %{"shared_entry_id" => turn}}, _} =
+             write_request(ctx, server, "a2", "POST", open_path <> "/replies", op_key(204),
+               %{"text" => "One more thing"}, headers)
+
+    assert {200, %{"entries" => entries}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> open <> "/entries", headers)
+
+    assert %{"chat_window" => %{"closes_at_ms" => ^closes_at, "minutes_left" => left}} =
+             Enum.find(entries, &(&1["entry_id"] == turn))
+
+    assert left in 9..10
+
+    assert {200, %{"entry" => entry}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> open <> "/replies",
+               op_key(205), %{"text" => "Noted"}, headers)
+
+    refute Map.has_key?(entry, "chat_window")
+
+    # A retraction more than 10 minutes ago has closed Chat both ways.
+    past = System.system_time(:millisecond) - 600_001
+    clock = :sys.get_state(relay).clock
+    :sys.replace_state(relay, &%{&1 | clock: fn -> past end})
+
+    assert {200, _, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> late <> "/retract",
+               op_key(206), %{}, headers)
+
+    :sys.replace_state(relay, &%{&1 | clock: clock})
+
+    assert {200, %{"item" => %{"chat" => %{"closed" => true}, "shared" => %{"chat_writable" => false}}}, _} =
+             get_request(ctx, server, "a2", late_path, headers)
+
+    assert {409, %{"error" => "already_closed"}, _} =
+             write_request(ctx, server, "a2", "POST", late_path <> "/replies", op_key(207),
+               %{"text" => "Too late"}, headers)
+
+    assert {409, %{"error" => "already_closed"}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> late <> "/replies",
+               op_key(208), %{"text" => "Too late"}, headers)
+  end
+
   test "shared attachments have one durable copy and retain the frozen recipient access", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)

@@ -43,7 +43,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
         "rank" => %{"key" => item, "section" => if(not is_nil(projected.terminal) or SharedReminders.bounced?(recipient), do: "resolved", else: "current")},
         "terminal" => projected.terminal,
         "shared" => %{"shared_id" => id, "answer_policy" => policy(record.answer_policy),
-          "chat_writable" => record.chat_open, "can_answer" => SharedAnswers.available?(scoped, record, recipient, person),
+          "chat_writable" => SharedMessages.chat_writable?(scoped, record), "can_answer" => SharedAnswers.available?(scoped, record, recipient, person),
           "members" => members, "answers" => projected.answers}
       }
       |> Resources.put_progress_dismissal(message, recipient)
