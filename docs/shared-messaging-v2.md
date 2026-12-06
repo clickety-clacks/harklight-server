@@ -101,8 +101,7 @@ Each selector and policy is a closed object. Send admits one selector only.
 Normalize duplicates to the first appearance before delivery; original body
 digest still controls idempotency. An absent recipients field selects the existing
 individual send shape; answer_policy alone is invalid. The Server stores explicit person-to-organization affiliations. The
-authenticated agent’s existing registration and send right for the sender ID
-authorize recipients when the sender and every recipient share one
+authenticated agent’s existing enrolled connection authorizes recipients when the sender and every recipient share one
 organization on that Server. Resolve and record one organization for each
 shared send, and check all affiliations in the send transaction. A send
 spanning multiple organizations is refused. If a named send omits organization_id and exactly one organization is
@@ -192,7 +191,8 @@ projections. Sender entry_id is the shared_entry_id. Shared answer_id,
 Seen event_id and chat shared_entry_id are distinct stable identifiers.
 Their content is attributed to `Speaker = {kind:"person"|"sender"|"server",
 id:OpaqueId,display_name:string,handle?:string|null}`, scoped by Me.server.id.
-The sender ID represents the authenticated sender scope and sender identity.
+The sender name is a friendly label the agent picks; the record's origin
+connection, projected as `via`, is the authenticated identity.
 Retain author roles person, origin and server. Use identity for authority
 and attribution; a mutable profile string confers no authority. A shared request uses null for answer_policy only on
 an FYI; shared FYIs record Seen and accept no answer mutation.

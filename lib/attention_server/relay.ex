@@ -423,13 +423,14 @@ defmodule AttentionServer.Relay do
         code,
         expected_key,
         expected_expires_at,
-        sender_grants
+        sender_grants,
+        connection_name \\ nil
       ),
       do:
         GenServer.call(
           server,
           {:owner_pending_approve, person, verified_owner_key, code, expected_key,
-           expected_expires_at, sender_grants},
+           expected_expires_at, sender_grants, connection_name},
           :infinity
         )
 
@@ -2234,7 +2235,8 @@ defmodule AttentionServer.Relay do
     do: {:reply, Engine.pending_lookup(state.store.engine, person, key, code), state}
 
   defp dispatch_call(
-         {:owner_pending_approve, person, key, code, expected_key, expected_expires_at, senders},
+         {:owner_pending_approve, person, key, code, expected_key, expected_expires_at, senders,
+          connection_name},
          _from,
          state
        ) do
@@ -2251,7 +2253,8 @@ defmodule AttentionServer.Relay do
           expected_key,
           expected_expires_at,
           senders,
-          now_ms
+          now_ms,
+          connection_name
         )
       end
 
@@ -4319,7 +4322,7 @@ defmodule AttentionServer.Relay do
   # connections are approved by the owner.
   defp authorize_enrollment_kind(%{store: %{auth_schema: %{}, engine: engine}}, code) do
     case engine.pending_enrollments[code] do
-      %{enrollment_kind: "device"} -> {:error, :invalid_senders}
+      %{enrollment_kind: "device"} -> {:error, :person_device}
       _ -> :ok
     end
   end

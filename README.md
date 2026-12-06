@@ -38,7 +38,7 @@ HTTPS web origin. Harklight Agent and overlapping device certificates continue
 to use the device listener. See [RELEASE_NOTES.md](RELEASE_NOTES.md)
 for the compatibility of published packages.
 
-State, owner/device identities, trust roots and sender grants live outside the
+State, owner/device identities and trust roots live outside the
 versioned package. Run one server per database and keep private backups. The
 server built from this source writes FORMAT31, a store of individual records.
 An existing FORMAT30 store (written by v0.2.16 through v0.2.25) is converted
@@ -159,7 +159,7 @@ answering the request. Clients use client API v2.
 ## Device joining and notifications
 
 The optional HTTPS owner dashboard creates person-bound one-use invitations,
-reviews the current code and key and approves devices with optional sender grants.
+reviews the current code and key, and approves each connection under a connection name.
 The app keeps its own private key. A pending approval does not expire, and
 starting again with the same key returns the same waiting request and code;
 denial, cancellation and revocation remain terminal. See

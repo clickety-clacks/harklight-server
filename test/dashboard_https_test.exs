@@ -491,8 +491,8 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert review =~ "HTTP/1.1 200"
-    assert review =~ ~s(placeholder="app:agent/")
-    assert review =~ "An ID ending in / covers every ID that begins with it."
+    assert review =~ "Connection name"
+    refute review =~ "app:agent/"
 
     approval =
       URI.encode_query(%{

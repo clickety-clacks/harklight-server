@@ -1633,7 +1633,8 @@ defmodule AttentionServer.Engine do
         expected_key,
         expected_expires_at,
         _sender_grants,
-        now_ms
+        now_ms,
+        connection_name \\ nil
       ) do
     with {:ok, _revision} <- owner_revision(engine, person, owner_key),
          {:ok, :expected} <-
@@ -1672,8 +1673,10 @@ defmodule AttentionServer.Engine do
           {:error, :key_in_use}
 
         true ->
+          label = connection_name(connection_name) || item.label
+
           with {:ok, enrolled} <- setup_device(engine, person, item.key),
-               enrolled <- put_device_metadata(enrolled, item.key, item.label, now_ms),
+               enrolled <- put_device_metadata(enrolled, item.key, label, now_ms),
                granted <-
                  mark_agent_connection(
                    enrolled,
@@ -1685,7 +1688,7 @@ defmodule AttentionServer.Engine do
               secret_hash: item.secret_hash,
               person: person,
               key: item.key,
-              label: item.label,
+              label: label,
               expires_at: item.expires_at,
               status_expires_at: item.status_expires_at,
               approved_by: owner_key,
@@ -1790,6 +1793,17 @@ defmodule AttentionServer.Engine do
       _ -> {:error, :not_found}
     end
   end
+
+  # The connection name the owner chose at approval: the Devices label and
+  # the connection's via label. Blank keeps the name the request sent.
+  defp connection_name(name) when is_binary(name) do
+    case String.trim(name) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp connection_name(_name), do: nil
 
   @agent_marker "agent_connection"
 
