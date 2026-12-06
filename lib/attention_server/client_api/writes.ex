@@ -32,6 +32,7 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   alias AttentionServer.Repository.{Command, RecipientItems}
   alias AttentionServer.{
+    AgentAccess,
     BrowserRecipient,
     ChangeLog,
     ConversationFiles,
@@ -1766,9 +1767,13 @@ defmodule AttentionServer.ClientAPI.Writes do
          %{kind: :agent, person: person, key: key},
          {:answer, item_id, _, _}
        ) do
-    with {:ok, {^person, sender, _id}} <- Resources.person_item_key(engine, person, item_id),
+    with {:ok, {^person, sender, _id} = item_key} <- Resources.person_item_key(engine, person, item_id),
+         false <- AgentAccess.notice?(Map.get(engine.messages, item_key)),
          {:ok, %{person: ^person}} <- Engine.client_agent_answer_scope(engine, key, sender) do
       {:ok, %{kind: :agent, person: person, engine_key: key}}
+    else
+      true -> {:error, :forbidden}
+      other -> other
     end
   end
 

@@ -11,7 +11,6 @@ defmodule AttentionServer.DashboardView do
   @agent_namespace "clickety-clacks"
   @agent_install_command "brew install #{@agent_namespace}/tap/harklight-agent"
   @agent_releases_url "https://github.com/clickety-clacks/harklight-agent/releases/latest"
-  @agent_sender_prefix "app:agent/"
   @coding_skill_url "/agent-skills/harklight/SKILL.md"
   @hosted_guide_url "/agent-skills/harklight-agent-saas/SKILL.md"
   @shared_core_url "/agent-skills/core.md"
@@ -22,7 +21,6 @@ defmodule AttentionServer.DashboardView do
       "releases_url" => @agent_releases_url,
       "devices_url" => "/devices",
       "invitation_label" => invitation_label(agent_only?, new_request?),
-      "sender_prefix" => @agent_sender_prefix,
       "enrollment_mode" => if(agent_only?, do: "agent_only", else: "device_and_agent"),
       "skills" => [
         skill_link("Harklight skill for coding agents", @coding_skill_url, coding_version),
@@ -101,7 +99,7 @@ defmodule AttentionServer.DashboardView do
           <li>Create an invitation for the agent. On <strong>Invitation ready</strong>,
             copy the setup command and run it on that computer.#{invitation_action}</li>
           <li>Return to Devices and choose <strong>Review exact request</strong>.
-            Match the code shown by setup, set the sender IDs, then approve the agent.</li>
+            Match the code shown by setup, check the connection name, then approve the connection.</li>
           <li>Check that the agent appears here as <strong>Enrolled</strong>. Answer
             <strong>Harklight is connected</strong> in your Harklight client and check
             that setup prints <strong>Connected.</strong></li>
@@ -220,8 +218,8 @@ defmodule AttentionServer.DashboardView do
           On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
           Run the command on the computer running the agent.</li>
         <li>Return to <a href="/devices">Devices</a> and open <strong>Review exact request</strong>.
-          Match the code in the browser to the one printed by setup, enter <code>#{@agent_sender_prefix}</code>
-          in <strong>Sender IDs</strong> and approve the request.</li>
+          Match the code in the browser to the one printed by setup, check the
+          <strong>Connection name</strong> and choose <strong>Approve this connection</strong>.</li>
         <li>Keep setup running and answer <strong>Harklight is connected</strong> in your
           Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
         """
@@ -232,7 +230,7 @@ defmodule AttentionServer.DashboardView do
           explains how the owner can create and approve an invitation with the owner CLI.
           Run <code>harklight-agent setup FILE</code> with the invitation file on the agent’s computer.</li>
         <li>Give the approval code printed by setup to the Server owner. Once they approve
-          it with sender access, answer <strong>Harklight is connected</strong> in your
+          the connection, answer <strong>Harklight is connected</strong> in your
           Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
         """
       end
@@ -300,7 +298,7 @@ defmodule AttentionServer.DashboardView do
         coding_agent_skill_section <>
         skill_section <>
         skill_section_saas <>
-        ~s(<section><h2>For developers integrating with Harklight</h2><p>Look up how identities, sender grants, messages, replies, and Chat work.</p><p><a href="#{@shared_core_url}">Read shared core</a></p></section>) <>
+        ~s(<section><h2>For developers integrating with Harklight</h2><p>Look up how identities, connections, messages, replies, and Chat work.</p><p><a href="#{@shared_core_url}">Read shared core</a></p></section>) <>
         ~s(<script src="/components.js" defer></script>)
 
     layout(person_name, "Setup", body, chrome)
@@ -415,30 +413,18 @@ defmodule AttentionServer.DashboardView do
   def review_pending(person, code, request, chrome \\ []) do
     key = request[:key]
     deadline = request[:expires_at]
-    label = escape(request[:label] || "New device")
     escaped_code = escape(code)
     escaped_key = escape(key)
-    agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
-    heading = if agent_only?, do: "Approve this Agent?", else: "Approve this device?"
-    approval = if agent_only?, do: "Approve this exact Agent", else: "Approve this exact device"
-    sender_ids_required? = agent_only? or Keyword.get(chrome, :sender_ids_required, false)
 
     body =
-      ~s(<h1>#{heading}</h1>) <>
-        ~s(<section><p>Device: #{label}</p><p>Joins as: #{escape(person)}</p><p>Code on device: <strong>#{escaped_code}</strong></p>#{closes(deadline)}<details><summary>Exact device key</summary><code>#{escaped_key}</code></details></section>) <>
+      ~s(<h1>Approve this connection?</h1>) <>
+        ~s(<section><p>Joins as: #{escape(person)}</p><p>Code on device: <strong>#{escaped_code}</strong></p>#{closes(deadline)}<details><summary>Exact device key</summary><code>#{escaped_key}</code></details></section>) <>
         ~s(<section>) <>
-        action_form(
-          code,
-          "approve",
-          key,
-          deadline,
-          approval,
-          {sender_ids_required?, Keyword.get(chrome, :sender_input, ""), Keyword.get(chrome, :sender_error)}
-        ) <>
+        action_form(code, "approve", key, deadline, "Approve this connection", {:name, request[:label] || ""}) <>
         action_form(code, "decline", key, deadline, "Decline") <>
-        ~s(</section><p><a href="/devices">Back to devices</a></p><script src="/devices/approval.js" defer></script>)
+        ~s(</section><p><a href="/devices">Back to devices</a></p>)
 
-    layout(person, "Review device", body, chrome)
+    layout(person, "Review connection", body, chrome)
   end
 
   def remove_device_confirmation(person, device, chrome \\ []) do
@@ -453,27 +439,17 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Remove device", body, chrome)
   end
 
-  # OTP's sender regex includes U+180E in whitespace and accepts U+FEFF.
-  @sender_id_pattern ~S([a-z][a-z0-9+.\-]*:[^\p{White_Space}\u180E,\p{Cc}]+)
-  @sender_space ~S(\p{White_Space}*)
-  @sender_list_pattern "#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space}(?:,#{@sender_space}(?:#{@sender_id_pattern})?#{@sender_space})*"
-
-  defp action_form(code, action, key, deadline, label, sender_state \\ nil) do
-    sender_field =
-      case sender_state do
-        {required?, value, error} ->
-          required = if required?, do: " required", else: ""
-          qualifier = if required?, do: "required", else: "optional"
-          invalid = if error, do: ~s( aria-invalid="true"), else: ""
-          hidden = if error, do: "", else: " hidden"
-
-          ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/" pattern="#{@sender_list_pattern}" data-sender-pattern="#{@sender_id_pattern}" value="#{escape(value)}" aria-describedby="sender-hint sender-error"#{required}#{invalid}><p id="sender-hint">A sender ID is the name this device sends Harklight messages as. Use namespace:name, for example <code>app:my-agent</code>. Separate multiple IDs with commas. An ID ending in / covers every ID that begins with it. For example, <code>app:agent/</code> covers <code>app:agent/build</code>.</p><p id="sender-error" class="fingerprint" role="alert"#{hidden}>#{escape(error || "")}</p>|
+  defp action_form(code, action, key, deadline, label, name_field \\ nil) do
+    name_input =
+      case name_field do
+        {:name, value} ->
+          ~s(<label for="label">Connection name</label><input id="label" name="label" type="text" autocomplete="off" value="#{escape(value)}" aria-describedby="label-hint"><p id="label-hint">Names this connection, the device or agent tool you're approving. Several agents can share one connection, and each picks its own name on its messages.</p>)
 
         nil ->
           ""
       end
 
-    ~s(<form action="/devices/waiting/#{escape(code)}/#{action}" method="post"><input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">#{sender_field}<button class="button" type="submit">#{escape(label)}</button></form>)
+    ~s(<form action="/devices/waiting/#{escape(code)}/#{action}" method="post"><input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">#{name_input}<button class="button" type="submit">#{escape(label)}</button></form>)
   end
 
   defp invitation_form(label) do

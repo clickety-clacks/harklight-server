@@ -86,7 +86,8 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "properties": {
         "item_id": { "$ref": "#/$defs/OpaqueId" },
         "rev": { "$ref": "#/$defs/Rev" },
-        "sender": { "type": "string", "description": "The sending app, today's sender_id" },
+        "sender": { "type": "string", "description": "The friendly label the sending agent picked (sender_id on agent sends). Free text; never checked against the connection" },
+        "via": { "$ref": "#/$defs/Via" },
         "request_revision": { "type": "integer", "minimum": 1 },
         "message": { "type": "object", "description": "Current message content, passed through unchanged" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Every file the item offers: the current revision's files plus any earlier revision's files that the current answer_ui references by name. Answer forms validate against this list alone." },
@@ -101,6 +102,17 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "terminal": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/Terminal" }] },
         "result": { "$ref": "#/$defs/OriginResult" },
         "rank": { "$ref": "#/$defs/Rank" }
+      }
+    },
+
+    "Via": {
+      "type": "object",
+      "description": "The proven connection the item or entry came through, derived from its recorded origin. Absent on person-authored entries and from older Servers.",
+      "required": ["kind", "label", "id"],
+      "properties": {
+        "kind": { "enum": ["device", "connector", "harklight"], "description": "device: an approved device or agent connection; connector: a Hosted connector; harklight: the Server's own notices and entries, produced only by the Server" },
+        "label": { "type": "string", "description": "device: the connection's current Devices label; connector: the label given at provision, or Connector; harklight: Harklight" },
+        "id": { "type": "string", "description": "Opaque, for grouping and debugging; not for display" }
       }
     },
 
@@ -201,6 +213,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "position": { "type": "integer", "minimum": 1, "description": "Creation order, unique per person, compared only within an item; not dense (gaps are normal). Never changes." },
         "kind": { "enum": ["reply", "lifecycle", "revision", "availability", "result"], "description": "lifecycle is a retraction fact labeled origin for subscription compatibility, including a retraction by another account principal; a revision entry (request revision 2 and later) marks that a revision happened; a result entry is one origin result fact. The answer outcome is Item.terminal, not an entry." },
         "author": { "enum": ["person", "origin", "server"] },
+        "via": { "$ref": "#/$defs/Via", "description": "On origin- and server-authored entries" },
         "at_ms": { "$ref": "#/$defs/TimeMs", "description": "Absent on entries from before the cut-over; every entry created by 0.2 carries it" },
         "request_revision": { "type": "integer", "minimum": 1 },
         "text": { "type": "string" },
@@ -296,7 +309,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
             "device_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled device's ID carried in a push. Present only for device principals." }
           }
         },
-        "sender_names": { "type": "array", "items": { "type": "string" }, "description": "On an enrolled key, its authorized sender names and slash-terminated prefixes" },
+        "sender_names": { "type": "array", "items": { "type": "string" }, "description": "Retired, kept only for Agent CLI setup up to 0.2.14: an agent connection's stored grants, otherwise [\"app:agent/\"]; empty for other connections. The Server attaches no meaning to it; new clients do not read it." },
         "account": {
           "type": "object",
           "required": ["state"],
@@ -348,6 +361,29 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
 alerts its recipient if it is a request (including a legacy untyped message
 with reply controls), the sender's urgency at delivery is `high` or `now`,
 or the recipient's setting is `"all"`.
+
+`Item.sender` is the friendly label the sending agent picked. It proves
+nothing. `Item.via` is the proven connection the item came through, derived
+from its recorded origin, so it is present on every agent-, connector- and
+Harklight-authored item and entry, including ones stored before `via`
+existed. Only the item's origin connection can revise an item, so the
+item-level `via` holds for every revision. Origin- and server-authored
+entries carry `entry.via`; person-authored entries have none.
+
+- `kind: "device"`: an approved device or agent connection. `label` is its
+  current Devices label (the connection name chosen at approval). A removed
+  connection keeps its last label.
+- `kind: "connector"`: a Hosted connector. `label` is the label given at
+  provision, or `Connector`.
+- `kind: "harklight"`: the Server's own notices and entries. Only the Server
+  produces this kind; use it, never the sender label, to recognize genuine
+  Harklight notices.
+- `id` is opaque, for grouping and debugging. Do not display it.
+
+Show `<sender label> · via <via.label>`. When the two are equal after
+trimming and ignoring case, show the label once. Show older `app:x/y`
+labels verbatim, without parsing. When `via` is absent (an older Server),
+show the label alone. Push payloads carry the sender label only.
 
 ## 4. Reads
 
@@ -1037,10 +1073,10 @@ Silent sync pushes omit both members.
         "field": { "type": "string" },
         "retryable": { "type": "boolean" },
         "request_id": { "$ref": "#/$defs/OpaqueId" },
-        "reason": { "type": "string", "description": "A specific cause for some refusals, e.g. sender_not_granted on 403 forbidden." },
+        "reason": { "type": "string", "description": "A specific cause for some refusals. sender_not_granted is retired and no longer produced." },
         "message": { "type": "string", "description": "A plain explanation of what failed and how to fix it. Present with reason." },
-        "sender_id": { "type": "string", "description": "With reason sender_not_granted: the sender ID that was tried." },
-        "granted_senders": { "type": "array", "items": { "type": "string" }, "description": "With reason sender_not_granted: the sender IDs and prefixes this connection is granted." }
+        "sender_id": { "type": "string", "description": "Retired with sender_not_granted; no longer produced." },
+        "granted_senders": { "type": "array", "items": { "type": "string" }, "description": "Retired with sender_not_granted; no longer produced." }
       }
     }
   }
@@ -1054,7 +1090,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 |---|---|---|---|
 | `invalid_field` | 400 | false | Malformed body, unknown member or bad value (`invalid_field`, `bad_frame`) |
 | `unauthorized` | 401 | false | Browser session missing or expired. A device revoked while its connection is open (each request re-checks enrollment; HTTP/1.1 also gets `Connection: close`). New device connections fail at TLS instead. |
-| `forbidden` | 403 | false | The principal may not do this (`forbidden`, `not_person`, `not_origin`). An agent send naming a sender ID its connection is not granted adds `reason: "sender_not_granted"`, `message`, `sender_id` and `granted_senders`, with `field` naming the sender member. |
+| `forbidden` | 403 | false | The principal may not do this (`forbidden`, `not_person`, `not_origin`). The sender name never causes a refusal: `reason: "sender_not_granted"` (0.2.42) is no longer produced and stays listed only for older clients. |
 | `account_paused` | 403 | false | The account is paused (`inactive_account`). Every `/v2` request except `GET /v2/me` gets it; open feeds get `closing` with `account_paused`. |
 | `not_found` | 404 | false | Unknown or invisible item, entry or file (`unknown_message`, `not_found`) |
 | `stale_request` | 409 | false | `request_revision` is behind the item (`stale_revision`) |
@@ -1129,10 +1165,22 @@ evaluated again. A different request under a stored key answers
 §5 apply. Show receipts live in relay memory alongside held shows. The
 server evaluates a show replay after a restart as a new request.
 
-`GET /v2/me` keeps `Me` and adds `sender_names: [string]` for an enrolled
-key. An empty array means the key has no sender names. A name ending in
-`/` authorizes that prefix, as today. The client's existing `Me.limits`
-provides the file caps and retention window.
+`GET /v2/me` keeps `Me` and, for an enrolled key, the retired
+`sender_names`. It stays only because Agent CLI `setup` up to 0.2.14 stops
+when the list is empty and picks its connection-test sender from it. For a
+connection approved as an agent, it lists the connection's stored grants, or
+`["app:agent/"]` when there are none. For other connections it is empty. The
+Server attaches no meaning to it and accepts any sender label. New clients,
+including Agent CLI 0.2.15 and later, do not read it. It is removed once
+supported Agent CLIs no longer read it. The client's existing `Me.limits` provides the file caps and
+retention window.
+
+The sender name (`sender` here, `sender_id` on older sends) is a friendly
+label the agent picks, such as `Claude Code`. Any non-blank text without
+control characters is accepted, including older `namespace:name` values,
+which are plain labels. It is never checked against, derived from or
+defaulted to the connection. The connection a message actually came through
+is `via` on the message and its entries.
 
 ### 9.1 Resources and reads
 
@@ -1172,6 +1220,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "item_id": { "$ref": "#/$defs/OpaqueId" },
         "rev": { "$ref": "#/$defs/Rev" },
         "sender": { "type": "string" },
+        "via": { "$ref": "#/$defs/Via" },
         "session": { "$ref": "#/$defs/AgentSession" },
         "legacy_message_id": { "type": "string", "description": "Stored message ID for pre-cutover Agent messages" },
         "revision": { "type": "integer", "minimum": 1 },
@@ -1196,6 +1245,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "position": { "type": "integer", "minimum": 1 },
         "kind": { "enum": ["reply", "lifecycle", "revision", "availability", "result"] },
         "author": { "enum": ["person", "origin", "server"] },
+        "via": { "$ref": "#/$defs/Via" },
         "request_revision": { "type": "integer", "minimum": 1 },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "text": { "type": "string" },
@@ -1590,11 +1640,11 @@ send replay. It leaves the acceptance of the write and the Agent reply
   reference maps it to that ID. The message has today's required `title`
   and integer `created_at`. Its `body`, `answer_ui`, `callback`, `open`,
   `progress` and other content follow today's message validation. The
-  request's top-level `sender` supplies sender identity on send. Neither
-  `sender_id` nor `message_id` is a content input. Existing immutability
-  and inheritance rules for message content, answer UI and progress apply
-  on revise. Files are supplied by `file_ids`. An unauthorized sender
-  answers `403 forbidden`. Revise requires `If-Match` with the current
+  request's top-level `sender` supplies the friendly sender label on send.
+  Neither `sender_id` nor `message_id` is a content input. Existing
+  immutability and inheritance rules for message content, answer UI and
+  progress apply on revise. Files are supplied by `file_ids`. The sender
+  label never causes a refusal. Revise requires `If-Match` with the current
   integer `revision`; a missing or mismatched precondition answers
   `412 precondition_failed`. A retracted message refuses revision with
   `409 already_retracted`. Progress updates are revisions of a Progress message using
@@ -2226,7 +2276,7 @@ Account-capable search includes the response header `Harklight-Account-Search: 1
 the current message body, including strings nested inside arrays and objects.
 Object keys and non-string scalars do not match. The maximum is 1,024 UTF-8
 bytes. Omit `q` to skip the text filter. Optional `sender` and `message_id`
-are exact matches. `sender` uses the existing sender ID grammar and
+are exact matches. `sender` accepts any sender label and
 `message_id` must be nonempty. Optional `session` matches a retained session
 UUIDv4 exactly. Optional `state` is one of `open`, `answered`, `cleared`,
 `expired`, `superseded` or `retracted`. All supplied filters must match.

@@ -670,14 +670,10 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       else: {:error, "invalid_field", nil}
   end
 
-  defp authorize_shared_send(state, {person, origin} = scope, body, capability) do
+  defp authorize_shared_send(state, {person, _origin} = scope, body, capability) do
     with :ok <- shared_send_gate(state, person, body["recipients"], capability),
          :ok <- authorize(state, scope, :send),
-         :ok <- shared_send_fields(body),
-         true <- Engine.shared_sender_allowed?(state.store.engine, person, origin, body["sender"]) ||
-                   {:error,
-                    {"forbidden", sender_not_granted_details(state.store.engine, origin, body["sender"])},
-                    "sender"} do
+         :ok <- shared_send_fields(body) do
       :ok
     end
   end
@@ -1007,7 +1003,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
        when is_map(attributes) do
     frame = Map.merge(attributes, %{"op_id" => op_id, :agent_api_v2 => true})
     {reply, next} = Relay.apply_agent_command(state, agent, frame, sources)
-    {sender_refusal(reply, state, agent, frame) || command_result(reply, operation), next}
+    {command_result(reply, operation), next}
   end
 
   defp apply_frame(state, agent, _operation, {:receipt, sequence, body}, op_id, _sources, _key) do
@@ -1351,36 +1347,6 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     end
   end
 
-  # A send whose sender ID this connection is not granted keeps the 403
-  # "forbidden" token and also says which sender was tried and what this
-  # connection is granted, so the agent can fix its sender ID.
-  defp sender_refusal({:error, "sender_not_authorized", _field, _terminal}, state, key, frame) do
-    sender = frame["sender_id"] || get_in(frame, ["message", "sender_id"])
-    {:error, {"forbidden", sender_not_granted_details(state.store.engine, key, sender)}, "sender_id"}
-  end
-
-  defp sender_refusal(_reply, _state, _key, _frame), do: nil
-
-  @doc false
-  def sender_not_granted_details(engine, key, sender) do
-    grants =
-      engine.sender_grants
-      |> Enum.flat_map(fn
-        {{_person, ^key}, patterns} -> Enum.to_list(patterns)
-        _ -> []
-      end)
-      |> Enum.uniq()
-      |> Enum.sort()
-
-    %{
-      "reason" => "sender_not_granted",
-      "message" =>
-        "This connection is not granted sender ID #{inspect(sender)}. Send with a granted sender ID, " <>
-          "or ask the account owner to grant this one in Devices.",
-      "sender_id" => sender,
-      "granted_senders" => grants
-    }
-  end
 
   defp command_result({:ok, fields}, _operation), do: {:ok, fields}
 

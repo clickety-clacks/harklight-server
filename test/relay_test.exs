@@ -89,46 +89,26 @@ defmodule AttentionServer.RelayTest do
     assert a_remote["message"]["title"] == "first"
   end
 
-  test "sender authority is per device and exact or literal prefix, not an envelope claim", %{
+  test "the sender name is a free label on every enrolled device, not a grant", %{
     relay: relay
   } do
-    assert %{"reason" => "sender_not_authorized"} =
+    assert %{"type" => "ok", "seq" => 1} =
              request(relay, "a2", %{"type" => "forward", "op_id" => op(3), "message" => message()})
 
-    assert %{"reason" => "sender_not_authorized"} =
+    for {label, n} <- [{"app:testing", 4}, {"agentd://hostile/app", 5}, {"Claude Code", 6}] do
+      assert %{"type" => "ok"} =
+               request(relay, "a1", %{
+                 "type" => "forward",
+                 "op_id" => op(n),
+                 "message" => %{message("m#{n}") | "sender_id" => label}
+               })
+    end
+
+    assert %{"reason" => "invalid_field", "field" => "sender_id"} =
              request(relay, "a1", %{
                "type" => "forward",
-               "op_id" => op(4),
-               "message" => %{message() | "sender_id" => "app:testing"}
-             })
-
-    assert :ok = Relay.setup_sender(relay, "a1", "agentd://host/")
-
-    assert %{"type" => "ok", "seq" => 1} =
-             request(relay, "a1", %{
-               "type" => "forward",
-               "op_id" => op(5),
-               "message" => %{message() | "sender_id" => "agentd://host/app"}
-             })
-
-    assert %{"reason" => "sender_not_authorized"} =
-             request(relay, "a1", %{
-               "type" => "forward",
-               "op_id" => op(6),
-               "message" => %{message("other") | "sender_id" => "agentd://hostile/app"}
-             })
-
-    assert {:ok, [_], 1} = RelayReaders.events(relay, "a1", 0)
-
-    # The earlier rejected operation was not reserved; granting this device
-    # permits the same stable operation ID to succeed once.
-    assert :ok = Relay.setup_sender(relay, "a2", "app:test")
-
-    assert %{"type" => "ok", "seq" => 2} =
-             request(relay, "a2", %{
-               "type" => "forward",
-               "op_id" => op(3),
-               "message" => message("after-grant")
+               "op_id" => op(7),
+               "message" => %{message("blank") | "sender_id" => " "}
              })
   end
 

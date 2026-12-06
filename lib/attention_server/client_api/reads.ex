@@ -130,8 +130,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   def get_search(conn, %Context{}), do: Errors.send_error(conn, "not_found")
 
   defp search(relay, who, params) do
-    with :ok <- visible_search_sender(who, params),
-         {:ok, filters, limit} <- Search.query(params),
+    with {:ok, filters, limit} <- Search.query(params),
          {:ok, principal, current_high, position} <- call(relay, {:search_snapshot, who}),
          binding = Search.binding(principal, filters),
          {:ok, high, before} <- Search.position(params["page"], current_high, binding),
@@ -142,12 +141,6 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, items} <- call(relay, {:search_items, who, position, matches}) do
       Search.response(position, items, filters, %{limit: limit, high: high, binding: binding})
     end
-  end
-
-  defp visible_search_sender(who, params) do
-    if AgentAccess.visible_sender?(who, params["sender"]),
-      do: :ok,
-      else: {:error, :invalid_field, "sender"}
   end
 
   @doc false
@@ -921,8 +914,8 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp visible_item_key(engine, principal, item_id) do
-    with {:ok, {_, sender, _} = key} <- Resources.person_item_key(engine, principal.person, item_id),
-         true <- AgentAccess.visible_sender?(principal, sender) do
+    with {:ok, key} <- Resources.person_item_key(engine, principal.person, item_id),
+         true <- AgentAccess.visible_record?(principal, engine.messages[key]) do
       {:ok, key}
     else
       _ -> {:error, :not_found}
@@ -1005,8 +998,16 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp enrollment_ids(%{person: person}), do: %{"person_id" => person}
 
+  # Retired: sender names are free labels and mean nothing to the Server. The
+  # member stays only because Agent CLI setup up to 0.2.14 stops when it is
+  # empty and picks its connection-test sender from it.
   defp with_sender_names(response, engine, %{kind: :device, person: person, key: key}) do
-    names = engine.sender_grants |> Map.get({person, key}, []) |> Enum.sort()
+    names =
+      Engine.legacy_sender_names(
+        Engine.agent_connection?(engine, person, key),
+        Map.get(engine.sender_grants, {person, key}, [])
+      )
+
     Map.put(response, "sender_names", names)
   end
 

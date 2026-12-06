@@ -30,10 +30,11 @@ defmodule AttentionServer.Repository.RecipientItems do
            summary_facts(:postgres, person, item_id),
          {:ok, {^person, sender, _} = key, record, files} <-
            Items.current_recipient(person, item_id, facts.request_revision),
-         {:ok, viewer} <- item_viewer(principal, sender, record.origin) do
+         {:ok, viewer} <- item_viewer(principal, sender, record.origin),
+         {:ok, via} <- AttentionServer.Repository.Postgres.Via.origin(record.origin) do
       item =
         key
-        |> Resources.ordinary_item_payload(record, facts.rank, Map.put(facts, :files, files))
+        |> Resources.ordinary_item_payload(record, facts.rank, Map.merge(facts, %{files: files, via: via}))
         |> Resources.stamp(facts.resource_revision)
         |> then(&Resources.render(:item, &1, viewer))
 

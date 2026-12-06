@@ -74,29 +74,18 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     }
   end
 
-  test "a send naming a sender the key is not granted is forbidden and stores nothing", ctx do
-    refused = send_message(ctx, @origin, 1, %{}, "app:ungranted")
-    assert_error(refused, 403, "forbidden")
+  test "the sender is a free label; the message carries the connection it came through", ctx do
+    origin_key = ctx.keys[@origin]
 
-    # The refusal says what failed: the sender tried and this key's grants.
-    assert %{
-             "reason" => "sender_not_granted",
-             "sender_id" => "app:ungranted",
-             "granted_senders" => ["app:test"],
-             "field" => "sender_id",
-             "message" => message
-           } = decode(refused)
+    for {label, n} <- [{"Claude Code", 1}, {"app:ungranted", 2}, {"app:harklight/notices", 3}] do
+      sent = send_message(ctx, @origin, n, %{}, label)
+      assert sent.status == 200
+      assert %{"sender" => ^label, "via" => %{"kind" => "device", "id" => ^origin_key}} =
+               decode(sent)["message"]
+    end
 
-    assert message =~ "app:ungranted"
-    assert messages(ctx) == []
-
-    # A sender granted to another account's key does not authorize this one.
-    assert :ok = Relay.setup_sender(ctx.relay, ctx.keys[@origin], "app:a-only")
-    assert_error(send_message(ctx, "b1", 2, %{}, "app:a-only"), 403, "forbidden")
-
-    sent = send_message(ctx, @origin, 3)
-    assert sent.status == 200
-    assert [{_person, "app:test", _id}] = messages(ctx)
+    assert_error(send_message(ctx, @origin, 4, %{}, " "), 400, "invalid_field")
+    assert length(messages(ctx)) == 3
   end
 
   test "S1 Agent send and read report current person reach through last-device removal", ctx do

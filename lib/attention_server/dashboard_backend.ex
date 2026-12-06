@@ -162,9 +162,9 @@ defmodule AttentionServer.DashboardBackend do
 
   def approve_pending(
         %__MODULE__{relay: relay},
-        {%{person_id: person, owner_key: key}, code, expected_key, deadline, senders}
+        {%{person_id: person, owner_key: key}, code, expected_key, deadline, connection_name}
       ),
-      do: Relay.owner_pending_approve(relay, person, key, code, expected_key, deadline, senders)
+      do: Relay.owner_pending_approve(relay, person, key, code, expected_key, deadline, [], connection_name)
 
   def decline_pending(
         %__MODULE__{relay: relay},

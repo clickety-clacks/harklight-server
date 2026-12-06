@@ -419,7 +419,7 @@ defmodule AttentionServer.HeadlessToolTest do
     assert_receive {:mix_shell, :info, [<<"Account: ", _::binary>> = display]}
 
     assert display ==
-             "Account: #{person}\nDevice label (unsafe bytes escaped): laptop\\x1B[8m\\x0D\\x1B[2Kfake\\x0APublic-key fingerprint: deadbeef\\x5C\\xE2\\x80\\xAE\nPublic-key fingerprint: #{device}"
+             "Account: #{person}\nConnection name (unsafe bytes escaped): laptop\\x1B[8m\\x0D\\x1B[2Kfake\\x0APublic-key fingerprint: deadbeef\\x5C\\xE2\\x80\\xAE\nPublic-key fingerprint: #{device}"
 
     assert :binary.match(display, <<27>>) == :nomatch
     assert :binary.match(display, <<13>>) == :nomatch

@@ -338,16 +338,16 @@ defmodule AttentionServer.OwnerTLS do
           invalid()
         end
 
+      # Older owner CLIs still send sender_grants. They are accepted and ignored.
       %{
         "type" => "pending_approve",
         "approval_code" => code,
         "expected_device_id" => expected_key,
-        "expected_expires_at" => expected_expires_at,
-        "sender_grants" => grants
+        "expected_expires_at" => expected_expires_at
       } ->
         if fields?(
-             request,
-             ~w(v type person_id approval_code expected_device_id expected_expires_at sender_grants)
+             Map.delete(request, "sender_grants"),
+             ~w(v type person_id approval_code expected_device_id expected_expires_at)
            ) do
           case owner_result(
                  request,
@@ -358,7 +358,7 @@ defmodule AttentionServer.OwnerTLS do
                    code,
                    expected_key,
                    expected_expires_at,
-                   grants
+                   []
                  )
                ) do
             {:ok, device} -> %{"ok" => true, "device_id" => device}

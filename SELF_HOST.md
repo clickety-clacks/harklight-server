@@ -87,13 +87,14 @@ On each device machine keep a separate private identity directory:
     "$PACKAGE/bin/harklight" enroll start       --directory "$HOME/.local/share/harklight-sender"       --connect 127.0.0.1 --name localhost --port 18444       --ca "$STATE/tls/ca.pem" --label "Reference sender"
 
 Give the code to the authenticated owner. On the owner machine inspect the
-shown account, label and key fingerprint before typing APPROVE:
+shown account, connection name and key fingerprint before typing APPROVE:
 
     PERSON="$(cat "$STATE/person-id")"
-    "$PACKAGE/bin/harklight" owner approve       --connect 127.0.0.1 --name localhost --port 18445       --ca "$STATE/tls/ca.pem" --cert "$STATE/owner/identity.pem"       --key "$STATE/owner/identity.key" --person "$PERSON"       --code CODE --senders app:reference
+    "$PACKAGE/bin/harklight" owner approve       --connect 127.0.0.1 --name localhost --port 18445       --ca "$STATE/tls/ca.pem" --cert "$STATE/owner/identity.pem"       --key "$STATE/owner/identity.key" --person "$PERSON"       --code CODE
 
-Sender scope is explicit and independent of enrollment. For a receiver use its
-own directory and label and omit --senders unless it also needs origin rights.
+Approval names no senders. Each agent picks its own sender name, a friendly
+label, on its messages; the person sees it next to the connection's name. For a
+receiver use its own directory and label.
 
     "$PACKAGE/bin/harklight" enroll status       --directory "$HOME/.local/share/harklight-sender"       --connect 127.0.0.1 --name localhost --port 18444 --device-port 18443       --ca "$STATE/tls/ca.pem"
 
@@ -129,8 +130,8 @@ assembled `skills/harklight-agent` directory may be copied manually
 into an agent harness's configured skill directory; installation does not copy
 it there.
 
-The CLI uses an existing separately enrolled device identity and its sender grant,
-not the server owner's private key. Set `HARKLIGHT_IDENTITY_DIR` and
+The CLI uses an existing separately enrolled device identity, not the server
+owner's private key. Set `HARKLIGHT_IDENTITY_DIR` and
 `HARKLIGHT_CA_FILE` to that device's existing private identity directory and
 trusted public CA. Its local journal is separate from server state; retain it
 for uncertain actions and exact retries. The package does not migrate or reset
@@ -175,9 +176,10 @@ same key and content for the same person returns the original item ID with
 existing key returns `409`. Invalid input returns `400`, oversized requests
 return `413`, and an unknown person returns `404`. Delivery uses the normal
 attention-based delivery and push behavior for an FYI. An unopened notice can
-full-bounce without producing a sender advisory. The system sender is reserved
-and its notices are visible to the recipient's clients. Agents cannot read
-these notices or receive grants for the system sender.
+full-bounce without producing a sender advisory. Its notices are visible to
+the recipient's clients and carry `via.kind: "harklight"`, which only the
+Server produces; an agent that uses the same sender label still shows its own
+connection. Agents cannot read these notices.
 
 **FORMAT31 rollback.** Once this Server writes a hosted notice, earlier
 FORMAT31 builds cannot open the store. Rolling back to one of those builds
@@ -258,9 +260,10 @@ Browser sign-out ends that browser session. Removing a phone from
 
 To add an Agent while S1 is active, use **Create Agent invitation** in
 **Devices**, then run `harklight-agent setup` with the full invitation.
-Approve the exact waiting key and give it at least one sender ID. Self-hosted
-owners can also use `harklight owner invite` and `harklight owner approve`
-with `--senders`. A Hosted account owner uses the signed-in dashboard.
+Check the **Connection name** and approve the exact waiting key with
+**Approve this connection**. Self-hosted owners can also use
+`harklight owner invite` and `harklight owner approve`. A Hosted account
+owner uses the signed-in dashboard.
 A pending request has no device access before approval. New phones and iPads
 use the shared sign-in form.
 
@@ -333,8 +336,8 @@ The signed-in owner opens **Add a device** to create the full invitation link,
 then **Waiting for approval** to compare the current code and exact key with
 the joining device. The waiting request does not expire; the app keeps its
 key and can start again with it to get the same request and code. Denial,
-cancellation and revocation remain terminal. The owner may name sender grants
-when approving.
+cancellation and revocation remain terminal. When approving, the owner can
+change the **Connection name**, which starts as the name the device sent.
 
 The self-hosted dashboard also has a **Prioritization** page. It sets the
 dashboard owner's waiting-item order to the deterministic baseline or a
@@ -370,15 +373,16 @@ or Codex, install the CLI with `brew install clickety-clacks/tap/harklight-agent
 1. In the dashboard, open **Devices** and choose **Create invitation**. Copy
    the **On a computer** command and run it on the agent’s computer.
 2. In **Devices**, review the pending request, match the approval code printed
-   by `setup`, and enter `app:agent/` in **Sender IDs** before approving.
+   by `setup`, check the **Connection name** and choose **Approve this
+   connection**.
 3. Open Harklight and answer the test question. Then ask Claude Code or Codex
    to send you a question through Harklight.
 
 With the owner CLI, use `harklight owner invite --output FILE` with your usual
 owner connection options and transfer the private invitation file to the
 agent’s computer. Run `harklight-agent setup FILE` there. Approve the displayed
-code with `harklight owner approve --code CODE --senders app:agent/`, using the
-same owner connection options.
+code with `harklight owner approve --code CODE`, using the same owner
+connection options.
 
 ## iPhone notifications via the Harklight push relay
 

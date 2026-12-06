@@ -49,7 +49,7 @@ defmodule AttentionServer.PendingEnrollmentTest do
              engine_approve(engine, @person_a, owner_a_key, @code_a, ["app:test"], 2)
 
     assert approved.devices[device_key].person == @person_a
-    assert MapSet.member?(approved.sender_grants[{@person_a, device_key}], "app:test")
+    assert approved.sender_grants == %{}
 
     assert {:ok, %{"state" => "approved", "person_id" => @person_a, "device_id" => ^device_key}} =
              Engine.pending_status(approved, secret)

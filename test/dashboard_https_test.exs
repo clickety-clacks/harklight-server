@@ -491,8 +491,8 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert review =~ "HTTP/1.1 200"
-    assert review =~ ~s(placeholder="app:agent/")
-    assert review =~ "An ID ending in / covers every ID that begins with it."
+    assert review =~ "Connection name"
+    refute review =~ "app:agent/"
 
     approval =
       URI.encode_query(%{
@@ -513,8 +513,10 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert approved =~ "HTTP/1.1 303"
 
-    assert :sys.get_state(relay).store.engine.sender_grants[{person, pending.key}] ==
-             MapSet.new(["app:agent/", "app:example"])
+    # Sender IDs on approval are ignored; the connection is marked as an agent.
+    engine = :sys.get_state(relay).store.engine
+    assert engine.sender_grants[{person, pending.key}] == nil
+    assert AttentionServer.Engine.agent_connection?(engine, person, pending.key)
 
     assert {410, _} = resolve_join(certs, port, payload["invite_token"])
 

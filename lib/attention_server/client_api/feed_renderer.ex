@@ -59,7 +59,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   defp render_row(:item, {:item, {sender, message_id}}, context, principal, rev) do
     key = {principal.person, sender, message_id}
 
-    with true <- AgentAccess.visible_sender?(principal, sender),
+    with true <- AgentAccess.visible_record?(principal, context.engine.messages[key]),
          true <- AttentionServer.BounceDecision.person_visible?(context.engine.messages[key]),
          {:ok, item_id} <- Resources.item_id(context.engine, key),
          {:ok, rank} <- Reads.item_rank(context, principal.person, item_id) do
@@ -79,9 +79,10 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   end
 
   defp render_row(:item_removed, {:item, {sender, message_id}}, context, principal, _rev) do
-    with true <- AgentAccess.visible_sender?(principal, sender),
-         {:ok, item_id} <-
-           Resources.removed_item_id(context.engine, {principal.person, sender, message_id}) do
+    key = {principal.person, sender, message_id}
+
+    with true <- AgentAccess.visible_record?(principal, context.engine.messages[key]),
+         {:ok, item_id} <- Resources.removed_item_id(context.engine, key) do
       {:ok, %{"item_id" => item_id}}
     else
       _ -> :skip
@@ -94,7 +95,8 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
          %{} = recipient <- Map.get(engine.shared_recipients, {message_id, principal.person}),
          cutoff = get_in(recipient, [:frozen, :entry_high]),
          true <- is_nil(cutoff) or position <= cutoff do
-      {:ok, SharedMessages.person_entry(recipient, principal.person, entry, rev)}
+      via = SharedMessages.via(engine, engine.shared_messages[message_id])
+      {:ok, SharedMessages.person_entry(recipient, principal.person, entry, rev, via)}
     else
       _ -> :skip
     end
@@ -152,7 +154,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
 
   defp visible_entry?(engine, %{kind: :agent} = principal, entry) do
     case Resources.item_key(engine, principal.person, entry["item_id"]) do
-      {:ok, {_, sender, _}} -> AgentAccess.visible_sender?(principal, sender)
+      {:ok, key} -> AgentAccess.visible_record?(principal, engine.messages[key])
       _ -> false
     end
   end

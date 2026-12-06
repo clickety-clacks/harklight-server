@@ -91,7 +91,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
          true <- shared_visible?(state, record),
          cutoff = Map.get(record, :sender_frozen_entry_high),
          true <- is_nil(cutoff) or position <= cutoff do
-      {:ok, SharedMessages.sender_entry(record, entry, rev)}
+      {:ok, SharedMessages.sender_entry(record, entry, rev, SharedMessages.via(engine, record))}
     else
       _ -> :skip
     end

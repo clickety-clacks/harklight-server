@@ -509,7 +509,10 @@ defmodule AttentionServer.DashboardBackendTest do
     assert review.status == 200
     assert review.resp_body =~ "Ansible"
     assert review.resp_body =~ device_key
-    assert review.resp_body =~ ~s(name="senders")
+    assert review.resp_body =~ ~s(<label for="label">Connection name</label>)
+    assert review.resp_body =~ ~s(name="label")
+    assert review.resp_body =~ "Approve this connection"
+    refute review.resp_body =~ ~s(name="senders")
 
     wrong =
       URI.encode_query(%{"key" => device_key, "deadline" => "12345"})
@@ -552,11 +555,11 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert cli_review.status == 200
-    assert cli_review.resp_body =~ "CLI workstation"
-    assert cli_review.resp_body =~ "Approve this exact device"
-    assert cli_review.resp_body =~ ~s(name="senders")
-    assert cli_review.resp_body =~ ~s(placeholder="app:agent/")
-    assert cli_review.resp_body =~ "comma-separated"
+    assert cli_review.resp_body =~ ~s(value="CLI workstation")
+    assert cli_review.resp_body =~ "Approve this connection"
+    assert cli_review.resp_body =~ "Several agents can share one connection"
+    refute cli_review.resp_body =~ "app:agent/"
+    refute cli_review.resp_body =~ ~r/sender/i
 
     sender = "app:tightbeam/codex"
 
@@ -571,6 +574,8 @@ defmodule AttentionServer.DashboardBackendTest do
       URI.encode_query(%{
         "key" => cli_key,
         "deadline" => cli_deadline,
+        "label" => "  Build box tool ",
+        # A page from before this release still posts sender IDs; they are ignored.
         "senders" => Enum.join(sender_ids, ",")
       })
 
@@ -583,14 +588,17 @@ defmodule AttentionServer.DashboardBackendTest do
     assert cli_approved.status == 303
 
     after_approval = request(cookie) |> DashboardReadHTTP.call(opts)
-    assert after_approval.resp_body =~ "CLI workstation</td>"
+    assert after_approval.resp_body =~ "Build box tool</td>"
     refute after_approval.resp_body =~ cli_code
 
     engine = :sys.get_state(relay).store.engine
     assert engine.devices[cli_key].person == person
+    assert engine.devices[cli_key].label == "Build box tool"
+    assert %{"kind" => "device", "label" => "Build box tool"} = AttentionServer.Via.origin(engine, cli_key)
 
-    assert Map.get(engine.sender_grants, {person, cli_key}, MapSet.new()) ==
-             MapSet.new(sender_ids)
+    # Sender IDs are free labels now: approval stores no grant.
+    assert Map.get(engine.sender_grants, {person, cli_key}, MapSet.new()) == MapSet.new()
+    assert AttentionServer.Engine.agent_connection?(engine, person, cli_key)
 
     send_frame = %{
       "v" => 1,
@@ -625,8 +633,7 @@ defmodule AttentionServer.DashboardBackendTest do
     {:ok, denied_reply} =
       Relay.request_line(relay, cli_key, JSON.encode!(other_sender_frame) <> "\n")
 
-    assert {:ok, %{"type" => "error", "reason" => "sender_not_authorized"}} =
-             JSON.decode_line(denied_reply)
+    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(denied_reply)
 
     no_sender_cert = TLSFixtures.certificate_der!(certs, "b1")
     {:ok, no_sender_key} = DeviceIdentity.from_certificate(no_sender_cert)

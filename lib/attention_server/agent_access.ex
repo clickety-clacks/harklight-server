@@ -19,10 +19,17 @@ defmodule AttentionServer.AgentAccess do
   def grantable_patterns?(patterns),
     do: valid_patterns?(patterns) and @hosted_notice_sender not in patterns
 
-  def visible_sender?(%{kind: :agent}, @hosted_notice_sender), do: false
-  def visible_sender?(_principal, _sender), do: true
+  @doc """
+  Whether a principal may see a legacy item record. A registered agent never
+  sees Harklight's own notices. That is decided by the record's origin, not
+  its sender label, which any connection may pick.
+  """
+  def visible_record?(%{kind: :agent}, record), do: not notice?(record)
+  def visible_record?(_principal, _record), do: true
 
-  def allowed?(_patterns, @hosted_notice_sender), do: false
+  @doc "Whether a legacy item record is one of Harklight's own notices."
+  def notice?(%{origin: @hosted_notice_sender}), do: true
+  def notice?(_record), do: false
 
   def allowed?(patterns, sender) when is_binary(sender) do
     Enum.any?(patterns, fn pattern ->

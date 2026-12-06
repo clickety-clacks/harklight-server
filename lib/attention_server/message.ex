@@ -1,8 +1,7 @@
 defmodule AttentionServer.Message do
   @moduledoc false
 
-  @namespace ~r/\A[a-z][a-z0-9+.\-]*\z/
-  @forbidden_rest ~r/[\s\p{Cc}]/u
+  @control ~r/\p{Cc}/u
   @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
   @uuid_v4 ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
   @urgencies ~w(low normal high now)
@@ -36,15 +35,11 @@ defmodule AttentionServer.Message do
   @doc "The written-answer action Harklight guarantees on a request with choices."
   def other_action, do: @other_action
 
+  # The sender name is a friendly label the agent picks for itself. Any
+  # non-blank text without control characters is accepted, including older
+  # `namespace:name` values, which are plain labels too.
   def sender_id?(value) when is_binary(value) do
-    case String.split(value, ":", parts: 2) do
-      [namespace, rest] ->
-        rest != "" and Regex.match?(@namespace, namespace) and
-          not Regex.match?(@forbidden_rest, rest)
-
-      _ ->
-        false
-    end
+    String.valid?(value) and String.trim(value) != "" and not Regex.match?(@control, value)
   end
 
   def sender_id?(_), do: false

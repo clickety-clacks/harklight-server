@@ -620,12 +620,6 @@ defmodule AttentionServer.DashboardReadHTTP do
     |> send_resp(200, invitation_share_script())
   end
 
-  defp route(%{method: "GET", request_path: "/devices/approval.js"} = conn, _opts, _principal) do
-    conn
-    |> put_resp_content_type("text/javascript", "utf-8")
-    |> send_resp(200, approval_script())
-  end
-
   defp route(%{method: "GET", request_path: "/components.js"} = conn, _opts, _principal) do
     conn
     |> put_resp_content_type("text/javascript", "utf-8")
@@ -725,7 +719,13 @@ defmodule AttentionServer.DashboardReadHTTP do
        when action in ["approve", "decline"] do
     with :ok <- approval_origin(conn, opts),
          {:ok, fields, conn} <-
-           form(conn, opts, {:one_of, [~w(key deadline), ~w(key deadline senders)]}, 32_768),
+           form(
+             conn,
+             opts,
+             {:one_of,
+              [~w(key deadline), ~w(key deadline label), ~w(key deadline senders), ~w(key deadline label senders)]},
+             32_768
+           ),
          {:ok, request} <- approval_request(opts, principal, code, action, fields) do
       save_approval(conn, opts, principal, code, action, request, fields)
     else
@@ -786,7 +786,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
     with true <- valid_code?(code) and Regex.match?(~r/\A[0-9a-f]{64}\z/, key),
          {:ok, deadline} <- parse_deadline(fields["deadline"]),
-         true <- action == "approve" or not Map.has_key?(fields, "senders") do
+         true <- action == "approve" or map_size(Map.drop(fields, ~w(key deadline))) == 0 do
       case backend_call(opts.backend, :review_pending, {principal, code}) do
         {:ok, %{key: ^key, expires_at: ^deadline} = request} -> {:ok, request}
         {:error, :storage_unavailable} = error -> error
@@ -797,22 +797,18 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
+  # Approval asks only for the connection name, prefilled with the name the
+  # request sent. Sender IDs from an older page are accepted and ignored.
   defp save_approval(conn, opts, principal, code, action, request, fields) do
-    raw = Map.get(fields, "senders", "")
-    senders = raw |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
-    invalid = Enum.reject(senders, &Message.sender_id?/1)
-
     result =
-      cond do
-        action == "decline" ->
-          backend_call(opts.backend, :decline_pending, {principal, code, request.key, request.expires_at})
-
-        invalid != [] or length(senders) > 32 ->
-          {:error, :invalid_senders}
-
-        true ->
-          backend_call(opts.backend, :approve_pending, {principal, code, request.key, request.expires_at, senders})
-      end
+      if action == "decline",
+        do: backend_call(opts.backend, :decline_pending, {principal, code, request.key, request.expires_at}),
+        else:
+          backend_call(
+            opts.backend,
+            :approve_pending,
+            {principal, code, request.key, request.expires_at, Map.get(fields, "label")}
+          )
 
     case result do
       :ok ->
@@ -820,29 +816,6 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       {:ok, _} ->
         conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
-
-      {:error, :invalid_senders} when action == "approve" ->
-        Diagnostics.failure(:dashboard_http, :request_dispatch, :invalid_senders, :rejected)
-
-        message =
-          cond do
-            invalid != [] ->
-              "Sender IDs must use namespace:name, such as app:name. Correct: " <>
-                Enum.map_join(invalid, ", ", &("“" <> &1 <> "”")) <> "."
-
-            length(senders) > 32 ->
-              "Enter at most 32 sender IDs."
-
-            true ->
-              "Enter at least one sender ID, such as app:name."
-          end
-
-        form_state = [sender_input: raw, sender_error: message, sender_ids_required: senders == []]
-        chrome = Keyword.merge(chrome(opts), form_state)
-
-        conn
-        |> put_resp_content_type("text/html", "utf-8")
-        |> send_resp(409, DashboardView.review_pending(display_name(principal), code, request, chrome))
 
       {:error, :storage_unavailable} ->
         approval_failure(conn, opts, principal, :storage_unavailable)
@@ -1360,45 +1333,6 @@ defmodule AttentionServer.DashboardReadHTTP do
         }
       });
     }
-    """
-  end
-
-  defp approval_script do
-    ~S"""
-    const senderIDs = document.getElementById("senders");
-    const error = document.getElementById("sender-error");
-    const approve = senderIDs.form.querySelector('button[type="submit"]');
-    const senderPattern = new RegExp('^(?:' + senderIDs.dataset.senderPattern + ')$', 'u');
-
-    function validateSenderIDs() {
-      const entries = senderIDs.value.split(',')
-        .map(value => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
-        .filter(Boolean);
-      const invalid = entries.filter(value => !senderPattern.test(value));
-      let message = '';
-
-      if (invalid.length) {
-        message = 'Use namespace:name, such as app:my-agent. Correct: ' +
-          invalid.map(value => '“' + value + '”').join(', ') + '.';
-      } else if (entries.length > 32) {
-        message = 'Enter at most 32 sender IDs.';
-      } else if (senderIDs.required && entries.length === 0) {
-        message = 'Enter at least one sender ID, such as app:my-agent.';
-      }
-
-      senderIDs.setCustomValidity(message);
-      approve.disabled = Boolean(message);
-      error.textContent = message;
-      error.hidden = !message;
-
-      if (message) senderIDs.setAttribute('aria-invalid', 'true');
-      else senderIDs.removeAttribute('aria-invalid');
-    }
-
-    senderIDs.addEventListener('input', validateSenderIDs);
-    senderIDs.addEventListener('change', validateSenderIDs);
-    window.addEventListener('pageshow', validateSenderIDs);
-    validateSenderIDs();
     """
   end
 

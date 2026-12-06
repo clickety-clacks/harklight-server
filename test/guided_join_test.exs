@@ -181,7 +181,7 @@ defmodule AttentionServer.GuidedJoinTest do
     assert {:ok, %{"state" => "approved"}} = Engine.pending_status(approved, c.secret_hash)
   end
 
-  test "owner may name sender grants when approving a guided request", c do
+  test "sender IDs named on approval are accepted and ignored", c do
     {:ok, engine, _} = create(c)
     {:ok, pending, reply} = redeem(c, engine, c.config)
 
@@ -197,9 +197,8 @@ defmodule AttentionServer.GuidedJoinTest do
                2
              )
 
-    assert MapSet.to_list(Map.fetch!(approved.sender_grants, {@person, key})) == [
-             "app:chosen-by-owner"
-           ]
+    refute Map.has_key?(approved.sender_grants, {@person, key})
+    assert Engine.agent_connection?(approved, @person, key)
   end
 
   test "exact owner decline is terminal and truthfully visible without enrolling a device", c do

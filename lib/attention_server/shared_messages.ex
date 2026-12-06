@@ -1,7 +1,7 @@
 defmodule AttentionServer.SharedMessages do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Engine, Message, SharedAnswers, SharedReminders}
+  alias AttentionServer.{BounceDecision, Engine, Message, SharedAnswers, SharedReminders, Via}
   alias AttentionServer.ClientAPI.{PeopleProfiles, Resources, SharedAttachments, SharedCapability}
 
   def organizations(%Engine{} = engine, person) do
@@ -313,7 +313,7 @@ defmodule AttentionServer.SharedMessages do
     |> Enum.sort_by(& &1.position)
   end
 
-  def person_entry(recipient, person, entry, rev) do
+  def person_entry(recipient, person, entry, rev, via \\ nil) do
     entry =
       case get_in(recipient, [:frozen, :delivery]) do
         %{} = delivery ->
@@ -323,11 +323,13 @@ defmodule AttentionServer.SharedMessages do
 
     entry_wire(recipient.item_id, recipient_entry_id(entry.id, person), entry, rev)
     |> add_person_delivery(entry, person)
+    |> Via.put_entry(via)
   end
 
-  def sender_entry(record, entry, rev) do
+  def sender_entry(record, entry, rev, via \\ nil) do
     entry_wire(record.id, entry.id, entry, rev)
     |> add_sender_delivery(entry)
+    |> Via.put_entry(via)
   end
 
   defp entry_wire(item_id, entry_id, entry, rev) do
@@ -342,6 +344,9 @@ defmodule AttentionServer.SharedMessages do
 
   defp entry_author({:person, _}), do: "person"
   defp entry_author(:sender), do: "origin"
+
+  @doc "The connection a shared record was sent through."
+  def via(engine, record), do: Via.origin(engine, Map.get(record, :sender_key))
 
   def recipient_entry_id(id, person) do
     hash = :crypto.hash(:sha256, :erlang.term_to_binary({id, person}))
@@ -607,6 +612,7 @@ defmodule AttentionServer.SharedMessages do
     }
     |> Resources.put_progress_dismissal(record.message, frozen || recipient)
     |> Map.merge(Map.take(record, ["created_at_ms"]))
+    |> Via.put(via(engine, record))
     |> maybe_group(if(frozen, do: Map.get(frozen, :group) || group_identity(engine, record), else: group_identity(engine, record)))
   end
 
@@ -691,6 +697,7 @@ defmodule AttentionServer.SharedMessages do
       }
     }
     |> Map.merge(Map.take(record, ["session", "created_at_ms"]))
+    |> Via.put(via(engine, record))
     |> maybe_terminal(answers.terminal)
     |> maybe_group(if(frozen, do: Map.get(record, :sender_frozen_group), else: group_identity(engine, record)))
     |> put_advisories(SharedReminders.advisory_projection(engine, record))

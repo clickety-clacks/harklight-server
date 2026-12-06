@@ -1185,9 +1185,10 @@ defmodule AttentionServer.HostedAccountTest do
 
       assert {200, %{"item_id" => id, "created" => true}} in results
 
-      assert {:ok, %{"item" => %{"item_id" => ^id, "message" => message}}} =
+      assert {:ok, %{"item" => %{"item_id" => ^id, "message" => message, "via" => notice_via}}} =
                ClientAPI.Reads.item(relay, "alice-reader", id)
 
+      assert %{"kind" => "harklight", "label" => "Harklight"} = notice_via
       expected_body = "Your trial expires soon.\n\n" <> url
 
       assert %{
@@ -1236,15 +1237,21 @@ defmodule AttentionServer.HostedAccountTest do
 
       assert :ok = Relay.setup_sender(restarted, "alice-reader", "app:harklight/")
 
-      assert %{"type" => "error", "reason" => "sender_not_authorized"} =
+      # The sender name is only a label, so an agent may use Harklight's.
+      # Its item still shows the connection it came through, never Harklight.
+      assert %{"type" => "ok"} =
                relay_request(restarted, "alice-reader", %{
                  "type" => "forward",
                  "op_id" => relay_op(302),
                  "message" => %{message | "message_id" => "forged"}
                })
+
+      engine = relay_engine(restarted)
+      assert %{origin: "alice-reader"} = engine.messages[{alice, "app:harklight/notices", "forged"}]
+      assert %{"kind" => "device"} = AttentionServer.Via.origin(engine, "alice-reader")
     end
 
-    test "agents cannot read, search for, or receive grants for the system sender", %{
+    test "agents cannot read, search for, or answer Harklight notices", %{
       port: port,
       server: server
     } do
@@ -1282,8 +1289,22 @@ defmodule AttentionServer.HostedAccountTest do
                  ["app:harklight/"]
                )
 
-      assert {:error, :forbidden} =
-               Engine.client_agent_answer_scope(relay_engine(relay), agent_key, sender)
+      # The label is granted, but the item came from Harklight itself.
+      engine = relay_engine(relay)
+      assert {:ok, _} = Engine.client_agent_answer_scope(engine, agent_key, sender)
+
+      {{^person, ^sender, message_id}, _} =
+        Enum.find(engine.messages, fn {{p, _, _}, record} ->
+          p == person and AttentionServer.AgentAccess.notice?(record)
+        end)
+
+      assert {:error, "forbidden", nil, nil} =
+               Engine.client_agent_answer(
+                 engine,
+                 agent_key,
+                 %{"type" => "answer", "sender_id" => sender, "message_id" => message_id},
+                 0
+               )
 
       agent = %{kind: :agent, person: person, key: agent_key}
       assert {:ok, %{"items" => []}} = ClientAPI.Reads.inbox(relay, agent)
@@ -1296,8 +1317,11 @@ defmodule AttentionServer.HostedAccountTest do
       assert search.status == 200
       assert {:ok, %{"items" => []}} = JSON.decode_line(search.resp_body <> "\n")
 
+      # The sender filter is a plain label; the notice still stays hidden.
       conn = Plug.Test.conn(:get, "/v2/search?" <> URI.encode_query(%{"sender" => sender}))
-      assert ClientAPI.Reads.get_search(conn, ctx).status == 400
+      search = ClientAPI.Reads.get_search(conn, ctx)
+      assert search.status == 200
+      assert {:ok, %{"items" => []}} = JSON.decode_line(search.resp_body <> "\n")
 
       assert {:ok, changes, false, _} = ClientAPI.FeedStep.read(relay, agent, 0, 100)
       refute inspect(changes) =~ sender
