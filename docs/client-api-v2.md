@@ -1708,8 +1708,15 @@ send replay. It leaves the acceptance of the write and the Agent reply
   request's top-level `sender` supplies the friendly sender label on send.
   Neither `sender_id` nor `message_id` is a content input. Existing
   immutability and inheritance rules for message content, answer UI and
-  progress apply on revise. Files are supplied by `file_ids`. The sender
-  label never causes a refusal. Revise requires `If-Match` with the current
+  progress apply on revise. Files are supplied by `file_ids`. An
+  `attention-client.ui/1` `answer_ui` that cannot be shown (over a published
+  limit, malformed, naming a file the message does not carry, or a request
+  screen with no input) is refused on send and revise, including shared
+  sends and revisions: `400 invalid_field` with `field: "answer_ui"`,
+  `reason: "answer_ui_invalid"` and `message` naming the exact problem and where
+  it is in the screen. Nothing is stored; fix the screen and send again. An `answer_ui` with a
+  schema this Server does not know is stored and delivered unchanged. The
+  sender label never causes a refusal. Revise requires `If-Match` with the current
   integer `revision`; a missing or mismatched precondition answers
   `412 precondition_failed`. A retracted message refuses revision with
   `409 already_retracted`. Progress updates are revisions of a Progress message using

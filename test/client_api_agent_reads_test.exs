@@ -1291,6 +1291,62 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert decode_response(cleared)["message"]["message"]["message_type"] == "fyi"
     end
 
+    test "send and revise refuse a UI/1 screen that cannot be shown, with its exact problem", ctx do
+      no_inputs = %{
+        "schema" => "attention-client.ui/1",
+        "requires" => ["scene/1", "result/1"],
+        "illustrations" => [],
+        "inputs" => [],
+        "open" => %{"kind" => "text", "text" => "Open", "style" => "body"},
+        "resolved" => %{"kind" => "text", "text" => "Done", "style" => "body"},
+        "submission" => %{"label" => "Send", "result" => %{"kind" => "literal", "value" => true}}
+      }
+
+      message = %{
+        "title" => "Pick one",
+        "created_at" => 1,
+        "message_type" => "request",
+        "answer_ui" => no_inputs
+      }
+
+      send = fn message, n ->
+        body = %{"sender" => "app:test", "session" => @first_session, "message" => message}
+        request(ctx, "a1", "POST", "/v2/agent/messages", body, n)
+      end
+
+      refused = send.(message, 1)
+      assert refused.status == 400
+
+      assert %{"error" => "invalid_field", "field" => "answer_ui", "reason" => "answer_ui_invalid",
+               "message" => detail} = contract(ctx, "Error", refused)
+
+      assert detail =~ "attention-client.ui/1"
+      assert detail =~ "at least one input"
+
+      # Nothing was stored: the same key sends the fixed message.
+      assert decode_response(get(ctx, "a1", "/v2/agent/messages"))["messages"] == []
+      sent = send.(Map.drop(message, ["answer_ui", "message_type"]), 1)
+      assert sent.status == 200
+      id = contract(ctx, "AgentSendResult", sent)["message"]["item_id"]
+
+      path = "/v2/agent/messages/" <> id
+      headers = [{"if-match", ~s("1")}]
+      revise = request(ctx, "a1", "PUT", path, %{"message" => message}, 2, headers)
+      assert revise.status == 400
+
+      assert %{"field" => "answer_ui", "reason" => "answer_ui_invalid", "message" => ^detail} =
+               contract(ctx, "Error", revise)
+
+      assert %{"message" => %{"revision" => 1}} = decode_response(get(ctx, "a1", path))
+
+      # A schema this Server does not know is still stored and delivered unchanged.
+      unknown = %{"schema" => "attention-client.ui/9", "anything" => [1, 2]}
+      untyped = %{"title" => "Future", "created_at" => 3, "answer_ui" => unknown}
+      future = send.(untyped, 3)
+      assert future.status == 200
+      assert %{"message" => %{"message" => %{"answer_ui" => ^unknown}}} = decode_response(future)
+    end
+
     test "revise uses If-Match, advances revision, and replays before checking it", ctx do
       id = forward(ctx, "a1", 1, @first_session)
       path = "/v2/agent/messages/" <> id

@@ -239,9 +239,11 @@ defmodule AttentionServer.Message do
   }
 
   @doc """
-  Admits a message's custom answer screen at send time. A screen that cannot
-  be shown (over a limit, malformed, bad file reference, or a request
-  screen with no input) never refuses the message: the screen is
+  Admits a message's custom answer screen at send time. The /v2 agent API
+  refuses a UI/1 screen that cannot be shown before this runs
+  (answer_ui_refusal/2). For device-protocol and connector frames, a screen
+  that cannot be shown (over a limit, malformed, bad file reference, or a
+  request screen with no input) never refuses the message: the screen is
   replaced by the plain Reply that a message with no screen gets, and the
   delivered message carries `answer_ui_unavailable` with the reason so
   clients can say the custom screen is not shown. Returns the message and any
@@ -271,6 +273,27 @@ defmodule AttentionServer.Message do
   end
 
   def admit_answer_ui(message, _delivered_file_names, _limits), do: {message, []}
+
+  @doc """
+  The exact problem with a message's UI/1 answer screen, or nil when it can be
+  shown (or is not UI/1). The /v2 agent send and revise refuse a screen with a
+  problem instead of replacing it.
+  """
+  def answer_ui_problem(message, delivered_file_names, limits \\ AttentionServer.UI1.limits())
+
+  def answer_ui_problem(%{"answer_ui" => %{"schema" => @ui_schema} = answer_ui} = message, names, limits)
+      when is_list(names),
+      do: ui1_problem(message, answer_ui, names, limits)
+
+  def answer_ui_problem(_message, _names, _limits), do: nil
+
+  @doc "The /v2 refusal for a UI/1 answer screen that cannot be shown."
+  def answer_ui_refusal(message, delivered_file_names) do
+    case answer_ui_problem(message, delivered_file_names) do
+      nil -> :ok
+      detail -> {:error, {:answer_ui_invalid, detail}, "answer_ui"}
+    end
+  end
 
   # A typed request with choices always offers Other: one written-answer
   # action, labelled Other. A sender's single text action becomes the Other;
