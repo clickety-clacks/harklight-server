@@ -172,6 +172,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     brand = Path.join(List.to_string(:code.priv_dir(:attention_server)), "dashboard/brand")
     lockup = brand |> Path.join("harklight-navy.svg") |> File.read!() |> Base.encode64()
     favicon = brand |> Path.join("favicon.svg") |> File.read!() |> Base.encode64()
+    mist = brand |> Path.join("harklight-mist.svg") |> File.read!() |> Base.encode64()
 
     hosted =
       DashboardReadHTTP.init(
@@ -194,7 +195,14 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       response = path |> secure_get(session) |> DashboardReadHTTP.call(mode)
 
       assert response.status == status
-      assert response.resp_body =~ ~s(<img src="data:image/svg+xml;base64,#{lockup}" alt="#{alt}")
+
+      if path in ["/devices", "/components"] and status == 200 do
+        # Account pages: the light lockup on the dark default, navy in light mode.
+        assert response.resp_body =~ ~s(<source srcset="data:image/svg+xml;base64,#{lockup}")
+        assert response.resp_body =~ ~s(<img src="data:image/svg+xml;base64,#{mist}" alt="#{alt}")
+      else
+        assert response.resp_body =~ ~s(<img src="data:image/svg+xml;base64,#{lockup}" alt="#{alt}")
+      end
 
       assert response.resp_body =~
                ~s(<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,#{favicon}">)
@@ -279,8 +287,9 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     response = "/devices" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
 
     assert response.status == 200
-    assert response.resp_body =~ "Mike&#39;s iPad"
-    assert response.resp_body =~ "Enrolled</td><td>Unknown"
+    assert response.resp_body =~ "<b>Mike&#39;s iPad</b>"
+    assert response.resp_body =~ ~s(<span class="pill ok">Active</span>)
+    refute response.resp_body =~ "Unknown"
     refute response.resp_body =~ "Connected now"
   end
 
@@ -414,7 +423,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     assert DashboardReadHTTP.call(secure_get(path, "member-session"), opts).status == 404
   end
 
-  test "Hosted Connect an agent reports the same device-mode invitation action as Devices", %{
+  test "Hosted Connect an agent reports its invitation action; Hosted Devices offers no device invitation", %{
     opts: opts
   } do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
@@ -443,7 +452,9 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       assert {:ok, %{"enrollment_mode" => "device_and_agent", "invitation_label" => ^expected_label}} =
                JSON.decode_line(response.resp_body <> "\n")
 
-      assert devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+      refute devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+      refute devices.resp_body =~ "Add a device without signing in"
+      assert devices.resp_body =~ "Add your iPhone"
     end
   end
 
@@ -569,7 +580,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       |> DashboardReadHTTP.call(hosted)
 
     assert page.status == 200
-    assert page.resp_body =~ ~s(<div class="account">Test account)
+    assert page.resp_body =~ "<span>Signed in as Test account</span>"
     refute page.resp_body =~ "00000000-0000-4000-8000-000000000001"
     assert page.resp_body =~ ~s(href="/devices")
 
@@ -588,7 +599,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     page = "/components" |> secure_get("fallback-session") |> DashboardReadHTTP.call(opts)
 
     assert page.status == 200
-    assert page.resp_body =~ ~s(<div class="account">self-hosted-owner)
+    assert page.resp_body =~ "<span>Signed in as self-hosted-owner</span>"
     assert page.resp_body =~ ~s(href="/devices")
   end
 
@@ -645,8 +656,11 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       |> DashboardReadHTTP.call(opts)
 
     assert response.status == 503
-    assert response.resp_body =~ "Invitation unavailable"
-    assert response.resp_body =~ "server could not create an invitation"
+    # The modal opens over Devices.
+    assert response.resp_body =~ "<h1>Devices</h1>"
+    assert response.resp_body =~ ~s(<div class="scrim" data-refusal>)
+    assert response.resp_body =~ "The invitation was not created"
+    assert response.resp_body =~ "Harklight couldn’t create it just now."
     assert response.resp_body =~ "Try again"
     assert [invite_cookie] = Plug.Conn.get_resp_header(response, "set-cookie")
     assert invite_cookie =~ "__Host-harklight-invite=#{request_id}"

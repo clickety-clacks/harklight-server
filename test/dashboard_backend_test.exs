@@ -228,7 +228,7 @@ defmodule AttentionServer.DashboardBackendTest do
     assert other.status == 200
     assert other.resp_body =~ person_b
     refute other.resp_body =~ person_a
-    assert owner.resp_body =~ "Unknown"
+    refute owner.resp_body =~ "Unknown"
     assert owner.resp_body =~ ~s(href="/devices/remove/#{device_a}")
     refute owner.resp_body =~ ~s(href="/devices/remove/#{device_b}")
     assert other.resp_body =~ ~s(href="/devices/remove/#{device_b}")
@@ -330,7 +330,45 @@ defmodule AttentionServer.DashboardBackendTest do
 
     devices = request(cookie) |> DashboardReadHTTP.call(opts)
     assert devices.resp_body =~ ~s(href="/devices/remove/#{device_key}")
+    assert devices.resp_body =~ ~s(action="/devices/rename/#{device_key}")
     refute :sys.get_state(relay).store.engine.devices[device_key].revoked
+
+    rename_page =
+      %{
+        Plug.Test.conn(:get, "/devices/rename/#{device_key}")
+        | scheme: :https,
+          path_info: ["devices", "rename", device_key]
+      }
+      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=#{cookie}")
+      |> DashboardReadHTTP.call(opts)
+
+    assert rename_page.status == 200
+    assert rename_page.resp_body =~ ~s(<form action="/devices/rename/#{device_key}" method="post">)
+
+    renamed =
+      owner_post("/devices/rename/#{device_key}", "name=Kitchen++tablet", cookie)
+      |> DashboardReadHTTP.call(opts)
+
+    assert renamed.status == 303
+    assert Plug.Conn.get_resp_header(renamed, "location") == ["/devices"]
+    assert :sys.get_state(relay).store.engine.devices[device_key].label == "Kitchen tablet"
+
+    refused_name =
+      owner_post("/devices/rename/#{device_key}", "name=+++", cookie)
+      |> DashboardReadHTTP.call(opts)
+
+    assert refused_name.status == 400
+    assert refused_name.resp_body =~ "That name can’t be used"
+    assert refused_name.resp_body =~ "Kitchen tablet keeps its name for now."
+    assert refused_name.resp_body =~ ~s(value="   " maxlength="200" required autocomplete="off" data-after-refusal>)
+    assert :sys.get_state(relay).store.engine.devices[device_key].label == "Kitchen tablet"
+
+    foreign_rename =
+      owner_post("/devices/rename/#{device_key}", "name=Other", cookie, "https://other.example")
+      |> DashboardReadHTTP.call(opts)
+
+    assert foreign_rename.status == 403
+    assert :sys.get_state(relay).store.engine.devices[device_key].label == "Kitchen tablet"
 
     confirmation =
       %{
@@ -342,9 +380,8 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert confirmation.status == 200
-    assert confirmation.resp_body =~ "Key fingerprint:"
-    assert confirmation.resp_body =~ device_key
-    assert confirmation.resp_body =~ "Removal is permanent."
+    assert confirmation.resp_body =~ ~s(action="/devices/remove/#{device_key}")
+    assert confirmation.resp_body =~ "It stops getting your Harklight messages right away."
     refute :sys.get_state(relay).store.engine.devices[device_key].revoked
 
     cross_origin_post =
@@ -357,6 +394,7 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert cross_origin_post.status == 409
+    assert cross_origin_post.resp_body =~ "This page is out of date"
     refute :sys.get_state(relay).store.engine.devices[device_key].revoked
 
     removed =
@@ -364,12 +402,24 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert removed.status == 303
-    assert Plug.Conn.get_resp_header(removed, "location") == ["/devices"]
+    assert Plug.Conn.get_resp_header(removed, "location") == ["/devices?removed=#{device_key}"]
     assert :sys.get_state(relay).store.engine.devices[device_key].revoked
 
-    refreshed = request(cookie) |> DashboardReadHTTP.call(opts)
+    refreshed =
+      request(cookie)
+      |> Map.put(:query_string, "removed=#{device_key}")
+      |> DashboardReadHTTP.call(opts)
+
     assert refreshed.status == 200
-    assert refreshed.resp_body =~ "Revoked</td>"
+    refute refreshed.resp_body =~ ~s(<span class="tag">Removed</span>)
+    assert refreshed.resp_body =~ " was removed.</div>"
+
+    again =
+      owner_post("/devices/remove/#{device_key}", "confirm=remove", cookie)
+      |> DashboardReadHTTP.call(opts)
+
+    assert again.status == 409
+    assert again.resp_body =~ "That connection is no longer connected"
     refute refreshed.resp_body =~ ~s(href="/devices/remove/#{device_key}")
 
     forward = %{
@@ -461,8 +511,8 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert bad_origin.status == 403
-    assert bad_origin.resp_body =~ "Invitation unavailable"
-    assert bad_origin.resp_body =~ "This invitation form could not be verified."
+    assert bad_origin.resp_body =~ "This page is out of date"
+    assert bad_origin.resp_body =~ "Nothing was changed. Reload the page and try again."
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 0
 
     old_add_page =
@@ -544,7 +594,8 @@ defmodule AttentionServer.DashboardBackendTest do
 
     cli_queue = request(cookie) |> DashboardReadHTTP.call(opts)
     assert cli_queue.status == 200
-    assert cli_queue.resp_body =~ "CLI workstation · Command-line enrollment"
+    assert cli_queue.resp_body =~ "<b>CLI workstation</b>"
+    assert cli_queue.resp_body =~ "Agent connection · Command-line enrollment · Code on the device"
     assert cli_queue.resp_body =~ cli_code
     assert cli_queue.resp_body =~ "/devices/waiting/#{cli_code}"
 
@@ -586,9 +637,10 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert cli_approved.status == 303
+    assert Plug.Conn.get_resp_header(cli_approved, "location") == ["/devices?connected=#{cli_key}"]
 
     after_approval = request(cookie) |> DashboardReadHTTP.call(opts)
-    assert after_approval.resp_body =~ "Build box tool</td>"
+    assert after_approval.resp_body =~ "<b>Build box tool</b>"
     refute after_approval.resp_body =~ cli_code
 
     engine = :sys.get_state(relay).store.engine

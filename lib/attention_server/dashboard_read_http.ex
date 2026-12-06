@@ -20,13 +20,13 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   import Plug.Conn
 
-  alias AttentionServer.{BrowserAuth, DashboardBrand, DashboardView, DeviceProof, Diagnostics, JSON, LocalSignInPage, Message}
+  alias AttentionServer.{BrowserAuth, DashboardBrand, DashboardConnections, DashboardView, DeviceProof, Diagnostics, JSON, LocalSignInPage, Message}
 
   @cookie "__Host-harklight"
   @invite_cookie "__Host-harklight-invite"
   @invite_cookie_age 30 * 24 * 60 * 60
-  @invite_recovery "We could not reopen your invitation from this browser. Use the original link if you still have it. Create a new invitation only if you need another link."
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
+  @hosted_dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; base-uri 'none'; frame-ancestors 'none'"
   # Where a self-hosted browser lands after signing out or losing its session.
   # The sign-in page shows that it is signed out instead of an invalid link.
   @signed_out_path "/sign-in?signed_out=1"
@@ -305,7 +305,8 @@ defmodule AttentionServer.DashboardReadHTTP do
       else: @dashboard_csp
   end
 
-  defp content_security_policy(_conn, _opts), do: @dashboard_csp
+  # Hosted pages use Hosted's serif, as its account pages do.
+  defp content_security_policy(_conn, _opts), do: @hosted_dashboard_csp
 
   defp web_client_response?(path),
     do: path in ["/inbox", "/settings"] or String.starts_with?(path, "/app/")
@@ -447,20 +448,59 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(%{method: "GET", request_path: "/devices"} = conn, opts, principal) do
-    case backend_call(opts.backend, :list_devices, principal) do
-      {:ok, %{person_name: name, devices: devices, waiting: waiting}}
-      when is_list(devices) and is_list(waiting) ->
-        new_form_request_id = if new_invitation_request?(conn), do: new_request_id()
+    conn = fetch_query_params(conn)
 
+    case send_devices_page(conn, opts, principal, 200, notice: &devices_notice(conn.query_params, &1)) do
+      :error -> send_resp(conn, 403, "Devices unavailable")
+      conn -> conn
+    end
+  end
+
+  defp route(
+         %{method: "GET", path_info: ["devices", "rename", device_key]} = conn,
+         opts,
+         principal
+       ) do
+    case removable_device(opts, principal, device_key) do
+      {:ok, device} ->
         conn
         |> put_resp_content_type("text/html", "utf-8")
-        |> send_resp(
-          200,
-          DashboardView.devices(name, devices, waiting, new_form_request_id, chrome(opts))
-        )
+        |> send_resp(200, DashboardView.rename_device(display_name(principal), device, chrome(opts)))
 
-      _ ->
-        send_resp(conn, 403, "Devices unavailable")
+      :error ->
+        connection_failure(conn, opts, principal, 404, :not_found, nil, :rename)
+    end
+  end
+
+  defp route(
+         %{method: "POST", path_info: ["devices", "rename", device_key]} = conn,
+         opts,
+         principal
+       ) do
+    with {:ok, %{"name" => name}, conn} <- form(conn, opts, ~w(name), 4_096) do
+      case removable_device(opts, principal, device_key) do
+        {:ok, device} ->
+          case backend_call(opts.backend, :rename_device, {principal, device_key, name}) do
+            ok when ok == :ok or (is_tuple(ok) and elem(ok, 0) == :ok) ->
+              conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+
+            {:error, :invalid_name} ->
+              connection_failure(conn, opts, principal, 400, :invalid_name, device, :rename,
+                open_rename: {device_key, name}
+              )
+
+            {:error, reason} when reason in [:not_found, :forbidden] ->
+              connection_failure(conn, opts, principal, 404, :not_found, device, :rename)
+
+            _ ->
+              connection_failure(conn, opts, principal, 503, :storage_unavailable, device, :rename)
+          end
+
+        :error ->
+          connection_failure(conn, opts, principal, 404, :not_found, nil, :rename)
+      end
+    else
+      {_, _, conn} -> devices_refusal(conn, opts, principal, 403, DashboardView.approval_refusal(:invalid_form, nil))
     end
   end
 
@@ -479,7 +519,7 @@ defmodule AttentionServer.DashboardReadHTTP do
         )
 
       :error ->
-        send_resp(conn, 404, "Device unavailable")
+        connection_failure(conn, opts, principal, 404, :not_found, nil, {:remove, device_key})
     end
   end
 
@@ -488,12 +528,27 @@ defmodule AttentionServer.DashboardReadHTTP do
          opts,
          principal
        ) do
-    with {:ok, %{"confirm" => "remove"}, conn} <- form(conn, opts, ~w(confirm)),
-         {:ok, _device} <- removable_device(opts, principal, device_key),
-         :ok <- backend_call(opts.backend, :revoke_device, {principal, device_key}) do
-      conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+    with {:ok, %{"confirm" => "remove"}, conn} <- form(conn, opts, ~w(confirm)) do
+      case removable_device(opts, principal, device_key) do
+        {:ok, device} ->
+          case backend_call(opts.backend, :revoke_device, {principal, device_key}) do
+            :ok ->
+              conn
+              |> put_resp_header("location", "/devices?removed=" <> URI.encode_www_form(device_key))
+              |> send_resp(303, "")
+
+            {:error, reason} when reason in [:not_found, :forbidden] ->
+              connection_failure(conn, opts, principal, 409, :not_found, device, {:remove, device_key})
+
+            _ ->
+              connection_failure(conn, opts, principal, 503, :storage_unavailable, device, {:remove, device_key})
+          end
+
+        :error ->
+          connection_failure(conn, opts, principal, 409, :not_found, nil, {:remove, device_key})
+      end
     else
-      _ -> send_resp(conn, 409, "Device changed or unavailable; review it again")
+      {_, _, conn} -> devices_refusal(conn, opts, principal, 409, DashboardView.approval_refusal(:invalid_form, nil))
     end
   end
 
@@ -620,6 +675,12 @@ defmodule AttentionServer.DashboardReadHTTP do
     |> send_resp(200, invitation_share_script())
   end
 
+  defp route(%{method: "GET", request_path: "/dashboard.js"} = conn, _opts, _principal) do
+    conn
+    |> put_resp_content_type("text/javascript", "utf-8")
+    |> send_resp(200, dashboard_script())
+  end
+
   defp route(%{method: "GET", request_path: "/components.js"} = conn, _opts, _principal) do
     conn
     |> put_resp_content_type("text/javascript", "utf-8")
@@ -639,8 +700,7 @@ defmodule AttentionServer.DashboardReadHTTP do
                 opts,
                 principal,
                 409,
-                @invite_recovery,
-                :new
+                :recovery
               )
             end
 
@@ -650,8 +710,7 @@ defmodule AttentionServer.DashboardReadHTTP do
               opts,
               principal,
               403,
-              @invite_recovery,
-              :new
+              :recovery
             )
         end
 
@@ -661,8 +720,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           403,
-          "This invitation form could not be verified.",
-          :new
+          :unverified
         )
     end
   end
@@ -680,8 +738,7 @@ defmodule AttentionServer.DashboardReadHTTP do
             opts,
             principal,
             403,
-            "A new invitation request was not accepted.",
-            :new
+            :not_usable
           )
         end
 
@@ -691,8 +748,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           403,
-          "This invitation form could not be verified.",
-          :none
+          :unverified
         )
     end
   end
@@ -730,10 +786,10 @@ defmodule AttentionServer.DashboardReadHTTP do
       save_approval(conn, opts, principal, code, action, request, fields)
     else
       {:error, reason, conn} ->
-        approval_failure(conn, opts, principal, reason)
+        approval_failure(conn, opts, principal, reason, code)
 
       {:error, reason} ->
-        approval_failure(conn, opts, principal, reason)
+        approval_failure(conn, opts, principal, reason, code)
     end
   end
 
@@ -810,42 +866,123 @@ defmodule AttentionServer.DashboardReadHTTP do
             {principal, code, request.key, request.expires_at, Map.get(fields, "label")}
           )
 
+    done =
+      if action == "decline",
+        do: "/devices?declined=1",
+        else: "/devices?connected=" <> URI.encode_www_form(request.key)
+
     case result do
       :ok ->
-        conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+        conn |> put_resp_header("location", done) |> send_resp(303, "")
 
       {:ok, _} ->
-        conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+        conn |> put_resp_header("location", done) |> send_resp(303, "")
 
       {:error, :storage_unavailable} ->
-        approval_failure(conn, opts, principal, :storage_unavailable)
+        approval_failure(conn, opts, principal, :storage_unavailable, code)
 
       {:error, reason} when reason in [:not_found, :expired, :revoked, :cancelled, :declined] ->
-        approval_failure(conn, opts, principal, :approval_request_changed)
+        approval_failure(conn, opts, principal, :approval_request_changed, code)
 
       _ ->
-        approval_failure(conn, opts, principal, :approval_refused)
+        approval_failure(conn, opts, principal, :approval_refused, code)
     end
   end
 
-  defp approval_failure(conn, opts, principal, reason) do
+  # A refused or failed decision opens as a modal: over the approval page when
+  # the request is still waiting to be decided again, otherwise over Devices.
+  defp approval_failure(conn, opts, principal, reason, code) do
     Diagnostics.failure(:dashboard_http, :request_dispatch, reason, :rejected)
+    refusal = DashboardView.approval_refusal(reason, code)
 
-    message =
-      case reason do
-        :approval_invalid_origin -> "Harklight could not verify where this form came from."
-        :invalid_form -> "Harklight could not read the submitted form."
-        :approval_invalid_binding -> "The approval details could not be verified."
-        :approval_request_changed -> "The request changed or is no longer available."
-        :storage_unavailable -> "Harklight could not save your decision."
-        :approval_refused -> "Harklight refused this decision."
-      end
+    with :storage_unavailable <- reason,
+         true <- valid_code?(code),
+         {:ok, request} <- backend_call(opts.backend, :review_pending, {principal, code}) do
+      conn
+      |> put_resp_content_type("text/html", "utf-8")
+      |> send_resp(
+        409,
+        DashboardView.review_pending(display_name(principal), code, request, chrome(opts), refusal: refusal)
+      )
+    else
+      _ -> devices_refusal(conn, opts, principal, 409, refusal)
+    end
+  end
 
-    html = DashboardView.approval_failure(display_name(principal), message, chrome(opts))
+  # The Devices page with a modal drawn over it.
+  defp devices_refusal(conn, opts, principal, status, refusal, page \\ []) do
+    case send_devices_page(conn, opts, principal, status, [refusal: refusal] ++ page) do
+      :error ->
+        conn
+        |> put_resp_content_type("text/html", "utf-8")
+        |> send_resp(
+          status,
+          DashboardView.devices(display_name(principal), [], [], nil, chrome(opts), refusal: refusal)
+        )
 
-    conn
-    |> put_resp_content_type("text/html", "utf-8")
-    |> send_resp(409, html)
+      conn ->
+        conn
+    end
+  end
+
+  defp send_devices_page(conn, opts, principal, status, page) do
+    case backend_call(opts.backend, :list_devices, principal) do
+      {:ok, %{person_name: name, devices: devices, waiting: waiting}}
+      when is_list(devices) and is_list(waiting) ->
+        new_form_request_id =
+          Keyword.get_lazy(page, :new_request_id, fn ->
+            if new_invitation_request?(conn), do: new_request_id()
+          end)
+
+        page =
+          case Keyword.get(page, :notice) do
+            notice when is_function(notice, 1) -> Keyword.put(page, :notice, notice.(devices))
+            _ -> page
+          end
+
+        conn
+        |> put_resp_content_type("text/html", "utf-8")
+        |> send_resp(
+          status,
+          DashboardView.devices(name, devices, waiting, new_form_request_id, chrome(opts), page)
+        )
+
+      _ ->
+        :error
+    end
+  end
+
+  # The confirmation a finished change returns to Devices with, named from the
+  # current list.
+  defp devices_notice(%{"connected" => key}, devices) do
+    case find_device(devices, key) do
+      %{revoked: false} = device -> "#{device_label(device)} is connected."
+      _ -> nil
+    end
+  end
+
+  defp devices_notice(%{"removed" => key}, devices) do
+    case find_device(devices, key) do
+      %{revoked: true} = device -> "#{device_label(device)} was removed."
+      _ -> nil
+    end
+  end
+
+  defp devices_notice(%{"declined" => "1"}, _devices),
+    do: "The request was declined. Nothing was connected."
+
+  defp devices_notice(_params, _devices), do: nil
+
+  defp find_device(devices, key) when is_binary(key),
+    do: Enum.find(devices, &(Map.get(&1, :device_id) == key))
+
+  defp find_device(_devices, _key), do: nil
+
+  defp device_label(device), do: Map.get(device, :label) || "The connection"
+
+  defp connection_failure(conn, opts, principal, status, reason, device, operation, page \\ []) do
+    name = if device, do: device_label(device), else: "That connection"
+    devices_refusal(conn, opts, principal, status, DashboardView.connection_refusal(reason, name, operation), page)
   end
 
   defp agent_connected({module, _} = backend, principal) do
@@ -880,7 +1017,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp removable_device(opts, principal, device_key) do
-    if Regex.match?(~r/\A[0-9a-f]{64}\z/, device_key) do
+    if DashboardConnections.valid_id?(device_key) do
       case backend_call(opts.backend, :list_devices, principal) do
         {:ok, %{devices: devices}} when is_list(devices) ->
           case Enum.find(devices, fn device ->
@@ -959,19 +1096,18 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp valid_code?(code), do: is_binary(code) and Regex.match?(~r/\A[A-Z2-7]{10}\z/, code)
 
-  defp invitation_failure(conn, opts, principal, status, message, action \\ :retry) do
-    conn
-    |> put_resp_content_type("text/html", "utf-8")
-    |> send_resp(
-      status,
-      DashboardView.invitation_failure(
-        display_name(principal),
-        message,
-        action,
-        new_request_id(),
-        chrome(opts)
-      )
-    )
+  # Where the fix is a new invitation, the page behind the modal offers the
+  # same new request; an uncertain failure keeps the same-request retry.
+  defp invitation_failure(conn, opts, principal, status, reason) do
+    request_id = new_request_id()
+    refusal = DashboardView.invitation_refusal(reason, request_id, chrome(opts))
+
+    page =
+      if reason in [:recovery, :expired, :used, :not_usable, :unverified],
+        do: [new_request_id: request_id],
+        else: []
+
+    devices_refusal(conn, opts, principal, status, refusal, page)
   end
 
   defp put_invite_cookie(conn, request_id) do
@@ -1005,10 +1141,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           403,
-          if(opts.hosted,
-            do: "Your access changed.",
-            else: "Your owner access changed. Sign in again with a new owner link."
-          )
+          :forbidden
         )
 
       {:error, :capacity} ->
@@ -1017,7 +1150,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           503,
-          "The invitation limit is full."
+          :capacity
         )
 
       {:error, :used} ->
@@ -1026,8 +1159,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           409,
-          "This invitation was used.",
-          :new
+          :used
         )
 
       {:error, :expired} ->
@@ -1036,8 +1168,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           409,
-          "This invitation expired.",
-          :new
+          :expired
         )
 
       {:error, :request_conflict} ->
@@ -1046,8 +1177,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           409,
-          "This invitation request no longer matches the current owner or server settings.",
-          :new
+          :not_usable
         )
 
       _ ->
@@ -1056,7 +1186,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           opts,
           principal,
           503,
-          "The server could not create an invitation."
+          :unavailable
         )
     end
   end
@@ -1333,6 +1463,180 @@ defmodule AttentionServer.DashboardReadHTTP do
         }
       });
     }
+    """
+  end
+
+  # Row menus, rename and remove in the row, and the modal the server draws,
+  # as on Hosted's account pages. Without it the pages still work: menus are
+  # <details>, Rename and Remove… open their own pages and Close is a link.
+  defp dashboard_script do
+    ~S"""
+    (() => {
+      // ---- Row actions menus: <details class="rowmenu">, a disclosure with its
+      // actions as buttons. Without JavaScript the details element still opens.
+      const menus = () => document.querySelectorAll("details.rowmenu[open]");
+      const items = (menu) => Array.from(menu.querySelectorAll(".rowmenu-list .item"));
+      const closeMenu = (menu, refocus) => {
+        if (!menu.open) return;
+        menu.open = false;
+        if (refocus) menu.querySelector("summary").focus();
+      };
+      const openMenu = (menu) => {
+        menus().forEach((other) => { if (other !== menu) closeMenu(other, false); });
+        menu.open = true;
+      };
+      document.addEventListener("toggle", (event) => {
+        const menu = event.target;
+        if (!(menu instanceof HTMLDetailsElement) || !menu.classList.contains("rowmenu") || !menu.open) return;
+        menus().forEach((other) => { if (other !== menu) closeMenu(other, false); });
+      }, true);
+      document.addEventListener("keydown", (event) => {
+        const summary = event.target.closest && event.target.closest("details.rowmenu > summary");
+        if (summary && (event.key === "Enter" || event.key === " " || event.key === "ArrowDown")) {
+          // From the keyboard, open at once and put focus on the first action.
+          event.preventDefault();
+          const menu = summary.parentElement;
+          if (menu.open && event.key !== "ArrowDown") { closeMenu(menu, true); return; }
+          openMenu(menu);
+          (items(menu)[0] || summary).focus();
+          return;
+        }
+        const menu = event.target.closest && event.target.closest("details.rowmenu[open]");
+        if (!menu) return;
+        const list = items(menu);
+        const at = list.indexOf(document.activeElement);
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeMenu(menu, true);
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          list[(at + step + list.length) % list.length].focus();
+        } else if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          list[event.key === "Home" ? 0 : list.length - 1].focus();
+        }
+      });
+      document.addEventListener("keyup", (event) => {
+        // Space activates on key up; the key down above already toggled the menu.
+        if (event.key === " " && event.target.closest && event.target.closest("details.rowmenu > summary")) event.preventDefault();
+      });
+      document.addEventListener("click", (event) => {
+        menus().forEach((menu) => { if (!menu.contains(event.target)) closeMenu(menu, false); });
+      });
+      document.addEventListener("focusout", (event) => {
+        const menu = event.target.closest && event.target.closest("details.rowmenu[open]");
+        if (menu && event.relatedTarget && !menu.contains(event.relatedTarget)) closeMenu(menu, false);
+      });
+
+      // ---- Destructive row actions: the first press opens the confirmation in the
+      // row; only its filled button sends the form.
+      document.addEventListener("click", (event) => {
+        const trigger = event.target.closest("[data-confirm]");
+        if (trigger) {
+          const panel = document.getElementById(trigger.dataset.confirm);
+          if (!panel) return;
+          event.preventDefault();
+          const menu = trigger.closest("details.rowmenu");
+          if (menu) menu.open = false;
+          panel.hidden = false;
+          panel.returnFocus = menu ? menu.querySelector("summary") : trigger;
+          const cancel = panel.querySelector("[data-confirm-cancel]");
+          if (cancel) cancel.focus();
+          return;
+        }
+        const cancel = event.target.closest("[data-confirm-cancel]");
+        if (cancel) {
+          const panel = cancel.closest(".confirm");
+          panel.hidden = true;
+          if (panel.returnFocus) panel.returnFocus.focus();
+        }
+      });
+      // ---- Rename, opened in the row (without JavaScript, the link opens a page).
+      document.addEventListener("click", (event) => {
+        const trigger = event.target.closest("[data-rename]");
+        if (trigger) {
+          const panel = document.getElementById(trigger.dataset.rename);
+          if (!panel) return;
+          event.preventDefault();
+          const menu = trigger.closest("details.rowmenu");
+          if (menu) menu.open = false;
+          panel.hidden = false;
+          panel.returnFocus = menu ? menu.querySelector("summary") : trigger;
+          const field = panel.querySelector("input[type=text]");
+          if (field) { field.focus(); field.select(); }
+          return;
+        }
+        const cancel = event.target.closest("[data-rename-cancel]");
+        if (cancel) {
+          const panel = cancel.closest(".rename");
+          panel.hidden = true;
+          if (panel.returnFocus) panel.returnFocus.focus();
+        }
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        const panel = event.target.closest && event.target.closest(".rename:not([hidden])");
+        if (panel) { event.preventDefault(); panel.querySelector("[data-rename-cancel]").click(); }
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        const panel = event.target.closest && event.target.closest(".confirm:not([hidden])");
+        if (panel && panel.querySelector("[data-confirm-cancel]")) panel.querySelector("[data-confirm-cancel]").click();
+      });
+
+      // ---- The refusal modal, drawn by the server over the page the person was on.
+      const scrim = document.querySelector("[data-refusal]");
+      if (!scrim) return;
+      const modal = scrim.querySelector(".modal");
+      const close = scrim.querySelector("[data-modal-close]");
+      const behind = Array.from(document.body.children).filter((el) => el !== scrim && el.tagName !== "SCRIPT");
+      const closeHref = close.getAttribute("href");
+      try {
+        // A refusal answered a form post: reloading should show the page, not send it again.
+        const target = new URL(closeHref, location.href);
+        if (closeHref !== "#" && target.origin === location.origin && target.href !== location.href) {
+          history.replaceState(null, "", target.pathname + target.search);
+        }
+      } catch (error) { /* keep the address as it is */ }
+      behind.forEach((el) => el.setAttribute("inert", ""));
+      document.body.classList.add("modal-open");
+      const focusables = () => Array.from(modal.querySelectorAll("a[href], button:not([disabled])"));
+      (modal.querySelector("[data-modal-primary]") || close).focus();
+      const dismiss = (then) => {
+        scrim.remove();
+        behind.forEach((el) => el.removeAttribute("inert"));
+        document.body.classList.remove("modal-open");
+        const next = then || document.querySelector("[data-after-refusal]");
+        if (next) {
+          next.focus();
+          if (next.select) next.select();
+          next.scrollIntoView({ block: "center" });
+        }
+      };
+      close.addEventListener("click", (event) => { event.preventDefault(); dismiss(); });
+      const focusTarget = modal.querySelector("[data-modal-focus]");
+      if (focusTarget) {
+        focusTarget.addEventListener("click", (event) => {
+          const field = document.getElementById(focusTarget.dataset.modalFocus);
+          if (!field) return;
+          event.preventDefault();
+          dismiss(field);
+        });
+      }
+      scrim.addEventListener("click", (event) => { if (event.target === scrim) dismiss(); });
+      document.addEventListener("keydown", (event) => {
+        if (!scrim.isConnected) return;
+        if (event.key === "Escape") { event.preventDefault(); dismiss(); }
+        if (event.key === "Tab") {
+          const list = focusables();
+          const at = list.indexOf(document.activeElement);
+          if (event.shiftKey && at <= 0) { event.preventDefault(); list[list.length - 1].focus(); }
+          else if (!event.shiftKey && at === list.length - 1) { event.preventDefault(); list[0].focus(); }
+        }
+      });
+    })();
     """
   end
 

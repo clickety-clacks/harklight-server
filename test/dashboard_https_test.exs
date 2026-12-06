@@ -137,7 +137,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert view =~ "HTTP/1.1 200"
     assert view =~ "referrer-policy: no-referrer"
     assert view =~ person
-    assert view =~ "Unknown"
+    refute view =~ "Unknown"
     assert view =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute view =~ ~s(<form action="/devices/add" method="post">)
     assert view =~ "Create a new invitation"
@@ -223,7 +223,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert wrong_origin =~ "HTTP/1.1 403"
-    assert wrong_origin =~ "Invitation unavailable"
+    assert wrong_origin =~ "This page is out of date"
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 0
 
     null_cross_site =
@@ -249,7 +249,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert null_without_site_proof =~ "HTTP/1.1 403"
-    assert null_without_site_proof =~ "This invitation form could not be verified."
+    assert null_without_site_proof =~ "This page is out of date"
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 0
 
     invitation =
@@ -264,20 +264,20 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert invitation =~ "HTTP/1.1 200"
     assert invitation =~ "Invitation ready"
-    assert invitation =~ "<h2>Destination</h2>"
+    assert invitation =~ ~s(<h2 class="h">Destination</h2>)
     assert invitation =~ "This invitation configures the Harklight server and account for you."
     assert invitation =~ "Server: <strong>relay.test</strong>"
     assert invitation =~ "Account: <strong>#{person}</strong>"
     assert invitation =~ "Expires: <strong>"
 
     assert invitation =~
-             ~s(<button class="button" id="share-invitation" type="button">Share invitation</button>)
+             ~s(<button class="btn btn-primary" id="share-invitation" type="button">Share invitation</button>)
 
     assert invitation =~
-             ~s(<button class="button" id="copy-invitation" type="button">Copy tappable link</button>)
+             ~s(<button class="btn btn-secondary" id="copy-invitation" type="button">Copy tappable link</button>)
 
     assert invitation =~
-             ~s(<button class="button" id="copy-full-invitation" type="button">Copy full link</button>)
+             ~s(<button class="btn btn-secondary" id="copy-full-invitation" type="button">Copy full link</button>)
 
     assert invitation =~ ~s(<script src="/invitation-share.js" defer></script>)
     assert invitation =~ "__Host-harklight-invite=#{invite_request_id}"
@@ -531,7 +531,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert used =~ "HTTP/1.1 409"
-    assert used =~ "This invitation was used"
+    assert used =~ "This invitation was already used"
     assert used =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute used =~ ~s(<form action="/devices/add" method="post">)
     refute used =~ link

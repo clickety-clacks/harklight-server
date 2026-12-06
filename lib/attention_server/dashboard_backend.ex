@@ -176,5 +176,11 @@ defmodule AttentionServer.DashboardBackend do
         %__MODULE__{relay: relay},
         {%{person_id: person, owner_key: key}, device_key}
       ),
-      do: Relay.owner_revoke_device(relay, person, key, device_key)
+      do: Relay.owner_connection_remove(relay, person, key, device_key)
+
+  def rename_device(
+        %__MODULE__{relay: relay},
+        {%{person_id: person, owner_key: key}, device_key, name}
+      ),
+      do: Relay.owner_connection_rename(relay, person, key, device_key, name)
 end
