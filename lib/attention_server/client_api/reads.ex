@@ -310,7 +310,10 @@ defmodule AttentionServer.ClientAPI.Reads do
             |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
 
-          response = if kind == :device, do: Map.put(response, "sender_names", view.sender_names), else: response
+          response =
+            if kind == :device,
+              do: response |> Map.put("sender_names", view.sender_names) |> with_connection_name(view.connection_name),
+              else: response
           response =
             if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),
@@ -814,6 +817,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
         |> with_sender_names(engine, principal)
+        |> with_connection_name(connection_label(engine, principal))
 
       {:ok, response}
     end
@@ -1012,6 +1016,18 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp with_sender_names(response, _engine, _principal), do: response
+
+  # A connection's own name: its current Devices label, which is also its
+  # `via.label`. Omitted when it has none.
+  defp connection_label(engine, %{kind: :device, key: key}),
+    do: engine.devices |> Map.get(key, %{}) |> Map.get(:label)
+
+  defp connection_label(_engine, _principal), do: nil
+
+  defp with_connection_name(response, label) when is_binary(label) and label != "",
+    do: put_in(response, ["principal", "connection_name"], label)
+
+  defp with_connection_name(response, _label), do: response
 
   # The bytes are decoded and checked by the caller, outside the relay: large
   # inline data lives in a file, and reading it must neither block the relay

@@ -33,12 +33,23 @@ defmodule AttentionServer.Repository.Postgres.DeviceMe do
             organizations: organizations,
             sender_names: Engine.legacy_sender_names(Certificates.agent_connection?(principal, grants != []), grants),
             migration?: Certificates.migration_available?(key, person, mode, auth, roster),
+            connection_name: connection_name(principal),
             profile: profile
           }}
         end
 
       _ ->
         {:error, :storage_unavailable}
+    end
+  end
+
+  # The connection's current Devices label, from its principal attributes.
+  defp connection_name(nil), do: nil
+
+  defp connection_name(attributes) do
+    case Attributes.decode(attributes) do
+      {:ok, %{label: label}} when is_binary(label) and label != "" -> label
+      _ -> nil
     end
   end
 end
