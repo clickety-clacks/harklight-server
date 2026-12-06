@@ -3,12 +3,7 @@ defmodule AttentionServer.DashboardViewTest do
 
   alias AttentionServer.DashboardView
 
-  @hosted [
-    hosted: true,
-    account_url: "https://app.example.test/account",
-    sign_out: true,
-    nav: [{"Inbox", "/inbox"}, {"Devices", "/devices"}, {"Account", "https://app.example.test/account"}]
-  ]
+  @hosted [hosted: true, account_url: "/account/", sign_out: true]
 
   test "every page follows the browser's light or dark setting" do
     html = DashboardView.devices("Mike", [], [])
@@ -52,7 +47,7 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ ~s(<use href="#i-plug"/>)
   end
 
-  test "removed devices and pending requests stay distinct and untrusted labels are escaped" do
+  test "removed connections are not listed; pending requests are, with untrusted labels escaped" do
     html =
       DashboardView.devices(
         "Mike",
@@ -60,9 +55,8 @@ defmodule AttentionServer.DashboardViewTest do
         [%{label: "New <phone>", person_name: "Mike", code: "K7PQ3MZ2DW", can_review: true}]
       )
 
-    assert html =~ ~s(<li class="member dev gone">)
-    assert html =~ "<b>Old &lt;phone&gt;</b>"
-    assert html =~ ~s(<span class="tag">Removed</span>)
+    refute html =~ "Old &lt;phone&gt;"
+    refute html =~ "Devices and connections"
     assert html =~ "<b>New &lt;phone&gt;</b>"
     assert html =~ "Waiting for your approval"
     assert html =~ ~s(Code on the device <span class="mono">K7PQ3MZ2DW</span>)
@@ -96,8 +90,7 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ ~s(href="/devices/rename/#{owned_key}")
     assert html =~ ~s(<summary class="btn btn-secondary btn-sm" aria-label="Actions for Mike&#39;s tablet">)
     refute html =~ ~s(href="/devices/remove/#{other_key}")
-    refute html =~ ~s(href="/devices/remove/#{revoked_key}")
-    refute html =~ ~s(/devices/rename/#{revoked_key})
+    refute html =~ revoked_key
     # Another person's device names its person; the signed-in person's do not.
     assert html =~ ~s(<span class="sub2">Device · Dana</span>)
     refute html =~ "Device · Mike"
@@ -229,23 +222,38 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ ~s(one-tap setup link on <a href="/account/setup#phone">Setup</a>)
     assert html =~ "The iPhone app is optional."
     assert html =~ ~s(Harklight works in the <a href="/app/">web app</a>.)
-    assert html =~ "Add a device without signing in"
-    assert html =~ ~s(<button class="btn btn-secondary" type="submit">Create invitation</button>)
+    # Phones sign in themselves on Hosted; there is no device invitation.
+    refute html =~ "Add a device without signing in"
+    refute html =~ "/devices/add"
+    refute html =~ "/devices/invitation/new"
     refute html =~ "compatible"
     refute html =~ "Connect a device"
-
-    [phone, fallback] = String.split(html, "Add a device without signing in")
-    assert phone =~ "Add your iPhone"
-    assert fallback =~ "Waiting for your approval"
   end
 
-  test "Hosted Devices shows Hosted's navigation with Devices current" do
+  test "a device the Harklight iPhone app enrolled reads iPhone; others read Device" do
+    html =
+      DashboardView.devices(
+        "Mike",
+        [
+          %{label: "Phone", person_name: "Mike", revoked: false, kind: "device", platform: "ios"},
+          %{label: "Tablet", person_name: "Mike", revoked: false, kind: "device"}
+        ],
+        []
+      )
+
+    assert html =~ ~s(<b>Phone</b><span class="sub2">iPhone</span>)
+    assert html =~ ~s(<b>Tablet</b><span class="sub2">Device</span>)
+  end
+
+  test "Hosted Devices carries Hosted's top bar with Devices current" do
     html = DashboardView.devices("Dana", [], [], nil, @hosted)
 
-    assert html =~
-             ~s(<nav class="hk-nav" aria-label="Main"><a href="/inbox">Inbox</a><a href="/devices" aria-current="page">Devices</a><a href="https://app.example.test/account">Account</a></nav>)
+    assert html =~ ~s(<a class="hk-brand" href="/account/continue">)
 
-    assert html =~ ~s(<a class="hk-back" href="https://app.example.test/account">)
+    assert html =~
+             ~s(<div class="hk-who"><nav class="hk-nav" aria-label="Account sections"><a class="btn btn-quiet" href="/devices" aria-current="page">Devices</a></nav><span>Signed in as Dana</span><form action="/sign-out" method="post">)
+
+    assert html =~ ~s(<a class="hk-back" href="/account/">)
     assert html =~ "Your account</a>"
     assert html =~ ~s(<button class="btn btn-quiet" type="submit">Sign out</button>)
     assert html =~ "fonts.googleapis.com"
@@ -268,7 +276,7 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ "Your server administrator can tell you where to get it."
 
     assert html =~
-             ~s(<nav class="hk-nav" aria-label="Main"><a href="/devices" aria-current="page">Devices</a><a href="/components">Setup</a><a href="/prioritization">Prioritization</a></nav>)
+             ~s(<nav class="hk-nav" aria-label="Server pages"><a class="btn btn-quiet" href="/devices" aria-current="page">Devices</a><a class="btn btn-quiet" href="/components">Setup</a><a class="btn btn-quiet" href="/prioritization">Prioritization</a></nav>)
 
     refute html =~ "/account/setup"
     refute html =~ "Add your iPhone"

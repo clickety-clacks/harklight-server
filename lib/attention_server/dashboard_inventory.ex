@@ -59,7 +59,13 @@ defmodule AttentionServer.DashboardInventory do
           revoked: device.revoked,
           connection: :unknown,
           kind: if(Map.get(device, @agent_marker) == true, do: "agent", else: "device"),
-          added_at: Map.get(device, :enrolled_at)
+          added_at: Map.get(device, :enrolled_at),
+          # Only the Harklight iPhone app enrolls a device that is not an agent
+          # connection; a row without that enrolment is shown as a Device.
+          platform:
+            if(Map.get(device, @agent_marker) != true and is_integer(Map.get(device, :enrolled_at)),
+              do: "ios"
+            )
         }
       end)
 

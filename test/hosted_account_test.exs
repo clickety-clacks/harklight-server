@@ -1603,10 +1603,11 @@ defmodule AttentionServer.HostedAccountTest do
       assert devices.resp_body =~ "Alice"
       refute devices.resp_body =~ "00000000-0000-4000-8000-00000000a11c"
 
-      [_, request_id] = Regex.run(~r/name="request_id" value="([^"]+)"/, devices.resp_body)
+      # Hosted Devices offers no device invitation; a stale form still gets a clear answer.
+      refute devices.resp_body =~ ~s(name="request_id")
 
       failure =
-        form_post(hosted, "/devices/invitation/new", request_id, @origin, "hosted-session")
+        form_post(hosted, "/devices/invitation/new", request_id(), @origin, "hosted-session")
 
       assert failure.status == 403
       assert failure.resp_body =~ "Your access to this account changed."

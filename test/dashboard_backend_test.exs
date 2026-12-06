@@ -411,7 +411,7 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert refreshed.status == 200
-    assert refreshed.resp_body =~ ~s(<span class="tag">Removed</span>)
+    refute refreshed.resp_body =~ ~s(<span class="tag">Removed</span>)
     assert refreshed.resp_body =~ " was removed.</div>"
 
     again =

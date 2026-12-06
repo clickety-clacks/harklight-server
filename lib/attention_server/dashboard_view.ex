@@ -76,6 +76,8 @@ defmodule AttentionServer.DashboardView do
       end
 
     open_rename = Keyword.get(page, :open_rename)
+    # Removed connections are not listed; nothing can be done with them.
+    devices = Enum.reject(devices, &(&1[:revoked] || &1["revoked"]))
 
     list_card =
       if devices == [] do
@@ -138,13 +140,9 @@ defmodule AttentionServer.DashboardView do
     )
   end
 
-  defp device_connection_steps(true, false, invitation_action) do
-    fold(
-      "Add a device without signing in",
-      "Send the device an invitation link, then approve it here.",
-      invitation_steps("Install the Harklight app on the device you’re adding.", invitation_action)
-    )
-  end
+  # On Hosted, phones and other devices add themselves by signing in, and the
+  # Server does not take owner approval of device requests there.
+  defp device_connection_steps(true, false, _invitation_action), do: ""
 
   defp device_connection_steps(false, false, invitation_action) do
     ~s(<section class="card" aria-labelledby="connect-heading"><div class="card-h"><h2 id="connect-heading">Connect a device</h2></div><div class="card-b"><p class="muted">Use these steps to add a device to the account you’re using now. For a coding agent, see <a href="/components">Agent Install</a>.</p><ol class="steps">) <>
@@ -223,6 +221,7 @@ defmodule AttentionServer.DashboardView do
     device_id = device[:device_id] || device["device_id"]
     revoked? = device[:revoked] || device["revoked"]
     {kind_label, kind_icon} = Map.fetch!(@kinds, kind(device))
+    kind_label = if device[:platform] == "ios", do: "iPhone", else: kind_label
 
     line =
       Enum.join([kind_label | other_person(device, person_name)] ++ added(device[:added_at]), " · ")
@@ -784,34 +783,32 @@ defmodule AttentionServer.DashboardView do
            ~s(</svg>)
 
   # Every dashboard page uses Harklight's account-pages design: dark by
-  # default, light when the browser asks. `chrome` adds the hosted-only parts:
-  # `:account_url` (the Hosted account, the brand and back links), `:nav`
-  # (Hosted's main navigation, `[{label, href}]`) and `:sign_out`. Without it
-  # the page is the self-hosted page with the Server's own links.
+  # default, light when the browser asks. In Hosted mode (`hosted: true`) the
+  # top bar is Hosted's: the logo to the Hosted account, Devices as the
+  # account-sections link, then the signed-in person and Sign out, with the
+  # back link to the account (`:account_url`). Self-hosted, the same bar
+  # carries the Server's own pages instead.
   defp layout(person_name, title, content, chrome, opts \\ []) do
     hosted? = Keyword.get(chrome, :hosted, false)
     current = Keyword.get(opts, :current)
 
     links =
       if hosted? do
-        Keyword.get(chrome, :nav, [])
+        [{"Devices", "/devices"}]
       else
         [{"Devices", "/devices"}, {"Setup", "/components"}] ++
           if(Keyword.get(chrome, :prioritization) == true, do: [{"Prioritization", "/prioritization"}], else: [])
       end
 
-    nav =
-      if links == [] do
-        ""
-      else
-        items =
-          Enum.map_join(links, fn {label, href} ->
-            current_attr = if href == current or URI.parse(href).path == current, do: ~s( aria-current="page"), else: ""
-            ~s(<a href="#{escape(href)}"#{current_attr}>#{escape(label)}</a>)
-          end)
+    label = if hosted?, do: "Account sections", else: "Server pages"
 
-        ~s(<nav class="hk-nav" aria-label="Main">#{items}</nav>)
-      end
+    items =
+      Enum.map_join(links, fn {text, href} ->
+        current_attr = if href == current, do: ~s( aria-current="page"), else: ""
+        ~s(<a class="btn btn-quiet" href="#{escape(href)}"#{current_attr}>#{escape(text)}</a>)
+      end)
+
+    nav = ~s(<nav class="hk-nav" aria-label="#{label}">#{items}</nav>)
 
     sign_out =
       if Keyword.get(chrome, :sign_out) == true,
@@ -819,7 +816,7 @@ defmodule AttentionServer.DashboardView do
           ~s(<form action="/sign-out" method="post"><input type="hidden" name="confirm" value="sign_out"><button class="btn btn-quiet" type="submit">Sign out</button></form>),
         else: ""
 
-    brand_href = escape(Keyword.get(chrome, :account_url) || "/devices")
+    brand_href = if hosted?, do: "/account/continue", else: "/devices"
 
     fonts =
       if hosted?,
@@ -829,7 +826,7 @@ defmodule AttentionServer.DashboardView do
     page_class = Keyword.get(opts, :page, "legacy")
 
     ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}#{fonts}<style>#{css()}</style></head>) <>
-      ~s(<body class="hk">#{@icons}<header class="hk-top"><a class="hk-brand" href="#{brand_href}">#{DashboardBrand.picture()}</a>#{nav}<div class="hk-who"><span>Signed in as #{escape(person_name)}</span>#{sign_out}</div></header>) <>
+      ~s(<body class="hk">#{@icons}<header class="hk-top"><a class="hk-brand" href="#{brand_href}">#{DashboardBrand.picture()}</a><div class="hk-who">#{nav}<span>Signed in as #{escape(person_name)}</span>#{sign_out}</div></header>) <>
       ~s(<main class="hk-page #{page_class}">#{content}</main>#{refusal_modal(Keyword.get(opts, :refusal))}<script src="/dashboard.js" defer></script></body></html>)
   end
 
@@ -843,11 +840,7 @@ defmodule AttentionServer.DashboardView do
   # The Server's additions: its top-bar links, the folding card and numbered
   # steps on Devices, and the Setup and Prioritization pages' older markup.
   defp server_css do
-    ".hk-nav{display:flex;flex-wrap:wrap;gap:6px 22px;margin:0 auto 0 28px;font-size:.9375rem}" <>
-      ".hk-nav a{color:var(--muted);text-decoration:none;padding:4px 0;border-bottom:2px solid transparent}" <>
-      ".hk-nav a:hover{color:var(--fg)}" <>
-      ".hk-nav a[aria-current]{color:var(--fg);font-weight:600;border-bottom-color:var(--amber)}" <>
-      ".hk .fold > summary{list-style:none;cursor:pointer;border-radius:12px}" <>
+    ".hk .fold > summary{list-style:none;cursor:pointer;border-radius:12px}" <>
       ".hk .fold > summary::-webkit-details-marker{display:none}" <>
       ".hk .fold > summary svg.ic{transition:transform .15s}" <>
       ".hk .fold[open] > summary{border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}" <>
@@ -882,7 +875,7 @@ defmodule AttentionServer.DashboardView do
       ".hk .legacy .status{display:inline-block;color:var(--muted);font-size:14px;margin:0}" <>
       ".hk .legacy .notice{padding:12px 16px;border:1px solid var(--edge-warn);border-radius:12px;background:var(--tint-warn)}" <>
       ".hk .legacy code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" <>
-      "@media (max-width: 760px){.hk-top{flex-wrap:wrap}.hk-nav{order:3;width:100%;margin:2px 0 0}}"
+      "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
   end
   defp escape(value) do
     value

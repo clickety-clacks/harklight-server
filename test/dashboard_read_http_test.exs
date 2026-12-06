@@ -423,7 +423,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     assert DashboardReadHTTP.call(secure_get(path, "member-session"), opts).status == 404
   end
 
-  test "Hosted Connect an agent reports the same device-mode invitation action as Devices", %{
+  test "Hosted Connect an agent reports its invitation action; Hosted Devices offers no device invitation", %{
     opts: opts
   } do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
@@ -452,7 +452,9 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       assert {:ok, %{"enrollment_mode" => "device_and_agent", "invitation_label" => ^expected_label}} =
                JSON.decode_line(response.resp_body <> "\n")
 
-      assert devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+      refute devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+      refute devices.resp_body =~ "Add a device without signing in"
+      assert devices.resp_body =~ "Add your iPhone"
     end
   end
 

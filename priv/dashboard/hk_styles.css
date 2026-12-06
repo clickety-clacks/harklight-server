@@ -46,6 +46,9 @@ body.hk{min-height:100vh;margin:0;background:var(--bg);color:var(--fg);font:16px
 .hk-brand img{display:block;width:138px;height:auto}
 .hk-who{display:flex;align-items:center;gap:14px;min-width:0;color:var(--muted);font-size:.875rem}
 .hk-who span{min-width:0;overflow-wrap:anywhere}
+.hk-nav{display:flex;align-items:center;gap:14px}
+.hk .hk-nav a.btn-quiet{color:var(--fg);text-decoration:underline;text-decoration-color:var(--line-strong)}
+.hk .hk-nav a.btn-quiet:hover{text-decoration-color:currentColor}
 .hk-session{margin:0;padding:.75rem 1.25rem;background:var(--tint-warn);color:var(--fg)}
 .hk-page{max-width:776px;margin:0 auto;padding:28px 28px 72px}
 .hk-page.wide{max-width:1136px}
