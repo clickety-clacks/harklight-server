@@ -148,6 +148,26 @@ defmodule AttentionServer.ConnectorConnectionsTest do
              next.devices[key]
   end
 
+  test "GET /v2/me names the connection by its Devices label, and omits it without one", ctx do
+    %{port: port, relay: relay, person: person} = ctx
+    binding = %{"account_ref" => "connector-account", "grant_id" => @grant, "label" => "Claude"}
+    assert {200, _} = request(port, "POST", "/connector-grants", binding)
+    headers = [{"harklight-connector-grant", @grant}]
+
+    assert {200, %{"principal" => %{"connection_name" => "Claude"}}} =
+             request(port, "GET", "/v2/me", nil, headers)
+
+    assert {200, _} = request(port, "POST", "/connector-grants", %{binding | "label" => "Renamed"})
+
+    assert {200, %{"principal" => %{"connection_name" => "Renamed"}}} =
+             request(port, "GET", "/v2/me", nil, headers)
+
+    assert :ok = Relay.setup_device(relay, person, "unlabeled-device")
+    principal = %{kind: :device, person: person, key: "unlabeled-device"}
+    assert {:ok, %{"principal" => unlabeled}} = AttentionServer.ClientAPI.Reads.me(relay, principal)
+    refute Map.has_key?(unlabeled, "connection_name")
+  end
+
   defp engine(relay), do: :sys.get_state(relay).store.engine
 
   defp op(n), do: "00000000-0000-4000-8000-" <> String.pad_leading(Integer.to_string(n), 12, "0")
