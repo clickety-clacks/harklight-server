@@ -540,7 +540,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert {:ok, _, %{status: 401}} = request(conn, "GET", "/v2/inbox")
     end
 
-    test "a Granted Agent retracts an account item independently of its answer grants", ctx do
+    test "a Granted Agent retracts an account item", ctx do
       {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted-retract")
       assert :ok = Relay.setup_device(relay, person, "fixture-origin")
       forward_granted_fixture(relay, "app:example", "legacy-id", 1)
@@ -557,9 +557,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"items" => [%{"item_id" => id, "seen" => false}]} = json(found)
       path = "/v2/items/#{id}"
       headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000002"}]
-
-      assert {:ok, conn, %{status: 403}} =
-               request(conn, "POST", path <> "/answer", headers, ~s({"request_revision":1}))
 
       retract = "/v2/agent/messages/#{id}/retract"
       assert {:ok, conn, %{status: 200} = committed} = request(conn, "POST", retract, headers)
@@ -685,11 +682,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert byte_size(page) <= 4_096
       forward_granted_fixture(relay, "app:beta", "new", 4, [%{"text" => needle}])
 
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 1, ["app:beta"], [
-                 "app:beta"
-               ])
-
       assert {:ok, conn, %{status: 200} = second} =
                request(conn, "GET", path <> "&limit=4&page=" <> page)
 
@@ -721,8 +713,8 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"error" => "invalid_field", "field" => "page"} = json(oversized)
     end
 
-    test "only senders matching both answer grants can be answered", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted-answer")
+    test "a registered agent answers any sender's open item", ctx do
+      {relay, person, _owner, _agent, port} = start_granted_agent(ctx, "granted-answer")
       assert :ok = Relay.setup_device(relay, person, "fixture-origin")
       forward_granted_fixture(relay, "app:team/first", "same", 1)
       forward_granted_fixture(relay, "app:team/second", "same", 2)
@@ -735,21 +727,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000004"}]
       body = JSON.encode!(%{"request_revision" => 1})
 
-      assert {:ok, conn, %{status: 403}} = request(conn, "POST", path, headers, body)
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 1, [], [
-                 "app:team/first"
-               ])
-
-      assert {:ok, conn, %{status: 403}} = request(conn, "POST", path, headers, body)
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 2, ["app:team/"], [
-                 "app:team/first"
-               ])
-
-      assert {:ok, conn, %{status: 403}} = request(conn, "POST", other_path, headers, body)
       stale = JSON.encode!(%{"request_revision" => 2})
       assert {:ok, conn, %{status: 409} = conflict} = request(conn, "POST", path, headers, stale)
       assert %{"error" => "stale_request"} = json(conflict)
@@ -784,11 +761,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"error" => "idempotency_conflict"} = json(device_conflict)
       Mint.HTTP.close(device)
 
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 3, ["app:team/"], [
-                 "app:team/"
-               ])
-
       comment = JSON.encode!(%{"request_revision" => 1, "comment" => "settled"})
 
       assert {:ok, conn, %{status: 409} = conflict} =
@@ -812,9 +784,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
              } = json(commented)
 
       assert second_id == items["app:team/second"]
-
-      assert :ok = Relay.owner_replace_agent_grants(relay, person, owner, agent, 4, [], [])
-      assert {:ok, _conn, %{status: 403}} = request(conn, "POST", path, headers, body)
     end
   end
 

@@ -2240,11 +2240,10 @@ a specific item.
 
 An agent registered by the person through owner registration uses its enrolled
 agent certificate on the device listener. Its client API principal is scoped
-to that person and agent. The agent reads the person's full view even with
-empty grants. Only answers require sender grants. Answering a
-sender requires both the owner's read and reply patterns to match it, as in
-the existing answer path. A pattern matches an exact sender, or a sender
-prefix when the pattern ends in `/`.
+to that person and agent. Registration grants it read and answer access to the
+person's items, whatever their sender label: sender names are friendly labels,
+not access control. Harklight's own notices stay unanswerable, recognised by
+their origin. Revoking or replacing the registration removes the access.
 
 | Request | Behavior |
 |---|---|
@@ -2254,7 +2253,7 @@ prefix when the pattern ends in `/`.
 | `GET /v2/search?q=&sender=&message_id=&state=&session=&limit=&page=` | `SearchPage`, described below. |
 | `GET /v2/files/{file_id}` | A retained attachment in the authenticated account. |
 | `POST /v2/agent/messages/{item_id}/retract` | The account retraction in §9.2. |
-| `POST /v2/items/{item_id}/answer` | The body, request revision precondition, idempotency and response in §5. An item outside the answer grants answers `403 forbidden`. |
+| `POST /v2/items/{item_id}/answer` | The body, request revision precondition, idempotency and response in §5. One of Harklight's own notices answers `403 forbidden`. |
 
 Other routes answer `403 forbidden`. The usual account pause, request
 identifiers and error rules apply. Items and entries use the same shapes

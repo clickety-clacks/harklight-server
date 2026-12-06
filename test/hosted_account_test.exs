@@ -1272,24 +1272,7 @@ defmodule AttentionServer.HostedAccountTest do
       owner = Engine.hosted_owner_key(relay_engine(relay), person)
       assert :ok = Relay.owner_register_agent(relay, person, owner, relay_op(311), agent_key)
 
-      assert {:error, :stale_or_invalid_grant} =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent_key, 1, [sender], [])
-
-      assert {:error, :stale_or_invalid_grant} =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent_key, 1, [], [sender])
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(
-                 relay,
-                 person,
-                 owner,
-                 agent_key,
-                 1,
-                 ["app:harklight/"],
-                 ["app:harklight/"]
-               )
-
-      # The label is granted, but the item came from Harklight itself.
+      # Registration covers every label, but the item came from Harklight itself.
       engine = relay_engine(relay)
       assert {:ok, _} = Engine.client_agent_answer_scope(engine, agent_key, sender)
 

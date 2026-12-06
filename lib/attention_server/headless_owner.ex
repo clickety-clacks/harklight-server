@@ -121,25 +121,6 @@ defmodule AttentionServer.HeadlessOwner do
         "key_fingerprint" => fingerprint
       })
 
-  def replace_agent_grants(
-        endpoint,
-        certificate,
-        key,
-        person,
-        fingerprint,
-        revision,
-        read,
-        respond
-      ),
-      do:
-        request(endpoint, certificate, key, person, %{
-          "type" => "agent_grants_replace",
-          "key_fingerprint" => fingerprint,
-          "expected_revision" => revision,
-          "read_grants" => read,
-          "respond_grants" => respond
-        })
-
   def revoke_agent(endpoint, certificate, key, person, fingerprint),
     do:
       request(endpoint, certificate, key, person, %{
