@@ -1913,8 +1913,12 @@ the current delivered state. Revocation grants no access to another key.
 - A person sees the agent or session as listening while there is a covering
   open feed, or a covering batch was fetched in the last 60 seconds. Chat
   is stored and delivered on the next read regardless of feed activity.
-- SSE may send `event: focus` with an `AgentFocusEvent` for the enrolled
-  device's account. It has no `id:` line and is excluded from batches and replay.
+- SSE sends `event: focus` with an `AgentFocusEvent` for the enrolled
+  device's account only when the feed asks for it with `focus=1`. The first
+  focus event carries the current value, then one follows each change. It has
+  no `id:` line and is excluded from batches and replay. Without `focus`, the
+  feed sends no focus events; any other `focus` value is `invalid_field`
+  (`field: "focus"`). Agents can always read focus with `GET /v2/agent/focus`.
 - Change-log verification replays the retained agent log from empty and
   compares the resulting sent-message map with a fresh paged read.
 

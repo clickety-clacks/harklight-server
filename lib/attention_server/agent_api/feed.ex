@@ -19,8 +19,13 @@ defmodule AttentionServer.AgentAPI.Feed do
          {:ok, cursor} <- Feed.cursor(conn),
          {:ok, limit} <- Feed.limit(conn.query_params["limit"]),
          {:ok, session} <- session(conn.query_params["session"]),
+         {:ok, focus} <- focus_opt_in(conn.query_params["focus"]),
          {:ok, ack2} <- capability(conn) do
-      ctx = %{ctx | params: Map.merge(ctx.params, %{session: session, ack2: ack2, shared_capability: shared})}
+      ctx = %{
+        ctx
+        | params:
+            Map.merge(ctx.params, %{session: session, ack2: ack2, shared_capability: shared, focus: focus})
+      }
 
       if Feed.event_stream?(conn) do
         stream_ctx = %{ctx | params: Map.put(ctx.params, :stream, true)}
@@ -57,6 +62,12 @@ defmodule AttentionServer.AgentAPI.Feed do
   def session(value) do
     if Message.uuid_v4?(value), do: {:ok, value}, else: {:error, "session"}
   end
+
+  # Focus frames go only to a feed that asks for them with focus=1.
+  @doc false
+  def focus_opt_in(nil), do: {:ok, false}
+  def focus_opt_in("1"), do: {:ok, true}
+  def focus_opt_in(_), do: {:error, "focus"}
 
   @doc false
   def capability(conn) do
@@ -101,12 +112,14 @@ defmodule AttentionServer.AgentAPI.FeedStep do
     attach_focus(ctx)
   end
 
-  defp attach_focus(%{relay: relay, principal: %{key: key}}) do
+  defp attach_focus(%{params: %{focus: true}, relay: relay, principal: %{key: key}}) do
     case Relay.focus_stream_attach(relay, key, self()) do
       {:ok, data} -> send(self(), {:focus_change, data})
       _ -> :ok
     end
   end
+
+  defp attach_focus(_ctx), do: :ok
 
   def closed(ctx), do: FeedActivity.observe(ctx, :close)
 

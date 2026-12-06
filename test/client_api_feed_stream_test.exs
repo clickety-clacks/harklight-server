@@ -953,7 +953,7 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
     principal = %Principal{kind: :device, key: agent, person: person}
     conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "b1")
 
-    {conn, feed} = open_agent_feed(conn)
+    {conn, feed} = open_agent_feed(conn, "?focus=1")
     {conn, feed} = await_open(conn, feed)
     assert feed.status == 200
 
@@ -975,6 +975,23 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
     assert :ok = Relay.revoke_device(ctx.relay, agent)
     {_conn, _feed, closing} = until_closing(conn, feed)
     assert closing == %{event: "closing", data: %{"reason" => "revoked"}}
+  end
+
+  test "an agent feed gets no focus frames unless it asks with focus=1", ctx do
+    Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 80)
+    on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+
+    {conn, feed} = open_agent_feed(connect(ctx))
+    {conn, feed} = await_open(conn, feed)
+    assert feed.status == 200
+    {conn, _feed, events} = ClientAPIFeedClient.events(conn, feed, 3)
+    Mint.HTTP.close(conn)
+    assert Enum.all?(events, &(&1.event == "heartbeat"))
+
+    {conn, feed} = open_agent_feed(connect(ctx), "?focus=yes")
+    {conn, feed} = await_open(conn, feed)
+    assert feed.status == 400
+    Mint.HTTP.close(conn)
   end
 
   test "an agent storage failure closes the SSE feed and leaves Relay alive", ctx do
