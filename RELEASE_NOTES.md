@@ -1,3 +1,43 @@
+# Harklight Server v0.2.43
+
+A sender name is now just a friendly label that the agent picks, such as
+`Claude Code` or `Harklight exec`. The Server never refuses a send because of
+the name, and there are no sender grants or prefixes. Old names such as
+`app:agent/build` keep working as plain labels.
+
+What identifies a message is the connection it came through. Every message
+and Chat entry from an agent, connector or Harklight now carries `via`, with
+the connection's kind, name and id. Clients show it next to the sender's
+label, for example "Claude Code · via Build server".
+
+Approving an agent now asks for one thing: the connection's name. It is filled
+in from the device or computer that asked to join, and you can change it before
+approving. The Sender IDs field and every sender or prefix instruction are gone
+from Devices, Agent Install and the Hosted agent setup text.
+
+Hosted connectors can be given a label when they are provisioned. The label
+becomes the connection's name in `via`.
+
+Shared replies are now routed by the connection that sent the message. Every
+approved agent connection is marked as one explicitly, instead of being
+recognised by its sender grants.
+
+**Agent CLI.** Older Agent CLIs keep working. `GET /v2/me` still returns
+`sender_names` for agent connections so that setup in Agent CLI 0.2.14 and
+earlier succeeds; the Server attaches no meaning to it. Agent CLI 0.2.15 no
+longer reads it and drops the Sender IDs wording. Upgrade when convenient.
+
+**Rollback.** You can roll back to 0.2.42 by switching executables, until
+Hosted provisions its first connector with a label. After that, rolling back
+needs the backup taken before the upgrade.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration. Bundled Web is 0.2.14, which shows the sender label alone; Web
+0.2.16 and later and iPhone builds from 508 show `via`. Existing App and Web
+versions keep working and show the label alone. The owner CLI no longer has commands to grant
+or revoke sender names, and approval requests that still include sender grants
+are accepted and the grants ignored.
+
 # Harklight Server v0.2.42
 
 On Hosted, the Devices page now leads with the iPhone app: install it and sign
