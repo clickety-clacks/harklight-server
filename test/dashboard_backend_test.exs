@@ -556,7 +556,7 @@ defmodule AttentionServer.DashboardBackendTest do
     assert cli_review.resp_body =~ "Approve this exact device"
     assert cli_review.resp_body =~ ~s(name="senders")
     assert cli_review.resp_body =~ ~s(placeholder="app:agent/")
-    assert cli_review.resp_body =~ "comma-separated"
+    assert cli_review.resp_body =~ "Which agents on this connection can send you messages"
 
     sender = "app:tightbeam/codex"
 
@@ -583,7 +583,8 @@ defmodule AttentionServer.DashboardBackendTest do
     assert cli_approved.status == 303
 
     after_approval = request(cookie) |> DashboardReadHTTP.call(opts)
-    assert after_approval.resp_body =~ "CLI workstation</td>"
+    assert after_approval.resp_body =~ "CLI workstation<br><small>Can send as: "
+    assert after_approval.resp_body =~ ~s(href="/devices/senders/#{cli_key}")
     refute after_approval.resp_body =~ cli_code
 
     engine = :sys.get_state(relay).store.engine
@@ -591,6 +592,31 @@ defmodule AttentionServer.DashboardBackendTest do
 
     assert Map.get(engine.sender_grants, {person, cli_key}, MapSet.new()) ==
              MapSet.new(sender_ids)
+
+    edit_form =
+      request(cookie)
+      |> Map.put(:request_path, "/devices/senders/#{cli_key}")
+      |> Map.put(:path_info, ["devices", "senders", cli_key])
+      |> DashboardReadHTTP.call(opts)
+
+    assert edit_form.status == 200
+    assert edit_form.resp_body =~ ~s(action="/devices/senders/#{cli_key}")
+    assert edit_form.resp_body =~ sender
+
+    edit = fn senders ->
+      owner_post("/devices/senders/#{cli_key}", URI.encode_query(%{"senders" => senders}), cookie, "null")
+      |> Plug.Conn.put_req_header("sec-fetch-site", "same-origin")
+      |> Plug.Conn.put_req_header("sec-fetch-mode", "navigate")
+      |> DashboardReadHTTP.call(opts)
+    end
+
+    assert edit.("agent").status == 409
+    assert edit.(Enum.join(sender_ids, ",")).status == 303
+
+    assert edit.("app:tightbeam/, " <> sender).status == 303
+
+    assert Map.get(:sys.get_state(relay).store.engine.sender_grants, {person, cli_key}) ==
+             MapSet.new(["app:tightbeam/", sender])
 
     send_frame = %{
       "v" => 1,

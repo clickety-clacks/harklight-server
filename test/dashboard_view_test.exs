@@ -121,6 +121,55 @@ defmodule AttentionServer.DashboardViewTest do
     refute html =~ "compatible"
   end
 
+  test "sender preview explains prefixes and exact names" do
+    assert DashboardView.sender_preview("app:agent/") ==
+             "Allows any agent named app:agent/… (for example app:agent/build)."
+
+    assert DashboardView.sender_preview("app:agent/build") ==
+             "Allows only app:agent/build. Other agents on this connection will be refused."
+
+    assert DashboardView.sender_preview(" app:tightbeam/, app:x ") ==
+             "Allows any agent named app:tightbeam/… (for example app:tightbeam/build), only app:x."
+
+    assert DashboardView.sender_preview("") == "No agent on this connection can send messages."
+  end
+
+  test "agent approval is prefilled with the agent prefix and explains the field" do
+    request = %{key: String.duplicate("a", 64), label: "Laptop", expires_at: nil}
+    html = DashboardView.review_pending("Dana", "ABCD-EFGH", request, agent_enrollment_only: true)
+
+    assert html =~ "Which agents on this connection can send you messages"
+    assert html =~ ~s(value="app:agent/")
+    assert html =~ "Suggested; you can change it."
+    assert html =~ ~s(<p id="sender-preview" role="status" aria-live="polite">Allows any agent named app:agent/)
+
+    retry =
+      DashboardView.review_pending("Dana", "ABCD-EFGH", request,
+        agent_enrollment_only: true,
+        sender_input: "",
+        sender_error: "Enter at least one sender ID, such as app:name."
+      )
+
+    assert retry =~ ~s(value="")
+  end
+
+  test "an owned agent row shows what it can send as and offers Change" do
+    key = String.duplicate("b", 64)
+
+    html =
+      DashboardView.devices("Dana", [
+        %{label: "Laptop", person_name: "Dana", revoked: false, device_id: key, can_revoke: true,
+          senders: ["app:agent/", "app:x"]},
+        %{label: "Phone", person_name: "Dana", revoked: false, device_id: String.duplicate("c", 64),
+          can_revoke: true, senders: []}
+      ], [])
+
+    assert html =~ "Laptop<br><small>Can send as: app:agent/…, app:x</small>"
+    assert html =~ ~s(href="/devices/senders/#{key}")
+    refute html =~ "Phone<br>"
+    refute html =~ ~s(href="/devices/senders/#{String.duplicate("c", 64)}")
+  end
+
   test "retained request identity offers recovery through the ordinary Create action" do
     html = DashboardView.devices("Dana", [], [])
 

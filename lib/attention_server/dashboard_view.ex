@@ -433,7 +433,9 @@ defmodule AttentionServer.DashboardView do
           key,
           deadline,
           approval,
-          {sender_ids_required?, Keyword.get(chrome, :sender_input, ""), Keyword.get(chrome, :sender_error)}
+          {sender_ids_required?,
+           Keyword.get(chrome, :sender_input, if(sender_ids_required?, do: @agent_sender_prefix, else: "")),
+           Keyword.get(chrome, :sender_error)}
         ) <>
         action_form(code, "decline", key, deadline, "Decline") <>
         ~s(</section><p><a href="/devices">Back to devices</a></p><script src="/devices/approval.js" defer></script>)
@@ -461,19 +463,57 @@ defmodule AttentionServer.DashboardView do
   defp action_form(code, action, key, deadline, label, sender_state \\ nil) do
     sender_field =
       case sender_state do
-        {required?, value, error} ->
-          required = if required?, do: " required", else: ""
-          qualifier = if required?, do: "required", else: "optional"
-          invalid = if error, do: ~s( aria-invalid="true"), else: ""
-          hidden = if error, do: "", else: " hidden"
-
-          ~s|<label for="senders">Sender IDs (#{qualifier}, comma-separated)</label><input id="senders" name="senders" type="text" autocomplete="off" placeholder="app:agent/" pattern="#{@sender_list_pattern}" data-sender-pattern="#{@sender_id_pattern}" value="#{escape(value)}" aria-describedby="sender-hint sender-error"#{required}#{invalid}><p id="sender-hint">A sender ID is the name this device sends Harklight messages as. Use namespace:name, for example <code>app:my-agent</code>. Separate multiple IDs with commas. An ID ending in / covers every ID that begins with it. For example, <code>app:agent/</code> covers <code>app:agent/build</code>.</p><p id="sender-error" class="fingerprint" role="alert"#{hidden}>#{escape(error || "")}</p>|
-
-        nil ->
-          ""
+        {required?, value, error} -> sender_field(required?, value, error)
+        nil -> ""
       end
 
     ~s(<form action="/devices/waiting/#{escape(code)}/#{action}" method="post"><input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">#{sender_field}<button class="button" type="submit">#{escape(label)}</button></form>)
+  end
+
+  defp sender_field(required?, value, error) do
+    required = if required?, do: " required", else: ""
+    invalid = if error, do: ~s( aria-invalid="true"), else: ""
+    hidden = if error, do: "", else: " hidden"
+    suggested = if required?, do: "Suggested; you can change it. ", else: ""
+
+    ~s|<label for="senders">Which agents on this connection can send you messages</label>| <>
+      ~s|<input id="senders" name="senders" type="text" autocomplete="off" placeholder="#{@agent_sender_prefix}" pattern="#{@sender_list_pattern}" data-sender-pattern="#{@sender_id_pattern}" value="#{escape(value)}" aria-describedby="sender-hint sender-preview sender-error"#{required}#{invalid}>| <>
+      ~s|<p id="sender-hint">#{suggested}One connection can carry several agents, and each sends under its own name. Keep a prefix ending in <code>/</code>, such as <code>#{@agent_sender_prefix}</code>, to allow every agent whose name starts with it. Enter an exact name only to allow just that one agent. Separate several with commas.</p>| <>
+      ~s|<p id="sender-preview" role="status" aria-live="polite">#{escape(sender_preview(value))}</p>| <>
+      ~s|<p id="sender-error" class="fingerprint" role="alert"#{hidden}>#{escape(error || "")}</p>|
+  end
+
+  @doc false
+  def sender_preview(value) when is_binary(value) do
+    entries = value |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+    {prefixes, exact} = Enum.split_with(entries, &String.ends_with?(&1, "/"))
+
+    allowed =
+      Enum.map(prefixes, &"any agent named #{&1}… (for example #{&1}build)") ++
+        Enum.map(exact, &"only #{&1}")
+
+    case {allowed, prefixes} do
+      {[], _} -> "No agent on this connection can send messages."
+      {_, []} -> "Allows #{Enum.join(allowed, ", ")}. Other agents on this connection will be refused."
+      _ -> "Allows #{Enum.join(allowed, ", ")}."
+    end
+  end
+
+  def sender_preview(_), do: sender_preview("")
+
+  @doc "The form to change which agents on an approved connection may send."
+  def edit_senders(person_name, device, value, error, chrome \\ []) do
+    device_id = escape(device[:device_id])
+    label = escape(device[:label] || "Unnamed device")
+
+    layout(
+      person_name,
+      "Change senders",
+      ~s(<h1>Change senders</h1><section><p>Device: #{label}</p>) <>
+        ~s(<form action="/devices/senders/#{device_id}" method="post">#{sender_field(true, value, error)}<button class="button" type="submit">Save</button></form>) <>
+        ~s(</section><p><a href="/devices">Back to devices</a></p><script src="/devices/approval.js" defer></script>),
+      chrome
+    )
   end
 
   defp invitation_form(label) do
@@ -490,14 +530,30 @@ defmodule AttentionServer.DashboardView do
     device_id = device[:device_id] || device["device_id"]
     status = if device[:revoked] || device["revoked"], do: "Revoked", else: "Enrolled"
 
-    action =
-      if device[:can_revoke] == true and is_binary(device_id) do
-        ~s(<a class="button" href="/devices/remove/#{escape(device_id)}" aria-label="Remove #{label}">Remove</a>)
+    senders = device[:senders] || []
+    editable? = device[:can_revoke] == true and is_binary(device_id)
+
+    change =
+      if editable? and senders != [] do
+        ~s( <a class="button" href="/devices/senders/#{escape(device_id)}" aria-label="Change senders for #{label}">Change</a>)
       else
         ""
       end
 
-    ~s(<tr><td>#{label}</td><td>#{person}</td><td>#{status}</td><td>Unknown</td><td>#{action}</td></tr>)
+    action =
+      if editable? do
+        ~s(<a class="button" href="/devices/remove/#{escape(device_id)}" aria-label="Remove #{label}">Remove</a>) <> change
+      else
+        ""
+      end
+
+    can_send =
+      if senders == [],
+        do: "",
+        else:
+          ~s(<br><small>Can send as: #{Enum.map_join(senders, ", ", fn s -> escape(if String.ends_with?(s, "/"), do: s <> "…", else: s) end)}</small>)
+
+    ~s(<tr><td>#{label}#{can_send}</td><td>#{person}</td><td>#{status}</td><td>Unknown</td><td>#{action}</td></tr>)
   end
 
   defp waiting_row(item) do

@@ -465,6 +465,69 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(
+         %{method: "GET", path_info: ["devices", "senders", device_key]} = conn,
+         opts,
+         principal
+       ) do
+    case sender_device(opts, principal, device_key) do
+      {:ok, device} ->
+        send_sender_form(conn, opts, principal, device, Enum.join(device.senders, ", "), nil, 200)
+
+      :error ->
+        send_resp(conn, 404, "Device unavailable")
+    end
+  end
+
+  defp route(
+         %{method: "POST", path_info: ["devices", "senders", device_key]} = conn,
+         opts,
+         principal
+       ) do
+    with {:ok, %{"senders" => raw}, conn} <- form(conn, opts, ~w(senders), 32_768),
+         {:ok, device} <- sender_device(opts, principal, device_key) do
+      senders = raw |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+      invalid = Enum.reject(senders, &Message.sender_id?/1)
+
+      error =
+        cond do
+          invalid != [] ->
+            "Sender IDs must use namespace:name, such as app:name. Correct: " <>
+              Enum.map_join(invalid, ", ", &("“" <> &1 <> "”")) <> "."
+
+          length(senders) > 32 -> "Enter at most 32 sender IDs."
+          senders == [] -> "Enter at least one sender ID, such as app:agent/."
+          true -> nil
+        end
+
+      if error do
+        send_sender_form(conn, opts, principal, device, raw, error, 409)
+      else
+        wanted = MapSet.new(senders)
+        current = MapSet.new(device.senders)
+
+        changes =
+          Enum.map(MapSet.difference(wanted, current), &{:grant_sender, &1}) ++
+            Enum.map(MapSet.difference(current, wanted), &{:revoke_sender, &1})
+
+        result =
+          Enum.reduce_while(changes, :ok, fn {operation, pattern}, :ok ->
+            case backend_call(opts.backend, operation, {principal, device_key, pattern}) do
+              :ok -> {:cont, :ok}
+              error -> {:halt, error}
+            end
+          end)
+
+        case result do
+          :ok -> conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+          _ -> send_resp(conn, 409, "Senders changed or unavailable; review them again")
+        end
+      end
+    else
+      _ -> send_resp(conn, 409, "Senders changed or unavailable; review them again")
+    end
+  end
+
+  defp route(
          %{method: "GET", path_info: ["devices", "remove", device_key]} = conn,
          opts,
          principal
@@ -904,6 +967,19 @@ defmodule AttentionServer.DashboardReadHTTP do
       %{halted: true} = conn -> conn
       conn -> send_resp(conn, 404, "Not found")
     end
+  end
+
+  defp sender_device(opts, principal, device_key) do
+    case removable_device(opts, principal, device_key) do
+      {:ok, %{senders: [_ | _]} = device} -> {:ok, device}
+      _ -> :error
+    end
+  end
+
+  defp send_sender_form(conn, opts, principal, device, value, error, status) do
+    conn
+    |> put_resp_content_type("text/html", "utf-8")
+    |> send_resp(status, DashboardView.edit_senders(display_name(principal), device, value, error, chrome(opts)))
   end
 
   defp removable_device(opts, principal, device_key) do
@@ -1384,6 +1460,18 @@ defmodule AttentionServer.DashboardReadHTTP do
         message = 'Enter at most 32 sender IDs.';
       } else if (senderIDs.required && entries.length === 0) {
         message = 'Enter at least one sender ID, such as app:my-agent.';
+      }
+
+      const preview = document.getElementById("sender-preview");
+      if (preview) {
+        const prefixes = entries.filter(value => value.endsWith('/'));
+        const exact = entries.filter(value => !value.endsWith('/'));
+        const allowed = prefixes.map(value => 'any agent named ' + value + '… (for example ' + value + 'build)')
+          .concat(exact.map(value => 'only ' + value));
+        preview.textContent = allowed.length === 0
+          ? 'No agent on this connection can send messages.'
+          : 'Allows ' + allowed.join(', ') + '.' +
+            (prefixes.length === 0 ? ' Other agents on this connection will be refused.' : '');
       }
 
       senderIDs.setCustomValidity(message);

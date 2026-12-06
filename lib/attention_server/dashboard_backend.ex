@@ -177,4 +177,10 @@ defmodule AttentionServer.DashboardBackend do
         {%{person_id: person, owner_key: key}, device_key}
       ),
       do: Relay.owner_revoke_device(relay, person, key, device_key)
+
+  def grant_sender(%__MODULE__{relay: relay}, {%{person_id: person, owner_key: key}, device_key, pattern}),
+    do: Relay.owner_grant_sender(relay, person, key, device_key, pattern)
+
+  def revoke_sender(%__MODULE__{relay: relay}, {%{person_id: person, owner_key: key}, device_key, pattern}),
+    do: Relay.owner_revoke_sender(relay, person, key, device_key, pattern)
 end

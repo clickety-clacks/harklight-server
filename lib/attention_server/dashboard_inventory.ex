@@ -52,6 +52,7 @@ defmodule AttentionServer.DashboardInventory do
           label: device_label(device, key),
           person_name: device.person,
           revoked: device.revoked,
+          senders: engine.sender_grants |> Map.get({device.person, key}, MapSet.new()) |> Enum.sort(),
           connection: :unknown
         }
       end)

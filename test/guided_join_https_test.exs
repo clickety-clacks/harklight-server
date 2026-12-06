@@ -179,7 +179,7 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     assert missing_senders.resp_body =~ ~s(href="/devices">Back to devices)
     assert missing_senders.resp_body =~ ~s(aria-invalid="true")
     assert missing_senders.resp_body =~ ~s(src="/devices/approval.js")
-    assert missing_senders.resp_body =~ "app:my-agent"
+    assert missing_senders.resp_body =~ "Which agents on this connection can send you messages"
 
     invalid_senders = approve.(approval["approval_code"], %{fields | "senders" => "agent"})
     assert invalid_senders.status == 409
