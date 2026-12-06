@@ -224,14 +224,6 @@ defmodule AttentionServer.Relay do
     do:
       GenServer.call(server, {:owner_register_agent, person, owner_key, id, agent_key}, :infinity)
 
-  def owner_replace_agent_grants(server, person, owner_key, agent_key, revision, read, respond),
-    do:
-      GenServer.call(
-        server,
-        {:owner_replace_agent_grants, person, owner_key, agent_key, revision, read, respond},
-        :infinity
-      )
-
   def owner_revoke_agent(server, person, owner_key, agent_key),
     do: GenServer.call(server, {:owner_revoke_agent, person, owner_key, agent_key}, :infinity)
 
@@ -369,6 +361,14 @@ defmodule AttentionServer.Relay do
   @doc false
   def connector_grant(server, operation, id, body),
     do: GenServer.call(server, {:connector_grant, operation, id, body}, :infinity)
+
+  @doc """
+  The person and device key of a connector grant's agent connection, for the
+  Hosted loopback listener. A grant provisioned before connections existed
+  gets its connection here. A revoked grant is `{:error, :grant_revoked}`.
+  """
+  def connector_principal(server, grant_id),
+    do: GenServer.call(server, {:connector_principal, grant_id}, :infinity)
 
   @doc """
   Issue a one-use browser sign-in for a hosted person under its server-held owner
@@ -1458,28 +1458,6 @@ defmodule AttentionServer.Relay do
         "owner_agent_register"
       )
 
-  defp dispatch_call(
-         {:owner_replace_agent_grants, person, owner_key, agent_key, revision, read, respond},
-         _from,
-         state
-       ),
-       do:
-         setup(
-           state,
-           Engine.owner_replace_agent_grants(
-             state.store.engine,
-             person,
-             owner_key,
-             agent_key,
-             revision,
-             read,
-             respond
-           ),
-           person,
-           owner_key,
-           "owner_agent_grants_replace"
-         )
-
   defp dispatch_call({:owner_revoke_agent, person, owner_key, agent_key}, _from, state),
     do:
       setup(
@@ -1611,36 +1589,77 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:delete_hosted_group, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
 
-  defp dispatch_call({:connector_grant, operation, id, body}, _from, %{deployment_mode: :saas} = state) do
-    engine = state.store.engine
+  # Revoking a grant removes its connection the way Devices does, which
+  # revokes the grant in the same commit.
+  defp dispatch_call({:connector_grant, :revoke, id, nil}, _from, %{deployment_mode: :saas} = state)
+       when is_binary(id) do
+    key = ConnectorGrants.connection_key(id)
 
-    {next, result, touched} =
-      Engine.with_touches(engine, &ConnectorGrants.transition(&1, operation, id, body, state.clock.()))
+    case {state.store.engine.connector_grants[id], state.store.engine.devices[key]} do
+      {%{person: person}, %{person: person, revoked: false}} ->
+        remove_device(state, person, key, "hosted_component", "connector_revoke")
 
-    if MapSet.size(touched) == 0 do
-      {:reply, result, state}
-    else
-      grant_id = if operation == :provision, do: body["grant_id"], else: id
-      grant = Map.fetch!(next.connector_grants, grant_id)
-      audit = %{person: grant.person, actor: "hosted_component", action: "connector_#{operation}"}
-      next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
-
-      case commit(state.store, next, audit) do
-        {:ok, store} ->
-          next_state = %{state | store: store}
-          next_state =
-            if operation in [:send, :reply],
-              do: refresh_pending_set(state, next_state, grant.person),
-              else: next_state
-
-          {:reply, result, next_state}
-        _ -> {:reply, {:error, :storage_unavailable}, state}
-      end
+      _ ->
+        connector_grant_transition(state, :revoke, id, nil)
     end
   end
 
+  defp dispatch_call({:connector_grant, operation, id, body}, _from, %{deployment_mode: :saas} = state),
+    do: connector_grant_transition(state, operation, id, body)
+
   defp dispatch_call({:connector_grant, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
+
+  defp dispatch_call({:connector_principal, id}, _from, %{deployment_mode: :saas} = state)
+       when is_binary(id) do
+    engine = state.store.engine
+
+    case engine.connector_grants[id] do
+      %{revoked: true} ->
+        {:reply, {:error, :grant_revoked}, state}
+
+      %{person: person, revoked: false} ->
+        key = ConnectorGrants.connection_key(id)
+
+        case engine.devices[key] do
+          %{person: ^person, revoked: false} ->
+            {:reply, {:ok, person, key}, state}
+
+          %{revoked: true} ->
+            {:reply, {:error, :grant_revoked}, state}
+
+          nil ->
+            {next, result, touched} =
+              Engine.with_touches(engine, fn engine ->
+                case ConnectorGrants.ensure_connection(engine, id, state.clock.()) do
+                  {:ok, next} -> {next, :ok}
+                  error -> {engine, error}
+                end
+              end)
+
+            with :ok <- result,
+                 next = if(state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next),
+                 {:ok, store} <-
+                   commit(state.store, next, %{person: person, actor: "hosted_component", action: "connector_connection"}) do
+              next_state = ensure_priority_view_if_missing(%{state | store: store}, person)
+              {:reply, {:ok, person, key}, next_state}
+            else
+              {:error, :grant_revoked} -> {:reply, {:error, :grant_revoked}, state}
+              {:error, :grant_conflict} -> {:reply, {:error, :unauthorized}, state}
+              _ -> {:reply, {:error, :storage_unavailable}, state}
+            end
+
+          _ ->
+            {:reply, {:error, :unauthorized}, state}
+        end
+
+      _ ->
+        {:reply, {:error, :unauthorized}, state}
+    end
+  end
+
+  defp dispatch_call({:connector_principal, _}, _from, state),
+    do: {:reply, {:error, :unauthorized}, state}
 
   defp dispatch_call({:hosted_agent_connected, person}, _from, state),
     do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
@@ -4612,20 +4631,57 @@ defmodule AttentionServer.Relay do
     do: {:reply, {:error, :forbidden}, state}
 
   defp manage_devices(state, %{person: person, key: actor}, {:remove, device}) do
-    with %{person: ^person} <- state.store.engine.devices[device],
-         {:ok, next_engine} <- Engine.revoke_device(state.store.engine, device) do
-      next_engine = revoke_origin_sessions(next_engine, person, device)
-
-      case commit_device_removal(state, next_engine, person, device, actor, "client_device_remove") do
-        {:ok, next} -> {:reply, :ok, remove_focus_device(next, device, person)}
-        {:error, _, next, :committed} ->
-          {:reply, {:error, :storage_unavailable}, remove_focus_device(next, device, person)}
-        {:error, _, _, :not_committed} -> {:reply, {:error, :storage_unavailable}, state}
-      end
-    else
+    case state.store.engine.devices[device] do
+      %{person: ^person} -> remove_device(state, person, device, actor, "client_device_remove")
       _ -> {:reply, {:error, :not_found}, state}
     end
   end
+
+  defp remove_device(state, person, device, actor, action) do
+    case Engine.revoke_device(state.store.engine, device) do
+      {:ok, next_engine} ->
+        next_engine = revoke_origin_sessions(next_engine, person, device)
+
+        case commit_device_removal(state, next_engine, person, device, actor, action) do
+          {:ok, next} -> {:reply, :ok, remove_focus_device(next, device, person)}
+          {:error, _, next, :committed} ->
+            {:reply, {:error, :storage_unavailable}, remove_focus_device(next, device, person)}
+          {:error, _, _, :not_committed} -> {:reply, {:error, :storage_unavailable}, state}
+        end
+
+      _ ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  defp connector_grant_transition(state, operation, id, body) do
+    engine = state.store.engine
+
+    {next, result, touched} =
+      Engine.with_touches(engine, &ConnectorGrants.transition(&1, operation, id, body, state.clock.()))
+
+    if MapSet.size(touched) == 0 do
+      {:reply, result, state}
+    else
+      grant_id = if operation == :provision, do: body["grant_id"], else: id
+      grant = Map.fetch!(next.connector_grants, grant_id)
+      audit = %{person: grant.person, actor: "hosted_component", action: "connector_#{operation}"}
+      next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+
+      case commit(state.store, next, audit) do
+        {:ok, store} ->
+          next_state = %{state | store: store}
+          next_state =
+            if operation in [:send, :reply],
+              do: refresh_pending_set(state, next_state, grant.person),
+              else: next_state
+
+          {:reply, result, next_state}
+        _ -> {:reply, {:error, :storage_unavailable}, state}
+      end
+    end
+  end
+
 
   defp commit_device_removal(state, next_engine, person, key, actor, action) do
     engine = state.store.engine

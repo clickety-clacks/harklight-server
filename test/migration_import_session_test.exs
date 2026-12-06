@@ -69,27 +69,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
                      agent
                    )
 
-          assert :ok =
-                   Relay.owner_replace_agent_grants(
-                     relay,
-                     person,
-                     owner,
-                     agent,
-                     1,
-                     ["app:read"],
-                     ["app:respond"]
-                   )
-
-          assert :ok =
-                   Relay.owner_replace_agent_grants(
-                     relay,
-                     person,
-                     owner,
-                     agent,
-                     2,
-                     ["app:read", "app:read-more"],
-                     ["app:respond"]
-                   )
+          # Pattern rows an earlier release stored stay, unused.
+          seed_retained_grants(relay, person, owner, agent, ["app:read"], ["app:respond"])
+          seed_retained_grants(relay, person, owner, agent, ["app:read", "app:read-more"], ["app:respond"])
 
           assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
           if epoch == 1, do: seed_original_answer_target(relay, fixture)
@@ -3865,6 +3847,45 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp assert_typed(text, expected) do
       assert {:ok, envelope} = JSON.decode_line(text <> "\n")
       assert {:ok, ^expected} = Attributes.decode(envelope)
+    end
+
+    defp seed_retained_grants(relay, person, owner, agent_key, read, respond) do
+      alias AttentionServer.{Engine, Store}
+
+      :sys.replace_state(relay, fn state ->
+        {next, :ok, touched} =
+          Engine.with_touches(state.store.engine, fn engine ->
+            agent = engine.agents[agent_key]
+            revision = agent.grant_revision + 1
+            {read, respond} = {MapSet.new(read), MapSet.new(respond)}
+
+            snapshot = %{
+              revision: revision,
+              actor: owner,
+              read_grants: read,
+              respond_grants: respond,
+              revoked: false,
+              action: "replace",
+              at_ms: System.system_time(:millisecond)
+            }
+
+            updated = %{
+              agent
+              | read_grants: read,
+                respond_grants: respond,
+                grant_revision: revision,
+                granted_by: owner,
+                grant_history: agent.grant_history ++ [snapshot]
+            }
+
+            {Engine.put_row(engine, :agents, agent_key, updated), :ok}
+          end)
+
+        next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+        audit = %{person: person, actor: owner, action: "owner_agent_grants_replace"}
+        {:ok, store} = Store.commit(state.store, next, audit)
+        %{state | store: store}
+      end)
     end
   end
 end

@@ -767,17 +767,6 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     der = TLSFixtures.certificate_der!(ctx.certs, "parity-agent")
     assert {:ok, agent} = DeviceIdentity.from_certificate(der)
     assert :ok = Relay.owner_register_agent(ctx.relay, ctx.person, ctx.owner, @agent_id, agent)
-
-    assert :ok =
-             Relay.owner_replace_agent_grants(
-               ctx.relay,
-               ctx.person,
-               ctx.owner,
-               agent,
-               1,
-               ["app:test"],
-               ["app:test"]
-             )
   end
 
   defp messages(ctx), do: Map.keys(:sys.get_state(ctx.relay).store.engine.messages)

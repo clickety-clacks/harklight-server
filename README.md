@@ -48,9 +48,8 @@ FORMAT29 or earlier, first upgrade through v0.2.16–v0.2.20 so it writes
 FORMAT30, then convert it. Preserve the
 state path, private files and trust root, and keep the existing owner identity.
 
-Every registered, non-revoked agent can read the account's messages regardless
-of sender. Sender filters select search results. Answering requires both a
-matching read grant and a matching respond grant.
+Every registered, non-revoked agent can read the account's messages and answer
+its open items regardless of sender. Sender filters select search results.
 
 Before upgrading, stop the server and retain a complete private
 state backup. The release installer also takes one full private-root backup

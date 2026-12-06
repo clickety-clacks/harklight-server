@@ -1700,19 +1700,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                  agent
                )
 
-      assert :ok =
-               Relay.owner_replace_agent_grants(
-                 ctx.relay,
-                 person,
-                 owner,
-                 agent,
-                 1,
-                 ["app:test"],
-                 [
-                   "app:test"
-                 ]
-               )
-
       line =
         JSON.encode!(%{
           "v" => 1,

@@ -1,7 +1,9 @@
 defmodule AttentionServer.AgentAccess do
   @moduledoc """
-  Registered-agent grant patterns and the state and content matching helpers
-  shared by client API v2 agent search.
+  Validation of the stored (now unused) registered-agent grant patterns, the
+  notice check, and the state and content matching helpers shared by client
+  API v2 agent search. A registered agent's access comes from its
+  registration, not from sender-name patterns.
   """
 
   alias AttentionServer.{JSON, LargeData, Message}
@@ -16,9 +18,6 @@ defmodule AttentionServer.AgentAccess do
       end)
   end
 
-  def grantable_patterns?(patterns),
-    do: valid_patterns?(patterns) and @hosted_notice_sender not in patterns
-
   @doc """
   Whether a principal may see a legacy item record. A registered agent never
   sees Harklight's own notices. That is decided by the record's origin, not
@@ -30,15 +29,6 @@ defmodule AttentionServer.AgentAccess do
   @doc "Whether a legacy item record is one of Harklight's own notices."
   def notice?(%{origin: @hosted_notice_sender}), do: true
   def notice?(_record), do: false
-
-  def allowed?(patterns, sender) when is_binary(sender) do
-    Enum.any?(patterns, fn pattern ->
-      pattern == sender or
-        (String.ends_with?(pattern, "/") and String.starts_with?(sender, pattern))
-    end)
-  end
-
-  def allowed?(_, _), do: false
 
   @doc false
   def state_matches?(_, nil), do: true

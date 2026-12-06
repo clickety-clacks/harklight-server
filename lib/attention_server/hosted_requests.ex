@@ -9,15 +9,28 @@ defmodule AttentionServer.HostedRequests do
 
   import Plug.Conn
 
-  alias AttentionServer.{BrowserAuth, ConnectorGrants, Diagnostics, JSON, Relay}
+  alias AttentionServer.{BrowserAuth, ClientAPI, ConnectorGrants, Diagnostics, JSON, Relay}
 
   @max_body 4 * 1024
   @connector_operations %{"send" => :send, "updates" => :updates, "reply" => :reply}
 
   @impl Plug
-  def init(opts), do: %{relay: Keyword.fetch!(opts, :relay), groups: Keyword.get(opts, :groups, false) == true}
+  def init(opts) do
+    relay = Keyword.fetch!(opts, :relay)
+
+    %{
+      relay: relay,
+      groups: Keyword.get(opts, :groups, false) == true,
+      client_api: ClientAPI.Router.init(relay: relay, auth: :connector)
+    }
+  end
 
   @impl Plug
+  # `/v2` is the agent API the Agent CLI uses, as a connector grant's agent
+  # connection (header `Harklight-Connector-Grant`). The router answers it.
+  def call(%Plug.Conn{path_info: ["v2" | _]} = conn, opts),
+    do: ClientAPI.Router.call(conn, opts.client_api)
+
   def call(conn, opts) do
     conn = put_resp_header(conn, "cache-control", "no-store")
 

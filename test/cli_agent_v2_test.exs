@@ -45,11 +45,6 @@ defmodule AttentionServer.CLIAgentV2Test do
     {:ok, agent} = DeviceIdentity.from_certificate(agent_der)
     assert :ok = Relay.owner_register_agent(relay, person, owner, @agent_id, agent)
 
-    assert :ok =
-             Relay.owner_replace_agent_grants(relay, person, owner, agent, 1, ["app:test"], [
-               "app:test"
-             ])
-
     assert :ok = Relay.setup_device(relay, person, "fixture-origin")
     assert :ok = Relay.setup_sender(relay, "fixture-origin", "app:test")
 
@@ -187,18 +182,7 @@ defmodule AttentionServer.CLIAgentV2Test do
     assert %{"replayed" => true, "idempotency_key" => ^key} = run!(ctx, args, "ANSWER")
   end
 
-  test "an answer the grants do not cover is refused and its journal kept", ctx do
-    assert :ok =
-             Relay.owner_replace_agent_grants(
-               ctx.relay,
-               ctx.person,
-               ctx.owner,
-               ctx.agent,
-               2,
-               ["app:test"],
-               []
-             )
-
+  test "an answer the server refuses is reported and its journal kept", ctx do
     forward!(ctx.relay, "m1", "Choose", 1)
 
     args = [
@@ -208,14 +192,14 @@ defmodule AttentionServer.CLIAgentV2Test do
       "--message",
       "m1",
       "--request-revision",
-      "1",
+      "2",
       "--answer-file",
       answer_file!(ctx, %{})
     ]
 
     # The server's refusal is reported with its request ID and not retried.
     error = assert_raise Mix.Error, fn -> run!(ctx, args, "ANSWER") end
-    assert error.message =~ "agent request refused: forbidden request_id="
+    assert error.message =~ "agent request refused: stale_request request_id="
     assert [_journal] = journals(ctx)
   end
 

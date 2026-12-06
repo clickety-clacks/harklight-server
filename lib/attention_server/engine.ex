@@ -1267,35 +1267,6 @@ defmodule AttentionServer.Engine do
       Enum.any?(engine.pending_history, fn {_, item} -> item.key == key end)
   end
 
-  @doc "Replace both independent scopes at one durable, owner-attributed revision."
-  def owner_replace_agent_grants(engine, person, owner_key, key, expected_revision, read, respond) do
-    with {:ok, _} <- owner_revision(engine, person, owner_key),
-         %{person: ^person, revoked: false} = agent <- Map.get(engine.agents, key),
-         true <- expected_revision == agent.grant_revision,
-         true <- AgentAccess.grantable_patterns?(read) and AgentAccess.grantable_patterns?(respond) do
-      next_revision = agent.grant_revision + 1
-      read_set = MapSet.new(read)
-      respond_set = MapSet.new(respond)
-
-      updated = %{
-        agent
-        | read_grants: read_set,
-          respond_grants: respond_set,
-          grant_revision: next_revision,
-          granted_by: owner_key,
-          grant_history:
-            agent.grant_history ++
-              [grant_snapshot(next_revision, owner_key, read_set, respond_set, false, "replace")]
-      }
-
-      {:ok, put_row(engine, :agents, key, updated)}
-    else
-      {:error, :forbidden} -> {:error, :forbidden}
-      false -> {:error, :stale_or_invalid_grant}
-      _ -> {:error, :not_found}
-    end
-  end
-
   def owner_revoke_agent(engine, person, owner_key, key) do
     with {:ok, _} <- owner_revision(engine, person, owner_key),
          %{person: ^person} = agent <- Map.get(engine.agents, key) do
@@ -1395,17 +1366,14 @@ defmodule AttentionServer.Engine do
     end
   end
 
+  # Registration is the access decision: a registered agent may answer any of
+  # its person's open items, whatever the item's sender label says. Stored
+  # read and respond patterns are no longer consulted.
   @doc false
-  def client_agent_answer_scope(engine, key, sender) do
+  def client_agent_answer_scope(engine, key, _sender) do
     case Map.get(engine.agents, key) do
-      %{revoked: false} = agent ->
-        if AgentAccess.allowed?(agent.read_grants, sender) and
-             AgentAccess.allowed?(agent.respond_grants, sender),
-           do: {:ok, agent},
-           else: {:error, :forbidden}
-
-      _ ->
-        {:error, :unauthorized}
+      %{revoked: false} = agent -> {:ok, agent}
+      _ -> {:error, :unauthorized}
     end
   end
 
@@ -2118,6 +2086,17 @@ defmodule AttentionServer.Engine do
     end
   end
 
+  # Removing a connector connection revokes its grant, as revoking the grant
+  # removes the connection.
+  defp revoke_connector_grant(engine, nil), do: engine
+
+  defp revoke_connector_grant(engine, id) do
+    case Map.get(engine.connector_grants, id) do
+      %{revoked: false} = grant -> put_row(engine, :connector_grants, id, %{grant | revoked: true})
+      _ -> engine
+    end
+  end
+
   def revoke_device(%__MODULE__{} = engine, key) do
     case Map.fetch(engine.devices, key) do
       {:ok, device} ->
@@ -2132,7 +2111,8 @@ defmodule AttentionServer.Engine do
           {:ok,
            engine
            |> put_row(:devices, key, updated)
-           |> put_row(:push_bindings, binding_key, canceled_push_binding(revision))}
+           |> put_row(:push_bindings, binding_key, canceled_push_binding(revision))
+           |> revoke_connector_grant(AttentionServer.ConnectorGrants.connection_grant(device))}
         end
 
       :error ->

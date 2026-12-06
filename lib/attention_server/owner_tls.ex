@@ -434,27 +434,13 @@ defmodule AttentionServer.OwnerTLS do
           Relay.owner_register_agent(relay, person, key, id, agent_key)
         end)
 
-      %{
-        "type" => "agent_grants_replace",
-        "key_fingerprint" => agent_key,
-        "expected_revision" => revision,
-        "read_grants" => read,
-        "respond_grants" => respond
-      } ->
+      # Sender-name patterns no longer limit a registered agent; older owner
+      # CLIs may still send this, so it is accepted and ignored.
+      %{"type" => "agent_grants_replace"} ->
         mutation(
           request,
           ~w(v type person_id key_fingerprint expected_revision read_grants respond_grants),
-          fn ->
-            Relay.owner_replace_agent_grants(
-              relay,
-              person,
-              key,
-              agent_key,
-              revision,
-              read,
-              respond
-            )
-          end
+          fn -> :ok end
         )
 
       %{"type" => "agent_revoke", "key_fingerprint" => agent_key} ->

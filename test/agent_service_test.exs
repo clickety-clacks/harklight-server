@@ -40,7 +40,7 @@ defmodule AttentionServer.AgentServiceTest do
   test "an agent answer on /v2 settles the person's waiting item for its devices", ctx do
     {person, device_key} = person_with_device(ctx)
     assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "waiting", "request")
-    agent_key = register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
+    agent_key = register_agent(ctx, person, "agent")
     assert {:ok, ^person, @agent_id, 1} = Relay.agent_identity(ctx.relay, agent_key)
 
     assert {:ok, 200, %{"rev" => rev, "counts" => %{"unresolved" => 1}}} =
@@ -106,39 +106,22 @@ defmodule AttentionServer.AgentServiceTest do
     assert {:ok, 200, %{"item" => %{"message" => %{"unknown" => %{"text" => "printer jam"}}}}} =
              get(ctx, "agent", "/v2/items/" <> one)
 
-    assert %{"error" => "not_found"} =
-             owner_request(ctx, "b1", other, %{
-               "type" => "agent_grants_replace",
-               "key_fingerprint" => agent_key,
-               "expected_revision" => 1,
-               "read_grants" => ["app:private"],
-               "respond_grants" => ["app:private"]
-             })
-
-    replace_grants(ctx, person, agent_key, 1, ["app:test", "app:sub/"], [])
-    body = %{"request_revision" => 1}
-
-    assert {:ok, 403, %{"error" => "forbidden"}} = answer(ctx, "agent", one, body, key(1))
-
-    replace_grants(ctx, person, agent_key, 2, ["app:test"], ["app:test"])
-
-    assert %{"error" => "not_found"} =
+    # Registration grants read and answer; the retired grants operation is
+    # accepted for older owner CLIs and changes nothing.
+    assert %{"ok" => true} =
              owner_request(ctx, "a1", person, %{
                "type" => "agent_grants_replace",
                "key_fingerprint" => agent_key,
-               "expected_revision" => 2,
-               "read_grants" => ["app:private"],
-               "respond_grants" => ["app:private"]
+               "expected_revision" => 1,
+               "read_grants" => [],
+               "respond_grants" => []
              })
 
-    assert %{grant_revision: 3, grant_history: history} =
+    assert %{grant_revision: 1, grant_history: history} =
              :sys.get_state(ctx.relay).store.engine.agents[agent_key]
 
-    assert Enum.map(history, &{&1.revision, &1.action, &1.actor}) == [
-             {1, "register", owner_key},
-             {2, "replace", owner_key},
-             {3, "replace", owner_key}
-           ]
+    assert Enum.map(history, &{&1.revision, &1.action, &1.actor}) == [{1, "register", owner_key}]
+    body = %{"request_revision" => 1}
 
     assert {:ok, 200, %{"item" => %{"terminal" => answered}}, false} =
              answer_with_replay(ctx, "agent", one, body, key(2))
@@ -152,7 +135,7 @@ defmodule AttentionServer.AgentServiceTest do
     server = restart(ctx)
     restarted = %{ctx | server: server, relay: Server.relay(server)}
 
-    assert %{grant_revision: 3, grant_history: ^history} =
+    assert %{grant_revision: 1, grant_history: ^history} =
              :sys.get_state(restarted.relay).store.engine.agents[agent_key]
 
     assert {:ok, 200, %{"item" => %{"terminal" => ^answered}}, true} =
@@ -173,7 +156,7 @@ defmodule AttentionServer.AgentServiceTest do
                "key_fingerprint" => device_key
              })
 
-    agent_key = register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
+    agent_key = register_agent(ctx, person, "agent")
     assert {:error, :forbidden} = Relay.acknowledged_cursor(ctx.relay, agent_key)
     {:ok, expired_key} = DeviceIdentity.from_certificate(der(ctx, "expired"))
 
@@ -239,7 +222,8 @@ defmodule AttentionServer.AgentServiceTest do
     assert {:ok, 200, %{"items" => [%{"item_id" => id}]}} =
              HeadlessTLS.v2_get(endpoint(ctx), identity, "/v2/search")
 
-    assert {:ok, 403, _headers, %{"error" => "forbidden"}} =
+    # Registration alone grants answer access.
+    assert {:ok, 200, _headers, %{"item" => %{"terminal" => %{"state" => "answered"}}}} =
              HeadlessTLS.v2_request(
                endpoint(ctx),
                identity,
@@ -253,7 +237,7 @@ defmodule AttentionServer.AgentServiceTest do
   test "a concurrent device close and agent answer commit one terminal winner", ctx do
     {person, device_key} = person_with_device(ctx)
     assert %{"seq" => 1} = forward(ctx.relay, device_key, "app:test", "race", "race content")
-    register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
+    register_agent(ctx, person, "agent")
     id = item_id(ctx, "agent", "app:test", "race")
     parent = self()
 
@@ -343,28 +327,6 @@ defmodule AttentionServer.AgentServiceTest do
     send(self(), {:mix_shell_input, :prompt, "ENROLL"})
     assert :ok = Mix.Tasks.Attention.Owner.run(register)
     assert {:ok, ^person, @agent_id, 1} = Relay.agent_identity(relay, fingerprint)
-
-    replace =
-      ["agent-grants-replace" | common] ++
-        [
-          "--agent-key",
-          fingerprint,
-          "--revision",
-          "1",
-          "--read",
-          "app:ops/",
-          "--respond",
-          "app:ops/questions"
-        ]
-
-    send(self(), {:mix_shell_input, :prompt, "REPLACE"})
-    assert :ok = Mix.Tasks.Attention.Owner.run(replace)
-
-    assert %{grant_revision: 2, read_grants: read, respond_grants: respond} =
-             :sys.get_state(relay).store.engine.agents[fingerprint]
-
-    assert MapSet.member?(read, "app:ops/")
-    assert MapSet.member?(respond, "app:ops/questions")
   end
 
   test "literal search visits JSON string values but not nested decimal or integer tokens",
@@ -380,7 +342,7 @@ defmodule AttentionServer.AgentServiceTest do
       assert %{"type" => "ok"} = forward_message(ctx.relay, device_key, message(id, nested))
     end
 
-    register_agent(ctx, person, "agent", ["app:test"], [])
+    register_agent(ctx, person, "agent")
 
     assert {:ok, 200, %{"items" => [%{"message" => %{"message_id" => "string"}}]}} =
              get(ctx, "agent", "/v2/search?q=" <> decimal.raw)
@@ -435,7 +397,6 @@ defmodule AttentionServer.AgentServiceTest do
                owner_request(ctx, owner_name, person, %{"type" => "agent_list"})
     end
 
-    replace_grants(ctx, person_a, key_a, 1, ["app:test"], [])
     assert only_text(ctx, "agent") == "A only"
     assert only_text(ctx, "other-agent") == "B only"
 
@@ -457,7 +418,7 @@ defmodule AttentionServer.AgentServiceTest do
     original = message("first", [%{"amount" => decimal, "integer" => 9_007_199_254_740_993}])
     assert %{"seq" => 1} = forward_message(ctx.relay, device_key, original)
     assert %{"seq" => 2} = forward(ctx.relay, device_key, "app:test", "second", "later")
-    register_agent(ctx, person, "agent", ["app:test"], [])
+    register_agent(ctx, person, "agent")
 
     assert {:ok, 200, %{"items" => [%{"message" => %{"message_id" => "second"}}]} = first} =
              get(ctx, "agent", "/v2/search?limit=1")
@@ -503,7 +464,7 @@ defmodule AttentionServer.AgentServiceTest do
              })
 
     assert %{"seq" => 2} = forward(ctx.relay, device_key, "app:test", "later", "later")
-    register_agent(ctx, person, "agent", ["app:test"], [])
+    register_agent(ctx, person, "agent")
 
     assert {:ok, 200, %{"items" => [%{"message" => %{"message_id" => "later"}}]} = first} =
              get(ctx, "agent", "/v2/search?limit=1")
@@ -534,7 +495,7 @@ defmodule AttentionServer.AgentServiceTest do
        ctx do
     {person, device_key} = person_with_device(ctx)
     assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "kept", "open")
-    register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
+    register_agent(ctx, person, "agent")
     id = item_id(ctx, "agent", "app:test", "kept")
     relay = ctx.relay
     version = :sys.get_state(relay).store.version
@@ -553,7 +514,7 @@ defmodule AttentionServer.AgentServiceTest do
   test "an answer whose reply is never read commits once and replays on retry", ctx do
     {person, device_key} = person_with_device(ctx)
     assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "lost", "question")
-    register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
+    register_agent(ctx, person, "agent")
     id = item_id(ctx, "agent", "app:test", "lost")
     fields = %{"request_revision" => 1, "comment" => "sent once"}
     body = JSON.encode!(fields)
@@ -611,7 +572,7 @@ defmodule AttentionServer.AgentServiceTest do
     {person, device_key}
   end
 
-  defp register_agent(ctx, person, name, read, respond) do
+  defp register_agent(ctx, person, name) do
     {:ok, agent_key} = DeviceIdentity.from_certificate(der(ctx, name))
 
     assert %{"ok" => true} =
@@ -621,19 +582,7 @@ defmodule AttentionServer.AgentServiceTest do
                "key_fingerprint" => agent_key
              })
 
-    if read != [] or respond != [], do: replace_grants(ctx, person, agent_key, 1, read, respond)
     agent_key
-  end
-
-  defp replace_grants(ctx, person, agent_key, revision, read, respond) do
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_grants_replace",
-               "key_fingerprint" => agent_key,
-               "expected_revision" => revision,
-               "read_grants" => read,
-               "respond_grants" => respond
-             })
   end
 
   defp owner_request(ctx, identity, person, fields) do

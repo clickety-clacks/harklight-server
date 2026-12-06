@@ -15,13 +15,16 @@ defmodule AttentionServer.Repository.Postgres.Via do
            [key]
          ) do
       {:ok, %{rows: [[kind, attributes]]}} when kind in ["device", "agent"] ->
-        label =
-          case Attributes.decode(attributes) do
-            {:ok, %{label: label}} -> label
-            _ -> nil
-          end
+        case Attributes.decode(attributes) do
+          {:ok, %{"connector_grant" => id} = decoded} when is_binary(id) ->
+            {:ok, Via.connector(id, Map.get(decoded, :label))}
 
-        {:ok, Via.device(key, label)}
+          {:ok, %{label: label}} ->
+            {:ok, Via.device(key, label)}
+
+          _ ->
+            {:ok, Via.device(key, nil)}
+        end
 
       {:ok, _} ->
         {:ok, nil}

@@ -22,7 +22,6 @@ defmodule AttentionServer.CLI.Owner do
   * `revoke-maintainer --grant UUID`
   * `agent-register --agent-id UUID --agent-cert ./agent/identity.pem`
   * `agent-list`
-  * `agent-grants-replace --agent-key SPKI --revision N --read app:one,app:prefix/ --respond app:one`
   * `agent-revoke --agent-key SPKI`
 
   Maintainer grants are durable records only. All scope exercise is `not_supported`.
@@ -259,7 +258,6 @@ defmodule AttentionServer.CLI.Owner do
              "revoke-maintainer",
              "agent-register",
              "agent-list",
-             "agent-grants-replace",
              "agent-revoke"
            ] do
     {options, rest, invalid} =
@@ -283,10 +281,7 @@ defmodule AttentionServer.CLI.Owner do
           scopes: :string,
           agent_cert: :string,
           agent_id: :string,
-          agent_key: :string,
-          revision: :integer,
-          read: :string,
-          respond: :string
+          agent_key: :string
         ]
       )
 
@@ -379,7 +374,7 @@ defmodule AttentionServer.CLI.Owner do
 
           if String.trim(
                AttentionServer.CLI.shell().prompt(
-                 "Type ENROLL to bind this exact agent key with no grants: "
+                 "Type ENROLL to let this exact agent key read and answer this account's items: "
                ) ||
                  ""
              ) == "ENROLL",
@@ -389,34 +384,6 @@ defmodule AttentionServer.CLI.Owner do
 
         "agent-list" ->
           HeadlessOwner.list_agents(endpoint, certificate, key, person)
-
-        "agent-grants-replace" ->
-          fingerprint = required!(options, :agent_key)
-          revision = required!(options, :revision)
-          read = split_patterns(Keyword.get(options, :read, ""))
-          respond = split_patterns(Keyword.get(options, :respond, ""))
-
-          AttentionServer.CLI.shell().info(
-            "Account: #{person}\nAgent key: #{fingerprint}\nExpected grant revision: #{revision}\nRead: #{inspect(read)}\nRespond: #{inspect(respond)}"
-          )
-
-          if String.trim(
-               AttentionServer.CLI.shell().prompt("Type REPLACE to commit these exact scopes: ") ||
-                 ""
-             ) ==
-               "REPLACE",
-             do:
-               HeadlessOwner.replace_agent_grants(
-                 endpoint,
-                 certificate,
-                 key,
-                 person,
-                 fingerprint,
-                 revision,
-                 read,
-                 respond
-               ),
-             else: {:error, :cancelled}
 
         "agent-revoke" ->
           fingerprint = required!(options, :agent_key)
@@ -458,9 +425,6 @@ defmodule AttentionServer.CLI.Owner do
 
   defp required!(options, key),
     do: Keyword.get(options, key) || AttentionServer.CLI.error!("--#{key} is required")
-
-  defp split_patterns(""), do: []
-  defp split_patterns(value), do: String.split(value, ",", trim: true)
 
   # Pending labels are attacker supplied. Keep terminal control, bidi and
   # ambiguous backslash bytes out of the trusted owner approval display.

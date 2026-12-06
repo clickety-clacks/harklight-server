@@ -1069,7 +1069,7 @@ Silent sync pushes omit both members.
                             "already_retracted", "already_closed", "not_answered", "idempotency_conflict", "precondition_failed",
                             "cursor_expired", "unauthorized", "forbidden", "retry_later",
                             "storage_unavailable", "internal_error", "payload_too_large", "unsupported",
-                            "account_paused"] },
+                            "account_paused", "grant_revoked"] },
         "field": { "type": "string" },
         "retryable": { "type": "boolean" },
         "request_id": { "$ref": "#/$defs/OpaqueId" },
@@ -1101,6 +1101,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `idempotency_conflict` | 409 | false | Same key, different request (`operation_conflict`) |
 | `precondition_failed` | 412 | false | `If-Match` does not match. Also a superseded push `revision` (`stale_push_binding`). |
 | `cursor_expired` | 410 | false | `after` is older than retention |
+| `grant_revoked` | 410 | false | Hosted loopback only: the `Harklight-Connector-Grant` named a revoked connector grant |
 | `payload_too_large` | 413 | false | Body or file over the limit (`too_large`, `upload_cap_exceeded`) |
 | `unsupported` | 400 | false | The server does not serve this here: push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a registered agent's answer |
 | `internal_error` | 500 | false | An unexpected server fault during request handling, projection, or rendering. Includes `Request-Id` and has no `Retry-After`. |
@@ -2240,11 +2241,10 @@ a specific item.
 
 An agent registered by the person through owner registration uses its enrolled
 agent certificate on the device listener. Its client API principal is scoped
-to that person and agent. The agent reads the person's full view even with
-empty grants. Only answers require sender grants. Answering a
-sender requires both the owner's read and reply patterns to match it, as in
-the existing answer path. A pattern matches an exact sender, or a sender
-prefix when the pattern ends in `/`.
+to that person and agent. Registration grants it read and answer access to the
+person's items, whatever their sender label: sender names are friendly labels,
+not access control. Harklight's own notices stay unanswerable, recognised by
+their origin. Revoking or replacing the registration removes the access.
 
 | Request | Behavior |
 |---|---|
@@ -2254,7 +2254,7 @@ prefix when the pattern ends in `/`.
 | `GET /v2/search?q=&sender=&message_id=&state=&session=&limit=&page=` | `SearchPage`, described below. |
 | `GET /v2/files/{file_id}` | A retained attachment in the authenticated account. |
 | `POST /v2/agent/messages/{item_id}/retract` | The account retraction in §9.2. |
-| `POST /v2/items/{item_id}/answer` | The body, request revision precondition, idempotency and response in §5. An item outside the answer grants answers `403 forbidden`. |
+| `POST /v2/items/{item_id}/answer` | The body, request revision precondition, idempotency and response in §5. One of Harklight's own notices answers `403 forbidden`. |
 
 Other routes answer `403 forbidden`. The usual account pause, request
 identifiers and error rules apply. Items and entries use the same shapes
