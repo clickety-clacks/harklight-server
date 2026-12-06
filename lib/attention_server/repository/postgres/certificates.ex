@@ -63,7 +63,7 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   # used to mark them.
   defp agent_connection?(attributes, granted?) do
     case Attributes.decode(attributes) do
-      {:ok, %{agent_connection: true}} -> true
+      {:ok, %{"agent_connection" => true}} -> true
       _ -> granted?
     end
   end

@@ -103,7 +103,10 @@ defmodule AttentionServer.SignInActivationTest do
     :ok = GenServer.stop(relay)
 
     {:ok, store} = Store.open_relay(path)
-    assert store.engine.devices[@sender].agent_connection == true
+    device = store.engine.devices[@sender]
+    assert device["agent_connection"] == true
+    # A string key, so a Server that lacks the atom can still decode the row.
+    refute Map.has_key?(device, :agent_connection)
     :ok = Store.close(store)
   end
 

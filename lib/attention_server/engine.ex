@@ -1796,19 +1796,29 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  # An approved connection is an agent connection unless the request said it
-  # is a phone or other person device. Owner CLIs that still send sender IDs
-  # are approving an agent connection.
+  @agent_marker "agent_connection"
+
+  # Which approvals are agent connections:
+  # - The request's enrollment_kind decides when it is present: "agent" is an
+  #   agent connection, "device" (phones since 2026-12-01) is not.
+  # - A request without a kind is an agent connection. Every Agent CLI up to
+  #   0.2.14 sends no kind and must keep working. An older phone build sends
+  #   none either, so the Server cannot tell the two apart; before this
+  #   marker, such a phone was approved with sender IDs (required under S1)
+  #   and was treated as an agent the same way.
+  # - Owner CLIs that still send sender IDs are approving an agent connection.
   defp agent_enrollment?(_kind, [_ | _]), do: true
   defp agent_enrollment?("device", _senders), do: false
   defp agent_enrollment?(_kind, _senders), do: true
 
   defp mark_agent_connection(engine, _key, false), do: engine
 
+  # The marker is a string key so the stored device term holds no atom an
+  # older Server lacks; 0.2.42 and earlier can still open the store.
   defp mark_agent_connection(engine, key, true) do
     case Map.fetch(engine.devices, key) do
-      {:ok, %{agent_connection: true}} -> engine
-      {:ok, device} -> put_row(engine, :devices, key, Map.put(device, :agent_connection, true))
+      {:ok, %{@agent_marker => true}} -> engine
+      {:ok, device} -> put_row(engine, :devices, key, Map.put(device, @agent_marker, true))
       :error -> engine
     end
   end
@@ -1818,7 +1828,7 @@ defmodule AttentionServer.Engine do
   approved before the marker existed get it from `backfill_agent_connections/1`.
   """
   def agent_connection?(%__MODULE__{} = engine, person, key) do
-    match?(%{person: ^person, agent_connection: true}, Map.get(engine.devices, key))
+    match?(%{:person => ^person, @agent_marker => true}, Map.get(engine.devices, key))
   end
 
   @doc """
@@ -1828,7 +1838,7 @@ defmodule AttentionServer.Engine do
   def backfill_agent_connections(%__MODULE__{} = engine) do
     Enum.reduce(engine.sender_grants, engine, fn {{person, key}, patterns}, acc ->
       case Map.get(acc.devices, key) do
-        %{person: ^person} = device when not is_map_key(device, :agent_connection) ->
+        %{person: ^person} = device when not is_map_key(device, @agent_marker) ->
           if MapSet.size(patterns) > 0, do: mark_agent_connection(acc, key, true), else: acc
 
         _ ->
