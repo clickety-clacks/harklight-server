@@ -28,7 +28,10 @@ Desktop and Cursor through the Agent CLI's local MCP server, and
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
 migration. Bundled Web is 0.2.14. Existing App, Web and Agent CLI versions keep
 working; clients without selections support show answers as before. Rolling
-back to 0.2.43 is a plain executable switch.
+back to 0.2.43 is a plain executable switch, with some behaviour changes: agents
+registered on 0.2.44 can read but not answer on 0.2.43, Hosted MCP connections
+need 0.2.44, and on 0.2.43 a connector's connection shows as an agent connection
+whose removal doesn't revoke the connector.
 
 # Harklight Server v0.2.43
 
