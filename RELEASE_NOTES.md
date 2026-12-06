@@ -1,3 +1,35 @@
+# Harklight Server v0.2.44
+
+Devices has a new design, with light and dark mode. Every connection, MCP
+connections included, has an Actions menu to rename or remove it, and errors
+appear in a dialog. On Hosted, Devices shows Hosted's top bar and is part of
+Hosted's main navigation.
+
+Hosted MCP connections are now agent connections, with the same abilities as
+the Agent CLI. Hosted calls the Agent API for a connection, and removing the
+connection on Devices ends its access.
+
+A registered agent can read the person's messages and answer open ones. Its
+access no longer depends on sender-name patterns, and the owner CLI's
+`agent-grants-replace` command has been removed.
+
+`GET /v2/me` names the connection (`principal.connection_name`). The Agent
+CLI's local MCP uses it as the default sender label.
+
+Picture choices and other answer screens can now report what was picked.
+Clients send the choices (and any note on a pick) with the answer, and every
+device shows them from `Item.terminal.selections`. Servers that support this
+report `features.ui1_selections`.
+
+The self-hosting guide shows how to connect desktop agents such as Claude
+Desktop and Cursor through the Agent CLI's local MCP server, and
+`docs/mcp-tools.json` lists the MCP tools shared by Hosted and the Agent CLI.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration. Bundled Web is 0.2.14. Existing App, Web and Agent CLI versions keep
+working; clients without selections support show answers as before. Rolling
+back to 0.2.43 is a plain executable switch.
+
 # Harklight Server v0.2.43
 
 A sender name is now just a friendly label that the agent picks, such as
