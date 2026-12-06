@@ -465,6 +465,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "by_this_person" => Conversation.terminal_author(record, terminal) == "person"
     }
     |> put_present("answer", answer_outcome(record, terminal))
+    |> put_present("selections", Map.get(terminal, "selections"))
     |> put_present("retracted_by", Conversation.retracted_by(person, terminal))
   end
 

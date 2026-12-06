@@ -111,6 +111,7 @@ defmodule AttentionServer.FeatureFlagsTest do
       "progress_kind" => true,
       "alarm" => true,
       "choice_notes" => true,
+      "ui1_selections" => true,
       "handoff_captions" => true,
       "server_matched_push_routing" => push_routing,
       "priority_level_editing" => level_editing

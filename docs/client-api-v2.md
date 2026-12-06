@@ -160,8 +160,30 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "state": { "enum": ["answered", "cleared", "expired", "superseded", "retracted"] },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "answer": { "$ref": "#/$defs/AnswerOutcome" },
+        "selections": { "$ref": "#/$defs/UI1Selections" },
         "by_this_person": { "type": "boolean", "description": "Settled by any client of this person, not only this device" },
         "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" }
+      }
+    },
+
+    "UI1Selections": {
+      "type": "array",
+      "description": "What the person chose on an attention-client.ui/1 answer, as the answering client sent it with its result (features.ui1_selections). Stored and served unchanged; the Server does not check the ids. Absent when the client sent none.",
+      "items": {
+        "type": "object",
+        "required": ["input"],
+        "properties": {
+          "input": { "type": "string", "description": "The UI/1 input id" },
+          "action": { "type": "string", "description": "Response input: the chosen action id" },
+          "text": { "type": "string", "description": "Text input: the text. Response input: the text when the chosen action takes text" },
+          "note": { "type": "string", "description": "Response input: the person's optional note on that pick, like a choice note" },
+          "point": {
+            "type": "object",
+            "description": "Point input: the point in the input's illustration coordinates, as in the result",
+            "required": ["x", "y"],
+            "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+          }
+        }
       }
     },
 
@@ -538,6 +560,21 @@ show the label alone. Push payloads carry the sender label only.
   any listed choice. A client offers the note field only when it is true;
   against a Server without it, `choice` plus `comment` is refused.
 
+- **`GET /v2/me` features: `ui1_selections`.** `ui1_selections: true`
+  means the Server accepts `selections` with a UI/1 `result` answer and
+  serves it on the terminal. A client sends `selections` only when it is
+  true; an older Server refuses the unknown member with `400 invalid_field`.
+  Each element names the UI/1 `input` and what that input produced: for a
+  response input, `action` (and `text` when the chosen action takes text,
+  and an optional `note`, the person's note on that pick);
+  for a text input, `text`; for a point input, `point` `{x, y}` in the
+  input's illustration coordinates, the same values the result holds. The
+  Server stores the array unchanged and doesn't check the ids. It is served
+  as `selections` on `Item.terminal` and the Agent terminal (beside `answer`
+  and `outcome`), on shared items' terminal and each `answers[]` terminal,
+  in item reads, the change feed and SSE, and the Agent feed. It is absent
+  when the client sent none, including answers stored before this.
+
 ## 5. Writes
 
 The opt-in device [bulk Seen operation](bulk-seen.md) marks an explicit
@@ -577,7 +614,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 | `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
-| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note |
+| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections) |
 | `PUT /v2/settings/priority-levels` | `{"levels": [PriorityLevel]}` with `If-Match` |
 | `PUT /v2/settings/alerts` | `{"alerts": "important" \| "all"}` with `If-Match` |
 | `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}` |
@@ -617,12 +654,14 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
         "request_revision": { "type": "integer", "minimum": 1 },
         "choice": { "type": "string", "minLength": 1 },
         "comment": { "type": "string", "description": "Alone: the plain-text answer. With choice: that choice's optional note (features.choice_notes)" },
-        "result": { "description": "Any JSON value, null included; presence selects a structured answer" }
+        "result": { "description": "Any JSON value, null included; presence selects a structured answer" },
+        "selections": { "type": "array", "items": { "type": "object" }, "description": "Only with result on a UI/1 item: what the person chose (UI1Selections), stored unchanged and served on the terminal (features.ui1_selections)" }
       },
       "additionalProperties": false,
       "not": { "anyOf": [
         { "required": ["choice", "result"] },
-        { "required": ["comment", "result"] }
+        { "required": ["comment", "result"] },
+        { "required": ["selections"], "not": { "required": ["result"] } }
       ] }
     },
     "FileCreated": {
@@ -1211,6 +1250,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "answer": { "description": "The raw stored answer, including an explicit null. Present exactly when an answer value was stored." },
         "outcome": { "$ref": "#/$defs/AnswerOutcome" },
+        "selections": { "$ref": "#/$defs/UI1Selections" },
         "delivery": { "$ref": "#/$defs/AgentDelivery" },
         "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" }
       }

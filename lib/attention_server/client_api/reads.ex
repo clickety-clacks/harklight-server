@@ -944,6 +944,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)
         |> Map.put("choice_notes", true)
+        |> Map.put("ui1_selections", true)
         |> Map.put("progress_kind", true),
       "limits" => %{
         "upload_cap_bytes_per_file" => if(upload_cap == :none, do: "none", else: upload_cap),

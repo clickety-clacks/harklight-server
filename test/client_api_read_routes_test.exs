@@ -476,6 +476,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
              "progress_kind" => true,
              "alarm" => true,
              "choice_notes" => true,
+             "ui1_selections" => true,
              "handoff_captions" => true,
              "server_matched_push_routing" => false,
              "priority_level_editing" => false
@@ -503,6 +504,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
              "progress_dismissal" => true,
              "progress_kind" => true,
              "choice_notes" => true,
+             "ui1_selections" => true,
              "handoff_captions" => true,
              "server_matched_push_routing" => false,
              "priority_level_editing" => true
