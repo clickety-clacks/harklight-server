@@ -814,7 +814,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
       picked = item_id(relay, "form-picked")
 
       selections = [
-        %{"input" => "cover", "action" => "blue"},
+        %{"input" => "cover", "action" => "blue", "note" => "The darker blue"},
         %{"input" => "why", "text" => "Brighter"},
         %{"input" => "spot", "point" => %{"x" => 12.5, "y" => 40}}
       ]

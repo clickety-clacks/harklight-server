@@ -176,6 +176,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
           "input": { "type": "string", "description": "The UI/1 input id" },
           "action": { "type": "string", "description": "Response input: the chosen action id" },
           "text": { "type": "string", "description": "Text input: the text. Response input: the text when the chosen action takes text" },
+          "note": { "type": "string", "description": "Response input: the person's optional note on that pick, like a choice note" },
           "point": {
             "type": "object",
             "description": "Point input: the point in the input's illustration coordinates, as in the result",
@@ -563,7 +564,8 @@ show the label alone. Push payloads carry the sender label only.
   serves it on the terminal. A client sends `selections` only when it is
   true; an older Server refuses the unknown member with `400 invalid_field`.
   Each element names the UI/1 `input` and what that input produced: for a
-  response input, `action` (and `text` when the chosen action takes text);
+  response input, `action` (and `text` when the chosen action takes text,
+  and an optional `note`, the person's note on that pick);
   for a text input, `text`; for a point input, `point` `{x, y}` in the
   input's illustration coordinates, the same values the result holds. The
   Server stores the array unchanged and doesn't check the ids. It is served
