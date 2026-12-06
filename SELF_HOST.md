@@ -655,7 +655,9 @@ Server replays a committed answer instead of writing a second one. An answer
 carries no source ruling authority.
 
 Owner agent-register, agent-list and agent-revoke still manage registrations
-of agent certificates on the Server.
+of agent certificates on the Server. `harklight-agent` needs no registration:
+it connects through the connection that `harklight-agent setup` has the owner
+approve.
 
 ## Optional PostgreSQL storage (opt-in preparation)
 
