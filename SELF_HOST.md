@@ -405,6 +405,14 @@ after handling a reply. The session must stay open: an interactive terminal,
 from `~/.agents/skills`, where `setup` installs the skill when Codex is
 present. Otherwise, copy `~/.claude/skills/harklight` there.
 
+In Claude Code, the Monitor tool can instead stream
+`harklight-agent listen --follow --session <session>` into the session for a
+short wait; Monitor stops after 30 minutes at most. To continue a Claude Code
+session that isn't open anywhere, run
+`claude -p --resume <session-id> "Read the Harklight reply"`. Claude Code
+channels, a research preview, can also push events into a running session, but
+Harklight has no channel server.
+
 **Codex** can't wake itself, so you run a small loop next to the session. Get
 the session ID from `/status` in Codex (or ask the agent for
 `$CODEX_THREAD_ID`) and the Harklight session handle from the agent's send,
@@ -426,10 +434,15 @@ uses by default, so don't start the session with `--no-daemon`. A turn the
 person cancelled isn't restarted by a queued message. Codex's default sandbox
 blocks network access, so approve `harklight-agent` when asked or enable
 network access for the session. Stop the loop with Ctrl+C when the conversation
-is done.
+is done. For a headless Codex run, the loop can call
+`codex exec resume "$THREAD" "<prompt with $out>"` instead of `codex queue`.
+Use that only for a session that isn't open in a terminal.
 
 **Without a wake**, the agent sees replies only while it runs. It catches up
 with `harklight-agent read --session <session>` when its work resumes.
+Desktop agents connected through `harklight-agent mcp` (below) aren't woken.
+While the agent is running, it waits by calling the `listen` tool, which returns
+on a reply or after `timeout_seconds`.
 
 ### Desktop agents
 
