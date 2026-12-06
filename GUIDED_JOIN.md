@@ -186,9 +186,9 @@ This release opens and writes FORMAT30 snapshots. See
 backup, and recovery. Keep the complete stopped state directory, including
 private files referenced by the database.
 
-Every registered, non-revoked agent can read its account's messages. Sender
-filters select search results. Answering requires both a matching read grant
-and a matching respond grant. An answer or No comment closes the request
+Every registered, non-revoked agent can read its account's messages and answer
+its open items; registration alone grants that access. Sender filters select
+search results. An answer or No comment closes the request
 while the conversation remains available for chat.
 
 Score-based priority levels can set an unseen interval for each level. When

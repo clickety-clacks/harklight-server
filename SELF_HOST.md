@@ -504,8 +504,8 @@ turns with no recorded handoff expectation or outcome, updated clients omit
 the delivery caption until the turn receives qualifying evidence.
 Preserve the database, referenced files, trust root, owner and person.
 Messages, accounts, grants, enrolled devices and registered agents carry over.
-Every registered, non-revoked agent can read its account's messages.
-Answering requires both a matching read grant and a matching respond grant.
+Every registered, non-revoked agent can read its account's messages and answer
+its open items. Registration alone grants that access.
 
 Starting a server with APNs configured can send pending notifications. The
 release installer does not inspect, clear, or mark provider work delivered. It
@@ -564,10 +564,10 @@ remains unsupported.
 bin/harklight agent exposes keygen, search, get and answer (also spelled
 respond) on the device port over client API v2: `GET /v2/search`,
 `GET /v2/items/{item_id}` with its entries, and
-`POST /v2/items/{item_id}/answer`. Owner agent-register, agent-grants-replace,
-agent-list and agent-revoke remain available. Register the exact public key and
-grant read/respond separately; reading needs no read grant, and answering needs
-both grants for the item's sender. An answer names its item (`--item-id`, or an
+`POST /v2/items/{item_id}/answer`. Owner agent-register, agent-list and
+agent-revoke manage registrations. Register the exact public key; registration
+alone grants read and answer access to the account's items, whatever their
+sender name. An answer names its item (`--item-id`, or an
 exact `--sender` and `--message`) and `--request-revision`, and its answer file
 is an AnswerBody object. Its exact body and Idempotency-Key are saved in the
 agent directory before it is sent, it needs a deliberate ANSWER confirmation,

@@ -35,11 +35,7 @@ whatever their sender name. It cannot send a new message. A device enrollment
 does not substitute for agent registration; an agent key does not substitute for the enrolled device
 identity used by `harklight-agent`.
 
-Registered-agent read/respond patterns match a sender exactly, or by literal
-prefix when the pattern ends in `/`. For example, `app:reports/` covers
-`app:reports/daily` but not `app:reports-old/daily`. This is not wildcard or
-regular-expression matching. Search's `--sender` filter selects one exact
-sender name.
+Search's `--sender` filter selects one exact sender name.
 
 ## Configure the conversation client
 
