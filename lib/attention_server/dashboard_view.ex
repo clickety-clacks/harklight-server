@@ -91,49 +91,85 @@ defmodule AttentionServer.DashboardView do
     )
   end
 
-  defp device_connection_steps(_chrome, true, invitation_action) do
-    """
-    <section>
-      <h2>Connect an agent</h2>
-      <ol class="setup-steps">
-        <li>Follow <a href="/components">Agent Install</a> on the computer where your agent runs.</li>
-        <li>Create an invitation for the agent. On <strong>Invitation ready</strong>,
-          copy the setup command and run it on that computer.#{invitation_action}</li>
-        <li>Return to Devices and choose <strong>Review exact request</strong>.
-          Match the code shown by setup, set the sender IDs, then approve the agent.</li>
-        <li>Check that the agent appears here as <strong>Enrolled</strong>. Answer
-          <strong>Harklight is connected</strong> in your Harklight client and check
-          that setup prints <strong>Connected.</strong></li>
-      </ol>
-    </section>
-    """
+  defp device_connection_steps(chrome, true, invitation_action) do
+    hosted_phone_section(chrome) <>
+      """
+      <section>
+        <h2>Connect an agent</h2>
+        <ol class="setup-steps">
+          <li>Follow <a href="/components">Agent Install</a> on the computer where your agent runs.</li>
+          <li>Create an invitation for the agent. On <strong>Invitation ready</strong>,
+            copy the setup command and run it on that computer.#{invitation_action}</li>
+          <li>Return to Devices and choose <strong>Review exact request</strong>.
+            Match the code shown by setup, set the sender IDs, then approve the agent.</li>
+          <li>Check that the agent appears here as <strong>Enrolled</strong>. Answer
+            <strong>Harklight is connected</strong> in your Harklight client and check
+            that setup prints <strong>Connected.</strong></li>
+        </ol>
+      </section>
+      """
   end
 
   defp device_connection_steps(chrome, false, invitation_action) do
-    install =
-      if Keyword.get(chrome, :hosted, false) do
-        ~s(Check <a href="/account/setup#phone">iPhone Setup</a> for supported ways to use your Hosted account.)
-      else
-        "Ask your server administrator where to get a compatible Harklight app."
-      end
+    if Keyword.get(chrome, :hosted, false) do
+      hosted_phone_section(chrome) <>
+        """
+        <section>
+          <details>
+            <summary>Add a device without signing in</summary>
+            #{invitation_steps("Install the Harklight app on the device you want to add.", invitation_action)}
+          </details>
+        </section>
+        """
+    else
+      """
+      <section>
+        <h2>Connect a device</h2>
+        <p>Use these steps to add a device to the account you’re using now.
+          For a coding agent, see <a href="/components">Agent Install</a>.</p>
+        #{invitation_steps("Install the Harklight app on the device you want to add. Your server administrator can tell you where to get it.", invitation_action)}
+      </section>
+      """
+    end
+  end
 
+  # Hosted accounts sign in directly in the iPhone app.
+  defp hosted_phone_section(chrome) do
+    if Keyword.get(chrome, :hosted, false) do
+      install =
+        case Keyword.get(chrome, :testflight_url) do
+          url when is_binary(url) ->
+            ~s(<a href="#{escape(url)}">Install the Harklight iPhone app with TestFlight</a>)
+
+          _ ->
+            "Install the Harklight iPhone app"
+        end
+
+      """
+      <section>
+        <h2>Add your iPhone</h2>
+        <p>#{install}, then sign in with your Harklight account.</p>
+        <p>Already have the app? Use the one-tap setup link in <a href="/account/setup#phone">Setup</a>.</p>
+      </section>
+      """
+    else
+      ""
+    end
+  end
+
+  defp invitation_steps(install, invitation_action) do
     """
-    <section>
-      <h2>Connect a device</h2>
-      <p>Use these steps to add a device to the account you’re using now.
-        For a coding agent, see <a href="/components">Agent Install</a>.</p>
-      <ol class="setup-steps">
-        <li>Install a compatible Harklight app on the device you want to add. #{install}</li>
-        <li>Create an invitation and open the original link on the device you’re adding.
-          Choose <strong>Open in Harklight</strong>, check the server and account shown
-          in the app, then join.#{invitation_action}</li>
-        <li>Return to Devices and choose <strong>Review exact request</strong>.
-          Match the code shown in the app before approving the connection request.</li>
-        <li>Check that the new device appears here as <strong>Enrolled</strong>.
-          Ask a connected agent to send your account a Harklight message and open it
-          on the new device to confirm it can receive messages.</li>
-      </ol>
-    </section>
+    <ol class="setup-steps">
+      <li>#{install}</li>
+      <li>Create an invitation and open the original link on the device you’re adding.
+        Choose <strong>Open in Harklight</strong>, check the server and account shown
+        in the app, then join.#{invitation_action}</li>
+      <li>Return to Devices and choose <strong>Review exact request</strong>.
+        Match the code shown in the app before approving the connection request.</li>
+      <li>Check that the new device appears here as <strong>Enrolled</strong>.
+        Ask a connected agent to send your account a Harklight message and open it
+        on the new device to confirm it can receive messages.</li>
+    </ol>
     """
   end
 
