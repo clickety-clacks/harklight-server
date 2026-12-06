@@ -59,6 +59,21 @@ defmodule AttentionServer.HostedRequests do
       {"POST", _, ["persons", person, "notices"]} ->
         with_request(conn, &create_notice(&1, &2, opts.relay, person))
 
+      {"GET", _, ["persons", person, "connections"]} ->
+        list_connections(fetch_query_params(conn), opts.relay, person)
+
+      {"POST", _, ["persons", person, "pending", code, action]} when action in ["approve", "decline"] ->
+        with_request(conn, &decide_pending(&1, &2, opts.relay, person, code, String.to_existing_atom(action)))
+
+      {"DELETE", _, ["persons", person, "connections", id]} ->
+        devices_response(conn, Relay.hosted_connection_remove(opts.relay, person, id))
+
+      {"PUT", _, ["persons", person, "connections", id, "name"]} ->
+        with_request(conn, &rename_connection(&1, &2, opts.relay, person, id))
+
+      {"POST", _, ["persons", person, "invitations"]} ->
+        with_request(conn, &create_invitation(&1, &2, opts.relay, person))
+
       {"POST", "/session-link-tokens", _} ->
         with_request(conn, &create_session_link_token(&1, &2, opts.relay))
 
@@ -102,6 +117,59 @@ defmodule AttentionServer.HostedRequests do
       {:error, :unknown_person} -> json(conn, 404, %{"error" => "unknown_person"})
       {:error, :storage_unavailable} -> json(conn, 503, %{"error" => "storage_unavailable"})
     end
+  end
+
+  # Devices (docs/hosted-devices-api.md).
+  defp list_connections(conn, relay, person) do
+    include_removed? = conn.query_params["include_removed"] == "1"
+    devices_response(conn, Relay.hosted_connections(relay, person, include_removed?))
+  end
+
+  defp decide_pending(conn, %{"key" => key} = request, relay, person, code, action)
+       when is_binary(key) do
+    deadline = Map.get(request, "expires_at_ms")
+    name = Map.get(request, "name")
+
+    if (is_nil(deadline) or is_integer(deadline)) and (is_nil(name) or is_binary(name)) do
+      result = Relay.hosted_pending_decision(relay, person, code, action, key, deadline, name)
+      devices_response(conn, result)
+    else
+      json(conn, 400, %{"error" => "invalid_request"})
+    end
+  end
+
+  defp decide_pending(conn, _request, _relay, _person, _code, _action),
+    do: json(conn, 400, %{"error" => "invalid_request"})
+
+  defp rename_connection(conn, %{"name" => name}, relay, person, id) when is_binary(name),
+    do: devices_response(conn, Relay.hosted_connection_rename(relay, person, id, name))
+
+  defp rename_connection(conn, _request, _relay, _person, _id),
+    do: json(conn, 400, %{"error" => "invalid_request"})
+
+  defp create_invitation(conn, %{"kind" => kind, "request_id" => request_id}, relay, person)
+       when kind in ["device", "agent"] and is_binary(request_id),
+       do: devices_response(conn, Relay.hosted_invitation(relay, person, kind, request_id))
+
+  defp create_invitation(conn, _request, _relay, _person),
+    do: json(conn, 400, %{"error" => "invalid_request"})
+
+  defp devices_response(conn, :ok), do: send_resp(conn, 204, "")
+  defp devices_response(conn, {:ok, body}), do: json(conn, 200, body)
+
+  defp devices_response(conn, {:error, reason}) do
+    {status, token} =
+      case reason do
+        :invalid_request -> {400, "invalid_request"}
+        :invalid_name -> {400, "invalid_name"}
+        :not_found -> {404, "not_found"}
+        :request_changed -> {409, "request_changed"}
+        :capacity -> {409, "invitation_limit"}
+        :expired -> {410, "expired"}
+        _ -> {503, "storage_unavailable"}
+      end
+
+    json(conn, status, %{"error" => token})
   end
 
   defp create_notice(conn, request, relay, person) do
