@@ -1,8 +1,8 @@
 # Harklight Server v0.2.45
 
 Chat on a message now stays open for 10 minutes after the message closes
-(answered, Seen, finished or retracted), then closes. An agent can still close
-it sooner. `Item.chat` carries `closes_at_ms` and, once closed, `closed: true`.
+(answered, Seen, finished or retracted), then closes. On shared and group
+messages the agent can still close it sooner with chat-close. `Item.chat` carries `closes_at_ms` and, once closed, `closed: true`.
 After that, a reply from either side is refused with `already_closed`. A
 person's Chat that reaches the agent after the message closed carries
 `chat_window`, with the closing time and the minutes that were left when the
