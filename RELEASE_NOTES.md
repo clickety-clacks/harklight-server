@@ -8,7 +8,7 @@ the name, and there are no sender grants or prefixes. Old names such as
 What identifies a message is the connection it came through. Every message
 and Chat entry from an agent, connector or Harklight now carries `via`, with
 the connection's kind, name and id. Clients show it next to the sender's
-label, for example "Claude Code · via Gibson Tightbeam".
+label, for example "Claude Code · via Build server".
 
 Approving an agent now asks for one thing: the connection's name. It is filled
 in from the device or computer that asked to join, and you can change it before
@@ -18,9 +18,9 @@ from Devices, Agent Install and the Hosted agent setup text.
 Hosted connectors can be given a label when they are provisioned. The label
 becomes the connection's name in `via`.
 
-Shared replies are now routed by the connection that sent the message. Hosted
-agent connections are marked explicitly instead of being recognised by their
-sender grants.
+Shared replies are now routed by the connection that sent the message. Every
+approved agent connection is marked as one explicitly, instead of being
+recognised by its sender grants.
 
 **Agent CLI.** Older Agent CLIs keep working. `GET /v2/me` still returns
 `sender_names` for agent connections so that setup in Agent CLI 0.2.14 and
@@ -32,7 +32,9 @@ Hosted provisions its first connector with a label. After that, rolling back
 needs the backup taken before the upgrade.
 
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
-migration. Bundled Web is 0.2.14. The owner CLI no longer has commands to grant
+migration. Bundled Web is 0.2.14, which shows the sender label alone; Web
+0.2.16 and later and iPhone builds from 508 show `via`. Existing App and Web
+versions keep working and show the label alone. The owner CLI no longer has commands to grant
 or revoke sender names, and approval requests that still include sender grants
 are accepted and the grants ignored.
 
