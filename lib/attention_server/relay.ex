@@ -648,6 +648,7 @@ defmodule AttentionServer.Relay do
               hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
               hosted_phone_links: %{},
               native_passkeys: Keyword.get(opts, :native_passkeys, false),
+              hosted_sign_in_methods: Keyword.get(opts, :hosted_sign_in_methods) || ~w(google apple email_code),
               hosted_test_account: Keyword.get(opts, :hosted_test_account),
               deployment_mode: Keyword.get(opts, :deployment_mode, :self_hosted),
               upload_cap: Keyword.get(opts, :upload_cap, :none)
@@ -1832,7 +1833,7 @@ defmodule AttentionServer.Relay do
   defp dispatch_call(:native_sign_in_methods, _from, state) do
     methods =
       case {state.store.auth_schema, state.deployment_mode} do
-        {%{}, :saas} -> {:ok, ~w(google apple email_code)}
+        {%{}, :saas} -> {:ok, state.hosted_sign_in_methods}
         {%{}, :self_hosted} -> {:ok, ~w(owner_code)}
         _ -> {:error, :disabled}
       end

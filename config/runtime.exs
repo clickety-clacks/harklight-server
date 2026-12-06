@@ -175,6 +175,11 @@ if server_enabled? and backend == "sqlite" do
     sign_in_s1: System.get_env("ATTENTION_SERVER_SIGN_IN_S1") == "1",
     hosted_phone_configure: System.get_env("ATTENTION_SERVER_HOSTED_PHONE_CONFIGURE_ENABLED") == "1",
     native_passkeys: System.get_env("ATTENTION_SERVER_NATIVE_PASSKEYS") == "1",
+    hosted_sign_in_methods:
+      (case System.get_env("ATTENTION_SERVER_HOSTED_SIGN_IN_METHODS") do
+         nil -> nil
+         value -> value |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+       end),
     auth_migration_devices:
       System.get_env("ATTENTION_SERVER_AUTH_MIGRATION_DEVICES", "")
       |> String.split(",", trim: true)
