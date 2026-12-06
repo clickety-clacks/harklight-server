@@ -130,8 +130,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   def get_search(conn, %Context{}), do: Errors.send_error(conn, "not_found")
 
   defp search(relay, who, params) do
-    with :ok <- visible_search_sender(who, params),
-         {:ok, filters, limit} <- Search.query(params),
+    with {:ok, filters, limit} <- Search.query(params),
          {:ok, principal, current_high, position} <- call(relay, {:search_snapshot, who}),
          binding = Search.binding(principal, filters),
          {:ok, high, before} <- Search.position(params["page"], current_high, binding),
@@ -142,12 +141,6 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, items} <- call(relay, {:search_items, who, position, matches}) do
       Search.response(position, items, filters, %{limit: limit, high: high, binding: binding})
     end
-  end
-
-  defp visible_search_sender(who, params) do
-    if AgentAccess.visible_sender?(who, params["sender"]),
-      do: :ok,
-      else: {:error, :invalid_field, "sender"}
   end
 
   @doc false
@@ -921,8 +914,8 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp visible_item_key(engine, principal, item_id) do
-    with {:ok, {_, sender, _} = key} <- Resources.person_item_key(engine, principal.person, item_id),
-         true <- AgentAccess.visible_sender?(principal, sender) do
+    with {:ok, key} <- Resources.person_item_key(engine, principal.person, item_id),
+         true <- AgentAccess.visible_record?(principal, engine.messages[key]) do
       {:ok, key}
     else
       _ -> {:error, :not_found}

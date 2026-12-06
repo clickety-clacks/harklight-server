@@ -18,6 +18,22 @@ defmodule AttentionServer.SenderLabelsTest do
     end
   end
 
+  describe "Harklight notices for registered agents" do
+    test "are recognized by origin, not by the sender label" do
+      alias AttentionServer.AgentAccess
+      agent = %{kind: :agent}
+      notice = %{origin: Message.hosted_notice_sender()}
+      labeled = %{origin: "device-key"}
+
+      refute AgentAccess.visible_record?(agent, notice)
+      assert AgentAccess.visible_record?(agent, labeled)
+      assert AgentAccess.visible_record?(%{kind: :device}, notice)
+      assert AgentAccess.notice?(notice)
+      refute AgentAccess.notice?(labeled)
+      refute AgentAccess.notice?(nil)
+    end
+  end
+
   describe "retired sender_names" do
     test "agent connections list grants or app:agent/, others list nothing" do
       assert Engine.legacy_sender_names(true, MapSet.new(["app:b", "app:a"])) == ["app:a", "app:b"]

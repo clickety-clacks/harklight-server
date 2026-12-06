@@ -1377,7 +1377,8 @@ defmodule AttentionServer.Engine do
   def client_agent_answer(engine, key, frame, now) do
     sender = frame["sender_id"]
 
-    with {:ok, %{person: person, id: id}} <- client_agent_answer_scope(engine, key, sender) do
+    with {:ok, %{person: person, id: id}} <- client_agent_answer_scope(engine, key, sender),
+         false <- AgentAccess.notice?(Map.get(engine.messages, {person, sender, frame["message_id"]})) do
       actor = %{person: person, key: key, id: id, kind: :agent, request_at: now}
 
       case frame["type"] do
@@ -1389,6 +1390,7 @@ defmodule AttentionServer.Engine do
           client_agent_no_comment(engine, actor, message_key, frame)
       end
     else
+      true -> failure("forbidden")
       {:error, token} -> failure(Atom.to_string(token))
     end
   end
