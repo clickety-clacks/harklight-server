@@ -1050,7 +1050,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
 
     # A connection that is not an agent, such as a phone.
     :sys.replace_state(ctx.relay, fn state ->
-      update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, :agent_connection))
+      update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
     end)
 
     assert me_sender_names(ctx, "a2") == []
