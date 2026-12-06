@@ -41,6 +41,56 @@ defmodule AttentionServer.ConnectorGrants do
 
   defp origin(id), do: @origin_prefix <> id
 
+  @connection_marker "connector_grant"
+  @agent_marker "agent_connection"
+  @unnamed_connection "Connector"
+
+  @doc """
+  The device key of a grant's agent connection. It is derived from the grant
+  id, so no certificate can present it on the device listener; only the Hosted
+  loopback listener reaches it, through `Harklight-Connector-Grant`.
+  """
+  def connection_key(id),
+    do: Base.encode16(:crypto.hash(:sha256, "harklight-connector-connection/" <> id), case: :lower)
+
+  @doc "The grant id a device row's connection serves, or nil."
+  def connection_grant(%{@connection_marker => id}) when is_binary(id), do: id
+  def connection_grant(_device), do: nil
+
+  @doc """
+  Creates or renames the grant's agent connection. The markers are string keys
+  so the stored device term holds no atom an older Server lacks.
+  """
+  def ensure_connection(engine, id, now) do
+    %{person: person} = grant = Map.fetch!(engine.connector_grants, id)
+    key = connection_key(id)
+    label = Map.get(grant, :label) || @unnamed_connection
+
+    case Map.get(engine.devices, key) do
+      nil ->
+        with {:ok, engine} <- Engine.setup_device(engine, person, key) do
+          device =
+            engine.devices
+            |> Map.fetch!(key)
+            |> Map.merge(%{:label => label, :enrolled_at => now, @agent_marker => true, @connection_marker => id})
+
+          {:ok, Engine.put_row(engine, :devices, key, device)}
+        end
+
+      %{person: ^person, revoked: false, label: ^label} ->
+        {:ok, engine}
+
+      %{person: ^person, revoked: false} = device ->
+        {:ok, Engine.put_row(engine, :devices, key, %{device | label: label})}
+
+      %{revoked: true} ->
+        {:error, :grant_revoked}
+
+      _ ->
+        {:error, :grant_conflict}
+    end
+  end
+
   defp sender_id(id) do
     "app:harklight/connector/" <> Base.url_encode64(:crypto.hash(:sha256, id), padding: false)
   end
@@ -61,16 +111,25 @@ defmodule AttentionServer.ConnectorGrants do
       result = {:ok, %{"grant_id" => id}}
       label = AttentionServer.Via.normalize_label(body["label"])
 
+      # A refused connection leaves the grant untouched too.
+      provisioned = fn next ->
+        case ensure_connection(next, id, now) do
+          {:ok, next} -> {next, result}
+          {:error, _} = error -> {engine, error}
+        end
+      end
+
       case Map.get(engine.connector_grants, id) do
         nil ->
           grant = put_label(%{account_ref: account, person: person, revoked: false}, label)
-          {Engine.put_row(engine, :connector_grants, id, grant), result}
+          provisioned.(Engine.put_row(engine, :connector_grants, id, grant))
 
         %{account_ref: ^account, person: ^person, revoked: false} = grant ->
           updated = put_label(grant, label)
+
           if updated == grant,
-            do: {engine, result},
-            else: {Engine.put_row(engine, :connector_grants, id, updated), result}
+            do: provisioned.(engine),
+            else: provisioned.(Engine.put_row(engine, :connector_grants, id, updated))
 
         %{account_ref: ^account, revoked: true} ->
           {engine, {:error, :grant_revoked}}

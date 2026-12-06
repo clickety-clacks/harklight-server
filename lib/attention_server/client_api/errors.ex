@@ -42,6 +42,7 @@ defmodule AttentionServer.ClientAPI.Errors do
     "group_name_conflict" => {409, false},
     "already_member" => {409, false},
     "cursor_expired" => {410, false},
+    "grant_revoked" => {410, false},
     "precondition_failed" => {412, false},
     "payload_too_large" => {413, false},
     "no_recipients" => {422, false},

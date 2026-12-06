@@ -86,6 +86,26 @@ defmodule AttentionServer.ClientAPI.Auth do
   end
 
   @doc """
+  The agent connection of a Hosted connector grant, named by the
+  `Harklight-Connector-Grant` header. Only the Hosted loopback listener
+  authenticates this way; it carries the grant id Hosted provisioned.
+  """
+  @spec connector(Plug.Conn.t(), GenServer.server()) ::
+          {:ok, Principal.t()} | {:error, :unauthorized | :unavailable | :grant_revoked}
+  def connector(conn, relay) do
+    with [grant] <- Plug.Conn.get_req_header(conn, "harklight-connector-grant"),
+         {:ok, person, key} <- Relay.connector_principal(relay, grant) do
+      {:ok, %Principal{person: person, kind: :device, key: key}}
+    else
+      {:error, reason} when reason in [:grant_revoked, :storage_unavailable] ->
+        if reason == :grant_revoked, do: {:error, :grant_revoked}, else: {:error, :unavailable}
+
+      _ ->
+        {:error, :unauthorized}
+    end
+  end
+
+  @doc """
   The browser principal for a request on the web origin.
 
   `backend` is the web origin's dashboard backend (`{module, context}` or a

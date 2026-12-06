@@ -2086,6 +2086,17 @@ defmodule AttentionServer.Engine do
     end
   end
 
+  # Removing a connector connection revokes its grant, as revoking the grant
+  # removes the connection.
+  defp revoke_connector_grant(engine, nil), do: engine
+
+  defp revoke_connector_grant(engine, id) do
+    case Map.get(engine.connector_grants, id) do
+      %{revoked: false} = grant -> put_row(engine, :connector_grants, id, %{grant | revoked: true})
+      _ -> engine
+    end
+  end
+
   def revoke_device(%__MODULE__{} = engine, key) do
     case Map.fetch(engine.devices, key) do
       {:ok, device} ->
@@ -2100,7 +2111,8 @@ defmodule AttentionServer.Engine do
           {:ok,
            engine
            |> put_row(:devices, key, updated)
-           |> put_row(:push_bindings, binding_key, canceled_push_binding(revision))}
+           |> put_row(:push_bindings, binding_key, canceled_push_binding(revision))
+           |> revoke_connector_grant(AttentionServer.ConnectorGrants.connection_grant(device))}
         end
 
       :error ->

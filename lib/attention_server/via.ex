@@ -7,7 +7,8 @@ defmodule AttentionServer.Via do
   - `device`: an approved device or agent connection, labeled with its
     current Devices label. A removed connection keeps its last label.
   - `connector`: a Hosted connector grant, labeled with the label given at
-    provision, or `Connector`.
+    provision, or `Connector`. This covers the grant's agent connection too;
+    its authority is that of any agent connection.
   - `harklight`: the Server's own notices and entries. Only the Server
     produces this kind.
   """
@@ -34,6 +35,9 @@ defmodule AttentionServer.Via do
 
   def origin(engine, key) when is_binary(key) do
     case Map.get(engine.devices, key) do
+      %{"connector_grant" => id} = device when is_binary(id) ->
+        connector(id, Map.get(device, :label))
+
       %{} = device ->
         device(key, Map.get(device, :label))
 

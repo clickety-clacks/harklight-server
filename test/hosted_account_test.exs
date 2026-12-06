@@ -1000,7 +1000,8 @@ defmodule AttentionServer.HostedAccountTest do
                post(port, base <> "/updates", %{"conversation" => conversation})
 
       assert :ok = Relay.setup_device(relay, person, "fixture-recipient")
-      assert map_size(relay_engine(relay).devices) == 1
+      # Each grant's agent connection plus the recipient.
+      assert map_size(relay_engine(relay).devices) == 3
 
       {sender, origin} = connector_message(relay, person, conversation)
       {peer_sender, _} = connector_message(relay, person, peer_conversation)
