@@ -141,7 +141,7 @@ defmodule AttentionServer.DashboardViewTest do
 
     assert html =~ ~s(<h1>Setup</h1>)
     assert html =~ ~s(<h2>Agent Install</h2>)
-    assert html =~ ~s(<section><h2>iPhone Setup</h2><p class="status">Not available yet</p></section>)
+    assert html =~ ~s(<section><h2>iPhone Setup</h2><p>Install Harklight for iPhone from its public TestFlight.</p></section>)
   end
 
   test "the components page presents a wrapped, copyable install command" do

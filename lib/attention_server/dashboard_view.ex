@@ -305,7 +305,7 @@ defmodule AttentionServer.DashboardView do
   end
 
   defp app_section(nil),
-    do: ~s(<section><h2>iPhone Setup</h2><p class="status">Not available yet</p></section>)
+    do: ~s(<section><h2>iPhone Setup</h2><p>Install Harklight for iPhone from its public TestFlight.</p></section>)
 
   defp app_section(url) when is_binary(url) do
     ~s(<section><h2>iPhone Setup</h2><p><a href="#{escape(url)}">Install Harklight for iPhone with TestFlight</a></p></section>)
