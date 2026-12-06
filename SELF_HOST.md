@@ -384,6 +384,18 @@ agent’s computer. Run `harklight-agent setup FILE` there. Approve the displaye
 code with `harklight owner approve --code CODE`, using the same owner
 connection options.
 
+### Desktop agents
+
+Desktop agents such as Claude Desktop and Cursor reach Harklight through the Agent CLI's
+local MCP server. Connect the computer with `harklight-agent setup` as above, then add this
+to the desktop agent's MCP configuration (Claude Desktop: `claude_desktop_config.json`;
+Cursor: `~/.cursor/mcp.json`), using the full path from `command -v harklight-agent`:
+
+    {"mcpServers": {"harklight": {"command": "/full/path/to/harklight-agent", "args": ["mcp"]}}}
+
+The desktop agent then has the same tools as Hosted's MCP connector. The Server needs no
+extra process or setting.
+
 ## iPhone notifications via the Harklight push relay
 
 The relay service at `app.harklight.net` opens separately from this release;
