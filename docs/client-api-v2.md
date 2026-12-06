@@ -309,7 +309,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
             "device_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled device's ID carried in a push. Present only for device principals." }
           }
         },
-        "sender_names": { "type": "array", "items": { "type": "string" }, "description": "Retired: always an empty array, kept for one release. Sender names are free labels; clients stop reading this member." },
+        "sender_names": { "type": "array", "items": { "type": "string" }, "description": "Retired, kept only for Agent CLI setup up to 0.2.14: an agent connection's stored grants, otherwise [\"app:agent/\"]; empty for other connections. The Server attaches no meaning to it; new clients do not read it." },
         "account": {
           "type": "object",
           "required": ["state"],
@@ -1165,9 +1165,14 @@ evaluated again. A different request under a stored key answers
 §5 apply. Show receipts live in relay memory alongside held shows. The
 server evaluates a show replay after a restart as a new request.
 
-`GET /v2/me` keeps `Me` and, for an enrolled key, `sender_names`, which is
-always an empty array. It is kept for one release and then removed; clients
-stop reading it. The client's existing `Me.limits` provides the file caps and
+`GET /v2/me` keeps `Me` and, for an enrolled key, the retired
+`sender_names`. It stays only because Agent CLI `setup` up to 0.2.14 stops
+when the list is empty and picks its connection-test sender from it. For a
+connection approved as an agent, it lists the connection's stored grants, or
+`["app:agent/"]` when there are none. For other connections it is empty. The
+Server attaches no meaning to it and accepts any sender label. New clients,
+including Agent CLI 0.2.15 and later, do not read it. It is removed once
+supported Agent CLIs no longer read it. The client's existing `Me.limits` provides the file caps and
 retention window.
 
 The sender name (`sender` here, `sender_id` on older sends) is a friendly
