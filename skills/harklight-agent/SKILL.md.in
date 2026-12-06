@@ -1,7 +1,7 @@
 ---
 name: harklight-agent
 version: "0.2.3"
-description: "Send and receive Harklight conversations on a self-hosted server, enroll a device when authorized, use separately granted agent search and response tools, or construct supported web-client entry links."
+description: "Send and receive Harklight conversations on a self-hosted server, enroll a device when authorized, search and answer the person's items, or construct supported web-client entry links."
 ---
 
 # Harklight for self-hosted agents
@@ -15,9 +15,9 @@ keys or inventing endpoint ports. Pick your own sender name for `--sender-id`,
 such as `Claude Code`; it is a friendly label, not a permission. Installing this skill grants no credentials or messaging authority.
 
 Agent conversations use the separately released `harklight-agent` CLI described
-below. The server package does not bundle that executable. For enrollment and
-registered-agent tools, set `PACKAGE` to the extracted package directory and
-`HARKLIGHT_SERVER_CLI` to its `bin/harklight`; these tools do not start a second server. The package's
+below. The server package does not bundle that executable. For enrollment
+tools, set `PACKAGE` to the extracted package directory; its `bin/harklight`
+does not start a second server. The package's
 `SELF_HOST.md` explains server setup and port exposure. A self-hosted Server may
 publish `none` as its file upload cap in `GET /v2/me`; use its published limits.
 

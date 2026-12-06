@@ -631,20 +631,31 @@ terminal; it does not execute a source action or authorize external operations.
 Use a supported answer UI when reading through the native app. Unknown UI
 remains unsupported.
 
-## Authorized-agent tools remain available
+## Person-side search and answer
 
-bin/harklight agent exposes keygen, search, get and answer (also spelled
-respond) on the device port over client API v2: `GET /v2/search`,
-`GET /v2/items/{item_id}` with its entries, and
-`POST /v2/items/{item_id}/answer`. Owner agent-register, agent-list and
-agent-revoke manage registrations. Register the exact public key; registration
-alone grants read and answer access to the account's items, whatever their
-sender name. An answer names its item (`--item-id`, or an
-exact `--sender` and `--message`) and `--request-revision`, and its answer file
-is an AnswerBody object. Its exact body and Idempotency-Key are saved in the
-agent directory before it is sent, it needs a deliberate ANSWER confirmation,
-and rerunning the same command replays a committed answer instead of writing a
-second one. It carries no source ruling authority.
+The package no longer includes an agent command. To search, read and answer
+the account's items from an agent, use the separately released
+[`harklight-agent`](https://github.com/clickety-clacks/harklight-agent) CLI,
+connected with `harklight-agent setup`. Its person-side commands use client
+API v2 on the device port:
+
+| Task | Command |
+| --- | --- |
+| Search the account's items (`GET /v2/search`) | `harklight-agent search` |
+| Read an item and its entries (`GET /v2/items/{item_id}`) | `harklight-agent item-get [--entries]` |
+| Answer an item (`POST /v2/items/{item_id}/answer`) | `harklight-agent answer` |
+| List the inbox, mark Seen, dismiss Progress or reply in Chat as the person | `harklight-agent inbox`, `seen`, `bulk-seen`, `dismiss`, `person-reply` |
+
+An answer names its item by `--item-id`, or by an exact `--sender-id` and
+`--message-id`, and gives `--request-revision`. `--choice`, `--comment` or
+`--result-json` carry the answer; with none of them it is "no comment". The
+CLI saves the exact request under an operation ID before sending it, and
+`harklight-agent retry --op-id KEY` resends it with the same key, so the
+Server replays a committed answer instead of writing a second one. An answer
+carries no source ruling authority.
+
+Owner agent-register, agent-list and agent-revoke still manage registrations
+of agent certificates on the Server.
 
 ## Optional PostgreSQL storage (opt-in preparation)
 

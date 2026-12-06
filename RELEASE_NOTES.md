@@ -1,3 +1,12 @@
+# Harklight Server (unreleased)
+
+The package no longer includes the `harklight agent` command (`mix
+attention.agent`). Use the separately released `harklight-agent` CLI, connected
+with `harklight-agent setup`: `search` replaces `agent search`, `item-get`
+replaces `agent get`, and `answer` replaces `agent answer` and `agent respond`.
+The Server's routes and agent registrations are unchanged; the owner CLI's
+`agent-register`, `agent-list` and `agent-revoke` remain.
+
 # Harklight Server v0.2.45
 
 Chat on a message now stays open for 10 minutes after the message closes
