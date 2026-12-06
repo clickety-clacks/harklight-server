@@ -324,7 +324,8 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     with {:ok, head} <- ChangeLog.head(store, chat.person),
          {:ok, rev} <- ChangeLog.rev(store, chat.person, ChangeLog.shared_entry_resource(id)) do
-      {:ok, %{"rev" => head, "entry" => SharedMessages.person_entry(recipient, chat.person, entry, rev)}}
+      via = SharedMessages.via(engine, engine.shared_messages[entry.shared_id])
+      {:ok, %{"rev" => head, "entry" => SharedMessages.person_entry(recipient, chat.person, entry, rev, via)}}
     end
   end
 
@@ -352,7 +353,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     with {:ok, head} <- AgentChangeLog.head(store, scope),
          {:ok, rev} <- AgentChangeLog.rev(store, scope, {:shared_entry, id}) do
-      body = %{"rev" => head, "entry" => SharedMessages.sender_entry(record, entry, rev)}
+      body = %{"rev" => head, "entry" => SharedMessages.sender_entry(record, entry, rev, SharedMessages.via(engine, record))}
       {:ok, Map.merge(body, Map.get(chat, :outcome, %{}))}
     end
   end

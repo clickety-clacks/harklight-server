@@ -2234,13 +2234,6 @@ defmodule AttentionServer.Relay do
     do: {:reply, Engine.pending_lookup(state.store.engine, person, key, code), state}
 
   defp dispatch_call(
-         {:owner_pending_approve, _person, _owner, _code, _key, _deadline, []},
-         _from,
-         %{store: %{auth_schema: %{}}} = state
-       ),
-       do: {:reply, {:error, :invalid_senders}, state}
-
-  defp dispatch_call(
          {:owner_pending_approve, person, key, code, expected_key, expected_expires_at, senders},
          _from,
          state
@@ -2248,7 +2241,8 @@ defmodule AttentionServer.Relay do
     now_ms = System.system_time(:millisecond)
 
     result =
-      with :ok <- authorize_enrollment_account(state, person, code) do
+      with :ok <- authorize_enrollment_account(state, person, code),
+           :ok <- authorize_enrollment_kind(state, code) do
         Engine.pending_approve(
           state.store.engine,
           person,
@@ -4320,6 +4314,17 @@ defmodule AttentionServer.Relay do
   end
 
   defp authorize_enrollment_account(_state, _person, _code), do: :ok
+
+  # After S1 a phone or other person device signs in; only agent
+  # connections are approved by the owner.
+  defp authorize_enrollment_kind(%{store: %{auth_schema: %{}, engine: engine}}, code) do
+    case engine.pending_enrollments[code] do
+      %{enrollment_kind: "device"} -> {:error, :invalid_senders}
+      _ -> :ok
+    end
+  end
+
+  defp authorize_enrollment_kind(_state, _code), do: :ok
 
   # An agent connection keeps its certificate after S1; invitation-joined
   # phones sign in instead.

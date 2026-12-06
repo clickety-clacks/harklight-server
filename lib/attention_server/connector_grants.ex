@@ -15,7 +15,11 @@ defmodule AttentionServer.ConnectorGrants do
         id,
         %{account_ref: account, person: person, revoked: revoked} = record
       ) do
-    map_size(record) == 3 and Message.uuid_v4?(id) and is_binary(account) and
+    label = Map.get(record, :label)
+
+    map_size(Map.delete(record, :label)) == 3 and
+      (is_nil(label) or (is_binary(label) and label != "")) and
+      Message.uuid_v4?(id) and is_binary(account) and
       is_boolean(revoked) and is_binary(person) and
       match?(%{person: ^person}, Map.get(engine.hosted_accounts, account)) and
       Map.has_key?(engine.persons, person)
@@ -41,6 +45,8 @@ defmodule AttentionServer.ConnectorGrants do
     "app:harklight/connector/" <> Base.url_encode64(:crypto.hash(:sha256, id), padding: false)
   end
 
+  # Label is the connector's friendly name, shown as its `via` label. It never
+  # takes part in the binding comparison; a replay with another label updates it.
   def transition(
         engine,
         :provision,
@@ -48,18 +54,23 @@ defmodule AttentionServer.ConnectorGrants do
         %{"account_ref" => account, "grant_id" => id} = body,
         _now
       )
-      when map_size(body) == 2 and is_binary(account) do
-    with true <- Message.uuid_v4?(id) || {:error, :invalid_request},
+      when map_size(body) in [2, 3] and is_binary(account) do
+    with true <- (map_size(body) == 2 or is_binary(body["label"])) || {:error, :invalid_request},
+         true <- Message.uuid_v4?(id) || {:error, :invalid_request},
          %{person: person} <- Map.get(engine.hosted_accounts, account) do
       result = {:ok, %{"grant_id" => id}}
+      label = AttentionServer.Via.normalize_label(body["label"])
 
       case Map.get(engine.connector_grants, id) do
         nil ->
-          grant = %{account_ref: account, person: person, revoked: false}
+          grant = put_label(%{account_ref: account, person: person, revoked: false}, label)
           {Engine.put_row(engine, :connector_grants, id, grant), result}
 
-        %{account_ref: ^account, person: ^person, revoked: false} ->
-          {engine, result}
+        %{account_ref: ^account, person: ^person, revoked: false} = grant ->
+          updated = put_label(grant, label)
+          if updated == grant,
+            do: {engine, result},
+            else: {Engine.put_row(engine, :connector_grants, id, updated), result}
 
         %{account_ref: ^account, revoked: true} ->
           {engine, {:error, :grant_revoked}}
@@ -100,6 +111,9 @@ defmodule AttentionServer.ConnectorGrants do
       error -> {engine, error}
     end
   end
+
+  defp put_label(grant, nil), do: Map.delete(grant, :label)
+  defp put_label(grant, label), do: Map.put(grant, :label, label)
 
   defp operate(
          engine,

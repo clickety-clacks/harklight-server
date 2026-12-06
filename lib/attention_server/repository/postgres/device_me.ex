@@ -9,27 +9,25 @@ defmodule AttentionServer.Repository.Postgres.DeviceMe do
            SELECT identity.instance_id, person.delivery_state, person.profile, hosted.attributes,
                   ARRAY(SELECT organization_id FROM harklight.organization_members
                         WHERE person_id = person.id ORDER BY organization_id COLLATE "C"),
-                  ARRAY(SELECT pattern FROM harklight.sender_grants
-                        WHERE principal_key = $2 ORDER BY pattern COLLATE "C"),
                   auth.body, roster.body
            FROM harklight.people AS person
            CROSS JOIN harklight.server_identity AS identity
            LEFT JOIN harklight.hosted_accounts AS hosted ON hosted.person_id = person.id
            LEFT JOIN harklight.compatibility_facts AS auth
-             ON auth.family = 'harklight_auth_schema' AND auth.address = $3
+             ON auth.family = 'harklight_auth_schema' AND auth.address = $2
            LEFT JOIN harklight.compatibility_facts AS roster
-             ON roster.family = 'harklight_migration_roster' AND roster.address = $4
+             ON roster.family = 'harklight_migration_roster' AND roster.address = $3
            WHERE person.id = $1
            """,
-           [person, key, Attributes.key(1), Attributes.key(key)]
+           [person, Attributes.key(1), Attributes.key(key)]
          ) do
-      {:ok, %{rows: [[instance, delivery, profile, hosted, organizations, senders, auth, roster]]}} ->
+      {:ok, %{rows: [[instance, delivery, profile, hosted, organizations, auth, roster]]}} ->
         with {:ok, profile} <- if(profile?, do: Profiles.decode(profile, hosted), else: {:ok, nil}) do
           {:ok, %{
             instance: instance,
             paused?: delivery == "STOPPED",
             organizations: organizations,
-            sender_names: senders,
+            sender_names: [],
             migration?: Certificates.migration_available?(key, person, mode, auth, roster),
             profile: profile
           }}

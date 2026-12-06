@@ -1038,13 +1038,13 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     assert Server.relay(ctx.server) == ctx.relay
   end
 
-  test "me reports the enrolled key's sender names", ctx do
+  test "me keeps sender_names, always empty, for one release", ctx do
     response = get(ctx, "a1", "/v2/me")
     assert response.status == 200
     assert {:ok, body} = JSON.decode_line(response.body <> "\n")
     errors = ClientAPISchema.errors(ctx.defs, "Me", body)
     assert errors -- ["Me: undeclared principal", "Me: undeclared server"] == []
-    assert body["sender_names"] == ["app:test"]
+    assert body["sender_names"] == []
   end
 
   test "reads the selected historical revision and hides it from other principals", ctx do

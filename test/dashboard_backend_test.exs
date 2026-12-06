@@ -589,8 +589,9 @@ defmodule AttentionServer.DashboardBackendTest do
     engine = :sys.get_state(relay).store.engine
     assert engine.devices[cli_key].person == person
 
-    assert Map.get(engine.sender_grants, {person, cli_key}, MapSet.new()) ==
-             MapSet.new(sender_ids)
+    # Sender IDs are free labels now: approval stores no grant.
+    assert Map.get(engine.sender_grants, {person, cli_key}, MapSet.new()) == MapSet.new()
+    assert AttentionServer.Engine.agent_connection?(engine, person, cli_key)
 
     send_frame = %{
       "v" => 1,
@@ -625,8 +626,7 @@ defmodule AttentionServer.DashboardBackendTest do
     {:ok, denied_reply} =
       Relay.request_line(relay, cli_key, JSON.encode!(other_sender_frame) <> "\n")
 
-    assert {:ok, %{"type" => "error", "reason" => "sender_not_authorized"}} =
-             JSON.decode_line(denied_reply)
+    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(denied_reply)
 
     no_sender_cert = TLSFixtures.certificate_der!(certs, "b1")
     {:ok, no_sender_key} = DeviceIdentity.from_certificate(no_sender_cert)

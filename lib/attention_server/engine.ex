@@ -1630,7 +1630,7 @@ defmodule AttentionServer.Engine do
         code,
         expected_key,
         expected_expires_at,
-        senders,
+        _sender_grants,
         now_ms
       ) do
     with {:ok, _revision} <- owner_revision(engine, person, owner_key),
@@ -1641,11 +1641,6 @@ defmodule AttentionServer.Engine do
              do: {:ok, :expected},
              else: {:error, :invalid_expected_binding}
            ),
-         true <-
-           is_list(senders) and length(senders) <= 32 and
-             Enum.all?(senders, fn sender ->
-               Message.sender_id?(sender)
-             end),
          item when not is_nil(item) <-
            Map.get(engine.pending_enrollments, code) || Map.get(engine.pending_history, code) do
       cond do
@@ -1677,13 +1672,12 @@ defmodule AttentionServer.Engine do
         true ->
           with {:ok, enrolled} <- setup_device(engine, person, item.key),
                enrolled <- put_device_metadata(enrolled, item.key, item.label, now_ms),
-               enrolled <-
+               granted <-
                  mark_agent_connection(
                    enrolled,
                    item.key,
-                   agent_enrollment?(Map.get(item, :enrollment_kind), senders)
-                 ),
-               {:ok, granted} <- grant_pending_senders(enrolled, item.key, senders) do
+                   agent_enrollment?(Map.get(item, :enrollment_kind))
+                 ) do
             receipt = %{
               state: :approved,
               secret_hash: item.secret_hash,
@@ -1707,7 +1701,6 @@ defmodule AttentionServer.Engine do
     else
       {:error, :forbidden} -> {:error, :forbidden}
       {:error, :invalid_expected_binding} -> {:error, :invalid_expected_binding}
-      false -> {:error, :invalid_senders}
       _ -> {:error, :not_found}
     end
   end
@@ -1806,10 +1799,8 @@ defmodule AttentionServer.Engine do
   #   none either, so the Server cannot tell the two apart; before this
   #   marker, such a phone was approved with sender IDs (required under S1)
   #   and was treated as an agent the same way.
-  # - Owner CLIs that still send sender IDs are approving an agent connection.
-  defp agent_enrollment?(_kind, [_ | _]), do: true
-  defp agent_enrollment?("device", _senders), do: false
-  defp agent_enrollment?(_kind, _senders), do: true
+  defp agent_enrollment?("device"), do: false
+  defp agent_enrollment?(_kind), do: true
 
   defp mark_agent_connection(engine, _key, false), do: engine
 
@@ -1867,13 +1858,6 @@ defmodule AttentionServer.Engine do
     else
       _ -> {:error, :not_found}
     end
-  end
-
-  defp grant_pending_senders(engine, _key, []), do: {:ok, engine}
-
-  defp grant_pending_senders(engine, key, [sender | rest]) do
-    with {:ok, next} <- setup_sender(engine, key, sender),
-         do: grant_pending_senders(next, key, rest)
   end
 
   defp valid_code?(code),
@@ -2086,7 +2070,7 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  @doc "Classifies who started an uncommitted file group using the existing sender grant."
+  @doc "Classifies who started an uncommitted file group: an agent connection or a person's client."
   def upload_source(%__MODULE__{} = engine, person, device, sender, message_id) do
     case Map.get(engine.messages, {person, sender, message_id}) do
       %{origin: ^device} ->
@@ -2096,7 +2080,10 @@ defmodule AttentionServer.Engine do
         :client
 
       nil ->
-        if sender_allowed?(engine, person, device, sender), do: :agent, else: :client
+        if agent_connection?(engine, person, device) or
+             match?(%{person: ^person}, Map.get(engine.agents, device)),
+           do: :agent,
+           else: :client
     end
   end
 
@@ -3814,8 +3801,7 @@ defmodule AttentionServer.Engine do
            if(files == [] or is_binary(frame["session_handle"]),
              do: :ok,
              else: {:error, "files"}
-           ),
-         true <- forward_sender_allowed?(engine, principal, original_message["sender_id"]) do
+           ) do
       accepted_at = Map.get(principal, :request_at, System.system_time(:millisecond))
       {message, field_warnings} = Message.normalize_optional_fields(original_message, accepted_at)
 
@@ -3862,14 +3848,8 @@ defmodule AttentionServer.Engine do
     else
       {:error, {:typed_message, code, reason}} -> failure({:typed_message, code, reason})
       {:error, field} -> failure("invalid_field", field)
-      false -> failure("sender_not_authorized")
     end
   end
-
-  defp forward_sender_allowed?(_engine, %{connector_sender: sender}, sender), do: true
-
-  defp forward_sender_allowed?(engine, %{person: person, key: key}, sender),
-    do: sender_allowed?(engine, person, key, sender)
 
   defp commit_forward(
          engine,
@@ -5617,20 +5597,6 @@ defmodule AttentionServer.Engine do
     if is_binary(Map.get(frame, "by")), do: Map.put(base, "by", frame["by"]), else: base
   end
 
-  @doc false
-  def shared_sender_allowed?(%__MODULE__{} = engine, person, device, sender),
-    do: sender_allowed?(engine, person, device, sender)
-
-  defp sender_allowed?(_engine, _person, _device, @hosted_notice_sender), do: false
-
-  defp sender_allowed?(engine, person, device, sender) do
-    engine.sender_grants
-    |> Map.get({person, device}, MapSet.new())
-    |> Enum.any?(fn pattern ->
-      pattern == sender or
-        (String.ends_with?(pattern, "/") and String.starts_with?(sender, pattern))
-    end)
-  end
 
   defp receipt(engine, person, device, op, semantic) do
     case Map.get(engine.receipts, {person, device, op}) do

@@ -247,7 +247,8 @@ defmodule AttentionServer.ClientAPI.Resources do
       files: item_file_refs(record, engine.uploads),
       seen: seen?(engine, key, record),
       chat: chat(engine, key, record, summary, rank["_reply"]),
-      availability: AttentionServer.AgentAPI.FeedActivity.item_availability(engine, key)
+      availability: AttentionServer.AgentAPI.FeedActivity.item_availability(engine, key),
+      via: AttentionServer.Via.origin(engine, record.origin)
     })
   end
 
@@ -277,6 +278,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_present("thread", thread)
     |> put_present("availability", facts.availability)
     |> put_present("result", origin_result(record))
+    |> put_present("via", Map.get(facts, :via))
     |> put_progress_dismissal(record.message, record)
   end
 
@@ -1317,9 +1319,17 @@ defmodule AttentionServer.ClientAPI.Resources do
 
     Projection.run(key, fn ->
       Projection.probe(key)
-      render_entry(item_id, record, seq, payload, context)
+
+      case render_entry(item_id, record, seq, payload, context) do
+        nil -> nil
+        entry -> AttentionServer.Via.put_entry(entry, entry_via(context, record))
+      end
     end)
   end
+
+  defp entry_via(%{via: via}, _record), do: via
+  defp entry_via(%{engine: engine}, %{origin: origin}), do: AttentionServer.Via.origin(engine, origin)
+  defp entry_via(_context, _record), do: nil
 
   defp render_entry(item_id, record, seq, %{"kind" => kind} = payload, context) do
     base = %{

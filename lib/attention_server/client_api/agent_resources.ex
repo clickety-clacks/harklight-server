@@ -40,6 +40,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
     |> put("availability", availability(engine, person, agent, record))
     |> put("advisories", advisories(engine, scope, key))
     |> put("result", Resources.origin_result(record))
+    |> put("via", AttentionServer.Via.origin(engine, record.origin))
   end
 
   def revision(state, key, n) do

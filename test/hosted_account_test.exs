@@ -1185,9 +1185,10 @@ defmodule AttentionServer.HostedAccountTest do
 
       assert {200, %{"item_id" => id, "created" => true}} in results
 
-      assert {:ok, %{"item" => %{"item_id" => ^id, "message" => message}}} =
+      assert {:ok, %{"item" => %{"item_id" => ^id, "message" => message, "via" => notice_via}}} =
                ClientAPI.Reads.item(relay, "alice-reader", id)
 
+      assert %{"kind" => "harklight", "label" => "Harklight"} = notice_via
       expected_body = "Your trial expires soon.\n\n" <> url
 
       assert %{
@@ -1236,12 +1237,18 @@ defmodule AttentionServer.HostedAccountTest do
 
       assert :ok = Relay.setup_sender(restarted, "alice-reader", "app:harklight/")
 
-      assert %{"type" => "error", "reason" => "sender_not_authorized"} =
+      # The sender name is only a label, so an agent may use Harklight's.
+      # Its item still shows the connection it came through, never Harklight.
+      assert %{"type" => "ok"} =
                relay_request(restarted, "alice-reader", %{
                  "type" => "forward",
                  "op_id" => relay_op(302),
                  "message" => %{message | "message_id" => "forged"}
                })
+
+      engine = relay_engine(restarted)
+      assert %{origin: "alice-reader"} = engine.messages[{alice, "app:harklight/notices", "forged"}]
+      assert %{"kind" => "device"} = AttentionServer.Via.origin(engine, "alice-reader")
     end
 
     test "agents cannot read, search for, or receive grants for the system sender", %{

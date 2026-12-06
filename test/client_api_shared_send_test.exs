@@ -221,7 +221,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
                [{"harklight-continuation", agent_shared_token} | shared_only])
   end
 
-  test "revoked sender grant blocks shared receipt replay with or without staged files", ctx do
+  test "a shared send takes any sender label and replays after a grant is revoked", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)
     {sender, first, second} = people(ctx, relay)
@@ -229,22 +229,21 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     plain = body([first])
     handle = stage_attachment(ctx, server, "a1", 80, "message.txt", "fixture")
     with_file = Map.put(plain, "file_ids", [handle])
-    assert {200, _, _} = send_request(ctx, server, @key, plain, true)
+    assert {200, sent, _} = send_request(ctx, server, @key, plain, true)
     assert {200, _, _} = send_request(ctx, server, @another_key, with_file, true)
 
     owner = AttentionServer.Engine.hosted_owner_key(:sys.get_state(relay).store.engine, sender)
     assert {:ok, device} =
              AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a1"))
+    assert %{"message" => %{"via" => %{"kind" => "device", "id" => ^device}}} = sent
     assert :ok = Relay.owner_revoke_sender(relay, sender, owner, device, "app:test")
-    assert {:ok, ^sender} = Relay.device_person(relay, device)
 
-    assert {403, %{"error" => "forbidden", "reason" => "sender_not_granted", "sender_id" => "app:test",
-                   "granted_senders" => granted, "field" => "sender"}, _} =
-             send_request(ctx, server, @key, plain, true)
+    assert {200, ^sent, _} = send_request(ctx, server, @key, plain, true)
+    assert {200, _, _} = send_request(ctx, server, @another_key, with_file, true)
 
-    refute "app:test" in granted
-    assert {403, %{"error" => "forbidden", "reason" => "sender_not_granted"}, _} =
-             send_request(ctx, server, @another_key, with_file, true)
+    labeled = Map.put(body([second]), "sender", "Claude Code")
+    assert {200, %{"message" => %{"sender" => "Claude Code"}}, _} =
+             send_request(ctx, server, op_key(90), labeled, true)
   end
 
   test "retained terminal uses the same retraction and clear projection after departure", ctx do

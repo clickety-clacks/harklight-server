@@ -86,7 +86,8 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "properties": {
         "item_id": { "$ref": "#/$defs/OpaqueId" },
         "rev": { "$ref": "#/$defs/Rev" },
-        "sender": { "type": "string", "description": "The sending app, today's sender_id" },
+        "sender": { "type": "string", "description": "The friendly label the sending agent picked (sender_id on agent sends). Free text; never checked against the connection" },
+        "via": { "$ref": "#/$defs/Via" },
         "request_revision": { "type": "integer", "minimum": 1 },
         "message": { "type": "object", "description": "Current message content, passed through unchanged" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Every file the item offers: the current revision's files plus any earlier revision's files that the current answer_ui references by name. Answer forms validate against this list alone." },
@@ -101,6 +102,17 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "terminal": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/Terminal" }] },
         "result": { "$ref": "#/$defs/OriginResult" },
         "rank": { "$ref": "#/$defs/Rank" }
+      }
+    },
+
+    "Via": {
+      "type": "object",
+      "description": "The proven connection the item or entry came through, derived from its recorded origin. Absent on person-authored entries and from older Servers.",
+      "required": ["kind", "label", "id"],
+      "properties": {
+        "kind": { "enum": ["device", "connector", "harklight"], "description": "device: an approved device or agent connection; connector: a Hosted connector; harklight: the Server's own notices and entries, produced only by the Server" },
+        "label": { "type": "string", "description": "device: the connection's current Devices label; connector: the label given at provision, or Connector; harklight: Harklight" },
+        "id": { "type": "string", "description": "Opaque, for grouping and debugging; not for display" }
       }
     },
 
@@ -201,6 +213,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "position": { "type": "integer", "minimum": 1, "description": "Creation order, unique per person, compared only within an item; not dense (gaps are normal). Never changes." },
         "kind": { "enum": ["reply", "lifecycle", "revision", "availability", "result"], "description": "lifecycle is a retraction fact labeled origin for subscription compatibility, including a retraction by another account principal; a revision entry (request revision 2 and later) marks that a revision happened; a result entry is one origin result fact. The answer outcome is Item.terminal, not an entry." },
         "author": { "enum": ["person", "origin", "server"] },
+        "via": { "$ref": "#/$defs/Via", "description": "On origin- and server-authored entries" },
         "at_ms": { "$ref": "#/$defs/TimeMs", "description": "Absent on entries from before the cut-over; every entry created by 0.2 carries it" },
         "request_revision": { "type": "integer", "minimum": 1 },
         "text": { "type": "string" },
@@ -1172,6 +1185,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "item_id": { "$ref": "#/$defs/OpaqueId" },
         "rev": { "$ref": "#/$defs/Rev" },
         "sender": { "type": "string" },
+        "via": { "$ref": "#/$defs/Via" },
         "session": { "$ref": "#/$defs/AgentSession" },
         "legacy_message_id": { "type": "string", "description": "Stored message ID for pre-cutover Agent messages" },
         "revision": { "type": "integer", "minimum": 1 },
@@ -1196,6 +1210,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "position": { "type": "integer", "minimum": 1 },
         "kind": { "enum": ["reply", "lifecycle", "revision", "availability", "result"] },
         "author": { "enum": ["person", "origin", "server"] },
+        "via": { "$ref": "#/$defs/Via" },
         "request_revision": { "type": "integer", "minimum": 1 },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "text": { "type": "string" },

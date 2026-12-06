@@ -317,7 +317,7 @@ defmodule AttentionServer.ClientAPI.Reads do
             |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
 
-          response = if kind == :device, do: Map.put(response, "sender_names", view.sender_names), else: response
+          response = if kind == :device, do: Map.put(response, "sender_names", []), else: response
           response =
             if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),
@@ -1005,10 +1005,10 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp enrollment_ids(%{person: person}), do: %{"person_id" => person}
 
-  defp with_sender_names(response, engine, %{kind: :device, person: person, key: key}) do
-    names = engine.sender_grants |> Map.get({person, key}, []) |> Enum.sort()
-    Map.put(response, "sender_names", names)
-  end
+  # Retired: sender names are free labels, so there is nothing to list. The
+  # member stays, always empty, for one release.
+  defp with_sender_names(response, _engine, %{kind: :device}),
+    do: Map.put(response, "sender_names", [])
 
   defp with_sender_names(response, _engine, _principal), do: response
 
