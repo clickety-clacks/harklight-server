@@ -1,3 +1,37 @@
+# Harklight Server v0.2.42
+
+On Hosted, the Devices page now leads with the iPhone app: install it and sign
+in with your Harklight account, or use the one-tap setup link on Setup. The
+page says plainly that the iPhone app is optional and that Harklight works in
+Harklight Web. Adding a device by invitation is still available as a secondary
+option. The join and invitation pages no longer hedge about which app to use.
+Self-hosted Devices keeps the invitation steps.
+
+Hosted can choose which native sign-in methods the app offers with
+`ATTENTION_SERVER_HOSTED_SIGN_IN_METHODS`, a comma-separated list such as
+`apple,email_code`. Leave it unset to keep `google`, `apple` and `email_code`.
+Keep `email_code` in the list: Hosted Devices and app sign-in depend on it. The
+one-tap link and passkeys still follow their own settings.
+
+When an Agent send is refused because its sender ID is not granted, the error
+now says why. The token is still `forbidden`, with `reason`
+`sender_not_granted`, a plain `message`, the `sender_id` that was tried and the
+connection's own `granted_senders`. Shared sends report the same details.
+
+The Agent changes feed sends focus only when it is asked for: open
+`GET /v2/agent/changes` with `focus=1`. Feeds that don't ask get no focus
+events. `GET /v2/agent/focus` is unchanged. Any other `focus` value returns
+`invalid_field`.
+
+This release continues internal groundwork for a future PostgreSQL storage
+option that remains disabled and leaves existing installs on FORMAT32.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web
+is 0.2.14. Agent CLI 0.2.13 and earlier no longer receive focus changes on a
+live feed; `harklight-agent focus --follow` needs the next Agent CLI release,
+which asks for focus. Everything else in existing Agent and App versions keeps
+working.
+
 # Harklight Server v0.2.41
 
 Upgrades from older Servers no longer fail while converting the store when
