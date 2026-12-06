@@ -1347,6 +1347,55 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert %{"message" => %{"message" => %{"answer_ui" => ^unknown}}} = decode_response(future)
     end
 
+    test "a UI/1 choice screen without illustrations is stored with illustrations []", ctx do
+      # A title and a choice in a stack, with no illustrations member.
+      screen = %{
+        "schema" => "attention-client.ui/1",
+        "requires" => ["scene/1", "result/1", "response/1"],
+        "inputs" => [
+          %{
+            "kind" => "response",
+            "id" => "pick",
+            "label" => "Pick a time",
+            "actions" => [
+              %{"id" => "morning", "label" => "Morning", "kind" => "value", "value" => "morning"},
+              %{"id" => "afternoon", "label" => "Afternoon", "kind" => "value", "value" => "afternoon"}
+            ]
+          }
+        ],
+        "open" => %{
+          "kind" => "stack",
+          "axis" => "vertical",
+          "children" => [
+            %{"kind" => "text", "text" => "When should we start the walk?", "style" => "title"},
+            %{"kind" => "input", "id" => "pick", "layout" => "cards"}
+          ]
+        },
+        "resolved" => %{"kind" => "text", "text" => "Answer recorded", "style" => "body"},
+        "submission" => %{
+          "label" => "Send",
+          "result" => %{
+            "kind" => "object",
+            "members" => [%{"name" => "pick", "value" => %{"kind" => "input", "id" => "pick"}}]
+          }
+        }
+      }
+
+      message = %{"title" => "Walk", "created_at" => 1, "message_type" => "request", "answer_ui" => screen}
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => message}
+      sent = request(ctx, "a1", "POST", "/v2/agent/messages", body, 1)
+      assert sent.status == 200, sent.body
+
+      stored = Map.put(screen, "illustrations", [])
+      assert %{"message" => %{"item_id" => id, "message" => %{"answer_ui" => ^stored} = content}} =
+               decode_response(sent)
+
+      refute Map.has_key?(content, "answer_ui_unavailable")
+
+      assert %{"item" => %{"message" => %{"answer_ui" => ^stored}}} =
+               decode_response(get(ctx, "a2", "/v2/items/" <> id))
+    end
+
     test "revise uses If-Match, advances revision, and replays before checking it", ctx do
       id = forward(ctx, "a1", 1, @first_session)
       path = "/v2/agent/messages/" <> id

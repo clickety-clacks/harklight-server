@@ -253,6 +253,8 @@ defmodule AttentionServer.Message do
 
   def admit_answer_ui(message, delivered_file_names, limits)
       when is_map(message) and not is_struct(message) and is_list(delivered_file_names) do
+    message = with_default_illustrations(message)
+
     case Map.get(message, "answer_ui") do
       %{"schema" => @ui_schema} = answer_ui ->
         case ui1_problem(message, answer_ui, delivered_file_names, limits) do
@@ -281,11 +283,23 @@ defmodule AttentionServer.Message do
   """
   def answer_ui_problem(message, delivered_file_names, limits \\ AttentionServer.UI1.limits())
 
-  def answer_ui_problem(%{"answer_ui" => %{"schema" => @ui_schema} = answer_ui} = message, names, limits)
-      when is_list(names),
-      do: ui1_problem(message, answer_ui, names, limits)
+  def answer_ui_problem(%{"answer_ui" => %{"schema" => @ui_schema}} = message, names, limits)
+      when is_list(names) do
+    message = with_default_illustrations(message)
+    ui1_problem(message, message["answer_ui"], names, limits)
+  end
 
   def answer_ui_problem(_message, _names, _limits), do: nil
+
+  # A UI/1 screen without illustrations has none: it is stored with
+  # `"illustrations": []` so clients always receive the member.
+  defp with_default_illustrations(
+         %{"answer_ui" => %{"schema" => @ui_schema} = answer_ui} = message
+       )
+       when not is_map_key(answer_ui, "illustrations"),
+       do: Map.put(message, "answer_ui", Map.put(answer_ui, "illustrations", []))
+
+  defp with_default_illustrations(message), do: message
 
   @doc "The /v2 refusal for a UI/1 answer screen that cannot be shown."
   def answer_ui_refusal(message, delivered_file_names) do
