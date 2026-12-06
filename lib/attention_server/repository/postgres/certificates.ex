@@ -61,7 +61,8 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   # The device was approved as an agent connection. Devices imported before
   # the explicit marker existed are recognized by the sender grants that
   # used to mark them.
-  defp agent_connection?(attributes, granted?) do
+  @doc false
+  def agent_connection?(attributes, granted?) do
     case Attributes.decode(attributes) do
       {:ok, %{"agent_connection" => true}} -> true
       _ -> granted?

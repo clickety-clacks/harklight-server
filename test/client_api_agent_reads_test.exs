@@ -1038,13 +1038,31 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     assert Server.relay(ctx.server) == ctx.relay
   end
 
-  test "me keeps sender_names, always empty, for one release", ctx do
-    response = get(ctx, "a1", "/v2/me")
+  test "me lists legacy sender_names only for agent connections, for older Agent CLI setup", ctx do
+    assert me_sender_names(ctx, "a1") == ["app:test"]
+
+    # An agent connection approved without sender IDs.
+    :sys.replace_state(ctx.relay, fn state ->
+      update_in(state.store.engine.sender_grants, &Map.delete(&1, {"A", ctx.keys["a2"]}))
+    end)
+
+    assert me_sender_names(ctx, "a2") == ["app:agent/"]
+
+    # A connection that is not an agent, such as a phone.
+    :sys.replace_state(ctx.relay, fn state ->
+      update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, :agent_connection))
+    end)
+
+    assert me_sender_names(ctx, "a2") == []
+  end
+
+  defp me_sender_names(ctx, name) do
+    response = get(ctx, name, "/v2/me")
     assert response.status == 200
     assert {:ok, body} = JSON.decode_line(response.body <> "\n")
     errors = ClientAPISchema.errors(ctx.defs, "Me", body)
     assert errors -- ["Me: undeclared principal", "Me: undeclared server"] == []
-    assert body["sender_names"] == []
+    body["sender_names"]
   end
 
   test "reads the selected historical revision and hides it from other principals", ctx do

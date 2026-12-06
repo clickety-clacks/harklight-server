@@ -317,7 +317,7 @@ defmodule AttentionServer.ClientAPI.Reads do
             |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
 
-          response = if kind == :device, do: Map.put(response, "sender_names", []), else: response
+          response = if kind == :device, do: Map.put(response, "sender_names", view.sender_names), else: response
           response =
             if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),
@@ -1005,10 +1005,18 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp enrollment_ids(%{person: person}), do: %{"person_id" => person}
 
-  # Retired: sender names are free labels, so there is nothing to list. The
-  # member stays, always empty, for one release.
-  defp with_sender_names(response, _engine, %{kind: :device}),
-    do: Map.put(response, "sender_names", [])
+  # Retired: sender names are free labels and mean nothing to the Server. The
+  # member stays only because Agent CLI setup up to 0.2.14 stops when it is
+  # empty and picks its connection-test sender from it.
+  defp with_sender_names(response, engine, %{kind: :device, person: person, key: key}) do
+    names =
+      Engine.legacy_sender_names(
+        Engine.agent_connection?(engine, person, key),
+        Map.get(engine.sender_grants, {person, key}, [])
+      )
+
+    Map.put(response, "sender_names", names)
+  end
 
   defp with_sender_names(response, _engine, _principal), do: response
 

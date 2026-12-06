@@ -1818,6 +1818,21 @@ defmodule AttentionServer.Engine do
   Whether a certificate device was approved as an agent connection. Devices
   approved before the marker existed get it from `backfill_agent_connections/1`.
   """
+  @doc """
+  The retired `/v2/me` `sender_names` for a connection: an agent connection's
+  stored grants if it has any, otherwise `["app:agent/"]`; nothing for other
+  connections. Older Agent CLI setup needs a non-empty list; the Server
+  attaches no meaning to it.
+  """
+  def legacy_sender_names(true, grants) do
+    case grants |> Enum.uniq() |> Enum.sort() do
+      [] -> ["app:agent/"]
+      names -> names
+    end
+  end
+
+  def legacy_sender_names(_agent?, _grants), do: []
+
   def agent_connection?(%__MODULE__{} = engine, person, key) do
     match?(%{:person => ^person, @agent_marker => true}, Map.get(engine.devices, key))
   end

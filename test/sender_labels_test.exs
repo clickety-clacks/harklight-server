@@ -18,6 +18,15 @@ defmodule AttentionServer.SenderLabelsTest do
     end
   end
 
+  describe "retired sender_names" do
+    test "agent connections list grants or app:agent/, others list nothing" do
+      assert Engine.legacy_sender_names(true, MapSet.new(["app:b", "app:a"])) == ["app:a", "app:b"]
+      assert Engine.legacy_sender_names(true, MapSet.new()) == ["app:agent/"]
+      assert Engine.legacy_sender_names(true, []) == ["app:agent/"]
+      assert Engine.legacy_sender_names(false, MapSet.new(["app:a"])) == []
+    end
+  end
+
   describe "via" do
     setup do
       engine = Engine.new()
