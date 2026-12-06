@@ -222,14 +222,6 @@ defmodule AttentionServer.Relay do
     do:
       GenServer.call(server, {:owner_register_agent, person, owner_key, id, agent_key}, :infinity)
 
-  def owner_replace_agent_grants(server, person, owner_key, agent_key, revision, read, respond),
-    do:
-      GenServer.call(
-        server,
-        {:owner_replace_agent_grants, person, owner_key, agent_key, revision, read, respond},
-        :infinity
-      )
-
   def owner_revoke_agent(server, person, owner_key, agent_key),
     do: GenServer.call(server, {:owner_revoke_agent, person, owner_key, agent_key}, :infinity)
 
@@ -1428,28 +1420,6 @@ defmodule AttentionServer.Relay do
         owner_key,
         "owner_agent_register"
       )
-
-  defp dispatch_call(
-         {:owner_replace_agent_grants, person, owner_key, agent_key, revision, read, respond},
-         _from,
-         state
-       ),
-       do:
-         setup(
-           state,
-           Engine.owner_replace_agent_grants(
-             state.store.engine,
-             person,
-             owner_key,
-             agent_key,
-             revision,
-             read,
-             respond
-           ),
-           person,
-           owner_key,
-           "owner_agent_grants_replace"
-         )
 
   defp dispatch_call({:owner_revoke_agent, person, owner_key, agent_key}, _from, state),
     do:
