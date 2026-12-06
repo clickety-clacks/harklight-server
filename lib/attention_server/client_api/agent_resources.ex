@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.AgentResources do
   @moduledoc "Shared agent snapshot and change-feed projections."
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Conversation, Engine, RouteBIndex}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, ChatWindow, Conversation, Engine, RouteBIndex}
   alias AttentionServer.ClientAPI.{Projection, Resources}
 
   alias AttentionServer.Repository.AgentItems
@@ -162,10 +162,11 @@ defmodule AttentionServer.ClientAPI.AgentResources do
   end
 
   @doc false
-  def project_entry(raw, engine, scope, rev, at) do
+  def project_entry(raw, engine, scope, rev, at, record \\ nil) do
     raw
     |> enrich_delivery(engine, scope)
     |> Resources.put_at(at)
+    |> put_chat_window(engine, scope, record)
     |> Resources.stamp(rev)
     |> then(&Resources.render(:entry, &1, nil))
   end
@@ -181,6 +182,26 @@ defmodule AttentionServer.ClientAPI.AgentResources do
   end
 
   defp enrich_delivery(raw, _engine, _scope), do: raw
+
+  # A person Chat entry written after the item closed tells the agent how long
+  # Chat stays open.
+  defp put_chat_window(%{"author" => "person", "kind" => "reply"} = entry, engine, {person, _}, record) do
+    record =
+      record ||
+        case engine.conversation_events[{person, entry["position"]}] do
+          %{key: key} -> Map.get(engine.messages, key)
+          _ -> nil
+        end
+
+    with %{terminal: %{at: terminal_at}} <- record,
+         %{} = window <- ChatWindow.entry_window(terminal_at, entry["at_ms"]) do
+      Map.put(entry, "chat_window", window)
+    else
+      _ -> entry
+    end
+  end
+
+  defp put_chat_window(entry, _engine, _scope, _record), do: entry
 
   defp terminal(_engine, _scope, %{terminal: nil}), do: nil
 

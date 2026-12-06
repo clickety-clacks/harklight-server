@@ -786,7 +786,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   # token is a request the client cannot fix by resending.
   @reasons Map.new(
              ~w(invalid_field bad_frame forbidden not_person not_origin unknown_message
-                not_found stale_revision closed retracted operation_conflict
+                not_found stale_revision closed chat_closed retracted operation_conflict
                 stale_push_binding inactive_account too_large upload_cap_exceeded
                 storage_unavailable)a,
              &{Atom.to_string(&1), &1}
@@ -1515,8 +1515,10 @@ defmodule AttentionServer.ClientAPI.Writes do
     end
   end
 
-  # Chat never closes: the reply goes to the item's current revision in any
-  # state. The engine stores it for the agent whether or not it is listening.
+  # The reply goes to the item's current revision in any state until Chat
+  # closes, 10 minutes after the item closes (the engine refuses it after that
+  # with already_closed). It stores it for the agent whether or not it is
+  # listening.
   # An item sent without a session has no conversation at all: a reply there
   # is 400 unsupported (contract rulings round 13); not_found is only for an
   # item the person cannot see.

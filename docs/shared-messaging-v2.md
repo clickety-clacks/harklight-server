@@ -175,9 +175,17 @@ that requires an open room. Reply does not require a new revision
 precondition; stamp the revision at commit. The sender may explicitly close chat using
 `POST /v2/agent/messages/{id}/chat/close` with an empty body and
 `{rev,message}` result. Closure stops future chat and membership changes
-for that conversation, preserving authorized history. Retraction closes
-chat and withdraws for active recipients. Settlement alone leaves chat and
-sender delivery open. A targeted agent reply sets `notify_person_id` to
+for that conversation, preserving authorized history. Retraction
+withdraws for active recipients. Chat stays open for 10 minutes after the
+message closes (its resolved answer, clear or retraction), as on individual
+items: `Item.chat.closes_at_ms` is the shared terminal `at_ms` + 600000, and
+`Item.chat.closed` is true once that time passes or the sender closed chat.
+After that, recipient and sender Chat answers 409 `already_closed`, and
+`chat_writable` and `chat_open` are false. No change is emitted at the
+deadline. A person Chat entry written after the message closed carries
+`chat_window` `{closes_at_ms, minutes_left}` on the sender's Agent feed,
+delivery baseline and entry reads; `minutes_left` counts from the entry's
+own `at_ms`, rounded up and at least 0. A targeted agent reply sets `notify_person_id` to
 one active participant; all active participants receive the same entry and
 only the selected participant receives an alert. Standard replies use
 regular eligibility for all active recipients.

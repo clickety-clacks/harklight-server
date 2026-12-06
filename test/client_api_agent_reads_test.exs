@@ -864,6 +864,66 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     assert get(ctx, "b1", path).status == 404
   end
 
+  test "Chat stays open 10 minutes after the item closes and tells the agent the minutes left",
+       ctx do
+    open = forward(ctx, "a1", 1, @first_session)
+    closed = forward(ctx, "a1", 2, @first_session)
+    now = System.system_time(:millisecond)
+
+    for {n, at} <- [{1, now}, {2, now - 660_000}] do
+      frame(ctx, "a1", %{
+        "type" => "lifecycle",
+        "op_id" => op(10 + n),
+        "sender_id" => "app:test",
+        "message_id" => "item-#{n}",
+        "state" => "cleared",
+        "at" => at
+      })
+    end
+
+    closes_at = now + 600_000
+    assert %{"item" => %{"chat" => chat}} = decode_response(get(ctx, "a2", "/v2/items/#{open}"))
+    assert %{"available" => true, "closes_at_ms" => ^closes_at} = chat
+    refute Map.has_key?(chat, "closed")
+
+    entry_id = person_reply(ctx, open, 20)
+    assert %{"entries" => entries} =
+             contract(ctx, "AgentEntriesPage", get(ctx, "a1", "/v2/agent/messages/#{open}/entries"))
+
+    assert %{"chat_window" => %{"closes_at_ms" => ^closes_at, "minutes_left" => left}} =
+             Enum.find(entries, &(&1["entry_id"] == entry_id))
+
+    assert left in 9..10
+
+    assert %{"changes" => changes} =
+             decode_response(
+               get(ctx, "a1", "/v2/agent/changes?after=0", [{"accept", "application/json"}])
+             )
+
+    assert Enum.any?(changes, fn change ->
+             match?(%{"kind" => "entry", "data" => %{"entry_id" => ^entry_id, "chat_window" => %{"closes_at_ms" => ^closes_at}}},
+               change)
+           end)
+
+    reply = request(ctx, "a1", "POST", "/v2/agent/messages/#{open}/replies", %{"text" => "Yes"}, 21)
+    assert reply.status == 200
+
+    assert %{"item" => %{"chat" => chat}} = decode_response(get(ctx, "a2", "/v2/items/#{closed}"))
+    assert %{"available" => true, "closed" => true, "closes_at_ms" => _} = chat
+
+    assert_error(
+      request(ctx, "a2", "POST", "/v2/items/#{closed}/replies", %{"text" => "Late"}, 22),
+      409,
+      "already_closed"
+    )
+
+    assert_error(
+      request(ctx, "a1", "POST", "/v2/agent/messages/#{closed}/replies", %{"text" => "Late"}, 23),
+      409,
+      "already_closed"
+    )
+  end
+
   test "pages conversation entries in creation order and hides them from other keys", ctx do
     id = forward(ctx, "a1", 1, @first_session)
 

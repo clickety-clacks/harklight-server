@@ -369,6 +369,7 @@ defmodule AttentionServer.ConnectorGrants do
   defp command_error({:error, "request_conflict", _, _}), do: {:error, :operation_conflict}
   defp command_error({:error, "inactive_account", _, _}), do: {:error, :account_paused}
   defp command_error({:error, "closed", _, _}), do: {:error, :already_closed}
+  defp command_error({:error, "chat_closed", _, _}), do: {:error, :already_closed}
   defp command_error({:error, "stale_revision", _, _}), do: {:error, :stale_request}
   defp command_error({:error, "not_found", _, _}), do: {:error, :not_found}
   defp command_error({:error, _, field, _}), do: {:error, :invalid_message, field}

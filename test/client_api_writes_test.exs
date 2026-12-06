@@ -292,7 +292,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
       GenServer.stop(relay)
     end
 
-    test "replies are accepted in every item state, to an agent that is not listening",
+    test "replies are accepted in every item state within the Chat window, to an agent that is not listening",
          %{path: path} do
       relay = scripted_relay(path)
 
@@ -316,7 +316,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
                  "sender_id" => "app:test",
                  "message_id" => "cleared",
                  "state" => "cleared",
-                 "at" => 5
+                 "at" => System.system_time(:millisecond)
                })
 
       assert %{"type" => "ok", "state" => "retracted"} =
@@ -327,7 +327,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
                  "message_id" => "retracted"
                })
 
-      # The agent stops listening; chat stays open and the reply is held for it.
+      # The agent stops listening; Chat is within its window and the reply is held for it.
       assert :ok = GenServer.call(relay, {:origin_session_gone, "origin", @handle, :agent_v2})
 
       for id <- ["one", "answered", "cleared", "retracted"] do

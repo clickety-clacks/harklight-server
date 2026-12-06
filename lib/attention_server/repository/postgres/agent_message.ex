@@ -49,7 +49,7 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
          events = Map.put(Map.get(facts, :conversation_events, %{}), {person, position}, event),
          engine = struct!(Engine, Map.put(facts, :conversation_events, events)),
          %{} = raw <- Resources.agent_entry(engine, key, record, position) do
-      {:ok, %{"rev" => head, "entry" => AgentResources.project_entry(raw, engine, scope, rev, at)}}
+      {:ok, %{"rev" => head, "entry" => AgentResources.project_entry(raw, engine, scope, rev, at, record)}}
     else
       {:error, :not_found} = error -> error
       _ -> {:error, :storage_unavailable}

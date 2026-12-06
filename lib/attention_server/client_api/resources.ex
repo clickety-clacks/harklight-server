@@ -26,7 +26,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   alias AttentionServer.ClientAPI.Projection
 
-  alias AttentionServer.{BounceDecision, Conversation, Engine, LargeData, Message, ReplyPriority}
+  alias AttentionServer.{BounceDecision, ChatWindow, Conversation, Engine, LargeData, Message, ReplyPriority}
   alias AttentionServer.Repository.Postgres.LargeText
 
   @viewer "_viewer"
@@ -264,7 +264,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "message" => Message.normalize_kind(record.message),
       "files" => facts.files,
       "seen" => facts.seen,
-      "chat" => facts.chat,
+      "chat" => chat_window(facts.chat, record),
       "terminal" => terminal(person, record),
       "rank" => rank,
       @viewer => %{"origin" => record.origin}
@@ -281,6 +281,10 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_present("via", Map.get(facts, :via))
     |> put_progress_dismissal(record.message, record)
   end
+
+  # Chat stays open 10 minutes after the item closes (AttentionServer.ChatWindow).
+  defp chat_window(chat, record),
+    do: ChatWindow.put_chat(chat, ChatWindow.record_closes_at(record), false, ChatWindow.now())
 
   @doc false
   def put_progress_dismissal(item, message, %{progress_dismissed_revision: revision})

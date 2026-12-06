@@ -314,9 +314,11 @@ harklight-agent reply --item-id "$HARKLIGHT_ITEM" \
 ```
 
 Discussion is not a terminal answer or an expansion of task authority. A chat
-entry can arrive after the request has ended: chat never closes, and either side
-may reply in every item state, including after an answer or retraction.
-Receiving or replying to that entry does not reopen the request. For a
+entry can arrive after the request has ended: chat stays open for 10 minutes
+after an answer, Seen, Progress done or retraction, then closes. An entry sent
+in that window carries `chat_window` with the minutes left; to continue after
+it closes, send a new Harklight. Receiving or replying to that entry does not
+reopen the request. For a
 payload-bearing answered terminal, retain the exact JSON `terminal.answer`,
 including the distinction between JSON `null` and an absent answer;
 `terminal.outcome` identifies its kind. Apply only the authorized outcome, at

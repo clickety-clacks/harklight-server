@@ -63,6 +63,7 @@ defmodule AttentionServer.ClientAPI.Errors do
     not_found: "not_found",
     stale_revision: "stale_request",
     closed: "already_answered",
+    chat_closed: "already_closed",
     retracted: "already_retracted",
     operation_conflict: "idempotency_conflict",
     stale_push_binding: "precondition_failed",
