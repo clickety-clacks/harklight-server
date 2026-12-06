@@ -30,6 +30,8 @@ Run `harklight-agent setup` with no arguments to check the current Server, accou
 - **Codex CLI.** Verified with Codex 0.160.1 on Linux with Hosted (Server 0.2.36, Agent 0.2.10) and on macOS with self-hosted Server 0.2.16 and Agent 0.2.6: setup, a fixed prompt, delayed answers and Chat in the original thread through explicit CLI resume. That run did not cover the wake loop below, which has not yet been run end to end. Waking on a reply is supported with a wake loop the person runs in another terminal. Codex can't wake itself, so after a send, give the person this thread's ID (`echo "$CODEX_THREAD_ID"`) and the session handle. The loop runs `codex queue` each time `listen --next` exits:
 
   ```sh
+  THREAD=<codex session id>
+  HARKLIGHT_SESSION=<session handle>
   while out=$(harklight-agent listen --next --session "$HARKLIGHT_SESSION"); do
     codex queue --thread "$THREAD" --resume --message "Harklight update for session $HARKLIGHT_SESSION:
   $out"
