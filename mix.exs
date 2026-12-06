@@ -5,7 +5,7 @@ defmodule AttentionServer.MixProject do
     [
       app: :attention_server,
       description: "Harklight Server",
-      version: "0.2.41",
+      version: "0.2.42",
       elixir: "~> 1.19",
       start_permanent: Mix.env() == :prod,
       deps: deps(),
