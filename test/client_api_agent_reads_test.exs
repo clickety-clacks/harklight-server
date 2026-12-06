@@ -1019,7 +1019,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     store = :sys.get_state(ctx.relay).store
     assert {:ok, head} = AgentChangeLog.head(store, {"A", ctx.keys["a1"]})
     conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a1")
-    feed_path = "/v2/agent/changes?after=#{head}&session=#{@other_session}"
+    feed_path = "/v2/agent/changes?after=#{head}&session=#{@other_session}&focus=1"
 
     assert {:ok, conn, ref} =
              Mint.HTTP.request(conn, "GET", feed_path, [{"accept", "text/event-stream"}], nil)
