@@ -3832,28 +3832,34 @@ defmodule AttentionServer.Engine do
           failure("operation_conflict")
 
         :missing ->
-          if delivery_stopped?(engine, person) do
-            failure("inactive_account")
-          else
-            {message, screen_warnings} =
-              Message.admit_answer_ui(message, Enum.map(files, & &1["name"]))
+          names = Enum.map(files, & &1["name"])
 
-            message = if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
-            message = Message.normalize_kind(message)
+          cond do
+            delivery_stopped?(engine, person) ->
+              failure("inactive_account")
 
-            commit_forward(
-              engine,
-              person,
-              device,
-              op,
-              semantic,
-              message,
-              frame,
-              files,
-              support,
-              accepted_at,
-              field_warnings ++ screen_warnings
-            )
+            (refused = v2_answer_ui(frame, message, names)) != :ok ->
+              refused
+
+            true ->
+              {message, screen_warnings} = Message.admit_answer_ui(message, names)
+
+              message = if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
+              message = Message.normalize_kind(message)
+
+              commit_forward(
+                engine,
+                person,
+                device,
+                op,
+                semantic,
+                message,
+                frame,
+                files,
+                support,
+                accepted_at,
+                field_warnings ++ screen_warnings
+              )
           end
       end
     else
@@ -4991,13 +4997,12 @@ defmodule AttentionServer.Engine do
       when is_binary(handle) ->
         revised_message = effective_revised_message(record.message, frame["message"])
 
+        names = record.files_by_revision |> Map.get(1, []) |> Enum.map(& &1["name"])
+
         with :ok <- valid_message(revised_message),
-             :ok <- Message.validate_typed_message(revised_message) do
-          {revised_message, screen_warnings} =
-            Message.admit_answer_ui(
-              revised_message,
-              record.files_by_revision |> Map.get(1, []) |> Enum.map(& &1["name"])
-            )
+             :ok <- Message.validate_typed_message(revised_message),
+             :ok <- v2_answer_ui(frame, revised_message, names) do
+          {revised_message, screen_warnings} = Message.admit_answer_ui(revised_message, names)
 
           if record.revision != frame["base_revision"] do
             failure("stale_revision", "base_revision", %{"current_revision" => record.revision})
@@ -5112,6 +5117,9 @@ defmodule AttentionServer.Engine do
             end
           end
         else
+          {:error, {:answer_ui_invalid, _}, _, _} = refused ->
+            refused
+
           {:error, {:typed_message, code, reason}} ->
             failure({:typed_message, code, reason})
 
@@ -6203,6 +6211,17 @@ defmodule AttentionServer.Engine do
   end
 
   defp request_now(principal), do: Map.get(principal, :request_at) || AttentionServer.ChatWindow.now()
+
+  # The /v2 agent API refuses a UI/1 screen that cannot be shown, with the
+  # exact problem; device-protocol frames keep replacing it with the plain Reply.
+  defp v2_answer_ui(%{agent_api_v2: true}, message, names) do
+    case Message.answer_ui_problem(message, names) do
+      nil -> :ok
+      detail -> failure({:answer_ui_invalid, detail}, "answer_ui")
+    end
+  end
+
+  defp v2_answer_ui(_frame, _message, _names), do: :ok
 
   defp failure(reason, field \\ nil, terminal \\ nil), do: {:error, reason, field, terminal}
 end

@@ -704,8 +704,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          {:ok, policy} <- shared_answer_policy(message, body),
          id <- shared_id(scope, key),
          message <- Map.merge(message, %{"sender_id" => sender, "message_id" => id}),
-         :ok <- shared_content_valid(message) do
-      files = SharedAttachments.references(staged)
+         :ok <- shared_content_valid(message),
+         files = SharedAttachments.references(staged),
+         :ok <- Message.answer_ui_refusal(message, Enum.map(files, & &1["name"])) do
       {message, _diagnostics} = Message.admit_answer_ui(message, Enum.map(files, & &1["name"]))
       attrs = %{
         :id => id,
@@ -802,7 +803,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
                    {:error, "invalid_field", "message_type"},
          message <- Map.merge(message, %{"sender_id" => record.sender_id, "message_id" => record.id}),
          :ok <- shared_content_valid(message),
-         {:ok, files} <- revision_files(record, body, staged) do
+         {:ok, files} <- revision_files(record, body, staged),
+         :ok <- Message.answer_ui_refusal(message, Enum.map(files, & &1["name"])) do
       {message, _diagnostics} = Message.admit_answer_ui(message, Enum.map(files, & &1["name"]))
       SharedMessages.revise(state.store.engine, record, record.revision, message, files, state.clock.())
     end
@@ -1350,6 +1352,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp command_result({:ok, fields}, _operation), do: {:ok, fields}
 
+  defp command_result({:error, {:answer_ui_invalid, detail}, field, _terminal}, _operation),
+    do: answer_ui_invalid(detail, field)
+
   defp command_result({:error, {:typed_message, _code, reason}, field, _terminal}, operation),
     do: {:error, engine_error(reason, operation), field}
 
@@ -1450,6 +1455,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp save(state, scope, key, digest, receipt),
     do: Idempotency.save(state.store, scope, key, digest, 200, receipt)
 
+  # A UI/1 answer screen that cannot be shown is refused with its exact problem.
+  defp answer_ui_invalid(detail, field),
+    do: {:error, {"invalid_field", %{"reason" => "answer_ui_invalid", "message" => detail}}, field}
+
+  defp refusal({:error, {:answer_ui_invalid, detail}, field}), do: refusal(answer_ui_invalid(detail, field))
   defp refusal({:error, %Projection{}} = error), do: error
   defp refusal({:error, {token, details}, field}) when is_binary(token) and is_map(details),
     do: {:error, {token, details}, field, false}

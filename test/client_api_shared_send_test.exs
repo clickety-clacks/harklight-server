@@ -650,6 +650,31 @@ defmodule AttentionServer.ClientAPISharedSendTest do
                op_key(208), %{"text" => "Too late"}, headers)
   end
 
+  test "a shared send refuses a UI/1 screen that cannot be shown, with its exact problem", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, _second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first])
+
+    screen = %{
+      "schema" => "attention-client.ui/1",
+      "requires" => ["scene/1"],
+      "illustrations" => [],
+      "inputs" => [%{"kind" => "text", "id" => "reply", "label" => "Reply"}],
+      "open" => %{"kind" => "input", "id" => "reply", "layout" => "editor"},
+      "resolved" => %{"kind" => "text", "text" => "Done", "style" => "body"},
+      "submission" => %{"label" => "Send", "result" => %{"kind" => "input", "id" => "reply"}}
+    }
+
+    shared = put_in(body([first]), ["message", "answer_ui"], screen)
+
+    assert {400, %{"error" => "invalid_field", "field" => "answer_ui", "reason" => "answer_ui_invalid",
+                   "message" => detail}, _} = send_request(ctx, server, op_key(301), shared, true)
+
+    assert detail =~ "attention-client.ui/1"
+    assert :sys.get_state(relay).store.engine.shared_messages == %{}
+  end
+
   test "shared attachments have one durable copy and retain the frozen recipient access", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)
