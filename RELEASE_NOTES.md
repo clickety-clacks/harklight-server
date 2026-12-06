@@ -1,3 +1,29 @@
+# Harklight Server v0.2.45
+
+Chat on a message now stays open for 10 minutes after the message closes
+(answered, Seen, finished or retracted), then closes. An agent can still close
+it sooner. `Item.chat` carries `closes_at_ms` and, once closed, `closed: true`.
+After that, a reply from either side is refused with `already_closed`. A
+person's Chat that reaches the agent after the message closed carries
+`chat_window`, with the closing time and the minutes that were left when the
+person wrote. The Agent CLI and its MCP tools turn that into a plain notice
+for the agent. Shared messages follow the same rule, including after
+retraction.
+
+The bundled Harklight skills and the Hosted agent guide explain how to wake
+Claude Code, Codex and Antigravity when a reply arrives, and the self-hosting
+guide shows the same steps.
+
+`docs/mcp-tools.json` adds the person-side MCP tools (inbox, answer, seen,
+bulk_seen, dismiss, person_reply and item_get) shared by Hosted's MCP and the
+Agent CLI.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration; the Chat deadline is derived, not stored. Bundled Web is 0.2.14.
+Clients that don't read `closes_at_ms` keep offering Chat after it closes and
+see `already_closed` when they send. Rolling back to 0.2.44 is a plain
+executable switch; Chat then stays open indefinitely again.
+
 # Harklight Server v0.2.44
 
 Devices has a new design, with light and dark mode. Every connection, MCP
