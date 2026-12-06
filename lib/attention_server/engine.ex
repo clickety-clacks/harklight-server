@@ -4322,10 +4322,18 @@ defmodule AttentionServer.Engine do
           {key, value}, acc when is_binary(value) -> Map.put(acc, key, value)
           _, acc -> acc
         end)
+      |> put_selections(frame["answer_selections"])
     else
       terminal
     end
   end
+
+  # UI/1 selections are kept under a string key, so the stored terminal holds
+  # no atom an older Server lacks.
+  defp put_selections(terminal, selections) when is_list(selections),
+    do: Map.put(terminal, "selections", selections)
+
+  defp put_selections(terminal, _selections), do: terminal
 
   defp answer_no_comment(engine, principal, request_id, request_revision),
     do: answer_no_comment(engine, principal, request_id, request_revision, nil)
@@ -5585,6 +5593,10 @@ defmodule AttentionServer.Engine do
                  frame["answer_path"] == "choice") ->
         {:error, "answer_note"}
 
+      Map.has_key?(frame, "answer_selections") and
+          not (is_list(frame["answer_selections"]) and frame["answer_path"] == "result") ->
+        {:error, "answer_selections"}
+
       true -> :ok
     end
   end
@@ -5613,7 +5625,7 @@ defmodule AttentionServer.Engine do
       "message_id" => frame["message_id"],
       "answer" => frame["answer"]
     }
-    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note)))
+    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note answer_selections)))
   end
 
   def terminal_semantic(frame, false) do

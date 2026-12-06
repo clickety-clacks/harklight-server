@@ -327,6 +327,44 @@ defmodule AttentionServer.ChoicesOtherTest do
                by_person[@second]
     end
 
+    test "a UI/1 answer's selections show on every answer terminal" do
+      engine = shared_people(Engine.new())
+
+      assert {:ok, engine} =
+               Engine.replace_hosted_organization(engine, "org", [@sender, @first, @second], @organization)
+
+      attrs = %{
+        :id => "shared-ui1",
+        :sender_person => @sender,
+        :sender_key => "sender-key",
+        :sender_id => "app:test",
+        :message => %{
+          "title" => "Pick a cover",
+          "message_type" => "request",
+          "answer_ui" => %{"schema" => "attention-client.ui/1"}
+        },
+        :answer_policy => :everyone,
+        "created_at_ms" => 1
+      }
+
+      assert {:ok, engine, record, _} = SharedMessages.create(engine, attrs, [@first, @second], nil)
+      first = engine.shared_recipients[{record.id, @first}]
+      selections = [%{"input" => "cover", "action" => "blue"}]
+
+      assert {:ok, engine, id} =
+               SharedAnswers.answer(engine, record, first, @first, 1, {:result, %{"c" => "blue"}, selections}, 10)
+
+      assert engine.shared_answers[id]["selections"] == selections
+      record = engine.shared_messages[record.id]
+
+      %{answers: [sent]} = SharedAnswers.sender_projection(engine, record)
+      assert %{"selections" => ^selections, "answer" => %{"c" => "blue"}} = sent["terminal"]
+
+      second = engine.shared_recipients[{record.id, @second}]
+      %{answers: [seen]} = SharedAnswers.person_projection(engine, record, second, @second)
+      assert %{"selections" => ^selections} = seen["terminal"]
+    end
+
     test "a note on Seen or an unknown choice is refused" do
       message = %{"answer_ui" => descriptor([@yes, @other])}
       assert Message.note_choice?(message, "yes")
