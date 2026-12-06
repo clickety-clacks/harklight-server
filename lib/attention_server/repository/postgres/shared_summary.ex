@@ -37,7 +37,9 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
         "item_id" => item, "rev" => rev, "sender" => record.sender_id,
         "request_revision" => revision, "message" => message,
         "files" => SharedAttachments.wire(Map.get(record, :files, [])),
-        "seen" => seen == revision, "chat" => chat_body(chat, person, item),
+        "seen" => seen == revision, "chat" => chat |> chat_body(person, item)
+          |> AttentionServer.ChatWindow.put_chat(SharedMessages.chat_closes_at(scoped, record), not record.chat_open,
+            AttentionServer.ChatWindow.now()),
         "rank" => %{"key" => item, "section" => if(not is_nil(projected.terminal) or SharedReminders.bounced?(recipient), do: "resolved", else: "current")},
         "terminal" => projected.terminal,
         "shared" => %{"shared_id" => id, "answer_policy" => policy(record.answer_policy),

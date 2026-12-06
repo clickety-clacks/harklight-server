@@ -120,7 +120,9 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "type": "object",
       "required": ["started"],
       "properties": {
-        "available": { "type": "boolean", "description": "The item has an agent conversation. Clients hide the composer when false; /replies then answers 400 unsupported. Not a listening indicator." },
+        "available": { "type": "boolean", "description": "The item has an agent conversation. Clients hide the composer when false; /replies then answers 400 unsupported. Not a listening indicator. It stays true after Chat closes; open versus closed comes only from closes_at_ms and closed." },
+        "closes_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Present once the item is terminal: terminal.at_ms + 600000. Chat closes at this time. No change is emitted when it passes; clients switch to closed on their own clock." },
+        "closed": { "const": true, "description": "Present once closes_at_ms has passed or the agent closed Chat. Replies and agent Chat entries then answer 409 already_closed." },
         "started": { "type": "boolean" },
         "read_position": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/OpaqueId" }], "description": "entry_id read through" },
         "last_origin_reply": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/OpaqueId" }], "description": "entry_id of the newest origin reply" },
@@ -780,12 +782,23 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   (RFC 6266, RFC 5987). A missing or empty name is `400 invalid_field`, with
   `field: "name"`. Replies keep `file_ids`, because the name belongs to the
   file.
-- **Replies** are accepted in every item state on an item with an agent
-  conversation (`Chat.available`): open, answered, terminal, retracted but
-  still visible, and while the agent is not listening. A reply to an agent
-  that is not listening is stored and served on its next covering delivery
-  read, including a first read or expired-cursor recovery (§9.3).
-  The API encodes no chat-closing rule, and availability is informational.
+- **Replies** are accepted on an item with an agent conversation
+  (`Chat.available`) while its Chat is open: while the item is open, for
+  10 minutes after it becomes terminal (answered, Seen on an FYI, Progress
+  done or retracted but still visible), and while the agent is not
+  listening. A reply to an agent that is not listening is stored and served
+  on its next covering delivery read, including a first read or
+  expired-cursor recovery (§9.3).
+- **Chat closes** 10 minutes after the item becomes terminal, at
+  `Chat.closes_at_ms` (`terminal.at_ms + 600000`), or earlier when the agent
+  closes it. After that, `Chat.closed` is `true`, and person replies and
+  agent Chat entries answer `409 already_closed`. The Server emits no change
+  when the deadline passes; clients show Chat as closed on their own clock
+  at `closes_at_ms`. Items that were terminal before this rule are closed
+  once their 10 minutes have passed. `Chat.available` does not change when
+  Chat closes. A person Chat entry written after the item became terminal
+  carries `chat_window` on agent reads (feed batch and SSE, and entry
+  reads), so the agent knows how long Chat stays open.
   On an item sent without a conversation (`Chat.available: false`), a reply
   is `400 unsupported`. `404` is only for items the person cannot see.
 - **Person Chat delivery.** `delivered` records Server service under §9.3.
@@ -1136,7 +1149,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `stale_request` | 409 | false | `request_revision` is behind the item (`stale_revision`) |
 | `already_answered` | 409 | false | Only on `/answer`: the item's `terminal` is already set (`closed`) |
 | `already_retracted` | 409 | false | The item was retracted (`retracted`); also an agent revise or retract on that item |
-| `already_closed` | 409 | false | An upload discard targets an attached handle. Lifecycle targets a terminal item. Revise or retract targets a terminal item whose state is other than retracted. A correlated revise targets an already-acted turn. A result conflicts or attempts a transition after a final result, or a file-use report conflicts (§5, §9.2). |
+| `already_closed` | 409 | false | An upload discard targets an attached handle. Lifecycle targets a terminal item. Revise or retract targets a terminal item whose state is other than retracted. A correlated revise targets an already-acted turn. A person reply or agent Chat entry targets a closed Chat. A result conflicts or attempts a transition after a final result, or a file-use report conflicts (§5, §9.2). |
 | `not_answered` | 409 | false | The agent tried to record a result before an answer |
 | `idempotency_conflict` | 409 | false | Same key, different request (`operation_conflict`) |
 | `precondition_failed` | 412 | false | `If-Match` does not match. Also a superseded push `revision` (`stale_push_binding`). |
@@ -1304,7 +1317,16 @@ agents with existing data. Clients apply newer versions of each resource.
             "score": { "type": "number" }
           }
         },
-        "delivery": { "$ref": "#/$defs/AgentDelivery" }
+        "delivery": { "$ref": "#/$defs/AgentDelivery" },
+        "chat_window": {
+          "type": "object",
+          "description": "On a person Chat entry written after the item became terminal: closes_at_ms is when Chat closes; minutes_left is the whole minutes remaining when the entry is served, rounded up and at least 0. On the Agent feed (batch and SSE) and entry reads.",
+          "required": ["closes_at_ms", "minutes_left"],
+          "properties": {
+            "closes_at_ms": { "$ref": "#/$defs/TimeMs" },
+            "minutes_left": { "type": "integer", "minimum": 0 }
+          }
+        }
       }
     },
     "AgentDelivery": {
@@ -2234,7 +2256,7 @@ applied as well. Round 4 wins where rounds conflict:
   references. Upload names travel in `Content-Disposition`, and content types
   are kept.
 - **Answers:** `comment` is accepted on any answerable item.
-- **Chat** never closes.
+- **Chat** closes 10 minutes after the item becomes terminal (§5).
 - **Feed:**
   - the heartbeat is an id-less `heartbeat` event;
   - paused accounts get `account_paused`;

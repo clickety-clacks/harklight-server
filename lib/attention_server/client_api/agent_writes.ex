@@ -1360,6 +1360,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp engine_error("sender_not_authorized", _), do: "forbidden"
   defp engine_error("closed", _), do: "already_closed"
+  defp engine_error("chat_closed", _), do: "already_closed"
   defp engine_error("already_acted", _), do: "already_closed"
   defp engine_error("receipt_conflict", _), do: "already_closed"
   defp engine_error("retracted", _), do: "already_retracted"

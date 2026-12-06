@@ -1,7 +1,7 @@
 defmodule AttentionServer.SharedMessages do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Engine, Message, SharedAnswers, SharedReminders, Via}
+  alias AttentionServer.{BounceDecision, ChatWindow, Engine, Message, SharedAnswers, SharedReminders, Via}
   alias AttentionServer.ClientAPI.{PeopleProfiles, Resources, SharedAttachments, SharedCapability}
 
   def organizations(%Engine{} = engine, person) do
@@ -259,6 +259,8 @@ defmodule AttentionServer.SharedMessages do
 
   def reply(%Engine{} = engine, record, author, attrs) do
     with :ok <- replyable(record),
+         true <- not ChatWindow.passed?(chat_closes_at(engine, record), Map.get(attrs, :at_ms) || ChatWindow.now()) ||
+                   {:error, :already_closed},
          :ok <- notify_target(engine, record.id, attrs[:notify_person_id]) do
       position = Map.get(record, :entry_high, 0) + 1
 
@@ -289,6 +291,17 @@ defmodule AttentionServer.SharedMessages do
     else
       true -> {:error, :forbidden}
       _ -> {:error, :not_found}
+    end
+  end
+
+  @doc """
+  When the shared message's Chat closes: 10 minutes after the message closes
+  (its resolved answer, or its clearing), or nil while it is open.
+  """
+  def chat_closes_at(engine, record) do
+    case SharedAnswers.sender_projection(engine, record) do
+      %{terminal: %{"at_ms" => at}} -> ChatWindow.closes_at(at)
+      _ -> nil
     end
   end
 
@@ -598,7 +611,10 @@ defmodule AttentionServer.SharedMessages do
       "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "seen" => recipient.seen_revision == record.revision,
-      "chat" => chat_state(engine, record, recipient, person),
+      "chat" =>
+        engine
+        |> chat_state(record, recipient, person)
+        |> ChatWindow.put_chat(chat_closes_at(engine, record), not record.chat_open, ChatWindow.now()),
       "rank" => %{"key" => recipient.item_id, "section" => if(not is_nil(frozen) or not is_nil(answers.terminal) or SharedReminders.bounced?(recipient), do: "resolved", else: "current")},
       "terminal" => answers.terminal,
       "shared" => %{

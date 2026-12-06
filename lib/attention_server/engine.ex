@@ -4694,7 +4694,7 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp discussion(engine, %{person: person, key: actor}, frame) do
+  defp discussion(engine, %{person: person, key: actor} = principal, frame) do
     with :ok <- valid_op(frame),
          :ok <- valid_global_id(frame),
          {:ok, files} <- ConversationFiles.normalize(frame, engine, person, actor),
@@ -4710,7 +4710,7 @@ defmodule AttentionServer.Engine do
       case receipt(engine, person, actor, op, semantic) do
         {:duplicate, reply} -> {:ok, engine, reply}
         :conflict -> failure("operation_conflict")
-        :missing -> commit_discussion(engine, person, actor, frame, semantic, files)
+        :missing -> commit_discussion(engine, person, actor, frame, semantic, files, request_now(principal))
       end
     else
       {:error, field} -> failure("invalid_field", field)
@@ -4718,13 +4718,18 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp commit_discussion(engine, person, actor, frame, semantic, files) do
+  defp commit_discussion(engine, person, actor, frame, semantic, files, now) do
     key = {person, frame["sender_id"], frame["message_id"]}
 
     case Map.get(engine.messages, key) do
       %{session_handle: handle, origin: origin} = record
       when is_binary(handle) and actor != origin and not is_map_key(record, "full_bounced_at_ms") ->
-        if frame["request_revision"] <= record.revision do
+        cond do
+          # Chat closes 10 minutes after the item closes.
+          AttentionServer.ChatWindow.record_closed?(record, now) ->
+            failure("chat_closed")
+
+          frame["request_revision"] <= record.revision ->
           {next, seq} = next_conversation_seq(engine, person)
 
           entry =
@@ -4751,8 +4756,9 @@ defmodule AttentionServer.Engine do
             |> save_receipt(person, actor, frame["op_id"], semantic, fields)
 
           {:ok, next, fields}
-        else
-          failure("invalid_field", "request_revision")
+
+          true ->
+            failure("invalid_field", "request_revision")
         end
 
       %{origin: ^actor} ->
@@ -4763,7 +4769,7 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp conversation_reply(engine, %{person: person, key: actor}, frame) do
+  defp conversation_reply(engine, %{person: person, key: actor} = principal, frame) do
     with :ok <- valid_op(frame),
          :ok <- valid_global_id(frame),
          {:ok, files} <- ConversationFiles.normalize(frame, engine, person, actor),
@@ -4778,7 +4784,7 @@ defmodule AttentionServer.Engine do
       case receipt(engine, person, actor, frame["op_id"], semantic) do
         {:duplicate, reply} -> {:ok, engine, reply}
         :conflict -> failure("operation_conflict")
-        :missing -> commit_conversation_reply(engine, person, actor, frame, semantic, files)
+        :missing -> commit_conversation_reply(engine, person, actor, frame, semantic, files, request_now(principal))
       end
     else
       {:error, field} -> failure("invalid_field", field)
@@ -4786,7 +4792,7 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp commit_conversation_reply(engine, person, actor, frame, semantic, files) do
+  defp commit_conversation_reply(engine, person, actor, frame, semantic, files, now) do
     key = {person, frame["sender_id"], frame["message_id"]}
 
     case Map.get(engine.messages, key) do
@@ -4796,10 +4802,12 @@ defmodule AttentionServer.Engine do
       %{"full_bounced_at_ms" => _} ->
         failure("closed")
 
-      %{origin: ^actor, session_handle: handle} when is_binary(handle) ->
+      %{origin: ^actor, session_handle: handle} = record when is_binary(handle) ->
         revision = frame["request_revision"]
 
-        with {:ok, acted, acted_turn} <- reply_target(engine, person, actor, key, frame) do
+        # Chat closes 10 minutes after the item closes.
+        with false <- AttentionServer.ChatWindow.record_closed?(record, now),
+             {:ok, acted, acted_turn} <- reply_target(engine, person, actor, key, frame) do
           {next, seq} = next_conversation_seq(acted, person)
           {next, arrival} = next_free_order(next, person)
 
@@ -4853,6 +4861,7 @@ defmodule AttentionServer.Engine do
 
           {:ok, next, fields}
         else
+          true -> failure("chat_closed")
           {:error, :stale_revision} -> failure("stale_revision")
           {:error, :inactive_account} -> failure("inactive_account")
           _ -> failure("not_found")
@@ -6192,6 +6201,8 @@ defmodule AttentionServer.Engine do
       end)
     end
   end
+
+  defp request_now(principal), do: Map.get(principal, :request_at) || AttentionServer.ChatWindow.now()
 
   defp failure(reason, field \\ nil, terminal \\ nil), do: {:error, reason, field, terminal}
 end
