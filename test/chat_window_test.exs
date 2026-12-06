@@ -17,12 +17,13 @@ defmodule AttentionServer.ChatWindowTest do
     assert ChatWindow.put_chat(%{}, 601_000, true, 1_000) == %{"closes_at_ms" => 601_000, "closed" => true}
   end
 
-  test "entry windows round minutes up, never below 0, and only after the item closed" do
-    assert ChatWindow.entry_window(0, 0, 0) == %{"closes_at_ms" => 600_000, "minutes_left" => 10}
-    assert ChatWindow.entry_window(0, 1, 540_001) == %{"closes_at_ms" => 600_000, "minutes_left" => 1}
-    assert ChatWindow.entry_window(0, 1, 599_999) == %{"closes_at_ms" => 600_000, "minutes_left" => 1}
-    assert ChatWindow.entry_window(0, 1, 700_000) == %{"closes_at_ms" => 600_000, "minutes_left" => 0}
-    assert ChatWindow.entry_window(10, 9, 10) == nil
-    assert ChatWindow.entry_window(nil, 9, 10) == nil
+  test "entry windows count minutes from the entry's own time, rounded up and never below 0" do
+    assert ChatWindow.entry_window(0, 0) == %{"closes_at_ms" => 600_000, "minutes_left" => 10}
+    assert ChatWindow.entry_window(0, 540_001) == %{"closes_at_ms" => 600_000, "minutes_left" => 1}
+    assert ChatWindow.entry_window(0, 599_999) == %{"closes_at_ms" => 600_000, "minutes_left" => 1}
+    assert ChatWindow.entry_window(0, 700_000) == %{"closes_at_ms" => 600_000, "minutes_left" => 0}
+    assert ChatWindow.entry_window(0, 120_000) == %{"closes_at_ms" => 600_000, "minutes_left" => 8}
+    assert ChatWindow.entry_window(10, 9) == nil
+    assert ChatWindow.entry_window(nil, 9) == nil
   end
 end

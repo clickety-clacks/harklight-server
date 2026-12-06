@@ -355,7 +355,7 @@ defmodule AttentionServer.SharedMessages do
   # A person Chat entry written after the message closed tells the agent how
   # long Chat stays open.
   defp put_chat_window(wire, engine, record, %{author: {:person, _}, at_ms: at}) do
-    case ChatWindow.entry_window(terminal_at(engine, record), at, ChatWindow.now()) do
+    case ChatWindow.entry_window(terminal_at(engine, record), at) do
       nil -> wire
       window -> Map.put(wire, "chat_window", window)
     end

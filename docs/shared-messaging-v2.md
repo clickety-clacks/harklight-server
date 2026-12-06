@@ -184,7 +184,8 @@ After that, recipient and sender Chat answers 409 `already_closed`, and
 `chat_writable` and `chat_open` are false. No change is emitted at the
 deadline. A person Chat entry written after the message closed carries
 `chat_window` `{closes_at_ms, minutes_left}` on the sender's Agent feed,
-delivery baseline and entry reads. A targeted agent reply sets `notify_person_id` to
+delivery baseline and entry reads; `minutes_left` counts from the entry's
+own `at_ms`, rounded up and at least 0. A targeted agent reply sets `notify_person_id` to
 one active participant; all active participants receive the same entry and
 only the selected participant receives an alert. Standard replies use
 regular eligibility for all active recipients.

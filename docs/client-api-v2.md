@@ -798,7 +798,8 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   once their 10 minutes have passed. `Chat.available` does not change when
   Chat closes. A person Chat entry written after the item became terminal
   carries `chat_window` on agent reads (feed batch and SSE, and entry
-  reads), so the agent knows how long Chat stays open.
+  reads), so the agent knows how long Chat stays open. Its `minutes_left`
+  counts from the entry's own `at_ms`, so a replay carries the same value.
   On an item sent without a conversation (`Chat.available: false`), a reply
   is `400 unsupported`. `404` is only for items the person cannot see.
 - **Person Chat delivery.** `delivered` records Server service under §9.3.
@@ -1320,7 +1321,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "delivery": { "$ref": "#/$defs/AgentDelivery" },
         "chat_window": {
           "type": "object",
-          "description": "On a person Chat entry written after the item became terminal: closes_at_ms is when Chat closes; minutes_left is the whole minutes remaining when the entry is served, rounded up and at least 0. On the Agent feed (batch and SSE) and entry reads.",
+          "description": "On a person Chat entry written after the item became terminal: closes_at_ms is when Chat closes; minutes_left is the whole minutes from the entry's own at_ms to closes_at_ms, rounded up and at least 0, so every delivery and replay carries the same value; live consumers count down from closes_at_ms. On the Agent feed (batch and SSE) and entry reads.",
           "required": ["closes_at_ms", "minutes_left"],
           "properties": {
             "closes_at_ms": { "$ref": "#/$defs/TimeMs" },

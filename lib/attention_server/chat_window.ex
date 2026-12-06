@@ -46,15 +46,16 @@ defmodule AttentionServer.ChatWindow do
 
   @doc """
   The `chat_window` an agent sees on a person Chat entry written after the item
-  closed: its deadline and the whole minutes left, rounded up and at least 0.
-  Nil for an entry written while the item was open.
+  closed: its deadline and the whole minutes from the entry's own time to it,
+  rounded up and at least 0, so every delivery and replay is identical. Nil for
+  an entry written while the item was open.
   """
-  def entry_window(terminal_at, entry_at, now)
+  def entry_window(terminal_at, entry_at)
       when is_integer(terminal_at) and is_integer(entry_at) and entry_at >= terminal_at do
     closes_at = closes_at(terminal_at)
-    left = max(closes_at - now, 0)
+    left = max(closes_at - entry_at, 0)
     %{"closes_at_ms" => closes_at, "minutes_left" => div(left + 59_999, 60_000)}
   end
 
-  def entry_window(_terminal_at, _entry_at, _now), do: nil
+  def entry_window(_terminal_at, _entry_at), do: nil
 end

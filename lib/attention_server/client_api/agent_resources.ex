@@ -194,7 +194,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
         end
 
     with %{terminal: %{at: terminal_at}} <- record,
-         %{} = window <- ChatWindow.entry_window(terminal_at, entry["at_ms"], ChatWindow.now()) do
+         %{} = window <- ChatWindow.entry_window(terminal_at, entry["at_ms"]) do
       Map.put(entry, "chat_window", window)
     else
       _ -> entry
