@@ -102,7 +102,7 @@ defmodule AttentionServer.ConnectorGrants do
         :provision,
         nil,
         %{"account_ref" => account, "grant_id" => id} = body,
-        _now
+        now
       )
       when map_size(body) in [2, 3] and is_binary(account) do
     with true <- (map_size(body) == 2 or is_binary(body["label"])) || {:error, :invalid_request},

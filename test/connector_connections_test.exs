@@ -135,19 +135,17 @@ defmodule AttentionServer.ConnectorConnectionsTest do
 
   test "a grant provisioned before connections gets its connection on first use", ctx do
     %{port: port, relay: relay, person: person} = ctx
-    binding = %{"account_ref" => "connector-account", "grant_id" => @grant}
+    binding = %{"account_ref" => "connector-account", "grant_id" => @grant, "label" => "Claude"}
     assert {200, _} = request(port, "POST", "/connector-grants", binding)
     key = ConnectorGrants.connection_key(@grant)
+    assert {:ok, ^person, ^key} = Relay.connector_principal(relay, @grant)
 
     # The previous release stored the grant alone.
-    :sys.replace_state(relay, fn state ->
-      engine = state.store.engine
-      engine = %{engine | devices: Map.delete(engine.devices, key)}
-      %{state | store: %{state.store | engine: engine}}
-    end)
+    earlier = %{engine(relay) | devices: Map.delete(engine(relay).devices, key)}
 
-    assert {:ok, ^person, ^key} = Relay.connector_principal(relay, @grant)
-    assert %{"connector_grant" => @grant, revoked: false} = engine(relay).devices[key]
+    assert {:ok, next} = ConnectorGrants.ensure_connection(earlier, @grant, 1)
+    assert %{"connector_grant" => @grant, "agent_connection" => true, label: "Claude", revoked: false} =
+             next.devices[key]
   end
 
   defp engine(relay), do: :sys.get_state(relay).store.engine

@@ -1601,9 +1601,14 @@ defmodule AttentionServer.Relay do
 
           nil ->
             {next, result, touched} =
-              Engine.with_touches(engine, &ConnectorGrants.ensure_connection(&1, id, state.clock.()))
+              Engine.with_touches(engine, fn engine ->
+                case ConnectorGrants.ensure_connection(engine, id, state.clock.()) do
+                  {:ok, next} -> {next, :ok}
+                  error -> {engine, error}
+                end
+              end)
 
-            with {:ok, _} <- result,
+            with :ok <- result,
                  next = if(state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next),
                  {:ok, store} <-
                    commit(state.store, next, %{person: person, actor: "hosted_component", action: "connector_connection"}) do
