@@ -84,6 +84,43 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ ~s(<div class="account">Dana</div>)
   end
 
+  test "Hosted Devices leads with iPhone sign-in and keeps invitations secondary" do
+    url = "https://testflight.apple.com/join/example"
+    html = DashboardView.devices("Dana", [], [], nil, hosted: true, testflight_url: url)
+
+    assert html =~ "<h2>Add your iPhone</h2>"
+    assert html =~ ~s(<a href="#{url}">Install the Harklight iPhone app with TestFlight</a>, then sign in with your Harklight account.)
+    assert html =~ ~s(one-tap setup link in <a href="/account/setup#phone">Setup</a>)
+    assert html =~ "The iPhone app is optional."
+    assert html =~ ~s(Harklight works in <a href="/app/">Harklight Web</a>.)
+    assert html =~ "<summary>Add a device without signing in</summary>"
+    assert html =~ ~s(<button class="button" type="submit">Create invitation</button>)
+    refute html =~ "compatible"
+    refute html =~ "<h2>Connect a device</h2>"
+
+    [phone, fallback] = String.split(html, "<summary>Add a device without signing in</summary>")
+    assert phone =~ "Add your iPhone"
+    assert fallback =~ "Review exact request"
+  end
+
+  test "Hosted agent-only Devices still offers iPhone sign-in" do
+    html = DashboardView.devices("Dana", [], [], nil, hosted: true, agent_enrollment_only: true)
+
+    assert html =~ "Install the Harklight iPhone app, then sign in with your Harklight account."
+    assert html =~ "<h2>Connect an agent</h2>"
+    refute html =~ "Add a device without signing in"
+  end
+
+  test "self-hosted Devices keeps the invitation path without Hosted links" do
+    html = DashboardView.devices("Dana", [], [])
+
+    assert html =~ "<h2>Connect a device</h2>"
+    assert html =~ "Your server administrator can tell you where to get it."
+    refute html =~ "/account/setup"
+    refute html =~ "Add your iPhone"
+    refute html =~ "compatible"
+  end
+
   test "retained request identity offers recovery through the ordinary Create action" do
     html = DashboardView.devices("Dana", [], [])
 
