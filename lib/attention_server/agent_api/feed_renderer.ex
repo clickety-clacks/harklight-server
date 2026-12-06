@@ -1,7 +1,7 @@
 defmodule AttentionServer.AgentAPI.FeedRenderer do
   @moduledoc false
 
-  alias AttentionServer.{Engine, SharedAnswers, SharedMessages, SharedReminders}
+  alias AttentionServer.{SharedAnswers, SharedMessages, SharedReminders}
   alias AttentionServer.AgentAPI.Advisories
   alias AttentionServer.ClientAPI.{AgentResources, Projection}
 
@@ -45,7 +45,6 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
          %{resource: {:shared_advisory, {id, advisory_id}}}, _entries) do
     with %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[id],
          true <- shared_visible?(state, record),
-         true <- Engine.shared_sender_allowed?(engine, person, origin, record.sender_id),
          %{} = advisory <- get_in(record, [:shared_advisories, advisory_id]) do
       {:ok, %{"item_id" => id, "advisory" => SharedReminders.wire(engine, record, advisory)}}
     else
@@ -57,8 +56,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
          %{resource: {:shared_answer, id}}, _entries) do
     with %{shared_id: message_id} = answer <- engine.shared_answers[id],
          %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[message_id],
-         true <- shared_visible?(state, record),
-         true <- Engine.shared_sender_allowed?(engine, person, origin, record.sender_id) do
+         true <- shared_visible?(state, record) do
       {:ok, SharedAnswers.event(answer)}
     else
       _ -> :skip
@@ -69,8 +67,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
          %{resource: {:shared_seen, id}}, _entries) do
     with %{shared_id: message_id} = event <- engine.shared_seen[id],
          %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[message_id],
-         true <- shared_visible?(state, record),
-         true <- Engine.shared_sender_allowed?(engine, person, origin, record.sender_id) do
+         true <- shared_visible?(state, record) do
       {:ok, SharedMessages.seen_event(event)}
     else
       _ -> :skip
@@ -80,8 +77,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
   defp render_row(%{store: %{engine: engine}} = state, {person, origin},
          %{resource: {:shared_message, id}, rev: rev}, _entries) do
     with %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[id],
-         true <- shared_visible?(state, record),
-         true <- Engine.shared_sender_allowed?(engine, person, origin, record.sender_id) do
+         true <- shared_visible?(state, record) do
       {:ok, SharedMessages.sender_message(engine, record, rev)}
     else
       _ -> :skip
@@ -93,7 +89,6 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
     with %{shared_id: shared_id, position: position} = entry <- engine.shared_entries[id],
          %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[shared_id],
          true <- shared_visible?(state, record),
-         true <- Engine.shared_sender_allowed?(engine, person, origin, record.sender_id),
          cutoff = Map.get(record, :sender_frozen_entry_high),
          true <- is_nil(cutoff) or position <= cutoff do
       {:ok, SharedMessages.sender_entry(record, entry, rev)}

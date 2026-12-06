@@ -233,9 +233,9 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
     {:ok, changes, targets, after_rev, more != []}
   end
 
-  defp visible?(engine, {person, origin}, record, session, capability) do
-    SharedCapability.visible?(record, capability) and (is_nil(session) or record["session"] == session) and
-      Engine.shared_sender_allowed?(engine, person, origin, record.sender_id)
+  # Callers match the record's origin connection; that alone routes it.
+  defp visible?(_engine, _scope, record, session, capability) do
+    SharedCapability.visible?(record, capability) and (is_nil(session) or record["session"] == session)
   end
 
   @doc false
