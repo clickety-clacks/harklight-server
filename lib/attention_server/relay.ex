@@ -34,6 +34,8 @@ defmodule AttentionServer.Relay do
     DeviceMigration,
     DeviceProof,
     Engine,
+    GuidedJoin,
+    HostedDevices,
     Message,
     NativeSignIn,
     JevClient,
@@ -378,6 +380,33 @@ defmodule AttentionServer.Relay do
 
   def hosted_notice(server, person, request),
     do: GenServer.call(server, {:hosted_notice, person, request}, :infinity)
+
+  @doc """
+  Devices for a Hosted person over the Hosted loopback listener, acting as
+  that person's account owner with the server-held owner key. The same checks
+  the dashboard applies to the person's own devices; see
+  `docs/hosted-devices-api.md`.
+  """
+  def hosted_connections(server, person, include_removed?),
+    do: GenServer.call(server, {:hosted_connections, person, include_removed?}, :infinity)
+
+  def hosted_pending_decision(server, person, code, action, key, deadline, name \\ nil)
+      when action in [:approve, :decline],
+      do:
+        GenServer.call(
+          server,
+          {:hosted_pending_decision, person, code, action, key, deadline, name},
+          :infinity
+        )
+
+  def hosted_connection_remove(server, person, id),
+    do: GenServer.call(server, {:hosted_connection_remove, person, id}, :infinity)
+
+  def hosted_connection_rename(server, person, id, name),
+    do: GenServer.call(server, {:hosted_connection_rename, person, id, name}, :infinity)
+
+  def hosted_invitation(server, person, kind, request_id),
+    do: GenServer.call(server, {:hosted_invitation, person, kind, request_id}, :infinity)
 
   def hosted_set_algorithm(server, person, algorithm),
     do: GenServer.call(server, {:hosted_set_algorithm, person, algorithm}, :infinity)
@@ -1708,6 +1737,130 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_call({:hosted_notice, _person, _request}, _from, state),
     do: {:reply, {:error, :unknown_person}, state}
+
+  defp dispatch_call({:hosted_connections, person, include_removed?}, _from, state) do
+    engine = state.store.engine
+
+    if is_binary(Engine.hosted_owner_key(engine, person)) do
+      pending =
+        engine.pending_enrollments
+        |> Enum.filter(fn {code, item} ->
+          item.state == :pending and hosted_pending_visible?(state, person, code, item)
+        end)
+        |> Enum.sort_by(&elem(&1, 0))
+        |> Enum.map(fn {code, item} -> HostedDevices.pending_row(code, item) end)
+
+      connections =
+        HostedDevices.connections(engine, person, hosted_native_sessions(state, person), include_removed?)
+
+      {:reply, {:ok, %{"connections" => connections, "pending" => pending}}, state}
+    else
+      {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  defp dispatch_call({:hosted_pending_decision, person, code, action, key, deadline, name}, from, state) do
+    engine = state.store.engine
+    owner = Engine.hosted_owner_key(engine, person)
+
+    item =
+      if is_binary(code),
+        do: Map.get(engine.pending_enrollments, code) || Map.get(engine.pending_history, code)
+
+    cond do
+      not is_binary(owner) or is_nil(item) or not hosted_pending_visible?(state, person, code, item) ->
+        {:reply, {:error, :not_found}, state}
+
+      item.state == :expired ->
+        {:reply, {:error, :expired}, state}
+
+      item.key != key or item.expires_at != deadline ->
+        {:reply, {:error, :request_changed}, state}
+
+      action == :approve and item.state in [:pending, :approved] ->
+        request = {:owner_pending_approve, person, owner, code, key, deadline, [], name}
+
+        case dispatch_call(request, from, state) do
+          {:reply, {:ok, device_key}, next} ->
+            sessions = hosted_native_sessions(next, person)
+            row = HostedDevices.connection(next.store.engine, person, device_key, sessions)
+            {:reply, {:ok, row}, next}
+
+          {:reply, {:error, reason}, next} ->
+            {:reply, {:error, hosted_decision_error(reason)}, next}
+        end
+
+      action == :decline and item.state == :pending ->
+        case dispatch_call({:owner_pending_decline, person, owner, code, key, deadline}, from, state) do
+          {:reply, :ok, next} -> {:reply, :ok, next}
+          {:reply, {:error, reason}, next} -> {:reply, {:error, hosted_decision_error(reason)}, next}
+        end
+
+      true ->
+        {:reply, {:error, :request_changed}, state}
+    end
+  end
+
+  defp dispatch_call({:hosted_connection_remove, person, id}, from, state) do
+    engine = state.store.engine
+    owner = Engine.hosted_owner_key(engine, person)
+
+    case is_binary(owner) && HostedDevices.lookup(engine, person, id) do
+      {_, %{revoked: true}} -> {:reply, :ok, state}
+      {:device, _} -> dispatch_call({:owner_revoke_device, person, owner, id}, from, state)
+      {:connector, _} -> dispatch_call({:connector_grant, :revoke, id, nil}, from, state)
+      _ -> {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  defp dispatch_call({:hosted_connection_rename, person, id, name}, _from, state) do
+    engine = state.store.engine
+
+    with true <- is_binary(Engine.hosted_owner_key(engine, person)) || {:error, :not_found},
+         {:ok, name} <- HostedDevices.normalize_name(name) |> invalid_name(),
+         {:ok, next} <- HostedDevices.rename(engine, person, id, name) do
+      if next == engine do
+        {:reply, {:ok, hosted_connection_row(state, person, id)}, state}
+      else
+        case commit(state.store, next, %{
+               person: person,
+               actor: "hosted_component",
+               action: "hosted_connection_rename"
+             }) do
+          {:ok, store} ->
+            next_state = %{state | store: store}
+            {:reply, {:ok, hosted_connection_row(next_state, person, id)}, next_state}
+
+          _ ->
+            {:reply, {:error, :storage_unavailable}, state}
+        end
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp dispatch_call({:hosted_invitation, person, kind, request_id}, from, state) do
+    owner = Engine.hosted_owner_key(state.store.engine, person)
+    origin = state.dashboard_origin
+
+    cond do
+      not is_binary(owner) ->
+        {:reply, {:error, :not_found}, state}
+
+      not (is_binary(origin) and String.starts_with?(origin, "https://")) ->
+        {:reply, {:error, :bridge_unavailable}, state}
+
+      true ->
+        case dispatch_call({:owner_invite_create, person, owner, request_id}, from, state) do
+          {:reply, {:ok, invitation}, next} ->
+            {:reply, {:ok, hosted_invitation_response(invitation, kind, origin)}, next}
+
+          other ->
+            other
+        end
+    end
+  end
 
   defp dispatch_call({:hosted_set_algorithm, person, algorithm}, _from, state) do
     case set_hosted_algorithm(state, person, algorithm) do
@@ -4336,6 +4489,52 @@ defmodule AttentionServer.Relay do
   end
 
   defp authorize_enrollment_account(_state, _person, _code), do: :ok
+
+  # A pending request, or its receipt, that this Hosted person may decide: the
+  # same checks the dashboard's approval applies.
+  defp hosted_pending_visible?(state, person, code, item) do
+    (is_nil(Map.get(item, :person)) or item.person == person) and
+      authorize_enrollment_account(state, person, code) == :ok and
+      authorize_enrollment_kind(state, code) == :ok
+  end
+
+  defp hosted_decision_error(reason) when reason in [:not_found, :forbidden], do: :not_found
+  defp hosted_decision_error(:expired), do: :expired
+  defp hosted_decision_error(:storage_unavailable), do: :storage_unavailable
+  defp hosted_decision_error(_closed_or_changed), do: :request_changed
+
+  defp invalid_name(:error), do: {:error, :invalid_name}
+  defp invalid_name(ok), do: ok
+
+  defp hosted_connection_row(state, person, id),
+    do: HostedDevices.connection(state.store.engine, person, id, hosted_native_sessions(state, person))
+
+  # When each of the person's native (iPhone app) devices signed in.
+  defp hosted_native_sessions(%{store: %{auth_schema: %{}, db: db}}, person) when not is_nil(db) do
+    case NativeSignIn.signed_in_devices(db, person) do
+      {:ok, sessions} -> sessions
+      _ -> %{}
+    end
+  end
+
+  defp hosted_native_sessions(_state, _person), do: %{}
+
+  # The values the dashboard's "Invitation ready" page shows.
+  defp hosted_invitation_response(invitation, kind, origin) do
+    join_url = invitation["join_url"]
+
+    response = %{
+      "kind" => kind,
+      "join_url" => join_url,
+      "tappable_url" => GuidedJoin.bridge_link(origin, invitation["invite_token"]),
+      "expires_at_ms" => invitation["expires_at"],
+      "server_name" => invitation["server_name"]
+    }
+
+    if kind == "agent",
+      do: Map.put(response, "setup_command", "harklight-agent setup '#{join_url}'"),
+      else: response
+  end
 
   # After S1 a phone or other person device signs in; only agent
   # connections are approved by the owner.
