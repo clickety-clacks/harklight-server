@@ -113,6 +113,7 @@ defmodule AttentionServer.Server do
         feature_flags_path: Keyword.get(opts, :feature_flags_path),
         shared_messages: Keyword.get(opts, :shared_messages, false),
         groups: Keyword.get(opts, :groups, false),
+        agent_fixture_mode: Keyword.get(opts, :agent_fixture_mode, false),
         upload_cap: upload_cap
       ]
 
