@@ -19,9 +19,9 @@ connected through `harklight-agent setup`: `search` replaces `agent search`,
 - **Refuse invalid `answer_ui` screens:** `/v2` agent send and revise routes
   (including shared sends and revisions) now refuse an invalid
   `attention-client.ui/1` `answer_ui` payload with `400 invalid_field`
-  (`field: "answer_ui"`, `code: "answer_ui_invalid"`) and the exact validation
-  reason instead of silently falling back to a plain Reply box. An omitted
-  `illustrations` member defaults to `[]`.
+  (`field: "answer_ui"`, `reason: "answer_ui_invalid"`, with `message`
+  carrying the exact validation detail) instead of silently falling back to a
+  plain Reply box. An omitted `illustrations` member defaults to `[]`.
 
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
 migration. Existing SQLite and PostgreSQL schemas are unchanged: historical
