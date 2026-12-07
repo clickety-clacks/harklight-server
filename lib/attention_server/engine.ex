@@ -2832,7 +2832,8 @@ defmodule AttentionServer.Engine do
     put_row(engine, :events, {person, seq}, updated)
   end
 
-  defp principal(engine, key) do
+  @doc false
+  def principal(engine, key) do
     case Map.get(engine.devices, key) do
       %{person: person, revoked: false} ->
         {:ok, %{person: person, key: key, kind: :device}}

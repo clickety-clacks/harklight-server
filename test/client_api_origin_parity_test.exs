@@ -766,7 +766,7 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert {:ok, _} =
              Relay.fixture_agent_answer(ctx.relay, agent, %{
                "type" => "answer",
-               "op_id" => op_key(n),
+               "op_id" => op(n),
                "sender_id" => sender,
                "message_id" => message_id,
                "acceptance_seq" => seq,
