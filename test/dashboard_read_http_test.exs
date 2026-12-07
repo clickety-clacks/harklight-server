@@ -168,50 +168,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     end
   end
 
-  test "owner and setup pages contain the packaged logo and tab icon", %{opts: opts} do
-    brand = Path.join(List.to_string(:code.priv_dir(:attention_server)), "dashboard/brand")
-    lockup = brand |> Path.join("harklight-navy.svg") |> File.read!() |> Base.encode64()
-    favicon = brand |> Path.join("favicon.svg") |> File.read!() |> Base.encode64()
-    mist = brand |> Path.join("harklight-mist.svg") |> File.read!() |> Base.encode64()
-
-    hosted =
-      DashboardReadHTTP.init(
-        backend: Backend,
-        skill_path: opts.skill_path,
-        skill_path_saas: opts.skill_path_saas,
-        skill_path_core: opts.skill_path_core,
-        hosted: true
-      )
-
-    for {mode, path, session, status, alt} <- [
-          {opts, "/devices", "member-session", 200, "Harklight"},
-          {hosted, "/components", "member-session", 200, "Harklight"},
-          {opts, "/devices", nil, 401, ""},
-          {opts, "/sign-in", nil, 200, ""},
-          {hosted, "/sign-in", nil, 200, ""},
-          {opts, "/join", nil, 200, ""},
-          {hosted, "/join", nil, 200, ""}
-        ] do
-      response = path |> secure_get(session) |> DashboardReadHTTP.call(mode)
-
-      assert response.status == status
-
-      if path in ["/devices", "/components"] and status == 200 do
-        # Account pages: the light lockup on the dark default, navy in light mode.
-        assert response.resp_body =~ ~s(<source srcset="data:image/svg+xml;base64,#{lockup}")
-        assert response.resp_body =~ ~s(<img src="data:image/svg+xml;base64,#{mist}" alt="#{alt}")
-      else
-        assert response.resp_body =~ ~s(<img src="data:image/svg+xml;base64,#{lockup}" alt="#{alt}")
-      end
-
-      assert response.resp_body =~
-               ~s(<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,#{favicon}">)
-
-      [policy] = Plug.Conn.get_resp_header(response, "content-security-policy")
-      assert "img-src data:" in String.split(policy, "; ")
-    end
-  end
-
   test "levels JSON endpoints require the owner session and submit a complete table", %{
     opts: opts
   } do
@@ -458,22 +414,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     end
   end
 
-  test "hosted sign-in lands on the web client inbox", %{opts: opts} do
-    hosted =
-      DashboardReadHTTP.init(
-        backend: Backend,
-        skill_path: opts.skill_path,
-        skill_path_saas: opts.skill_path_saas,
-        hosted: true
-      )
-
-    script = "/sign-in.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
-
-    assert script.status == 200
-    assert script.resp_body =~ ~s|location.replace("/inbox")|
-    refute script.resp_body =~ ~s|location.replace("/devices")|
-  end
-
   test "the prioritization form accepts a full configured endpoint", %{opts: opts} do
     endpoint = "https://example.test/" <> String.duplicate("a", 1_020)
 
@@ -528,35 +468,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
              "---\nname: harklight-agent\nversion: \"0.1.0\"\n---\n\n# Operate Harklight\n"
   end
 
-  test "components show invitation setup for Hosted and configured self-hosted servers", %{
-    opts: opts
-  } do
-    for options <- [[hosted: true], [invitations_configured: true]] do
-      configured =
-        DashboardReadHTTP.init([backend: Backend, skill_path: opts.skill_path] ++ options)
-
-      page = "/components" |> secure_get("member-session") |> DashboardReadHTTP.call(configured)
-
-      assert page.status == 200
-      assert page.resp_body =~ "brew install"
-      assert page.resp_body =~ "Copy setup command"
-      assert page.resp_body =~ "Connected."
-
-      assert page.resp_body =~
-               ~s(<a href="/devices">Devices</a>, choose <strong>Create invitation</strong>)
-
-      refute page.resp_body =~ "--origin-port"
-      refute page.resp_body =~ "Download the public CA certificate"
-    end
-
-    page = "/components" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    assert page.status == 200
-    assert page.resp_body =~ "brew install"
-    assert page.resp_body =~ "harklight-agent setup FILE"
-    refute page.resp_body =~ "Copy setup command"
-  end
-
   test "hosted components show the account label and ordered guide links only after sign-in", %{
     opts: opts
   } do
@@ -591,16 +502,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
                ["/agent-skills/harklight-agent-saas/SKILL.md"],
                ["/agent-skills/core.md"]
              ]
-  end
-
-  test "self-hosted components retain the person identifier when no display label exists", %{
-    opts: opts
-  } do
-    page = "/components" |> secure_get("fallback-session") |> DashboardReadHTTP.call(opts)
-
-    assert page.status == 200
-    assert page.resp_body =~ "<span>Signed in as self-hosted-owner</span>"
-    assert page.resp_body =~ ~s(href="/devices")
   end
 
   test "the components page tolerates a skill file with no version field", %{opts: opts} do

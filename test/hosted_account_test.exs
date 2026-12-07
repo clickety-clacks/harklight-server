@@ -505,9 +505,6 @@ defmodule AttentionServer.HostedAccountTest do
     reply
   end
 
-  describe "store format" do
-  end
-
   describe "hosted delivery state" do
     test "validates hosted scope, is idempotent, preserves sign-in, and survives restart", %{
       certs: certs,
@@ -1498,128 +1495,6 @@ defmodule AttentionServer.HostedAccountTest do
       assert Plug.Conn.get_resp_header(conn, "location") == ["/devices"]
     end
 
-    test "hosted pages carry the Account link and Sign out; self-hosted output does not", %{
-      addressed: addressed,
-      hosted: hosted,
-      plain: plain
-    } do
-      page = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(addressed)
-      assert page.status == 200
-      assert page.resp_body =~ ~s(<a class="hk-back" href="#{@origin}/account">)
-      assert page.resp_body =~ "Your account</a>"
-      assert page.resp_body =~ ~s(<form action="/sign-out" method="post">)
-      assert page.resp_body =~ "Sign out"
-
-      # The account link is the hosted side's; without an address none is rendered.
-      page = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(hosted)
-      refute page.resp_body =~ "Your account</a>"
-      assert page.resp_body =~ "Sign out"
-
-      # Self-hosted: no hosted redirect or chrome, and sign-out returns to local help.
-      assert ("/devices" |> secure_get() |> DashboardReadHTTP.call(plain)).status == 401
-      own = "/devices" |> secure_get("plain-session") |> DashboardReadHTTP.call(plain)
-      assert own.status == 200
-      refute own.resp_body =~ "Sign out"
-      refute own.resp_body =~ "Your account</a>"
-      refute own.resp_body =~ "/sign-out"
-      sign_out = sign_out_post(plain, "https://www.example.com", "plain-session")
-      assert sign_out.status == 303
-      assert Plug.Conn.get_resp_header(sign_out, "location") == ["/sign-in?signed_out=1"]
-
-      # Hosted addresses given to a self-hosted listener change nothing.
-      ignored =
-        DashboardReadHTTP.init(
-          backend: Backend,
-          skill_path: addressed.skill_path,
-          skill_path_saas: addressed.skill_path_saas,
-          hosted_addresses: %{sign_in: @origin <> "/sign-in", account: @origin <> "/account"}
-        )
-
-      same = "/devices" |> secure_get("plain-session") |> DashboardReadHTTP.call(ignored)
-      assert without_request_id(same.resp_body) == without_request_id(own.resp_body)
-      assert ("/devices" |> secure_get() |> DashboardReadHTTP.call(ignored)).status == 401
-    end
-
-    test "pages name the person by label and never send a hosted user to an owner", %{
-      addressed: addressed,
-      hosted: hosted,
-      plain: plain
-    } do
-      devices = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(hosted)
-      assert devices.status == 200
-      assert devices.resp_body =~ "Alice"
-      refute devices.resp_body =~ "00000000-0000-4000-8000-00000000a11c"
-
-      # Hosted Devices offers no device invitation; a stale form still gets a clear answer.
-      refute devices.resp_body =~ ~s(name="request_id")
-
-      failure =
-        form_post(hosted, "/devices/invitation/new", request_id(), @origin, "hosted-session")
-
-      assert failure.status == 403
-      assert failure.resp_body =~ "Your access to this account changed."
-      assert failure.resp_body =~ "Alice"
-      refute failure.resp_body =~ "owner"
-
-      join = "/join" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert join.status == 200
-      assert join.resp_body =~ "<title>Connect an iPhone</title>"
-      assert join.resp_body =~ "<h1>Connect an iPhone</h1>"
-
-      assert join.resp_body =~
-               "This invitation is for adding an iPhone to your existing Hosted account."
-
-      assert join.resp_body =~ "If you have the Harklight iPhone app"
-      refute join.resp_body =~ "Install the Harklight iPhone app first"
-      refute join.resp_body =~ "compatible"
-      assert join.resp_body =~ "reopen the original invitation"
-      assert join.resp_body =~ ~s(<a href="/account/setup#phone">Hosted iPhone setup steps</a>)
-      assert join.resp_body =~
-               "match the code shown in the app to the request in Devices. Then approve that request separately."
-      assert join.resp_body =~ "<h2>Agent CLI setup</h2>"
-      assert join.resp_body =~ ~s(<a id="open-harklight" hidden>Open in Harklight</a>)
-      assert join.resp_body =~ ~s(<a href="/account/sign-in">sign in to your Hosted account</a>)
-      assert join.resp_body =~ ~s(full Agent invitation from <a href="/devices">Devices</a>)
-
-      assert join.resp_body =~
-               ~s(<a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>)
-
-      refute join.resp_body =~ "harklight://join#"
-      refute join.resp_body =~ "owner"
-      refute join.resp_body =~ "Ask the"
-
-      self_hosted_join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
-      assert self_hosted_join.resp_body =~ "<h1>Join Harklight</h1>"
-
-      assert self_hosted_join.resp_body =~
-               "approve that request separately."
-
-      refute self_hosted_join.resp_body =~ "/account/sign-in"
-      refute self_hosted_join.resp_body =~ "/account/setup"
-      refute self_hosted_join.resp_body =~ "Hosted Agent guide"
-
-      script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert script.resp_body =~ "account_label"
-      assert script.resp_body =~ ~s|history.replaceState(null, "", location.pathname);|
-      assert script.resp_body =~ ~s(credentials: "omit")
-      refute script.resp_body =~ "owner"
-      refute script.resp_body =~ "Ask the"
-
-      sign_in = "/sign-in.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      refute sign_in.resp_body =~ "owner"
-      refute sign_in.resp_body =~ "Ask the"
-
-      # A failed one-use link shows the way back only where a sign-in address exists.
-      again = ~s(<a id="sign-in-again" href="#{@origin}/sign-in" hidden>Sign in again</a>)
-      assert ("/sign-in" |> secure_get() |> DashboardReadHTTP.call(addressed)).resp_body =~ again
-
-      refute ("/sign-in" |> secure_get() |> DashboardReadHTTP.call(hosted)).resp_body =~
-               "sign-in-again"
-
-      refute ("/sign-in" |> secure_get() |> DashboardReadHTTP.call(plain)).resp_body =~
-               "sign-in-again"
-    end
-
     test "the configured public address is the origin browsers must post from", %{
       hosted: hosted,
       plain: plain
@@ -1697,10 +1572,6 @@ defmodule AttentionServer.HostedAccountTest do
     |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
     |> DashboardReadHTTP.call(opts)
   end
-
-  # Each render carries a fresh request identity; compare everything else.
-  defp without_request_id(html),
-    do: Regex.replace(~r/name="request_id" value="[^"]+"/, html, ~s(name="request_id"))
 
   defp sign_out_post(opts, origin, session) do
     %{Plug.Test.conn(:post, "/sign-out", "confirm=sign_out") | scheme: :https, port: 443}

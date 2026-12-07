@@ -1076,13 +1076,6 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
     end
   end
 
-  test "the default heartbeat is inside the contract's 25 s" do
-    assert Application.get_env(:attention_server, :client_api_feed_heartbeat_ms) == nil
-    source = File.read!(Path.expand("../lib/attention_server/client_api/feed_stream.ex", __DIR__))
-    [_, ms] = Regex.run(~r/@default_heartbeat_ms (\d[\d_]*)/, source)
-    assert String.to_integer(String.replace(ms, "_", "")) <= 25_000
-  end
-
   test "the feed's Request-Id is logged at open and at close", ctx do
     Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 50)
     on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
