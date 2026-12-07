@@ -1,4 +1,4 @@
-# Harklight Server (unreleased)
+# Harklight Server v0.2.46
 
 The package no longer includes the `harklight agent` command (`mix
 attention.agent`), and the legacy owner-registered agent ("Granted Agent")
@@ -16,10 +16,19 @@ connected through `harklight-agent setup`: `search` replaces `agent search`,
   no longer accepted on the `/v2` device TLS listener (SQLite or PostgreSQL).
   Enrolled device certificates (including `harklight-agent setup` connections)
   and browser/native sessions are unchanged.
-- **Upgrade compatibility:** Existing SQLite and PostgreSQL schemas are
-  unchanged. Historical registered-agent records and answers in existing stores
-  remain readable and valid on upgrade without a data migration, while legacy
-  registered-agent keys can no longer authenticate.
+- **Refuse invalid `answer_ui` screens:** `/v2` agent send and revise routes
+  (including shared sends and revisions) now refuse an invalid
+  `attention-client.ui/1` `answer_ui` payload with `400 invalid_field`
+  (`field: "answer_ui"`, `code: "answer_ui_invalid"`) and the exact validation
+  reason instead of silently falling back to a plain Reply box. An omitted
+  `illustrations` member defaults to `[]`.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration. Existing SQLite and PostgreSQL schemas are unchanged: historical
+registered-agent records and answers in existing stores remain readable and
+valid on upgrade, while legacy registered-agent keys can no longer
+authenticate. Bundled Web is 0.2.14. Rolling back to 0.2.45 is a plain
+executable switch.
 
 # Harklight Server v0.2.45
 
