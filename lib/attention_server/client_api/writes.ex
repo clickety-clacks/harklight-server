@@ -1178,8 +1178,7 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   defp stored(_state, _person, nil, _digest, _who, _from), do: {:ok, nil}
 
-  defp stored(%{store: %{auth_schema: %{}, db: db}} = state, person, key, digest, who, from)
-       when not is_map(who) or not is_map_key(who, :kind) or who.kind != :agent do
+  defp stored(%{store: %{auth_schema: %{}, db: db}} = state, person, key, digest, who, from) do
     case Idempotency.lookup_retained(db, person, key) do
       {:ok, nil} ->
         stored_recent(state, person, key, digest, who, from)

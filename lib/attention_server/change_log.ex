@@ -573,15 +573,6 @@ defmodule AttentionServer.ChangeLog do
             do: {{:device, key}, :revoked}
       end
 
-    agents =
-      if old.agents === next.agents do
-        []
-      else
-        for {key, %{revoked: false}} <- old.agents,
-            not match?(%{revoked: false}, Map.get(next.agents, key)),
-            do: {{:agent, key}, :revoked}
-      end
-
     paused =
       if old.delivery_states === next.delivery_states do
         []
@@ -603,11 +594,11 @@ defmodule AttentionServer.ChangeLog do
             do: {{:owner, person}, :revoked}
       end
 
-    devices ++ agents ++ paused ++ owners
+    devices ++ paused ++ owners
   end
 
   @doc false
-  # `closings/2` from the touched device, agent, delivery state and owner rows.
+  # `closings/2` from the touched device, delivery state and owner rows.
   # Each group is in key order; `closings/2` follows map order, which is the
   # same for maps of up to 32 keys. Closing order carries no meaning.
   def closings_touched(%Engine{} = old, %Engine{} = next, %{touched: grouped}) do
@@ -618,12 +609,6 @@ defmodule AttentionServer.ChangeLog do
           match?(nil, Map.get(next.devices, key)) or
             Map.get(Map.get(next.devices, key, %{}), :revoked, false),
           do: {{:device, key}, :revoked}
-
-    agents =
-      for key <- Enum.sort(touched_rows(grouped, :agents)),
-          match?(%{revoked: false}, Map.get(old.agents, key)),
-          not match?(%{revoked: false}, Map.get(next.agents, key)),
-          do: {{:agent, key}, :revoked}
 
     paused =
       for person <- Enum.sort(touched_rows(grouped, :delivery_states)),
@@ -637,7 +622,7 @@ defmodule AttentionServer.ChangeLog do
           Map.get(next.owners, person) != owner,
           do: {{:owner, person}, :revoked}
 
-    devices ++ agents ++ paused ++ owners
+    devices ++ paused ++ owners
   end
 
   @doc """

@@ -2509,14 +2509,32 @@ defmodule AttentionServer.Relay do
     case Engine.fixture_agent_answer(state.store.engine, key, frame) do
       {:ok, next_engine, fields} ->
         person = get_in(state.store.engine.agents, [key, :person])
+        target = origin_feed_target_for_person(next_engine, person, frame)
 
         case commit(state.store, next_engine, %{
                person: person,
                actor: key,
                action: "agent_fixture_answer"
              }) do
-          {:ok, store} -> {:reply, {:ok, fields}, %{state | store: store}}
-          {:error, _, _} -> {:reply, {:error, :storage_unavailable}, state}
+          {:ok, store} ->
+            next_state =
+              record_origin_feed_change(
+                %{state | store: store},
+                state.store.engine,
+                next_engine,
+                target
+              )
+
+            next_state =
+              if pending_signature(state.store.engine, person) !=
+                   pending_signature(next_engine, person),
+                 do: pending_set_changed(next_state, person),
+                 else: next_state
+
+            {:reply, {:ok, fields}, next_state}
+
+          {:error, _, _} ->
+            {:reply, {:error, :storage_unavailable}, state}
         end
 
       {:error, reason, field, _terminal} ->
