@@ -1,11 +1,25 @@
 # Harklight Server (unreleased)
 
 The package no longer includes the `harklight agent` command (`mix
-attention.agent`). Use the separately released `harklight-agent` CLI, connected
-with `harklight-agent setup`: `search` replaces `agent search`, `item-get`
-replaces `agent get`, and `answer` replaces `agent answer` and `agent respond`.
-The Server's routes and agent registrations are unchanged; the owner CLI's
-`agent-register`, `agent-list` and `agent-revoke` remain.
+attention.agent`), and the legacy owner-registered agent ("Granted Agent")
+feature has been removed. Use the separately released `harklight-agent` CLI,
+connected through `harklight-agent setup`: `search` replaces `agent search`,
+`item-get` replaces `agent get`, and `answer` replaces `agent answer` and
+`agent respond`.
+
+- **Owner CLI and owner TLS:** `owner agent-register`, `owner agent-list` and
+  `owner agent-revoke` are removed, along with the `agent_register`,
+  `agent_grants_replace`, `agent_revoke` and `agent_list` owner TLS frames
+  (which now return `invalid_request`). The release installer no longer runs
+  the optional `owner agent-list` probe.
+- **Registered-agent authentication:** Legacy registered-agent certificates are
+  no longer accepted on the `/v2` device TLS listener (SQLite or PostgreSQL).
+  Enrolled device certificates (including `harklight-agent setup` connections)
+  and browser/native sessions are unchanged.
+- **Upgrade compatibility:** Existing SQLite and PostgreSQL schemas are
+  unchanged. Historical registered-agent records and answers in existing stores
+  remain readable and valid on upgrade without a data migration, while legacy
+  registered-agent keys can no longer authenticate.
 
 # Harklight Server v0.2.45
 

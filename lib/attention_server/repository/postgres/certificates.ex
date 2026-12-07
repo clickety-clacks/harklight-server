@@ -44,9 +44,6 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
 
   defp resolve_scope(key, mode, sql) do
     case Transaction.query(sql, [key, Attributes.key(1), Attributes.key(key)]) do
-      {:ok, %{rows: [[person, "agent" | _]]}} ->
-        {:ok, person, :agent, nil}
-
       {:ok, %{rows: [[person, "device", auth, roster, attributes, granted?, native?]]}} ->
         device(key, person, mode, auth, roster, agent_connection?(attributes, granted?), native?)
 

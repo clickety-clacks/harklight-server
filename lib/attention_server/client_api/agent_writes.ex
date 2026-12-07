@@ -49,7 +49,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     [
       {"POST", ["agent", "messages"], :send_message},
       {"PUT", ["agent", "messages", :item_id], :revise},
-      {"POST", ["agent", "messages", :item_id, "retract"], :retract, granted_agent: true},
+      {"POST", ["agent", "messages", :item_id, "retract"], :retract},
       {"POST", ["agent", "messages", :item_id, "lifecycle"], :lifecycle},
       {"POST", ["agent", "messages", :item_id, "chat", "close"], :chat_close},
       {"POST", ["agent", "messages", :item_id, "replies"], :reply},
@@ -287,7 +287,6 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     Idempotency.digest(conn.method, conn.path_info, %{"body" => body, "if_match" => precondition})
   end
 
-  defp write_principal(%{kind: :agent}, :retract), do: :ok
   defp write_principal(principal, _operation), do: Writes.device_only(principal)
 
   defp call(ctx, request),
@@ -935,11 +934,10 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp authorize(state, scope, operation \\ :other)
 
-  defp authorize(state, {person, agent}, operation) do
+  defp authorize(state, {person, agent}, _operation) do
     with true <- state.store.change_log,
-         {:ok, %{person: ^person, kind: kind}} <-
-           Engine.account_device_principal(state.store.engine, agent),
-         true <- kind == :device or (kind == :agent and operation == :retract) do
+         {:ok, %{person: ^person, kind: :device}} <-
+           Engine.principal(state.store.engine, agent) do
       if Engine.delivery_stopped?(state.store.engine, person),
         do: {:error, :account_paused},
         else: :ok

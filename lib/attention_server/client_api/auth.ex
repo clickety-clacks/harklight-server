@@ -6,8 +6,6 @@ defmodule AttentionServer.ClientAPI.Principal do
     native bearer. For a bearer, `session_id` is the lowercase hexadecimal
     session hash, and `pending` records whether certificate migration is
     awaiting activation.
-  - `kind: :agent` — an owner-registered agent on the device listener.
-    `key` is the enrolled agent key.
   - `kind: :browser` — a signed-in browser session on the web origin. `key` is
     the owner key the session was issued for, `session_id` the session's id
     (the raw session hash, as the Relay and the change log's closing notices
@@ -23,7 +21,7 @@ defmodule AttentionServer.ClientAPI.Principal do
 
   @type t :: %__MODULE__{
           person: String.t(),
-          kind: :device | :browser | :agent,
+          kind: :device | :browser,
           key: String.t(),
           session_id: binary() | nil,
           owner_revision: term(),
@@ -35,8 +33,8 @@ defmodule AttentionServer.ClientAPI.Auth do
   @moduledoc """
   The two client API authenticators. Both resolve to a `ClientAPI.Principal`.
 
-  - **Device listener**: enrolled device and owner-registered agent
-    certificates. Each request checks enrollment again.
+  - **Device listener**: enrolled device certificates. Each request checks
+    enrollment again.
   - **Browser**: the existing sign-in cookie session on the web origin. A
     missing, ended or expired session is refused. Writes also require the exact
     web origin, as the existing browser routes do.
@@ -75,13 +73,7 @@ defmodule AttentionServer.ClientAPI.Auth do
         {:ok, %Principal{person: person, kind: :device, key: key}}
 
       _ ->
-        case Relay.agent_identity(relay, key) do
-          {:ok, person, _id, _revision} ->
-            {:ok, %Principal{person: person, kind: :agent, key: key}}
-
-          _ ->
-            {:error, :unauthorized}
-        end
+        {:error, :unauthorized}
     end
   end
 

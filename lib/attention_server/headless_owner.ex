@@ -1,6 +1,6 @@
 defmodule AttentionServer.HeadlessOwner do
   @moduledoc """
-  Authenticated one-request owner tool protocol for device and agent management.
+  Authenticated one-request owner tool protocol for device management.
   The CLI displays exact target identity before explicit approval or replacement.
   """
 
@@ -112,24 +112,6 @@ defmodule AttentionServer.HeadlessOwner do
         "type" => "maintainer_revoke",
         "grant_id" => grant
       })
-
-  def register_agent(endpoint, certificate, key, person, id, fingerprint),
-    do:
-      request(endpoint, certificate, key, person, %{
-        "type" => "agent_register",
-        "agent_id" => id,
-        "key_fingerprint" => fingerprint
-      })
-
-  def revoke_agent(endpoint, certificate, key, person, fingerprint),
-    do:
-      request(endpoint, certificate, key, person, %{
-        "type" => "agent_revoke",
-        "key_fingerprint" => fingerprint
-      })
-
-  def list_agents(endpoint, certificate, key, person),
-    do: request(endpoint, certificate, key, person, %{"type" => "agent_list"})
 
   defp request(endpoint, certificate, key, person, fields) do
     frame = Map.merge(fields, %{"v" => 1, "person_id" => person})

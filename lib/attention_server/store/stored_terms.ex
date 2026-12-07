@@ -2,7 +2,6 @@ defmodule AttentionServer.Store.StoredTerms do
   @moduledoc false
 
   alias AttentionServer.{
-    AgentAccess,
     APNS,
     BounceDecision,
     BrowserSignIn,
@@ -26,7 +25,6 @@ defmodule AttentionServer.Store.StoredTerms do
           ConnectorGrants,
           DecimalToken,
           APNS,
-          AgentAccess,
           Message,
           Command
         ] do

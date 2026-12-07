@@ -1157,7 +1157,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `cursor_expired` | 410 | false | `after` is older than retention |
 | `grant_revoked` | 410 | false | Hosted loopback only: the `Harklight-Connector-Grant` named a revoked connector grant |
 | `payload_too_large` | 413 | false | Body or file over the limit (`too_large`, `upload_cap_exceeded`) |
-| `unsupported` | 400 | false | The server does not serve this here: push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a registered agent's answer |
+| `unsupported` | 400 | false | The server does not serve this here: push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a non-person answer (such as a default or historical agent answer) |
 | `internal_error` | 500 | false | An unexpected server fault during request handling, projection, or rendering. Includes `Request-Id` and has no `Retry-After`. |
 | `retry_later` | 503 | true | Load shedding, with `Retry-After` |
 | `storage_unavailable` | 503 | true | The store could not commit, with `Retry-After` |
@@ -1751,7 +1751,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
   and its complete attachment set atomically with the `If-Match` check.
   Other write routes accept upload handles only.
 - **Lifecycle and retract.** Lifecycle requires the item's originating key.
-  Any enrolled device or registered Granted Agent may retract an eligible
+  Any enrolled device may retract an eligible
   message in its authenticated account. Both routes stamp the time on the
   server. Lifecycle
   follows the existing transition rules. A repeat retraction under a new
@@ -1782,7 +1782,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
   A sessionless message answers `400 unsupported` before the answer-state
   check. Before an answer a session-bound item returns
   `409 not_answered`. A result follows a person's answer, including No
-  comment; after an answer by a registered agent it answers
+  comment; after a non-person answer (default or historical agent answer) it answers
   `400 unsupported` (addendum 8). `received` can advance to `applied` or
   `refused`.
   The first successful result marks the person's answer acted
@@ -1796,7 +1796,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
   receipt targets a person-authored chat turn of that item. A sessionless
   message answers `400 unsupported` before the answer-state check.
   An item with a session but without an answer gets `409 not_answered`
-  on its message receipt; after an answer by a registered agent the message
+  on its message receipt; after a non-person answer (default or historical agent answer) the message
   receipt answers `400 unsupported`, as a receipt follows a person's answer
   (addendum 8). Recording a handoff ensures Delivered first
   (`Engine.origin_ack2`). `not_handed`
@@ -2061,8 +2061,8 @@ attempt, authenticated origin and session filter.
 
 - With `page`, return `{rev, changes, next_page?}` using the same `rev`.
   `changes` contains pending person Chat as AgentEntry changes and pending
-  answers as SentMessage changes, whether answered by a person, a granted
-  agent, or the default. A sender's own close-out is excluded. A Chat turn is identified by its
+  answers as SentMessage changes, whether answered by a person, the default,
+  or a historical agent answer. A sender's own close-out is excluded. A Chat turn is identified by its
   `entry_id`. An answer is identified by origin, `item_id` and answer kind.
   An item accepts only one terminal answer. Pending enumeration excludes
   turns arriving above the fixed bound. A covered turn may render current
@@ -2092,7 +2092,7 @@ attempt, authenticated origin and session filter.
   server records a receipt, handoff, or action for that turn. A stream
   write can fail after Delivered is committed, so a fresh attempt can
   recover the same stable turn ID even when the stream's cursor expired.
-  Granted-agent and default answers record service on a baseline page or
+  Default (and historical agent) answers record service on a baseline page or
   JSON batch without creating person-visible Delivered evidence or adding
   a `delivery` member to their AgentTerminal. Selection for SSE leaves
   these answers pending. A fresh attempt excludes earlier baseline or
@@ -2138,7 +2138,7 @@ when present. Store the opaque token and its pinned revision before resuming.
 
 `read --session S --pending --resume T` serves that attempt's pages
 between `baseline` and `baseline_complete`. Retained pending person Chat
-and answers by a person, a granted agent, or the default are included,
+and answers by a person, the default, or historical agent answers are included,
 including retained turns on closed items. Rows have the same `kind`, `rev` and `data` projection as
 the feed. An answer is a message row with an answered terminal state.
 `pending:false` conveys receipt, action or an updated representation.
@@ -2302,7 +2302,7 @@ applied as well. Round 4 wins where rounds conflict:
 
 No questions are open.
 
-## Account message reads and Granted Agents
+## Account message reads
 
 Enrolled device certificates, including the ordinary Agent CLI enrollment,
 can list and read retained messages in their authenticated account through
@@ -2311,28 +2311,6 @@ record neither Seen nor Delivered and do not advance a subscription cursor.
 An exact message ID can be used without the sender. When it matches more
 than one item, choose the intended opaque item ID before reading or retracting
 a specific item.
-
-An agent registered by the person through owner registration uses its enrolled
-agent certificate on the device listener. Its client API principal is scoped
-to that person and agent. Registration grants it read and answer access to the
-person's items, whatever their sender label: sender names are friendly labels,
-not access control. Harklight's own notices stay unanswerable, recognised by
-their origin. Revoking or replacing the registration removes the access.
-
-| Request | Behavior |
-|---|---|
-| `GET /v2/inbox?limit=&page=` | The person's `InboxPage` in §4. |
-| `GET /v2/items/{item_id}`, `GET /v2/items/{item_id}/entries`, `GET /v2/items/{item_id}/revisions/{n}` | The person's item, entries or revision in §4. |
-| `GET /v2/changes?after=&limit=` | The person's batch or SSE change feed in §6. |
-| `GET /v2/search?q=&sender=&message_id=&state=&session=&limit=&page=` | `SearchPage`, described below. |
-| `GET /v2/files/{file_id}` | A retained attachment in the authenticated account. |
-| `POST /v2/agent/messages/{item_id}/retract` | The account retraction in §9.2. |
-| `POST /v2/items/{item_id}/answer` | The body, request revision precondition, idempotency and response in §5. One of Harklight's own notices answers `403 forbidden`. |
-
-Other routes answer `403 forbidden`. The usual account pause, request
-identifiers and error rules apply. Items and entries use the same shapes
-as client reads, rendered for the requesting agent. Device-only ephemeral
-events are unavailable to this principal.
 
 Account search can resolve an exact sender and stored message ID to the opaque
 `item_id`. Use that ID for item reads and answers. Submit answers with the
@@ -2343,7 +2321,7 @@ reports the person's change-log position. A replay is marked by
 
 ### Search
 
-Account-capable search includes the response header `Harklight-Account-Search: 1` for admitted device and Granted Agent requests.
+Account-capable search includes the response header `Harklight-Account-Search: 1` for admitted requests.
 
 `q` is an optional case-sensitive literal substring of any string value in
 the current message body, including strings nested inside arrays and objects.

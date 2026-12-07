@@ -14,7 +14,6 @@ defmodule AttentionServer.Engine do
 
   alias AttentionServer.{
     APNS,
-    AgentAccess,
     BrowserRecipient,
     BounceDecision,
     BouncePolicy,
@@ -1228,81 +1227,6 @@ defmodule AttentionServer.Engine do
       Enum.any?(engine.owners, fn {_person, owner} -> owner.key == key end)
   end
 
-  @doc "Enroll one separate service key under the authenticated person owner."
-  def owner_register_agent(engine, person, owner_key, id, key) do
-    with {:ok, _} <- owner_revision(engine, person, owner_key) do
-      cond do
-        not Message.uuid_v4?(id) or not hex_key?(key) ->
-          {:error, :invalid_agent}
-
-        principal_key_used?(engine, key) or pending_key_used?(engine, key) ->
-          {:error, :key_in_use}
-
-        Enum.any?(engine.agents, fn {_, agent} -> agent.person == person and agent.id == id end) ->
-          {:error, :id_in_use}
-
-        true ->
-          agent = %{
-            person: person,
-            id: id,
-            senders: MapSet.new(),
-            read_grants: MapSet.new(),
-            respond_grants: MapSet.new(),
-            grant_revision: 1,
-            granted_by: owner_key,
-            grant_history: [
-              grant_snapshot(1, owner_key, MapSet.new(), MapSet.new(), false, "register")
-            ],
-            revoked: false,
-            enrollment_revision: 1
-          }
-
-          {:ok, engine |> put_row(:agents, key, agent) |> record_agent_enrollment(person, "agent")}
-      end
-    end
-  end
-
-  defp pending_key_used?(engine, key) do
-    Enum.any?(engine.pending_enrollments, fn {_, item} -> item.key == key end) or
-      Enum.any?(engine.pending_history, fn {_, item} -> item.key == key end)
-  end
-
-  def owner_revoke_agent(engine, person, owner_key, key) do
-    with {:ok, _} <- owner_revision(engine, person, owner_key),
-         %{person: ^person} = agent <- Map.get(engine.agents, key) do
-      if agent.revoked do
-        {:ok, engine}
-      else
-        next_revision = agent.grant_revision + 1
-
-        updated = %{
-          agent
-          | revoked: true,
-            enrollment_revision: agent.enrollment_revision + 1,
-            grant_revision: next_revision,
-            granted_by: owner_key,
-            grant_history:
-              agent.grant_history ++
-                [
-                  grant_snapshot(
-                    next_revision,
-                    owner_key,
-                    agent.read_grants,
-                    agent.respond_grants,
-                    true,
-                    "revoke"
-                  )
-                ]
-        }
-
-        {:ok, put_row(engine, :agents, key, updated)}
-      end
-    else
-      {:error, :forbidden} -> {:error, :forbidden}
-      _ -> {:error, :not_found}
-    end
-  end
-
   defp grant_snapshot(revision, actor, read, respond, revoked, action) do
     %{
       revision: revision,
@@ -1313,102 +1237,6 @@ defmodule AttentionServer.Engine do
       action: action,
       at_ms: System.system_time(:millisecond)
     }
-  end
-
-  def owner_list_agents(engine, person, owner_key) do
-    with {:ok, _} <- owner_revision(engine, person, owner_key) do
-      agents =
-        for {key, %{person: ^person} = agent} <- engine.agents do
-          %{
-            "agent_id" => agent.id,
-            "key_fingerprint" => key,
-            "read_grants" => agent.read_grants |> MapSet.to_list() |> Enum.sort(),
-            "respond_grants" => agent.respond_grants |> MapSet.to_list() |> Enum.sort(),
-            "grant_revision" => agent.grant_revision,
-            "revoked" => agent.revoked,
-            "granted_by" => agent.granted_by
-          }
-        end
-
-      {:ok, Enum.sort_by(agents, & &1["agent_id"])}
-    end
-  end
-
-  def agent_identity(engine, key) do
-    case Map.get(engine.agents, key) do
-      %{person: person, id: id, revoked: false, enrollment_revision: revision} ->
-        {:ok, person, id, revision}
-
-      _ ->
-        {:error, :forbidden}
-    end
-  end
-
-  @doc false
-  def client_agent_answer(engine, key, frame, now) do
-    sender = frame["sender_id"]
-
-    with {:ok, %{person: person, id: id}} <- client_agent_answer_scope(engine, key, sender),
-         false <- AgentAccess.notice?(Map.get(engine.messages, {person, sender, frame["message_id"]})) do
-      actor = %{person: person, key: key, id: id, kind: :agent, request_at: now}
-
-      case frame["type"] do
-        "answer" ->
-          terminal(engine, actor, frame, true)
-
-        "answer_no_comment" ->
-          message_key = {person, sender, frame["message_id"]}
-          client_agent_no_comment(engine, actor, message_key, frame)
-      end
-    else
-      true -> failure("forbidden")
-      {:error, token} -> failure(Atom.to_string(token))
-    end
-  end
-
-  # Registration is the access decision: a registered agent may answer any of
-  # its person's open items, whatever the item's sender label says. Stored
-  # read and respond patterns are no longer consulted.
-  @doc false
-  def client_agent_answer_scope(engine, key, _sender) do
-    case Map.get(engine.agents, key) do
-      %{revoked: false} = agent -> {:ok, agent}
-      _ -> {:error, :unauthorized}
-    end
-  end
-
-  defp client_agent_no_comment(engine, actor, message_key, frame) do
-    op = frame["op_id"]
-    revision = frame["request_revision"]
-
-    case Map.fetch(engine.messages, message_key) do
-      {:ok, %{terminal: nil, revision: ^revision} = record} ->
-        commit_no_comment(
-          engine,
-          actor.person,
-          actor,
-          message_key,
-          record,
-          op,
-          actor.request_at
-        )
-
-      {:ok, %{terminal: nil}} ->
-        failure("stale_revision", "request_revision")
-
-      {:ok, %{terminal: %{state: "retracted"} = terminal}} ->
-        failure("retracted", nil, retracted_terminal_snapshot(terminal))
-
-      {:ok, %{terminal: %{kind: "no_comment", actor: key, op_id: ^op, seq: seq}}}
-      when key == actor.key ->
-        {:ok, engine, %{"seq" => seq, "terminal_kind" => "no_comment", "duplicate" => true}}
-
-      {:ok, record} ->
-        failure("closed", nil, project_terminal(record, message_key, actor.key))
-
-      :error ->
-        failure("not_found")
-    end
   end
 
   @doc "Create a content-free pending request; only the secret hash is persisted. A waiting request does not expire."
@@ -2387,7 +2215,7 @@ defmodule AttentionServer.Engine do
 
   @doc false
   def request_account_retract(engine, key, %{"type" => "conversation_withdraw"} = command, now) do
-    case account_device_principal(engine, key) do
+    case principal(engine, key) do
       {:ok, principal} ->
         run_command(engine, principal, Map.put(command, :account_retract, true), now)
 
@@ -2403,14 +2231,6 @@ defmodule AttentionServer.Engine do
     case dispatch(engine, principal, command) do
       {:ok, next, fields} -> {next, {:ok, fields}}
       {:error, reason, field, terminal} -> {engine, {:error, reason, field, terminal}}
-    end
-  end
-
-  @doc false
-  def account_device_principal(engine, key) do
-    case agent_identity(engine, key) do
-      {:ok, person, id, _revision} -> {:ok, %{person: person, key: key, id: id, kind: :agent}}
-      _ -> principal(engine, key)
     end
   end
 

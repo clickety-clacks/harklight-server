@@ -20,14 +20,11 @@ defmodule AttentionServer.CLI.Owner do
   * `revoke-read --grant UUID`
   * `grant-maintainer --grant UUID --grantee PERSON --scopes devices,senders`
   * `revoke-maintainer --grant UUID`
-  * `agent-register --agent-id UUID --agent-cert ./agent/identity.pem`
-  * `agent-list`
-  * `agent-revoke --agent-key SPKI`
 
   Maintainer grants are durable records only. All scope exercise is `not_supported`.
   """
 
-  alias AttentionServer.{HeadlessAgent, HeadlessOwner, HeadlessTLS, ToolEndpoint}
+  alias AttentionServer.{HeadlessOwner, HeadlessTLS, ToolEndpoint}
 
   def run([command | args]) when command in ["invite", "browser-sign-in", "sign-in-code", "decline"] do
     {options, rest, invalid} =
@@ -255,10 +252,7 @@ defmodule AttentionServer.CLI.Owner do
              "grant-read",
              "revoke-read",
              "grant-maintainer",
-             "revoke-maintainer",
-             "agent-register",
-             "agent-list",
-             "agent-revoke"
+             "revoke-maintainer"
            ] do
     {options, rest, invalid} =
       OptionParser.parse(args,
@@ -278,10 +272,7 @@ defmodule AttentionServer.CLI.Owner do
           target_id: :string,
           target_key: :string,
           grantee: :string,
-          scopes: :string,
-          agent_cert: :string,
-          agent_id: :string,
-          agent_key: :string
+          scopes: :string
         ]
       )
 
@@ -358,50 +349,9 @@ defmodule AttentionServer.CLI.Owner do
             person,
             required!(options, :grant)
           )
-
-        "agent-register" ->
-          id = required!(options, :agent_id)
-
-          fingerprint =
-            case HeadlessAgent.fingerprint(required!(options, :agent_cert)) do
-              {:ok, value} -> value
-              _ -> AttentionServer.CLI.error!("agent certificate is invalid")
-            end
-
-          AttentionServer.CLI.shell().info(
-            "Account: #{person}\nAgent ID: #{id}\nPublic-key fingerprint: #{fingerprint}"
-          )
-
-          if String.trim(
-               AttentionServer.CLI.shell().prompt(
-                 "Type ENROLL to let this exact agent key read and answer this account's items: "
-               ) ||
-                 ""
-             ) == "ENROLL",
-             do:
-               HeadlessOwner.register_agent(endpoint, certificate, key, person, id, fingerprint),
-             else: {:error, :cancelled}
-
-        "agent-list" ->
-          HeadlessOwner.list_agents(endpoint, certificate, key, person)
-
-        "agent-revoke" ->
-          fingerprint = required!(options, :agent_key)
-
-          if String.trim(
-               AttentionServer.CLI.shell().prompt(
-                 "Type REVOKE to permanently disable agent key #{fingerprint}: "
-               ) ||
-                 ""
-             ) == "REVOKE",
-             do: HeadlessOwner.revoke_agent(endpoint, certificate, key, person, fingerprint),
-             else: {:error, :cancelled}
       end
 
     case result do
-      {:ok, %{"agents" => agents}} ->
-        AttentionServer.CLI.shell().info(AttentionServer.JSON.encode!(agents))
-
       {:ok, %{"ok" => true}} ->
         AttentionServer.CLI.shell().info("owner change committed")
 

@@ -34,8 +34,6 @@ defmodule AttentionServer.ClientAPI.Routes do
   - `opts`: `stream: true` exempts a long-lived response, such as the change
     feed, from the in-flight request limit. Every other request, matched or
     not, counts toward the limit from before authentication.
-    `granted_agent: true` exposes the route to owner-registered agents. The
-    answer handler enforces sender grants before writing an item.
 
   Before a handler runs, the router has set `Request-Id`, authenticated the
   principal (401 otherwise), refused a paused account (403 `account_paused`,
@@ -497,7 +495,7 @@ defmodule AttentionServer.ClientAPI.Router do
           not pending_allowed?(conn.method, segments, principal) ->
             Errors.send_error(conn, "forbidden")
 
-          not principal_allowed?(principal, route) or not origin_ok?(conn, opts.auth, principal) ->
+          not origin_ok?(conn, opts.auth, principal) ->
             Errors.send_error(conn, "forbidden")
 
           true ->
@@ -557,12 +555,6 @@ defmodule AttentionServer.ClientAPI.Router do
   defp pending_allowed?("POST", ["auth", "migration-complete"], _principal), do: true
   defp pending_allowed?(method, _segments, %{pending: true}), do: method in ["GET", "HEAD"]
   defp pending_allowed?(_method, _segments, _principal), do: true
-
-  defp principal_allowed?(%{kind: :agent}, {:ok, _, _, _, route_opts}),
-    do: Keyword.get(route_opts, :granted_agent, false)
-
-  defp principal_allowed?(%{kind: :agent}, :nomatch), do: false
-  defp principal_allowed?(_principal, _route), do: true
 
   defp postgres_settings_scope(%{kind: kind}) when kind in [:browser, :device], do: :ok
   defp postgres_settings_scope(_principal), do: {:error, :not_found}

@@ -37,6 +37,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       cacertfile: Path.join(certs, "ca.pem"),
       port: 0,
       enrollment_enabled: false,
+      agent_fixture_mode: true,
       ip: {127, 0, 0, 1}
     ]
 
@@ -1843,7 +1844,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       end
     end
 
-    test "after a registered agent's answer the sender's receipt and result are unsupported",
+    test "after a historical registered agent's answer the sender's receipt and result are unsupported",
          ctx do
       der = fn name -> TLSFixtures.certificate_der!(ctx.certs, name) end
 
@@ -1851,18 +1852,17 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
           do: TLSFixtures.make_self_signed_client!(ctx.certs, name)
 
       {:ok, person} = Relay.operator_bootstrap(ctx.relay, der.("ga-owner"))
-      {:ok, owner} = AttentionServer.DeviceIdentity.from_certificate(der.("ga-owner"))
       {:ok, sender} = Relay.setup_device_certificate(ctx.relay, person, der.("ga-sender"))
       assert :ok = Relay.setup_sender(ctx.relay, sender, "app:test")
       {:ok, agent} = AttentionServer.DeviceIdentity.from_certificate(der.("ga-agent"))
 
       assert :ok =
-               Relay.owner_register_agent(
+               Relay.setup_agent_fixture(
                  ctx.relay,
                  person,
-                 owner,
                  "00000000-0000-4000-8000-0000000000a1",
-                 agent
+                 agent,
+                 ["app:test"]
                )
 
       line =
@@ -1883,17 +1883,16 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert {:ok, %{"type" => "ok", "seq" => seq}} = JSON.decode_line(reply)
       id = Resources.item_id(%{accepted_seq: seq})
 
-      answer =
-        request(
-          ctx,
-          "ga-agent",
-          "POST",
-          "/v2/items/" <> id <> "/answer",
-          %{"request_revision" => 1},
-          22
-        )
+      assert {:ok, _} =
+               Relay.fixture_agent_answer(ctx.relay, agent, %{
+                 "type" => "answer",
+                 "op_id" => op(22),
+                 "sender_id" => "app:test",
+                 "message_id" => "granted-answer",
+                 "acceptance_seq" => seq,
+                 "answer" => "Historical agent answer"
+               })
 
-      assert answer.status == 200
       path = "/v2/agent/messages/" <> id
 
       # The item is answered, so not_answered does not apply; a receipt and a

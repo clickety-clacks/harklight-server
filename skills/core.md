@@ -53,8 +53,7 @@ starts listening. Use the originating device's existing configuration:
 The private identity directory contains `server.json`, `enrollment.json`,
 `identity.pem` and `identity.key`; the CLI checks the configured CA fingerprint
 and authenticates with the device certificate. The device port, which serves
-client API v2, is distinct from the enrollment, owner and dashboard ports;
-registered agents use the same device port. A new enrollment saves it in
+client API v2, is distinct from the enrollment, owner and dashboard ports. A new enrollment saves it in
 `server.json` as `device_port`.
 
 Preserve the private journal and staged files across restarts. Its default is

@@ -21,7 +21,6 @@ defmodule AttentionServer.ClientAPI.Reads do
   import Plug.Conn
 
   alias AttentionServer.{
-    AgentAccess,
     ChangeLog,
     ConversationFiles,
     Engine,
@@ -51,14 +50,14 @@ defmodule AttentionServer.ClientAPI.Reads do
   @impl true
   def routes do
     [
-      {"GET", ["inbox"], :get_inbox, granted_agent: true},
-      {"GET", ["search"], :get_search, granted_agent: true},
-      {"GET", ["items", :item_id], :get_item, granted_agent: true},
-      {"GET", ["items", :item_id, "entries"], :get_entries, granted_agent: true},
-      {"GET", ["items", :item_id, "revisions", :n], :get_revision, granted_agent: true},
+      {"GET", ["inbox"], :get_inbox},
+      {"GET", ["search"], :get_search},
+      {"GET", ["items", :item_id], :get_item},
+      {"GET", ["items", :item_id, "entries"], :get_entries},
+      {"GET", ["items", :item_id, "revisions", :n], :get_revision},
       {"GET", ["settings"], :get_settings},
       {"GET", ["me"], :get_me},
-      {"GET", ["files", :file_id], :get_file, granted_agent: true}
+      {"GET", ["files", :file_id], :get_file}
     ]
   end
 
@@ -552,9 +551,6 @@ defmodule AttentionServer.ClientAPI.Reads do
   defp fetch_upload(relay, %{kind: :device, key: key}, upload_id),
     do: Relay.fetch_file(relay, key, upload_id)
 
-  defp fetch_upload(relay, %{kind: :agent, key: key}, upload_id),
-    do: Relay.fetch_granted_agent_file(relay, key, upload_id)
-
   defp fetch_upload(relay, key, upload_id), do: Relay.fetch_file(relay, key, upload_id)
 
   defp file_result(size, sha256, source),
@@ -918,10 +914,8 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp visible_item_key(engine, principal, item_id) do
-    with {:ok, key} <- Resources.person_item_key(engine, principal.person, item_id),
-         true <- AgentAccess.visible_record?(principal, engine.messages[key]) do
-      {:ok, key}
-    else
+    case Resources.person_item_key(engine, principal.person, item_id) do
+      {:ok, key} -> {:ok, key}
       _ -> {:error, :not_found}
     end
   end
@@ -1081,16 +1075,6 @@ defmodule AttentionServer.ClientAPI.Reads do
     case Engine.owner_revision(engine, person, owner_key) do
       {:ok, ^pinned} ->
         {:ok, browser_render_principal(who)}
-
-      _ ->
-        {:error, :unauthorized}
-    end
-  end
-
-  defp principal(engine, %{kind: :agent, person: person, key: key}) do
-    case Engine.agent_identity(engine, key) do
-      {:ok, ^person, id, _revision} ->
-        {:ok, %{person: person, key: key, id: id, kind: :agent, senders: MapSet.new()}}
 
       _ ->
         {:error, :unauthorized}

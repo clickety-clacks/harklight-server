@@ -132,9 +132,6 @@ defmodule AttentionServer.Relay do
   def owner_identity(server, verified_owner_key),
     do: GenServer.call(server, {:owner_identity, verified_owner_key}, :infinity)
 
-  def agent_identity(server, verified_agent_key),
-    do: GenServer.call(server, {:agent_identity, verified_agent_key}, :infinity)
-
   def focus_stream_attach(server, verified_agent_key, worker),
     do: GenServer.call(server, {:focus_stream_attach, verified_agent_key, worker}, :infinity)
 
@@ -159,10 +156,6 @@ defmodule AttentionServer.Relay do
     GenServer.call(server, {:fetch_file, verified_device_key, upload_id}, :infinity)
     |> verify_fetched_file()
   end
-
-  @doc false
-  def fetch_granted_agent_file(server, key, upload_id),
-    do: GenServer.call(server, {:fetch_granted_agent_file, key, upload_id}, :infinity)
 
   def browser_fetch_file(server, person, owner_key, owner_revision, upload_id) do
     GenServer.call(
@@ -214,20 +207,6 @@ defmodule AttentionServer.Relay do
         error
     end
   end
-
-  @doc false
-  def client_agent_answer(server, key, frame),
-    do: GenServer.call(server, {:client_agent_answer, key, frame}, :infinity)
-
-  def owner_register_agent(server, person, owner_key, id, agent_key),
-    do:
-      GenServer.call(server, {:owner_register_agent, person, owner_key, id, agent_key}, :infinity)
-
-  def owner_revoke_agent(server, person, owner_key, agent_key),
-    do: GenServer.call(server, {:owner_revoke_agent, person, owner_key, agent_key}, :infinity)
-
-  def owner_list_agents(server, person, owner_key),
-    do: GenServer.call(server, {:owner_list_agents, person, owner_key}, :infinity)
 
   @doc "Release a bounded owner response in mutation order only while its TLS key/revision is current."
   def owner_send_line(server, person, verified_owner_key, revision, socket, line),
@@ -1335,16 +1314,6 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp dispatch_call({:fetch_granted_agent_file, key, id}, _from, state) do
-    case Engine.agent_identity(state.store.engine, key) do
-      {:ok, person, _id, _revision} ->
-        {:reply, fetched_file_for_person(state, person, id), state}
-
-      _ ->
-        {:reply, {:error, :not_found}, state}
-    end
-  end
-
   defp dispatch_call(
          {:browser_fetch_file, person, owner_key, owner_revision, id},
          _from,
@@ -1422,40 +1391,6 @@ defmodule AttentionServer.Relay do
         {:reply, error, state}
     end
   end
-
-  defp dispatch_call({:client_agent_answer, key, frame}, _from, state) do
-    with {:ok, person, _id, _revision} <- Engine.agent_identity(state.store.engine, key),
-         {:ok, next_engine, fields} <-
-           Engine.client_agent_answer(state.store.engine, key, frame, state.clock.()) do
-      case commit_agent_answer(state, next_engine, person, key, frame) do
-        {:ok, next_state} -> {:reply, {:ok, fields}, next_state}
-        :error -> {:reply, {:error, :storage_unavailable}, state}
-      end
-    else
-      {:error, :forbidden} -> {:reply, {:error, :unauthorized}, state}
-      error -> {:reply, error, state}
-    end
-  end
-
-  defp dispatch_call({:owner_register_agent, person, owner_key, id, agent_key}, _from, state),
-    do:
-      setup(
-        state,
-        Engine.owner_register_agent(state.store.engine, person, owner_key, id, agent_key),
-        person,
-        owner_key,
-        "owner_agent_register"
-      )
-
-  defp dispatch_call({:owner_revoke_agent, person, owner_key, agent_key}, _from, state),
-    do:
-      setup(
-        state,
-        Engine.owner_revoke_agent(state.store.engine, person, owner_key, agent_key),
-        person,
-        owner_key,
-        "owner_agent_revoke"
-      )
 
   defp dispatch_call({:owner_send_line, person, key, revision, socket, line}, _from, state) do
     result =
@@ -3253,33 +3188,6 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  # Client API v2 agent answers commit through the shared store boundary.
-  defp commit_agent_answer(state, next_engine, person, key, frame) do
-    target = origin_feed_target_for_person(next_engine, person, frame)
-
-    case commit(state.store, next_engine, %{person: person, actor: key, action: "agent_answer"}) do
-      {:ok, store} ->
-        next_state =
-          record_origin_feed_change(
-            %{state | store: store},
-            state.store.engine,
-            next_engine,
-            target
-          )
-
-        next_state =
-          if pending_signature(state.store.engine, person) !=
-               pending_signature(next_engine, person),
-             do: pending_set_changed(next_state, person),
-             else: next_state
-
-        {:ok, next_state}
-
-      _ ->
-        :error
-    end
-  end
-
   defp begin_upload(state, person, key, attrs, worker) do
     lease = make_ref()
 
@@ -3560,7 +3468,7 @@ defmodule AttentionServer.Relay do
             end)
 
           next_state =
-            case Engine.account_device_principal(state.store.engine, key) do
+            case Engine.principal(state.store.engine, key) do
               {:ok, %{person: person}} ->
                 refresh_pending_set(state, next_state, person)
 

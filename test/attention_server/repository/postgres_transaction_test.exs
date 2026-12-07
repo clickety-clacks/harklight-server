@@ -4025,7 +4025,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         end
       end
 
-      admitted = [{"a1", :device}, {"a2", :device}, {"b1", :device}, {"unknown", :agent}]
+      admitted = [{"a1", :device}, {"a2", :device}, {"b1", :device}, {"unknown", :denied}]
       check.(relay, :self_hosted, admitted)
       File.write!(flags_path, ~s({"server_matched_push_routing":true}))
       check.(relay, :self_hosted, admitted)
@@ -4055,7 +4055,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       stop_supervised!(Relay)
 
       relay = start_supervised!({Relay, Keyword.put(opts, :deployment_mode, :saas)})
-      check.(relay, :saas, [{"a1", :denied}, {"a2", :denied}, {"b1", :device}, {"unknown", :agent}])
+      check.(relay, :saas, [{"a1", :denied}, {"a2", :denied}, {"b1", :device}, {"unknown", :denied}])
       stop_supervised!(Relay)
 
       {:ok, db} = Sqlite3.open(path)
@@ -4065,7 +4065,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok = Sqlite3.close(db)
 
       relay = start_supervised!({Relay, opts})
-      check.(relay, :self_hosted, [{"a1", :device}, {"a2", :denied}, {"b1", :denied}, {"unknown", :agent}])
+      check.(relay, :self_hosted, [{"a1", :device}, {"a2", :denied}, {"b1", :denied}, {"unknown", :denied}])
       stop_supervised!(Relay)
 
       {:ok, db} = Sqlite3.open(path)
@@ -4074,7 +4074,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok = Sqlite3.close(db)
 
       relay = start_supervised!({Relay, opts})
-      check.(relay, :self_hosted, [{"a1", :denied}, {"unknown", :agent}])
+      check.(relay, :self_hosted, [{"a1", :denied}, {"unknown", :denied}])
       assert :ok = Relay.revoke_agent_fixture(relay, agent)
       assert {:ok, _} =
                Transaction.query("UPDATE harklight.principals SET revoked = true WHERE key = $1", [agent])

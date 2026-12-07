@@ -664,9 +664,6 @@ defmodule AttentionServer.ChangeLog do
   def subscribe_closing(%{kind: :device, key: key, person: person} = principal),
     do: register_closing(device_closing_scopes(principal, key, person))
 
-  def subscribe_closing(%{kind: :agent, key: key, person: person}),
-    do: register_closing([{:agent, key}, {:person, person}])
-
   def subscribe_closing(%{kind: :browser, session_id: session_id, person: person} = principal) do
     owner_key = Map.get(principal, :key)
     device = if is_binary(owner_key), do: [{:device, owner_key}], else: []
@@ -687,9 +684,6 @@ defmodule AttentionServer.ChangeLog do
   """
   def unsubscribe_closing(%{kind: :device, key: key, person: person} = principal),
     do: unregister_closing(device_closing_scopes(principal, key, person))
-
-  def unsubscribe_closing(%{kind: :agent, key: key, person: person}),
-    do: unregister_closing([{:agent, key}, {:person, person}])
 
   def unsubscribe_closing(%{kind: :browser, session_id: session_id, person: person} = principal) do
     owner_key = Map.get(principal, :key)
