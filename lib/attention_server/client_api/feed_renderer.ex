@@ -8,7 +8,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   read-position fact, or a principal that no longer authenticates, is skipped.
   """
 
-  alias AttentionServer.{AgentAccess, ChangeLog, SharedMessages}
+  alias AttentionServer.{ChangeLog, SharedMessages}
   alias AttentionServer.ClientAPI.{Projection, Reads, Resources}
 
   @doc """
@@ -59,8 +59,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   defp render_row(:item, {:item, {sender, message_id}}, context, principal, rev) do
     key = {principal.person, sender, message_id}
 
-    with true <- AgentAccess.visible_record?(principal, context.engine.messages[key]),
-         true <- AttentionServer.BounceDecision.person_visible?(context.engine.messages[key]),
+    with true <- AttentionServer.BounceDecision.person_visible?(context.engine.messages[key]),
          {:ok, item_id} <- Resources.item_id(context.engine, key),
          {:ok, rank} <- Reads.item_rank(context, principal.person, item_id) do
       Projection.run({:item, item_id}, fn ->
@@ -81,10 +80,8 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   defp render_row(:item_removed, {:item, {sender, message_id}}, context, principal, _rev) do
     key = {principal.person, sender, message_id}
 
-    with true <- AgentAccess.visible_record?(principal, context.engine.messages[key]),
-         {:ok, item_id} <- Resources.removed_item_id(context.engine, key) do
-      {:ok, %{"item_id" => item_id}}
-    else
+    case Resources.removed_item_id(context.engine, key) do
+      {:ok, item_id} -> {:ok, %{"item_id" => item_id}}
       _ -> :skip
     end
   end
@@ -104,7 +101,6 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
 
   defp render_row(:entry, {:entry, seq}, context, principal, rev) do
     with %{} = entry <- Map.get(context.entries_by_fact, seq),
-         true <- visible_entry?(context.engine, principal, entry),
          :ok <- keep_entry_row(context, principal.person, entry, seq, rev) do
       at_ms =
         case ChangeLog.created_at(
@@ -151,15 +147,6 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
 
   defp visible_shared?(context, record),
     do: AttentionServer.ClientAPI.SharedCapability.visible?(record, Map.get(context, :capability))
-
-  defp visible_entry?(engine, %{kind: :agent} = principal, entry) do
-    case Resources.item_key(engine, principal.person, entry["item_id"]) do
-      {:ok, key} -> AgentAccess.visible_record?(principal, engine.messages[key])
-      _ -> false
-    end
-  end
-
-  defp visible_entry?(_engine, _principal, _entry), do: true
 
   # The log compacts by fact sequence. Acknowledgments and the original turn
   # can still resolve to the same Entry. Check every source's current rev,

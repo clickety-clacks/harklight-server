@@ -347,7 +347,7 @@ defmodule AttentionServer.HostedAccountTest do
       assert Relay.hosted_agent_connected(relay, other) == {:ok, false}
     end
 
-    test "an old account remains unknown until a registered Agent is recorded", %{certs: certs, dir: dir} do
+    test "an old account remains unknown until an agent enrollment is recorded", %{certs: certs, dir: dir} do
       path = Path.join(dir, "relay.sqlite3")
       person = "10000000-0000-4000-8000-000000000001"
       owner = String.duplicate("a", 64)
@@ -372,10 +372,17 @@ defmodule AttentionServer.HostedAccountTest do
       assert {:ok, ^person} = Relay.hosted_account_create(relay, "acct-legacy")
       assert Relay.hosted_agent_connected(relay, person) == {:ok, nil}
 
-      agent_id = "10000000-0000-4000-8000-000000000002"
-      agent_key = String.duplicate("b", 64)
-      assert :ok = Relay.owner_register_agent(relay, person, owner, agent_id, agent_key)
-      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent_key)
+      assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
+      identity = TLSFixtures.certificate_der!(certs, "b1")
+      secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+
+      assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
+               Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, "agent")
+
+      assert {:ok, ^device} =
+               Relay.owner_pending_approve(relay, person, owner, code, device, deadline, [])
+
+      assert :ok = Relay.owner_revoke_device(relay, person, owner, device)
       assert :ok = GenServer.stop(relay)
       relay = start_relay(certs, dir, [])
       assert Relay.hosted_agent_connected(relay, person) == {:ok, true}
@@ -1250,66 +1257,6 @@ defmodule AttentionServer.HostedAccountTest do
       engine = relay_engine(restarted)
       assert %{origin: "alice-reader"} = engine.messages[{alice, "app:harklight/notices", "forged"}]
       assert %{"kind" => "device"} = AttentionServer.Via.origin(engine, "alice-reader")
-    end
-
-    test "agents cannot read, search for, or answer Harklight notices", %{
-      port: port,
-      server: server
-    } do
-      relay = Server.relay(server)
-      sender = AttentionServer.Message.hosted_notice_sender()
-      agent_key = String.duplicate("a", 64)
-
-      assert {200, %{"person_id" => person}} =
-               post(port, "/accounts", %{"account_ref" => "notice-agent"})
-
-      assert {200, %{"item_id" => item_id}} =
-               post(port, "/persons/#{person}/notices", %{
-                 "title" => "Trial ending",
-                 "body" => "Your trial expires soon.",
-                 "key" => "trial"
-               })
-
-      owner = Engine.hosted_owner_key(relay_engine(relay), person)
-      assert :ok = Relay.owner_register_agent(relay, person, owner, relay_op(311), agent_key)
-
-      # Registration covers every label, but the item came from Harklight itself.
-      engine = relay_engine(relay)
-      assert {:ok, _} = Engine.client_agent_answer_scope(engine, agent_key, sender)
-
-      {{^person, ^sender, message_id}, _} =
-        Enum.find(engine.messages, fn {{p, _, _}, record} ->
-          p == person and AttentionServer.AgentAccess.notice?(record)
-        end)
-
-      assert {:error, "forbidden", nil, nil} =
-               Engine.client_agent_answer(
-                 engine,
-                 agent_key,
-                 %{"type" => "answer", "sender_id" => sender, "message_id" => message_id},
-                 0
-               )
-
-      agent = %{kind: :agent, person: person, key: agent_key}
-      assert {:ok, %{"items" => []}} = ClientAPI.Reads.inbox(relay, agent)
-      assert {:error, :not_found} = ClientAPI.Reads.item(relay, agent, item_id)
-      assert {:error, :not_found} = ClientAPI.Reads.entries(relay, agent, item_id)
-      assert {:error, :not_found} = ClientAPI.Reads.revision(relay, agent, item_id, "1")
-
-      ctx = %ClientAPI.Context{principal: agent, relay: relay, request_id: "notice-search"}
-      search = ClientAPI.Reads.get_search(Plug.Test.conn(:get, "/v2/search"), ctx)
-      assert search.status == 200
-      assert {:ok, %{"items" => []}} = JSON.decode_line(search.resp_body <> "\n")
-
-      # The sender filter is a plain label; the notice still stays hidden.
-      conn = Plug.Test.conn(:get, "/v2/search?" <> URI.encode_query(%{"sender" => sender}))
-      search = ClientAPI.Reads.get_search(conn, ctx)
-      assert search.status == 200
-      assert {:ok, %{"items" => []}} = JSON.decode_line(search.resp_body <> "\n")
-
-      assert {:ok, changes, false, _} = ClientAPI.FeedStep.read(relay, agent, 0, 100)
-      refute inspect(changes) =~ sender
-      refute inspect(changes) =~ "Trial ending"
     end
 
     test "Hosted algorithm requests cannot override Server settings", %{server: server} do

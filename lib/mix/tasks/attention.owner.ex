@@ -16,9 +16,6 @@ defmodule Mix.Tasks.Attention.Owner do
   * `revoke-read --grant UUID`
   * `grant-maintainer --grant UUID --grantee PERSON --scopes devices,senders`
   * `revoke-maintainer --grant UUID`
-  * `agent-register --agent-id UUID --agent-cert ./agent/identity.pem`
-  * `agent-list`
-  * `agent-revoke --agent-key SPKI`
 
   Maintainer grants are durable records only. All scope exercise is `not_supported`.
   """

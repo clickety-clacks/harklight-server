@@ -3360,8 +3360,8 @@ defmodule AttentionServer.Store do
       is_integer(agent.grant_revision) and agent.grant_revision > 0 and
       (is_nil(agent.granted_by) or hex_key?(agent.granted_by)) and
       valid_agent_history?(agent) and
-      AttentionServer.AgentAccess.valid_patterns?(MapSet.to_list(agent.read_grants)) and
-      AttentionServer.AgentAccess.valid_patterns?(MapSet.to_list(agent.respond_grants))
+      valid_agent_patterns?(MapSet.to_list(agent.read_grants)) and
+      valid_agent_patterns?(MapSet.to_list(agent.respond_grants))
   end
 
   defp unique_agent_ids?(engine) do
@@ -3380,8 +3380,8 @@ defmodule AttentionServer.Store do
           entry.action in ~w(register replace revoke fixture fixture_revoke fixture_migration) and
           is_integer(entry.at_ms) and entry.at_ms > 0 and is_boolean(entry.revoked) and
           is_struct(entry.read_grants, MapSet) and is_struct(entry.respond_grants, MapSet) and
-          AttentionServer.AgentAccess.valid_patterns?(MapSet.to_list(entry.read_grants)) and
-          AttentionServer.AgentAccess.valid_patterns?(MapSet.to_list(entry.respond_grants))
+          valid_agent_patterns?(MapSet.to_list(entry.read_grants)) and
+          valid_agent_patterns?(MapSet.to_list(entry.respond_grants))
       end) and
       case List.last(history) do
         %{actor: actor, read_grants: read, respond_grants: respond, revoked: revoked} ->
@@ -3391,6 +3391,12 @@ defmodule AttentionServer.Store do
         _ ->
           false
       end
+  end
+
+  defp valid_agent_patterns?(patterns) do
+    is_list(patterns) and length(patterns) <= 100 and
+      length(Enum.uniq(patterns)) == length(patterns) and
+      Enum.all?(patterns, &AttentionServer.Message.sender_id?/1)
   end
 
   defp valid_owners?(engine) do

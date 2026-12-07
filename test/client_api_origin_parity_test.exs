@@ -42,6 +42,7 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
       cacertfile: Path.join(certs, "ca.pem"),
       port: 0,
       enrollment_enabled: false,
+      agent_fixture_mode: true,
       ip: {127, 0, 0, 1}
     ]
 
@@ -273,10 +274,8 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
       assert answer.status == 200
     end
 
-    register_agent(ctx)
-    agent_body = %{"request_revision" => 1, "comment" => "Agent answer"}
-    answered = request(ctx, "parity-agent", "POST", answer_path(by_agent), agent_body, 8)
-    assert answered.status == 200
+    agent = setup_historical_agent(ctx)
+    historical_agent_answer(ctx, agent, by_agent, "Agent answer", 8)
 
     assert %{
              "state" => "answered",
@@ -308,7 +307,7 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
   end
 
   test "pending baselines serve non-person answers once without publishing delivery facts", ctx do
-    register_agent(ctx)
+    agent = setup_historical_agent(ctx)
 
     actions = %{
       "schema" => "attention-client.actions/1",
@@ -321,14 +320,12 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
 
     expected =
       for {n, answer, kind} <- [
-            {10, %{"choice" => "approve"}, "choice"},
-            {11, %{"comment" => "Agent words"}, "reply"},
-            {12, %{}, "no_comment"},
-            {13, %{"choice" => "seen"}, "seen"}
+            {10, "approved", "choice"},
+            {11, "Agent words", "reply"},
+            {13, %{"acknowledgment" => "seen"}, "seen"}
           ], into: %{} do
         id = item_id(send_message(ctx, @origin, n, %{}, "app:test", %{"answer_ui" => actions}))
-        body = Map.put(answer, "request_revision", 1)
-        assert request(ctx, "parity-agent", "POST", answer_path(id), body, n + 20).status == 200
+        historical_agent_answer(ctx, agent, id, answer, n + 20)
         {id, kind}
       end
 
@@ -343,8 +340,7 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert %{"state" => "answered", "outcome" => %{"kind" => "default"}} = default_terminal
 
     outside = item_id(send_message(ctx, @origin, 15, %{"session" => @ended_session}))
-    assert request(ctx, "parity-agent", "POST", answer_path(outside),
-             %{"request_revision" => 1}, 35).status == 200
+    historical_agent_answer(ctx, agent, outside, "Outside words", 35)
 
     retracted = item_id(send_message(ctx, @origin, 16))
     assert request(ctx, @origin, "POST", "/v2/agent/messages/#{retracted}/retract", %{}, 36).status == 200
@@ -432,20 +428,13 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert %{"changes" => []} = decode(get(ctx, @origin, baseline <> "&page=" <> token))
   end
 
-  test "an unconfirmed stream leaves a granted-agent answer pending for a fresh baseline",
+  test "an unconfirmed stream leaves a historical agent answer pending for a fresh baseline",
        ctx do
-    register_agent(ctx)
+    agent = setup_historical_agent(ctx)
     item = item_id(send_message(ctx, @origin, 10))
     {conn, feed} = open_agent_feed(ctx, agent_head(ctx), @session)
 
-    assert request(
-             ctx,
-             "parity-agent",
-             "POST",
-             answer_path(item),
-             %{"request_revision" => 1, "comment" => "Agent words"},
-             11
-           ).status == 200
+    historical_agent_answer(ctx, agent, item, "Agent words", 11)
 
     {conn, _feed, answer} = next_answer(conn, feed)
     assert %{event: "message", data: %{"item_id" => ^item}} = answer
@@ -458,13 +447,12 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
              decode(get(ctx, @origin, baseline <> "&page=" <> token))
   end
 
-  test "a JSON feed batch excludes granted-agent and default answers from a fresh baseline",
+  test "a JSON feed batch excludes historical agent and default answers from a fresh baseline",
        ctx do
-    register_agent(ctx)
+    agent = setup_historical_agent(ctx)
     agent_answer = item_id(send_message(ctx, @origin, 10))
 
-    assert request(ctx, "parity-agent", "POST", answer_path(agent_answer),
-             %{"request_revision" => 1, "comment" => "Agent words"}, 11).status == 200
+    historical_agent_answer(ctx, agent, agent_answer, "Agent words", 11)
 
     default =
       item_id(send_message(ctx, @origin, 12, %{}, "app:test", %{
@@ -763,10 +751,27 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     end
   end
 
-  defp register_agent(ctx) do
+  defp setup_historical_agent(ctx) do
     der = TLSFixtures.certificate_der!(ctx.certs, "parity-agent")
     assert {:ok, agent} = DeviceIdentity.from_certificate(der)
-    assert :ok = Relay.owner_register_agent(ctx.relay, ctx.person, ctx.owner, @agent_id, agent)
+    assert :ok = Relay.setup_agent_fixture(ctx.relay, ctx.person, @agent_id, agent, ["app:test"])
+    agent
+  end
+
+  defp historical_agent_answer(ctx, agent, id, answer, n) do
+    engine = :sys.get_state(ctx.relay).store.engine
+    {:ok, {_, sender, message_id}} = AttentionServer.ClientAPI.Resources.item_key(engine, ctx.person, id)
+    seq = engine.messages[{ctx.person, sender, message_id}].accepted_seq
+
+    assert {:ok, _} =
+             Relay.fixture_agent_answer(ctx.relay, agent, %{
+               "type" => "answer",
+               "op_id" => op(n),
+               "sender_id" => sender,
+               "message_id" => message_id,
+               "acceptance_seq" => seq,
+               "answer" => answer
+             })
   end
 
   defp messages(ctx), do: Map.keys(:sys.get_state(ctx.relay).store.engine.messages)

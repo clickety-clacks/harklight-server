@@ -68,7 +68,7 @@ commands or upgrade. Historical binary name attention_server, Mix application
 meaning.
 
 Three listeners default to loopback: device HTTPS 18443, enrollment HTTPS 18444
-and owner TLS 18445. Devices and registered agents share the device port. For
+and owner TLS 18445. For
 another machine to connect, set each required ATTENTION_SERVER_*_BIND explicitly
 in server.env and arrange routing and firewall access. Use the DNS hostname
 embedded in the certificate.
@@ -116,8 +116,8 @@ invitation from the dashboard below: it carries the configured destination and p
 its own private device key; never transfer an owner or CA private key to it.
 For headless commands use the tailnet IP in --connect and the exact
 certificate hostname in --name. Enrollment uses 18444, owner management 18445,
-and the device client API https://HOSTNAME:18443/v2. Headless senders and
-registered agents use mutual TLS on that port. The app uses it before S1 and
+and the device client API https://HOSTNAME:18443/v2. Headless senders
+use mutual TLS on that port. The app uses it before S1 and
 on designated devices during the S1 overlap. After S1 sign-in, the app uses
 a bearer session on the trusted HTTPS origin. Legacy invitations carry the
 device port's address as `device_url`.
@@ -269,8 +269,8 @@ use the shared sign-in form.
 
 For the overlap, the existing people-device certificate transport is
 available only to the designated self-hosted installations. The rest use
-the S1 HTTPS sign-in door. Owner and registered agent certificate
-connections continue on their existing endpoints.
+the S1 HTTPS sign-in door. Owner certificate
+connections continue on their existing endpoint.
 
 The managed installer and launcher check the package's relay format and auth
 generation before startup. A direct launch of v0.2.31 can open an upgraded
@@ -575,9 +575,7 @@ explicit FYI type during migration. For old Chat
 turns with no recorded handoff expectation or outcome, updated clients omit
 the delivery caption until the turn receives qualifying evidence.
 Preserve the database, referenced files, trust root, owner and person.
-Messages, accounts, grants, enrolled devices and registered agents carry over.
-Every registered, non-revoked agent can read its account's messages and answer
-its open items. Registration alone grants that access.
+Messages, accounts, grants and enrolled devices carry over.
 
 Starting a server with APNs configured can send pending notifications. The
 release installer does not inspect, clear, or mark provider work delivered. It
@@ -631,20 +629,32 @@ terminal; it does not execute a source action or authorize external operations.
 Use a supported answer UI when reading through the native app. Unknown UI
 remains unsupported.
 
-## Authorized-agent tools remain available
+## Person-side search and answer
 
-bin/harklight agent exposes keygen, search, get and answer (also spelled
-respond) on the device port over client API v2: `GET /v2/search`,
-`GET /v2/items/{item_id}` with its entries, and
-`POST /v2/items/{item_id}/answer`. Owner agent-register, agent-list and
-agent-revoke manage registrations. Register the exact public key; registration
-alone grants read and answer access to the account's items, whatever their
-sender name. An answer names its item (`--item-id`, or an
-exact `--sender` and `--message`) and `--request-revision`, and its answer file
-is an AnswerBody object. Its exact body and Idempotency-Key are saved in the
-agent directory before it is sent, it needs a deliberate ANSWER confirmation,
-and rerunning the same command replays a committed answer instead of writing a
-second one. It carries no source ruling authority.
+The package no longer includes an agent command. To search, read and answer
+the account's items from an agent, use the separately released
+[`harklight-agent`](https://github.com/clickety-clacks/harklight-agent) CLI,
+connected with `harklight-agent setup`. Its person-side commands use client
+API v2 on the device port:
+
+| Task | Command |
+| --- | --- |
+| Search the account's items (`GET /v2/search`) | `harklight-agent search` |
+| Read an item and its entries (`GET /v2/items/{item_id}`) | `harklight-agent item-get [--entries]` |
+| Answer an item (`POST /v2/items/{item_id}/answer`) | `harklight-agent answer` |
+| List the inbox, mark Seen, dismiss Progress or reply in Chat as the person | `harklight-agent inbox`, `seen`, `bulk-seen`, `dismiss`, `person-reply` |
+
+An answer names its item by `--item-id`, or by an exact `--sender-id` and
+`--message-id`, and gives `--request-revision`. `--choice`, `--comment` or
+`--result-json` carry the answer; with none of them it is "no comment". The
+CLI saves the exact request under an operation ID before sending it, and
+`harklight-agent retry --op-id KEY` resends it with the same key, so the
+Server replays a committed answer instead of writing a second one. An answer
+carries no source ruling authority.
+
+`harklight-agent` connects through the connection that `harklight-agent setup`
+has the owner approve; the legacy owner-registered agent feature (`owner
+agent-register`, `agent-list`, `agent-revoke`) has been removed.
 
 ## Optional PostgreSQL storage (opt-in preparation)
 
@@ -932,10 +942,7 @@ backup is retained under the private `backups/` directory.
 
 If the backup cannot be restored, or the prior release cannot start and become
 active, the installer reports that recovery did not complete and may leave the
-service stopped. Preserve the backup and state for recovery. The optional
-authenticated owner agent-list readiness probe reports a warning when that
-route is unavailable; that route does not block other server functionality or
-trigger a whole-release rollback.
+service stopped. Preserve the backup and state for recovery.
 
 Restoring the pre-install backup discards every write made after its capture,
 including any writes made by the candidate during its failed start. The backup's
@@ -944,8 +951,7 @@ mutable-root backup while the service is stopped, restoration or prior-release
 startup can fail; do not assume recovery or a recovery time.
 
 The installer attempts backup restoration only when candidate start or
-process-readiness fails. After readiness, it does not automatically roll back;
-the optional owner agent-list probe is warning-only.
+process-readiness fails. After readiness, it does not automatically roll back.
 
 For a manual rollback, stop the server, restore the complete backup taken
 with the prior release stopped, and run that release against the restored

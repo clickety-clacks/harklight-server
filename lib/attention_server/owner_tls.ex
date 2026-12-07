@@ -429,35 +429,6 @@ defmodule AttentionServer.OwnerTLS do
       %{"type" => "maintainer_use"} ->
         %{"error" => "not_supported"}
 
-      %{"type" => "agent_register", "agent_id" => id, "key_fingerprint" => agent_key} ->
-        mutation(request, ~w(v type person_id agent_id key_fingerprint), fn ->
-          Relay.owner_register_agent(relay, person, key, id, agent_key)
-        end)
-
-      # Sender-name patterns no longer limit a registered agent; older owner
-      # CLIs may still send this, so it is accepted and ignored.
-      %{"type" => "agent_grants_replace"} ->
-        mutation(
-          request,
-          ~w(v type person_id key_fingerprint expected_revision read_grants respond_grants),
-          fn -> :ok end
-        )
-
-      %{"type" => "agent_revoke", "key_fingerprint" => agent_key} ->
-        mutation(request, ~w(v type person_id key_fingerprint), fn ->
-          Relay.owner_revoke_agent(relay, person, key, agent_key)
-        end)
-
-      %{"type" => "agent_list"} ->
-        if fields?(request, ~w(v type person_id)) do
-          case owner_result(request, Relay.owner_list_agents(relay, person, key)) do
-            {:ok, agents} -> %{"ok" => true, "agents" => agents}
-            _ -> not_found()
-          end
-        else
-          invalid()
-        end
-
       _ ->
         invalid()
     end

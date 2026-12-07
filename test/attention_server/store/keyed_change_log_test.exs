@@ -60,7 +60,6 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
     :seeded,
     :unseeded,
     {:closing, :device},
-    {:closing, :agent},
     {:closing, :person},
     {:closing, :owner}
   ]

@@ -60,20 +60,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, %{"revision" => 7}} = JSON.decode_line(subscription_reply)
           assert :ok = Relay.owner_revoke_device(relay, person, owner, device)
 
-          assert :ok =
-                   Relay.owner_register_agent(
-                     relay,
-                     person,
-                     owner,
-                     "30000000-0000-4000-8000-000000000001",
-                     agent
-                   )
-
-          # Pattern rows an earlier release stored stay, unused.
+          # Historical registered-agent row with retained grant history from an earlier release.
+          seed_historical_agent(relay, person, owner, "30000000-0000-4000-8000-000000000001", agent)
           seed_retained_grants(relay, person, owner, agent, ["app:read"], ["app:respond"])
           seed_retained_grants(relay, person, owner, agent, ["app:read", "app:read-more"], ["app:respond"])
-
-          assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
+          revoke_historical_agent(relay, person, owner, agent)
           if epoch == 1, do: seed_original_answer_target(relay, fixture)
         after
           GenServer.stop(relay)
@@ -3847,6 +3838,83 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp assert_typed(text, expected) do
       assert {:ok, envelope} = JSON.decode_line(text <> "\n")
       assert {:ok, ^expected} = Attributes.decode(envelope)
+    end
+
+    defp seed_historical_agent(relay, person, owner, agent_id, agent_key) do
+      alias AttentionServer.{Engine, Store}
+
+      :sys.replace_state(relay, fn state ->
+        {next, :ok, touched} =
+          Engine.with_touches(state.store.engine, fn engine ->
+            agent = %{
+              person: person,
+              id: agent_id,
+              senders: MapSet.new(),
+              read_grants: MapSet.new(),
+              respond_grants: MapSet.new(),
+              grant_revision: 1,
+              granted_by: owner,
+              grant_history: [
+                %{
+                  revision: 1,
+                  actor: owner,
+                  read_grants: MapSet.new(),
+                  respond_grants: MapSet.new(),
+                  revoked: false,
+                  action: "register",
+                  at_ms: System.system_time(:millisecond)
+                }
+              ],
+              revoked: false,
+              enrollment_revision: 1
+            }
+
+            {Engine.put_row(engine, :agents, agent_key, agent), :ok}
+          end)
+
+        next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+        audit = %{person: person, actor: owner, action: "owner_agent_register"}
+        {:ok, store} = Store.commit(state.store, next, audit)
+        %{state | store: store}
+      end)
+    end
+
+    defp revoke_historical_agent(relay, person, owner, agent_key) do
+      alias AttentionServer.{Engine, Store}
+
+      :sys.replace_state(relay, fn state ->
+        {next, :ok, touched} =
+          Engine.with_touches(state.store.engine, fn engine ->
+            agent = engine.agents[agent_key]
+            revision = agent.grant_revision + 1
+
+            snapshot = %{
+              revision: revision,
+              actor: owner,
+              read_grants: agent.read_grants,
+              respond_grants: agent.respond_grants,
+              revoked: true,
+              action: "revoke",
+              at_ms: System.system_time(:millisecond)
+            }
+
+            updated = %{
+              agent
+              | revoked: true,
+                enrollment_revision: agent.enrollment_revision + 1,
+                grant_revision: revision,
+                granted_by: owner,
+                grant_history: agent.grant_history ++ [snapshot]
+            }
+
+            {Engine.put_row(engine, :agents, agent_key, updated), :ok}
+          end)
+
+        next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+        audit = %{person: person, actor: owner, action: "owner_agent_revoke"}
+        {:ok, store} = Store.commit(state.store, next, audit)
+        %{state | store: store}
+      end)
     end
 
     defp seed_retained_grants(relay, person, owner, agent_key, read, respond) do

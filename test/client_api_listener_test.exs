@@ -479,150 +479,29 @@ defmodule AttentionServer.ClientAPIListenerTest do
     end
   end
 
-  describe "owner-registered agents on the device port" do
-    test "a registered agent reads the full view with empty grants", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted")
-      assert :ok = Relay.setup_device(relay, person, "fixture-origin")
+  describe "account search and retraction on the device port" do
+    test "a historical registered-agent row cannot authenticate on /v2", ctx do
+      server = start_supervised!({Server, Keyword.put(server_opts(ctx), :agent_fixture_mode, true)})
+      relay = Server.relay(server)
+      owner_der = TLSFixtures.certificate_der!(ctx.certs, "a1")
+      assert {:ok, person} = Relay.operator_bootstrap(relay, owner_der)
+      TLSFixtures.make_self_signed_client!(ctx.certs, "historical-agent")
 
-      for {sender, id, n} <- [{"app:first", "first", 1}, {"app:second", "second", 2}] do
-        forward_granted_fixture(relay, sender, id, n)
-      end
+      assert {:ok, agent} =
+               DeviceIdentity.from_certificate(
+                 TLSFixtures.certificate_der!(ctx.certs, "historical-agent")
+               )
 
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted", :http2)
-      assert {:ok, conn, %{status: 200} = inbox} = request(conn, "GET", "/v2/inbox")
-      assert %{"items" => items, "counts" => %{"unresolved" => 2}} = json(inbox)
-      assert Enum.sort(Enum.map(items, & &1["sender"])) == ["app:first", "app:second"]
+      assert :ok =
+               Relay.setup_agent_fixture(
+                 relay,
+                 person,
+                 "00000000-0000-4000-8000-000000000001",
+                 agent,
+                 ["app:example"]
+               )
 
-      conn =
-        Enum.reduce(items, conn, fn item, conn ->
-          Enum.reduce(["", "/entries", "/revisions/1"], conn, fn suffix, conn ->
-            assert {:ok, conn, %{status: 200}} =
-                     request(conn, "GET", "/v2/items/" <> item["item_id"] <> suffix)
-
-            conn
-          end)
-        end)
-
-      assert {:ok, conn, %{status: 200} = batch} = request(conn, "GET", "/v2/changes")
-      changes = json(batch)["changes"]
-
-      assert Enum.sort(for(%{"kind" => "item", "data" => item} <- changes, do: item["sender"])) ==
-               ["app:first", "app:second"]
-
-      visible = hd(items)["item_id"]
-
-      conn =
-        Enum.reduce(
-          [
-            {"POST", "/v2/items/" <> visible <> "/replies"},
-            {"POST", "/v2/items/" <> visible <> "/seen"},
-            {"PUT", "/v2/devices/me/focus"},
-            {"DELETE", "/v2/files/anything"},
-            {"POST", "/v2/agent/messages"},
-            {"GET", "/v2/settings"}
-          ],
-          conn,
-          fn {method, path}, conn ->
-            assert {:ok, conn, %{status: 403} = denied} = request(conn, method, path)
-            assert json(denied)["error"] == "forbidden"
-            conn
-          end
-        )
-
-      {conn, feed} = ClientAPIFeedClient.open_feed(conn, "?after=#{json(batch)["rev"]}")
-      {conn, feed} = ClientAPIFeedClient.await_open(conn, feed)
-      assert feed.status == 200
-
-      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
-      {conn, feed, closing} = ClientAPIFeedClient.until_closing(conn, feed)
-      assert closing == %{event: "closing", data: %{"reason" => "revoked"}}
-      {conn, %{done: true}} = ClientAPIFeedClient.drain(conn, feed)
-      assert {:ok, _, %{status: 401}} = request(conn, "GET", "/v2/inbox")
-    end
-
-    test "a Granted Agent retracts an account item", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted-retract")
-      assert :ok = Relay.setup_device(relay, person, "fixture-origin")
-      forward_granted_fixture(relay, "app:example", "legacy-id", 1)
-      forward_granted_fixture(relay, "app:example", "device-retract", 3)
-      forward_granted_fixture(relay, "app:example", "still-open", 4)
-
-      ctx = Map.put(ctx, :port, port)
-      assert {:ok, conn} = device_connect(ctx, "granted-retract", :http2)
-
-      assert {:ok, conn, %{status: 200} = found} =
-               request(conn, "GET", "/v2/search?message_id=legacy-id")
-
-      assert {"harklight-account-search", "1"} in found.headers
-      assert %{"items" => [%{"item_id" => id, "seen" => false}]} = json(found)
-      path = "/v2/items/#{id}"
-      headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000002"}]
-
-      retract = "/v2/agent/messages/#{id}/retract"
-      assert {:ok, conn, %{status: 200} = committed} = request(conn, "POST", retract, headers)
-
-      assert %{"message" => %{"terminal" => %{"state" => "retracted", "retracted_by" => actor}}} =
-               json(committed)
-
-      assert is_binary(actor) and actor != "" and actor != agent
-      assert {:ok, _conn, %{status: 200} = replay} = request(conn, "POST", retract, headers)
-      assert get_in(json(replay), ["message", "terminal", "retracted_by"]) == actor
-
-      assert {:ok, device} = device_connect(ctx, "a2", :http2)
-      assert {:ok, device, %{status: 200} = inbox} = request(device, "GET", "/v2/inbox")
-      items = Map.new(json(inbox)["items"], &{&1["message"]["message_id"], &1})
-      assert items["legacy-id"]["rank"]["section"] == "resolved"
-      assert items["still-open"]["rank"]["section"] == "current"
-      device_item = items["device-retract"]["item_id"]
-      device_retract = "/v2/agent/messages/#{device_item}/retract"
-      assert {:ok, device, %{status: 200}} = request(device, "POST", device_retract, headers)
-      assert {:ok, _, %{status: 200} = inbox} = request(device, "GET", "/v2/inbox")
-      items = Map.new(json(inbox)["items"], &{&1["message"]["message_id"], &1})
-      assert items["device-retract"]["rank"]["section"] == items["legacy-id"]["rank"]["section"]
-
-      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
-      assert {:ok, device} = device_connect(ctx, "a2", :http2)
-      assert {:ok, _device, %{status: 200} = item} = request(device, "GET", path)
-
-      assert %{
-               "item" => %{
-                 "seen" => false,
-                 "terminal" => %{"state" => "retracted", "retracted_by" => ^actor}
-               }
-             } = json(item)
-    end
-
-    test "a Granted Agent downloads retained account attachments", ctx do
-      {relay, person, _owner, _agent, port} = start_granted_agent(ctx, "granted-file")
-      origin = "fixture-origin"
-      assert :ok = Relay.setup_device(relay, person, origin)
-      assert :ok = Relay.setup_sender(relay, origin, "app:example")
-
-      frame = %{
-        "v" => 1,
-        "type" => "forward",
-        "op_id" => "00000000-0000-4000-8000-000000000001",
-        "session_handle" => "00000000-0000-4000-8000-000000000003",
-        "message" => %{
-          "sender_id" => "app:example",
-          "message_id" => "legacy-file",
-          "created_at" => 1,
-          "title" => "A retained attachment"
-        },
-        "files" => [%{"name" => "fixture.txt", "data_base64" => Base.encode64("fixture")}]
-      }
-
-      assert {:ok, accepted} = Relay.request_line(relay, origin, JSON.encode!(frame) <> "\n")
-      assert {:ok, %{"type" => "ok"}} = JSON.decode_line(accepted)
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted-file", :http2)
-
-      assert {:ok, conn, %{status: 200} = found} =
-               request(conn, "GET", "/v2/search?message_id=legacy-file")
-
-      assert %{"items" => [%{"files" => [%{"file_id" => file}]}]} = json(found)
-
-      assert {:ok, _conn, %{status: 200, body: "fixture"}} =
-               request(conn, "GET", "/v2/files/#{file}")
+      assert tls_refused?(Map.put(ctx, :port, Server.port(server)), "historical-agent")
     end
 
     test "Hosted accounts isolate account search, item read and retraction", ctx do
@@ -647,6 +526,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert {:ok, stranger} = device_connect(ctx, "b1", :http2)
       search = "/v2/search?message_id=alpha-id"
       assert {:ok, reader, %{status: 200} = own} = request(reader, "GET", search)
+      assert {"harklight-account-search", "1"} in own.headers
       assert %{"items" => [%{"item_id" => id, "seen" => false}]} = json(own)
       assert {:ok, stranger, %{status: 200} = empty} = request(stranger, "GET", search)
       assert %{"items" => []} = json(empty)
@@ -659,7 +539,18 @@ defmodule AttentionServer.ClientAPIListenerTest do
     end
 
     test "search keeps literal matching, exact filters, and newest-first paging", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted-search")
+      server = start_supervised!({Server, server_opts(ctx)})
+      relay = Server.relay(server)
+      owner_der = TLSFixtures.certificate_der!(ctx.certs, "a1")
+      assert {:ok, person} = Relay.operator_bootstrap(relay, owner_der)
+
+      assert {:ok, _reader} =
+               Relay.setup_device_certificate(
+                 relay,
+                 person,
+                 TLSFixtures.certificate_der!(ctx.certs, "a2")
+               )
+
       assert :ok = Relay.setup_device(relay, person, "fixture-origin")
       number = %JSON.DecimalToken{raw: "0.12345678901234567890123456789"}
       needle = number.raw
@@ -668,7 +559,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
       forward_granted_fixture(relay, "app:beta", "numeric", 2, [%{needle => number}])
       forward_granted_fixture(relay, "app:beta", "last", 3, [%{"text" => needle}])
 
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted-search", :http2)
+      assert {:ok, conn} = device_connect(Map.put(ctx, :port, Server.port(server)), "a2", :http2)
       path = "/v2/search?q=" <> needle
       assert {:ok, conn, %{status: 200} = first} = request(conn, "GET", path <> "&limit=1")
 
@@ -712,111 +603,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
 
       assert %{"error" => "invalid_field", "field" => "page"} = json(oversized)
     end
-
-    test "a registered agent answers any sender's open item", ctx do
-      {relay, person, _owner, _agent, port} = start_granted_agent(ctx, "granted-answer")
-      assert :ok = Relay.setup_device(relay, person, "fixture-origin")
-      forward_granted_fixture(relay, "app:team/first", "same", 1)
-      forward_granted_fixture(relay, "app:team/second", "same", 2)
-
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted-answer", :http2)
-      assert {:ok, conn, %{status: 200} = inbox} = request(conn, "GET", "/v2/inbox")
-      items = Map.new(json(inbox)["items"], &{&1["sender"], &1["item_id"]})
-      path = "/v2/items/" <> items["app:team/first"] <> "/answer"
-      other_path = "/v2/items/" <> items["app:team/second"] <> "/answer"
-      headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000004"}]
-      body = JSON.encode!(%{"request_revision" => 1})
-
-      stale = JSON.encode!(%{"request_revision" => 2})
-      assert {:ok, conn, %{status: 409} = conflict} = request(conn, "POST", path, headers, stale)
-      assert %{"error" => "stale_request"} = json(conflict)
-
-      conn =
-        Enum.reduce(
-          [{"deliberate", true}, {"intent_ref", "obsolete"}, {"acceptance_seq", 1}],
-          conn,
-          fn {field, value}, conn ->
-            obsolete_body = JSON.encode!(%{"request_revision" => 1, field => value})
-
-            assert {:ok, conn, %{status: 400} = rejected} =
-                     request(conn, "POST", path, headers, obsolete_body)
-
-            assert %{"error" => "invalid_field", "field" => ^field} = json(rejected)
-            conn
-          end
-        )
-
-      assert {:ok, conn, %{status: 200} = answer} = request(conn, "POST", path, headers, body)
-      assert %{"item" => %{"terminal" => %{"state" => "answered"}}} = json(answer)
-      assert {:ok, conn, %{status: 200} = replay} = request(conn, "POST", path, headers, body)
-      assert header(replay, "idempotent-replayed") == ["true"]
-
-      assert {:ok, device} = device_connect(Map.put(ctx, :port, port), "a2", :http2)
-
-      device_body = JSON.encode!(%{"request_revision" => 1, "comment" => "different answer"})
-
-      assert {:ok, device, %{status: 409} = device_conflict} =
-               request(device, "POST", other_path, headers, device_body)
-
-      assert %{"error" => "idempotency_conflict"} = json(device_conflict)
-      Mint.HTTP.close(device)
-
-      comment = JSON.encode!(%{"request_revision" => 1, "comment" => "settled"})
-
-      assert {:ok, conn, %{status: 409} = conflict} =
-               request(conn, "POST", other_path, headers, comment)
-
-      assert %{"error" => "idempotency_conflict"} = json(conflict)
-
-      other_headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000005"}]
-
-      assert {:ok, conn, %{status: 200} = commented} =
-               request(conn, "POST", other_path, other_headers, comment)
-
-      assert %{
-               "item" => %{
-                 "item_id" => second_id,
-                 "terminal" => %{
-                   "state" => "answered",
-                   "answer" => %{"kind" => "reply", "text" => "settled"}
-                 }
-               }
-             } = json(commented)
-
-      assert second_id == items["app:team/second"]
-    end
-  end
-
-  defp start_granted_agent(ctx, name) do
-    server = start_supervised!({Server, server_opts(ctx)})
-
-    relay = Server.relay(server)
-    owner_der = TLSFixtures.certificate_der!(ctx.certs, "a1")
-    assert {:ok, person} = Relay.operator_bootstrap(relay, owner_der)
-    assert {:ok, owner} = DeviceIdentity.from_certificate(owner_der)
-
-    TLSFixtures.make_self_signed_client!(ctx.certs, name)
-
-    assert {:ok, agent} =
-             DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, name))
-
-    assert :ok =
-             Relay.owner_register_agent(
-               relay,
-               person,
-               owner,
-               "00000000-0000-4000-8000-000000000001",
-               agent
-             )
-
-    assert {:ok, _reader} =
-             Relay.setup_device_certificate(
-               relay,
-               person,
-               TLSFixtures.certificate_der!(ctx.certs, "a2")
-             )
-
-    {relay, person, owner, agent, Server.port(server)}
   end
 
   defp forward_granted_fixture(relay, sender, id, n, nested \\ []) do

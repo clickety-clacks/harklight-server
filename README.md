@@ -48,17 +48,13 @@ FORMAT29 or earlier, first upgrade through v0.2.16–v0.2.20 so it writes
 FORMAT30, then convert it. Preserve the
 state path, private files and trust root, and keep the existing owner identity.
 
-Every registered, non-revoked agent can read the account's messages and answer
-its open items regardless of sender. Sender filters select search results.
-
 Before upgrading, stop the server and retain a complete private
 state backup. The release installer also takes one full private-root backup
 while the service is stopped and before switching releases. If a switched
 auth-capable candidate fails to start or become ready, the installer stops it
 and preserves the current state and the backup for repair with a compatible
 release.
-The optional owner agent-list check is warning-only and does not trigger a
-rollback; there is no automatic rollback after readiness. Recovery can fail
+There is no automatic rollback after readiness. Recovery can fail
 and leave the service stopped. A successful isolated rehearsal is evidence for
 the tested archive and sequence, not a guarantee of recovery in every
 installation.
@@ -137,8 +133,7 @@ use `harklight-agent read --session HANDLE` when the originating work resumes;
 it reads once without acknowledging an event or promising future delivery.
 Enrolled-device `read` and `respond` remain available for requests already
 stored by the server; they do not create new messages or retrieve a delivery
-receipt. Enrolled devices and registered agents can search and read within their
-account. Registered agents still need the applicable grants to respond.
+receipt. Enrolled devices can search and read within their account.
 
 Agent search lists messages newest original acceptance first. Pass back its
 `next_page` with the same filters for the next page.
@@ -191,7 +186,7 @@ they do not establish real-device notification delivery.
 
 The existing runtime identifiers remain supported: Mix app `:attention_server`,
 namespace `AttentionServer`, `ATTENTION_SERVER_*` variables, `mix attention.*`
-and `bin/attention_server`. Devices, registered agents and the conversation
+and `bin/attention_server`. Devices and the conversation
 CLI use client API v2 on the device port. Durable
 messages and operation receipts preserve first acceptance and exact retry
 semantics across restart. Tailnet access alone grants no person or sender rights.
