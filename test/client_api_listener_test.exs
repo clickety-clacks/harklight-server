@@ -501,8 +501,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
                  ["app:example"]
                )
 
-      assert {:error, _} =
-               device_connect(Map.put(ctx, :port, Server.port(server)), "historical-agent", :http2)
+      assert tls_refused?(Map.put(ctx, :port, Server.port(server)), "historical-agent")
     end
 
     test "Hosted accounts isolate account search, item read and retraction", ctx do
