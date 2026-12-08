@@ -11,7 +11,7 @@ defmodule AttentionServer.Clock do
   """
 
   @doc "The current product time in milliseconds since the Unix epoch."
-  def now_ms, do: AttentionServer.Clock.now_ms() + offset_ms()
+  def now_ms, do: System.system_time(:millisecond) + offset_ms()
 
   @doc "The configured test offset in milliseconds, 0 when unset."
   def offset_ms, do: Application.get_env(:attention_server, :test_clock_offset_ms, 0)
