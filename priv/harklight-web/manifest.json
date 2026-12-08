@@ -1,6 +1,6 @@
 {
-  "archive": "harklight-web-d23d7626a73cc2a2d890f7a9a4406ae191eaa81b.tar.gz",
-  "archive_sha256": "b94c4ce796904e5246c1ea591d9290dd4745539b0ee31190e53d9a2c87043183",
+  "archive": "harklight-web-ffff9cf2238595c358370f30cdfb139742fb1c3d.tar.gz",
+  "archive_sha256": "2629c831f33fc48718a266076a960bdcbbb2e51a603245f5eece6d75bd695e5a",
   "repository": "clickety-clacks/harklight-web",
-  "source_commit": "d23d7626a73cc2a2d890f7a9a4406ae191eaa81b"
+  "source_commit": "ffff9cf2238595c358370f30cdfb139742fb1c3d"
 }
