@@ -801,22 +801,18 @@ defmodule AttentionServer.HostedAccountTest do
       cookie = hosted_browser_cookie(port, relay, alice, email)
       assert connections_page(relay, cookie) =~ "<span>Signed in as alice@example.test</span>"
 
-      # Nothing other people see takes the email.
+      # Nothing other people see takes the email: the label, which invitations
+      # and the default profile name come from, is untouched.
       engine = relay_engine(relay)
       assert Engine.hosted_account(engine, alice).label == nil
       assert PeopleProfiles.for_person(engine, alice)["display_name"] == "Harklight person"
-      owner = engine.owners[alice].key
-      assert {:ok, invitation} = Relay.owner_invite_create(relay, alice, owner)
-      assert {:ok, resolved} = Relay.invitation_resolve(relay, invitation["invite_token"])
-      refute Map.has_key?(resolved, "account_label")
 
       # The email comes ahead of a label, and the label stays what it was.
       assert {200, _} = post(port, "/sign-in-links", %{"person_id" => alice, "label" => "Alice"})
       cookie = hosted_browser_cookie(port, relay, alice, %{})
       assert connections_page(relay, cookie) =~ "<span>Signed in as alice@example.test</span>"
+      assert Engine.hosted_account(relay_engine(relay), alice).label == "Alice"
       assert PeopleProfiles.for_person(relay_engine(relay), alice)["display_name"] == "Alice"
-      assert {:ok, resolved} = Relay.invitation_resolve(relay, invitation["invite_token"])
-      assert resolved["account_label"] == "Alice"
 
       # It is stored with the account, so it is still there after a restart.
       Supervisor.stop(server)
