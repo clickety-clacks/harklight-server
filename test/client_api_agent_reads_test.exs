@@ -925,6 +925,99 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     )
   end
 
+  test "an agent's sent message says when Chat closes on every agent read", ctx do
+    item = forward(ctx, "a1", 1, @first_session)
+    person_reply(ctx, item, 2)
+
+    assert %{"message" => %{"chat" => %{"closed" => false} = open_chat}} =
+             contract(ctx, "SentMessageResponse", get(ctx, "a1", "/v2/agent/messages/#{item}"))
+
+    refute Map.has_key?(open_chat, "closes_at_ms")
+
+    assert %{"rev" => head} =
+             decode_response(get(ctx, "a1", "/v2/agent/changes?after=0", [{"accept", "application/json"}]))
+
+    conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a1")
+
+    assert {:ok, conn, ref} =
+             Mint.HTTP.request(conn, "GET", "/v2/agent/changes?after=#{head}",
+               [{"accept", "text/event-stream"}], nil)
+
+    feed = %{ref: ref, buffer: "", status: nil, headers: [], done: false}
+    {conn, feed} = ClientAPIFeedClient.await_open(conn, feed)
+
+    answer = %{"request_revision" => 1, "comment" => "Done"}
+    assert request(ctx, "a2", "POST", "/v2/items/#{item}/answer", answer, 3).status == 200
+
+    assert %{"message" => %{"terminal" => %{"at_ms" => at}, "chat" => chat}} =
+             contract(ctx, "SentMessageResponse", get(ctx, "a1", "/v2/agent/messages/#{item}"))
+
+    expected = %{"closes_at_ms" => at + 600_000, "closed" => false}
+    assert chat == expected
+
+    assert %{"messages" => [%{"item_id" => ^item, "chat" => ^expected}]} =
+             contract(ctx, "SentMessagesPage", get(ctx, "a1", "/v2/agent/messages"))
+
+    assert %{"rev" => answered, "changes" => changes} =
+             decode_response(get(ctx, "a1", "/v2/agent/changes?after=0", [{"accept", "application/json"}]))
+
+    {conn, _feed, events} = ClientAPIFeedClient.changes_through(conn, feed, answered)
+    Mint.HTTP.close(conn)
+
+    assert %{data: %{"item_id" => ^item, "chat" => ^expected}} =
+             events |> Enum.filter(&(&1[:event] == "message")) |> List.last()
+
+    assert %{"data" => %{"chat" => ^expected}} =
+             changes |> Enum.filter(&(&1["kind"] == "message")) |> List.last()
+
+    path = "/v2/agent/delivery-baseline?session=#{@first_session}"
+    assert %{"next_page" => page} = decode_response(get(ctx, "a1", path))
+
+    assert Enum.any?(baseline_changes(ctx, path, page), fn change ->
+             match?(%{"kind" => "message", "data" => %{"item_id" => ^item, "chat" => ^expected}}, change)
+           end)
+  end
+
+  test "with a short Chat window set, an agent's sent message shows Chat closed and late Chat is refused",
+       ctx do
+    on_exit(fn -> Application.delete_env(:attention_server, :chat_window_ms) end)
+    Application.put_env(:attention_server, :chat_window_ms, 1_500)
+
+    item = forward(ctx, "a1", 1, @first_session)
+    path = "/v2/agent/messages/#{item}"
+    assert request(ctx, "a1", "POST", path <> "/lifecycle", %{"action" => "cleared"}, 2).status == 200
+
+    assert %{"message" => %{"terminal" => %{"at_ms" => at}, "chat" => %{"closes_at_ms" => closes_at}}} =
+             contract(ctx, "SentMessageResponse", get(ctx, "a1", path))
+
+    assert closes_at == at + 1_500
+
+    Process.sleep(max(closes_at - System.system_time(:millisecond), 0) + 100)
+
+    closed = %{"closes_at_ms" => closes_at, "closed" => true}
+    assert %{"message" => %{"chat" => ^closed}} = contract(ctx, "SentMessageResponse", get(ctx, "a1", path))
+
+    assert %{"messages" => [%{"item_id" => ^item, "chat" => ^closed}]} =
+             contract(ctx, "SentMessagesPage", get(ctx, "a1", "/v2/agent/messages"))
+
+    assert %{"changes" => changes} =
+             decode_response(get(ctx, "a1", "/v2/agent/changes?after=0", [{"accept", "application/json"}]))
+
+    assert %{"data" => %{"chat" => ^closed}} =
+             changes |> Enum.filter(&(&1["kind"] == "message")) |> List.last()
+
+    assert %{"item" => %{"chat" => %{"closes_at_ms" => ^closes_at, "closed" => true}}} =
+             decode_response(get(ctx, "a2", "/v2/items/#{item}"))
+
+    assert_error(request(ctx, "a1", "POST", path <> "/replies", %{"text" => "Late"}, 3), 409, "already_closed")
+
+    assert_error(
+      request(ctx, "a2", "POST", "/v2/items/#{item}/replies", %{"text" => "Late"}, 4),
+      409,
+      "already_closed"
+    )
+  end
+
   test "pages conversation entries in creation order and hides them from other keys", ctx do
     id = forward(ctx, "a1", 1, @first_session)
 
@@ -2825,6 +2918,15 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     case decode_response(response) do
       %{"changes" => [], "next_page" => next} -> next_delivery_page(ctx, path, next, headers)
       body -> {page_path, body}
+    end
+  end
+
+  defp baseline_changes(ctx, path, page) do
+    body = decode_response(get(ctx, "a1", path <> "&page=" <> URI.encode_www_form(page)))
+
+    case body do
+      %{"next_page" => next} -> body["changes"] ++ baseline_changes(ctx, path, next)
+      _ -> body["changes"]
     end
   end
 

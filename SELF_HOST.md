@@ -157,6 +157,11 @@ server starts uncapped and logs one startup notice; with it, uploads over the
 configured value are refused individually. The package elects no production
 SaaS cap. These settings need deliberate configuration; installation leaves the
 protected environment unchanged.
+`ATTENTION_SERVER_CHAT_WINDOW_MS` is a test setting: how long, in milliseconds,
+Chat stays open after a message closes. It is read at start-up and defaults to
+600000 (10 minutes). Leave it unset in production; tests set it to exercise
+Chat closing without waiting 10 minutes. A value that is not an integer is
+ignored with a warning and the default is used.
 
 ### Hosted loopback interface
 

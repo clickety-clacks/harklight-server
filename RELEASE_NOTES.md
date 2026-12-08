@@ -11,7 +11,20 @@ Bundled Harklight Web moves from 0.2.14 to 0.2.20 (source commit
 - An answered picture choice shows what was picked.
 - Chat shows as closed 10 minutes after a message closes.
 
-**Compatibility.** Protocol 0.2. Bundled Web is 0.2.20.
+- **Agents see when Chat closes:** every Agent `SentMessage`, including shared
+  and group `SharedSentMessage`, now carries `chat: {closes_at_ms, closed}`
+  with the same meaning as `Item.chat`. `closes_at_ms` is present once the
+  message is terminal (`terminal.at_ms` + the Chat window); `closed` is true
+  once that time has passed or Chat was closed early. It appears on the Agent
+  feed (batch and SSE), delivery baseline, `GET /v2/agent/messages` and
+  `GET /v2/agent/messages/{item_id}`.
+- **Chat window setting for tests:** `ATTENTION_SERVER_CHAT_WINDOW_MS` sets
+  the Chat window in milliseconds at start-up (default 600000, 10 minutes).
+  It is meant for tests that need a short window. A value that is not an
+  integer is ignored with a warning and the default is used.
+
+**Compatibility.** Protocol 0.2. Bundled Web is 0.2.20. The new Agent fields
+are additive; no data migration.
 
 # Harklight Server v0.2.46
 

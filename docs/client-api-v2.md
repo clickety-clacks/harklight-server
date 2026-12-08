@@ -796,7 +796,8 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   when the deadline passes; clients show Chat as closed on their own clock
   at `closes_at_ms`. Items that were terminal before this rule are closed
   once their 10 minutes have passed. `Chat.available` does not change when
-  Chat closes. A person Chat entry written after the item became terminal
+  Chat closes. The agent's `SentMessage.chat` carries the same
+  `closes_at_ms` and a `closed` boolean. A person Chat entry written after the item became terminal
   carries `chat_window` on agent reads (feed batch and SSE, and entry
   reads), so the agent knows how long Chat stays open. Its `minutes_left`
   counts from the entry's own `at_ms`, so a replay carries the same value.
@@ -1288,7 +1289,16 @@ agents with existing data. Clients apply newer versions of each resource.
         "result": { "$ref": "#/$defs/OriginResult" },
         "availability": { "$ref": "#/$defs/Availability" },
         "advisories": { "type": "array", "items": { "$ref": "#/$defs/AgentAdvisory" } },
-        "recipient_reach": { "enum": ["reachable", "none"] }
+        "recipient_reach": { "enum": ["reachable", "none"] },
+        "chat": {
+          "type": "object",
+          "description": "When Chat on this message closes, with the same meaning as Item.chat. On every Agent read of the message: feed batch and SSE, delivery baseline, message list and single reads.",
+          "required": ["closed"],
+          "properties": {
+            "closes_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Present once the message is terminal: terminal.at_ms + the Server's Chat window (600000 by default). No change is emitted when it passes." },
+            "closed": { "type": "boolean", "description": "true once closes_at_ms has passed or Chat was closed (chat-close on shared and group messages); false otherwise. Agent Chat entries and person replies then answer 409 already_closed." }
+          }
+        }
       }
     },
     "AgentEntry": {
