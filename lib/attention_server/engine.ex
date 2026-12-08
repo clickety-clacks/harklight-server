@@ -952,11 +952,23 @@ defmodule AttentionServer.Engine do
     end)
   end
 
+  # A connector grant is an agent connection too. Like an agent enrollment it
+  # stays counted after revocation. It is read here rather than stored, so
+  # accounts connected before this change need no backfill.
   def hosted_agent_connected(%__MODULE__{} = engine, person) do
     case hosted_account(engine, person) do
-      account when is_map(account) -> {:ok, Map.get(account, :agent_connected)}
-      nil -> {:error, :unknown_person}
+      account when is_map(account) ->
+        if connector_granted?(engine, person),
+          do: {:ok, true},
+          else: {:ok, Map.get(account, :agent_connected)}
+
+      nil ->
+        {:error, :unknown_person}
     end
+  end
+
+  defp connector_granted?(engine, person) do
+    Enum.any?(engine.connector_grants, fn {_id, grant} -> match?(%{person: ^person}, grant) end)
   end
 
   defp record_agent_enrollment(engine, _person, "device"), do: engine
