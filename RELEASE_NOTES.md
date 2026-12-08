@@ -1,3 +1,18 @@
+# Harklight Server (unreleased)
+
+Bundled Harklight Web moves from 0.2.14 to 0.2.20 (source commit
+`ffff9cf2238595c358370f30cdfb139742fb1c3d`, archive SHA-256
+`2629c831f33fc48718a266076a960bdcbbb2e51a603245f5eece6d75bd695e5a`). In the web app:
+
+- The inbox stays fast with thousands of items.
+- Message tabs and answer choices work from the keyboard.
+- Choices and custom-form picks take an optional note.
+- The connection a message came through is shown beside the sender.
+- An answered picture choice shows what was picked.
+- Chat shows as closed 10 minutes after a message closes.
+
+**Compatibility.** Protocol 0.2. Bundled Web is 0.2.20.
+
 # Harklight Server v0.2.46
 
 The package no longer includes the `harklight agent` command (`mix
