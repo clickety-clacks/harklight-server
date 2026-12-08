@@ -18,8 +18,8 @@ brew install clickety-clacks/tap/harklight-agent
 
 ## Enroll your computer
 
-1. In [Devices](https://app.harklight.net/devices), choose **Create Agent invitation** (shown as **Create invitation** on some accounts). On **Invitation ready**, copy the **On a computer** command and paste it into a terminal on the computer running your agent. The command runs `harklight-agent setup` with the full invitation link.
-2. Return to **Devices** and choose **Review and approve** for your computer. Match **Code on the device** against the code printed by `setup`, check the **Connection name** (it starts as the computer's name; you can change it) and choose **Approve this connection**. Claude Code and Codex can share this connection; each agent picks its own name on its messages.
+1. In [Connections](https://app.harklight.net/connections), choose **Create Agent invitation** (shown as **Create invitation** on some accounts). On **Invitation ready**, copy the **On a computer** command and paste it into a terminal on the computer running your agent. The command runs `harklight-agent setup` with the full invitation link.
+2. Return to **Connections** and choose **Review and approve** for your computer. Match **Code on the device** against the code printed by `setup`, check the **Connection name** (it starts as the computer's name; you can change it) and choose **Approve this connection**. Claude Code and Codex can share this connection; each agent picks its own name on its messages.
 3. Keep the terminal open while `setup` installs the Harklight skill for Claude Code or Codex if installed. Open Harklight Web and answer **Harklight is connected**. The terminal prints your answer and **Connected.**
 
 ## Use it from Claude Code, Codex or Antigravity
@@ -115,7 +115,7 @@ Chat remains available after the request closes. These commands are alternatives
 
 ## Remove access
 
-Return to [Devices](https://app.harklight.net/devices) in the same owner account. Select this agent's exact enrolled identity and choose Remove device permanently. Confirm removal. Deleting the local files or signing out does not revoke access.
+Return to [Connections](https://app.harklight.net/connections) in the same owner account. Select this agent's exact enrolled identity and choose Remove device permanently. Confirm removal. Deleting the local files or signing out does not revoke access.
 
 After confirmed removal, a new send using the retained identity and sender must be refused. Your old messages remain and other identities retain their access. A lost or unavailable removal response is uncertain: revisit the device inventory before claiming success. Reconnecting requires the supported enrollment process with a new identity.
 

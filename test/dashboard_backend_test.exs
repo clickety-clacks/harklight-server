@@ -350,7 +350,7 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert renamed.status == 303
-    assert Plug.Conn.get_resp_header(renamed, "location") == ["/devices"]
+    assert Plug.Conn.get_resp_header(renamed, "location") == ["/connections"]
     assert :sys.get_state(relay).store.engine.devices[device_key].label == "Kitchen tablet"
 
     refused_name =
@@ -402,7 +402,7 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert removed.status == 303
-    assert Plug.Conn.get_resp_header(removed, "location") == ["/devices?removed=#{device_key}"]
+    assert Plug.Conn.get_resp_header(removed, "location") == ["/connections?removed=#{device_key}"]
     assert :sys.get_state(relay).store.engine.devices[device_key].revoked
 
     refreshed =
@@ -520,7 +520,7 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert old_add_page.status == 303
-    assert Plug.Conn.get_resp_header(old_add_page, "location") == ["/devices"]
+    assert Plug.Conn.get_resp_header(old_add_page, "location") == ["/connections"]
 
     invitation_page =
       owner_post(
@@ -637,7 +637,7 @@ defmodule AttentionServer.DashboardBackendTest do
       |> DashboardReadHTTP.call(opts)
 
     assert cli_approved.status == 303
-    assert Plug.Conn.get_resp_header(cli_approved, "location") == ["/devices?connected=#{cli_key}"]
+    assert Plug.Conn.get_resp_header(cli_approved, "location") == ["/connections?connected=#{cli_key}"]
 
     after_approval = request(cookie) |> DashboardReadHTTP.call(opts)
     assert after_approval.resp_body =~ "<b>Build box tool</b>"
@@ -715,7 +715,7 @@ defmodule AttentionServer.DashboardBackendTest do
   end
 
   defp request(cookie) do
-    %{Plug.Test.conn(:get, "/devices") | scheme: :https}
+    %{Plug.Test.conn(:get, "/connections") | scheme: :https}
     |> Plug.Conn.put_req_header("cookie", "__Host-harklight=#{cookie}")
   end
 

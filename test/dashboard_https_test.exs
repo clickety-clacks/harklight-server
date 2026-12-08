@@ -126,9 +126,20 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert exchange =~ "secure"
     assert exchange =~ "HttpOnly"
 
+    old_address =
+      send_https(certs, port, [
+        "GET /devices?declined=1 HTTP/1.1\r\n",
+        "Host: relay.test:#{port}\r\n",
+        "Cookie: __Host-harklight=#{cookie}\r\n",
+        "Connection: close\r\n\r\n"
+      ])
+
+    assert old_address =~ "HTTP/1.1 303"
+    assert old_address =~ "location: /connections?declined=1\r\n"
+
     view =
       send_https(certs, port, [
-        "GET /devices HTTP/1.1\r\n",
+        "GET /connections HTTP/1.1\r\n",
         "Host: relay.test:#{port}\r\n",
         "Cookie: __Host-harklight=#{cookie}\r\n",
         "Connection: close\r\n\r\n"
@@ -136,6 +147,11 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert view =~ "HTTP/1.1 200"
     assert view =~ "referrer-policy: no-referrer"
+    assert view =~ "<h1>Connections</h1>"
+
+    assert view =~
+             "You set up one connection for each way your agents reach Harklight: one for Tightbeam (covering all its agents), one for agents you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 2 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
+
     assert view =~ person
     refute view =~ "Unknown"
     assert view =~ ~s(<form action="/devices/invitation/new" method="post">)
@@ -392,10 +408,10 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert unsigned_components_script =~ "HTTP/1.1 401"
 
     # The Create response and its request cookie can both be lost. A later
-    # Devices visit must not silently prepare another ordinary Create request.
+    # Connections visit must not silently prepare another ordinary Create request.
     without_request_cookie =
       send_https(certs, port, [
-        "GET /devices HTTP/1.1\r\nHost: relay.test:#{port}\r\n",
+        "GET /connections HTTP/1.1\r\nHost: relay.test:#{port}\r\n",
         "Cookie: __Host-harklight=#{cookie}\r\nConnection: close\r\n\r\n"
       ])
 

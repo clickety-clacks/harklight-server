@@ -19,7 +19,7 @@ defmodule AttentionServer.DashboardView do
     %{
       "install_command" => @agent_install_command,
       "releases_url" => @agent_releases_url,
-      "devices_url" => "/devices",
+      "devices_url" => "/connections",
       "invitation_label" => invitation_label(agent_only?, new_request?),
       "enrollment_mode" => if(agent_only?, do: "agent_only", else: "device_and_agent"),
       "skills" => [
@@ -42,6 +42,8 @@ defmodule AttentionServer.DashboardView do
 
   @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
 
+  @connections_intro "You set up one connection for each way your agents reach Harklight: one for Tightbeam (covering all its agents), one for agents you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 2 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
+
   @kinds %{
     "device" => {"Device", "phone"},
     "agent" => {"Agent connection", "term"},
@@ -49,7 +51,7 @@ defmodule AttentionServer.DashboardView do
   }
 
   @doc """
-  The Devices page. `page` may carry `:refusal` (a modal drawn over the page,
+  The Connections page. `page` may carry `:refusal` (a modal drawn over the page,
   see `refusal/1`), `:notice` (a confirmation banner) and `:open_rename`
   (`{id, typed_name}`, the rename left open after a refused name).
   """
@@ -112,11 +114,12 @@ defmodule AttentionServer.DashboardView do
 
     content =
       back <>
-        ~s(<div class="hk-head"><div><h1>Devices</h1><p class="sub">The devices and agent connections approved for your Harklight account.</p></div>#{sign_in_action}</div>) <>
+        ~s(<div class="hk-head"><div><h1>Connections</h1><p class="sub">The devices and agent connections approved for your Harklight account.</p></div>#{sign_in_action}</div>) <>
+        ~s(<p class="intro">#{@connections_intro}</p>) <>
         notice(Keyword.get(page, :notice)) <>
         ~s(<div class="stack">#{waiting_card}#{list_card}#{adding}</div>)
 
-    layout(person_name, "Devices", content, chrome, page: "devices-page", refusal: Keyword.get(page, :refusal), current: "/devices")
+    layout(person_name, "Connections", content, chrome, page: "devices-page", refusal: Keyword.get(page, :refusal), current: "/connections")
   end
 
   defp notice(text) when is_binary(text),
@@ -308,11 +311,11 @@ defmodule AttentionServer.DashboardView do
     layout(
       person_name,
       "One-time code",
-      back_link("/devices", "Devices") <>
+      back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>One-time code</h1><div class="codebox"><span class="eyebrow">Use this code within ten minutes</span><p class="code">#{escape(code)}</p></div></section>),
       chrome,
       page: "narrow devices-page",
-      current: "/devices"
+      current: "/connections"
     )
   end
 
@@ -349,10 +352,10 @@ defmodule AttentionServer.DashboardView do
             else: "<strong>Create invitation</strong> or <strong>Create a new invitation</strong>"
 
         """
-        <li>In <a href="/devices">Devices</a>, choose #{invitation_action}.
+        <li>In <a href="/connections">Connections</a>, choose #{invitation_action}.
           On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
           Run the command on the computer running the agent.</li>
-        <li>Return to <a href="/devices">Devices</a> and open <strong>Review and approve</strong>.
+        <li>Return to <a href="/connections">Connections</a> and open <strong>Review and approve</strong>.
           Match the code in the browser to the one printed by setup, check the
           <strong>Connection name</strong> and choose <strong>Approve this connection</strong>.</li>
         <li>Keep setup running and answer <strong>Harklight is connected</strong> in your
@@ -509,7 +512,7 @@ defmodule AttentionServer.DashboardView do
       body: body,
       tone: Keyword.get(opts, :tone, :warn),
       action: Keyword.get(opts, :action),
-      close_href: Keyword.get(opts, :close_href, "/devices")
+      close_href: Keyword.get(opts, :close_href, "/connections")
     }
   end
 
@@ -542,7 +545,7 @@ defmodule AttentionServer.DashboardView do
   defp out_of_date,
     do:
       refusal("This page is out of date", "Nothing was changed. Reload the page and try again.",
-        action: {:link, "Reload", "/devices"}
+        action: {:link, "Reload", "/connections"}
       )
 
   @doc """
@@ -585,7 +588,7 @@ defmodule AttentionServer.DashboardView do
       :forbidden ->
         if Keyword.get(chrome, :hosted, false) do
           refusal("Sign in again", "Your access to this account changed. Sign in to continue.",
-            action: {:link, "Sign in", Keyword.get(chrome, :account_url) || "/devices"}
+            action: {:link, "Sign in", Keyword.get(chrome, :account_url) || "/connections"}
           )
         else
           refusal("Sign in again", "Your owner access changed. Sign in again with a new owner link.")
@@ -633,11 +636,11 @@ defmodule AttentionServer.DashboardView do
       if Keyword.get(chrome, :agent_enrollment_only, false) do
         ~s(<p>This invitation connects an Agent. Share or copy the invitation, then use the setup command below.</p>)
       else
-        ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Devices. The account owner must approve that request separately.</p>)
+        ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Connections. The account owner must approve that request separately.</p>)
       end
 
     body =
-      back_link("/devices", "Devices") <>
+      back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>Invitation ready</h1>) <>
         ~s(<h2 class="h">Destination</h2><p>This invitation configures the Harklight server and account for you. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>#{instructions}) <>
         ~s(<div class="field"><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" type="text" readonly value="#{tappable}"></div><div class="actions"><button class="btn btn-primary" id="share-invitation" type="button">Share invitation</button><button class="btn btn-secondary" id="copy-invitation" type="button">Copy tappable link</button></div>) <>
@@ -645,7 +648,7 @@ defmodule AttentionServer.DashboardView do
         ~s(<h2 class="h">Agent CLI setup</h2><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><div class="actions"><button class="btn btn-secondary" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></div>) <>
         ~s(<div class="actions">#{new_invitation_form(new_request_id)}</div></section><script src="/invitation-share.js" defer></script>)
 
-    layout(person, "Invitation ready", body, chrome, page: "narrow devices-page", current: "/devices")
+    layout(person, "Invitation ready", body, chrome, page: "narrow devices-page", current: "/connections")
   end
 
   def review_pending(person, code, request, chrome \\ [], page \\ []) do
@@ -660,7 +663,7 @@ defmodule AttentionServer.DashboardView do
         else: "A device is"
 
     body =
-      back_link("/devices", "Devices") <>
+      back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>Approve this connection?</h1>) <>
         ~s(<p>#{asking} asking to connect to your Harklight account, #{escape(person)}.</p>) <>
         ~s(<div class="codebox"><span class="eyebrow">Code on the device</span><p class="code">#{escaped_code}</p><p class="muted small">Approve only if the device or its setup shows this same code.</p></div>) <>
@@ -674,7 +677,7 @@ defmodule AttentionServer.DashboardView do
     layout(person, "Approve this connection?", body, chrome,
       page: "narrow devices-page",
       refusal: Keyword.get(page, :refusal),
-      current: "/devices"
+      current: "/connections"
     )
   end
 
@@ -694,11 +697,11 @@ defmodule AttentionServer.DashboardView do
         else: "It stops getting your Harklight messages right away. To use it again, add it again."
 
     body =
-      back_link("/devices", "Devices") <>
+      back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>Remove #{label}?</h1><p>#{effect}</p>) <>
-        ~s(<form action="/devices/remove/#{device_id}" method="post" class="actions"><input type="hidden" name="confirm" value="remove"><button class="btn btn-danger" type="submit">#{if agent?, do: "Remove connection", else: "Remove device"}</button><a class="btn btn-secondary" href="/devices">Cancel</a></form></section>)
+        ~s(<form action="/devices/remove/#{device_id}" method="post" class="actions"><input type="hidden" name="confirm" value="remove"><button class="btn btn-danger" type="submit">#{if agent?, do: "Remove connection", else: "Remove device"}</button><a class="btn btn-secondary" href="/connections">Cancel</a></form></section>)
 
-    layout(person, "Remove #{name}?", body, chrome, page: "narrow devices-page", current: "/devices")
+    layout(person, "Remove #{name}?", body, chrome, page: "narrow devices-page", current: "/connections")
   end
 
   @doc "The page Rename opens without JavaScript."
@@ -708,12 +711,12 @@ defmodule AttentionServer.DashboardView do
     name_label = if agent_kind?(device), do: "Connection name", else: "Device name"
 
     body =
-      back_link("/devices", "Devices") <>
+      back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>Rename #{escape(name)}</h1>) <>
         ~s(<form action="/devices/rename/#{device_id}" method="post"><div class="field"><label for="rename-name">#{name_label}</label><input type="text" id="rename-name" name="name" value="#{escape(name)}" maxlength="200" required autocomplete="off"></div>) <>
-        ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/devices">Cancel</a></div></form></section>)
+        ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/connections">Cancel</a></div></form></section>)
 
-    layout(person, "Rename #{name}", body, chrome, page: "narrow devices-page", current: "/devices")
+    layout(person, "Rename #{name}", body, chrome, page: "narrow devices-page", current: "/connections")
   end
 
   defp invitation_form(label) do
@@ -784,7 +787,7 @@ defmodule AttentionServer.DashboardView do
 
   # Every dashboard page uses Harklight's account-pages design: dark by
   # default, light when the browser asks. In Hosted mode (`hosted: true`) the
-  # top bar is Hosted's: the logo to the Hosted account, Devices as the
+  # top bar is Hosted's: the logo to the Hosted account, Connections as the
   # account-sections link, then the signed-in person and Sign out, with the
   # back link to the account (`:account_url`). Self-hosted, the same bar
   # carries the Server's own pages instead.
@@ -794,9 +797,9 @@ defmodule AttentionServer.DashboardView do
 
     links =
       if hosted? do
-        [{"Devices", "/devices"}]
+        [{"Connections", "/connections"}]
       else
-        [{"Devices", "/devices"}, {"Setup", "/components"}] ++
+        [{"Connections", "/connections"}, {"Setup", "/components"}] ++
           if(Keyword.get(chrome, :prioritization) == true, do: [{"Prioritization", "/prioritization"}], else: [])
       end
 
@@ -816,7 +819,7 @@ defmodule AttentionServer.DashboardView do
           ~s(<form action="/sign-out" method="post"><input type="hidden" name="confirm" value="sign_out"><button class="btn btn-quiet" type="submit">Sign out</button></form>),
         else: ""
 
-    brand_href = if hosted?, do: "/account/continue", else: "/devices"
+    brand_href = if hosted?, do: "/account/continue", else: "/connections"
 
     fonts =
       if hosted?,
@@ -838,9 +841,10 @@ defmodule AttentionServer.DashboardView do
   defp css, do: @hk_styles <> server_css()
 
   # The Server's additions: its top-bar links, the folding card and numbered
-  # steps on Devices, and the Setup and Prioritization pages' older markup.
+  # steps on Connections, and the Setup and Prioritization pages' older markup.
   defp server_css do
-    ".hk .fold > summary{list-style:none;cursor:pointer;border-radius:12px}" <>
+    ".hk .intro{margin:0 0 24px}" <>
+      ".hk .fold > summary{list-style:none;cursor:pointer;border-radius:12px}" <>
       ".hk .fold > summary::-webkit-details-marker{display:none}" <>
       ".hk .fold > summary svg.ic{transition:transform .15s}" <>
       ".hk .fold[open] > summary{border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}" <>

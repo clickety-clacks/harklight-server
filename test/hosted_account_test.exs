@@ -1489,10 +1489,10 @@ defmodule AttentionServer.HostedAccountTest do
       conn = sign_out_post(sign_in_only, @origin, "hosted-session")
       assert Plug.Conn.get_resp_header(conn, "location") == [@origin <> "/sign-in"]
 
-      # Hosted without addresses still signs out, back to its own devices page.
+      # Hosted without addresses still signs out, back to its own Connections page.
       conn = sign_out_post(hosted, @origin, "hosted-session")
       assert conn.status == 303
-      assert Plug.Conn.get_resp_header(conn, "location") == ["/devices"]
+      assert Plug.Conn.get_resp_header(conn, "location") == ["/connections"]
     end
 
     test "the configured public address is the origin browsers must post from", %{
