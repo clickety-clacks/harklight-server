@@ -6,7 +6,7 @@ Bundled Harklight Web moves from 0.2.14 to 0.2.20 (source commit
 
 - The inbox stays fast with thousands of items.
 - Message tabs and answer choices work from the keyboard.
-- Choices and custom-form picks take an optional note.
+- Custom-form picks take an optional note, as choices already do.
 - The connection a message came through is shown beside the sender.
 - An answered picture choice shows what was picked.
 - Chat shows as closed 10 minutes after a message closes.
