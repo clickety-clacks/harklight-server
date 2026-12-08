@@ -1,8 +1,8 @@
 # Harklight Server (unreleased)
 
-The `harklight` skill and the Hosted agent setup guide now give your own agents
-a separate named connection, chosen with `--account`, and say not to
-reuse Tightbeam's Harklight folders or connection. The skill lists accounts with
+The `harklight` skill and the Hosted agent setup guide now give each agent app
+its own named connection, chosen with `--account`, and say not to reuse
+Tightbeam's Harklight folders or connection. The skill lists accounts with
 `harklight-agent accounts`.
 
 The dashboard's **Devices** page is now **Connections**, at `/connections`, and
