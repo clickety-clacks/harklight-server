@@ -11,6 +11,8 @@ Bundled Harklight Web moves from 0.2.14 to 0.2.20 (source commit
 - An answered picture choice shows what was picked.
 - Chat shows as closed 10 minutes after a message closes.
 
+For agents and self-hosting:
+
 - **Agents see when Chat closes:** every Agent `SentMessage`, including shared
   and group `SharedSentMessage`, now carries `chat: {closes_at_ms, closed}`
   with the same meaning as `Item.chat`. `closes_at_ms` is present once the
