@@ -779,18 +779,15 @@ defmodule AttentionServer.HostedAccountTest do
     end
   end
 
-  describe "hosted listener" do
-    setup ctx do
-      server = start_hosted_listener(ctx)
-      %{server: server, port: Server.hosted_port(server)}
-    end
-
+  describe "hosted dashboard header" do
     test "the Connections header names a Hosted person by the email sent with their sign-in", %{
       certs: certs,
-      dir: dir,
-      port: port,
-      server: server
+      dir: dir
     } do
+      # Browser session grants need the sign-in schema active.
+      server = start_hosted_listener(%{certs: certs, dir: dir}, sign_in_s1: true)
+      port = Server.hosted_port(server)
+
       assert {200, %{"person_id" => alice}} =
                post(port, "/accounts", %{"account_ref" => "acct-alice"})
 
@@ -823,8 +820,16 @@ defmodule AttentionServer.HostedAccountTest do
 
       # It is stored with the account, so it is still there after a restart.
       Supervisor.stop(server)
-      restarted = Server.relay(start_hosted_listener(%{certs: certs, dir: dir}))
+      restarted =
+        %{certs: certs, dir: dir} |> start_hosted_listener(sign_in_s1: true) |> Server.relay()
       assert connections_page(restarted, cookie) =~ "<span>Signed in as alice@example.test</span>"
+    end
+  end
+
+  describe "hosted listener" do
+    setup ctx do
+      server = start_hosted_listener(ctx)
+      %{server: server, port: Server.hosted_port(server)}
     end
 
     test "creates accounts, issues sign-in links and resets the test account", %{
@@ -1676,19 +1681,21 @@ defmodule AttentionServer.HostedAccountTest do
     page.resp_body
   end
 
-  defp start_hosted_listener(%{certs: certs, dir: dir}) do
+  defp start_hosted_listener(%{certs: certs, dir: dir}, extra \\ []) do
     {:ok, server} =
       Server.start_link(
-        store_path: Path.join(dir, "state.sqlite3"),
-        certfile: Path.join(certs, "server.pem"),
-        keyfile: Path.join(certs, "server.key"),
-        cacertfile: Path.join(certs, "ca.pem"),
-        deployment_mode: :saas,
-        upload_cap: 1_000_000,
-        public_base_url: @origin <> "/",
-        hosted_port: 0,
-        hosted_test_account: @test_account,
-        relay_name: :"hosted_http_#{System.unique_integer([:positive])}"
+        [
+          store_path: Path.join(dir, "state.sqlite3"),
+          certfile: Path.join(certs, "server.pem"),
+          keyfile: Path.join(certs, "server.key"),
+          cacertfile: Path.join(certs, "ca.pem"),
+          deployment_mode: :saas,
+          upload_cap: 1_000_000,
+          public_base_url: @origin <> "/",
+          hosted_port: 0,
+          hosted_test_account: @test_account,
+          relay_name: :"hosted_http_#{System.unique_integer([:positive])}"
+        ] ++ extra
       )
 
     Process.unlink(server)
