@@ -83,8 +83,10 @@ jobs:
               echo "::error::The stored package ($actual) is not the package the history check tested ($tested)."
               exit 1
             fi
-            echo "Tested package SHA-256: $tested"
+            echo "Publishing the package the history check tested (SHA-256 $tested)."
             printf 'package_dir=%s\n' "$proof_dir/package" >> "$GITHUB_OUTPUT"
+          else
+            echo "The history proof run has no tested package; rebuilding the package at the tag."
           fi
 
       - name: Prepare an isolated package directory

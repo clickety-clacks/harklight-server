@@ -28,10 +28,13 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Read Server CI toolchain pins
+        id: pins
+        run: python3 .github/scripts/harklight_release_publish.py toolchain
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: '27.3.3'
-          elixir-version: '1.19.5'
+          otp-version: ${{ steps.pins.outputs.otp }}
+          elixir-version: ${{ steps.pins.outputs.elixir }}
           version-type: strict
       - name: Build exact candidate
         run: |
