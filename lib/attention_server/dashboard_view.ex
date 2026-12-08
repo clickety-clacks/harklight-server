@@ -292,7 +292,7 @@ defmodule AttentionServer.DashboardView do
   # "Added today", "Added yesterday", "Added Dec 2" or "Added Dec 2, 2025", in UTC.
   defp added(ms) when is_integer(ms) and ms > 0 do
     day = ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
-    today = Date.utc_today()
+    today = AttentionServer.Clock.now_ms() |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
 
     text =
       cond do

@@ -3192,7 +3192,7 @@ defmodule AttentionServer.Engine do
                   "target" => target,
                   "state" => Atom.to_string(state),
                   "enrollment_revision" => revision,
-                  "observed_at" => AttentionServer.Clock.now_ms() |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+                  "observed_at" => DateTime.utc_now() |> DateTime.add(AttentionServer.Clock.offset_ms(), :millisecond) |> DateTime.to_iso8601()
                 }
 
                 {:ok, engine, %{"proof" => proof}}
