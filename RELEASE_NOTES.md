@@ -1,7 +1,7 @@
 # Harklight Server (unreleased)
 
 The `harklight` skill and the Hosted agent setup guide now give your own agents
-a separate connection named `agents`, chosen with `--account`, and say not to
+a separate named connection, chosen with `--account`, and say not to
 reuse Tightbeam's Harklight folders or connection. The skill lists accounts with
 `harklight-agent accounts`.
 
