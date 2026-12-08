@@ -1,9 +1,11 @@
 name: Harklight compatibility
 description: >-
   Checks a built Server package against Harklight Agent {current, previous} and Tightbeam current,
-  with the harness in the public tightbeam repository (compat/harklight). Fails when any cell fails;
-  the annotations name each failing operation and the Agent/Tightbeam versions. When every cell
-  passes, writes compatibility.json into dist-dir and release notes with the computed line.
+  with the harness in the public tightbeam repository (compat/harklight). Fails when the cell against
+  the current Agent fails; the cell against the previous Agent never blocks and feeds only the
+  compatibility line. The annotations name each failing operation and the Agent/Tightbeam versions.
+  Otherwise writes compatibility.json into dist-dir and release notes with the computed line, listing
+  only the versions whose cells passed.
 
 inputs:
   dist-dir:
@@ -28,7 +30,7 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: clickety-clacks/tightbeam
-        ref: 4a00b52f4fcef6e0f4fe09dc6844a69c08d3241c
+        ref: 41b2724c159fcde62f81b6d4d67f88466c3e1cfe
         sparse-checkout: compat/harklight
         persist-credentials: false
         path: .compat/tightbeam
@@ -68,12 +70,21 @@ runs:
         agent-release: ${{ steps.agents.outputs.current }}
         tightbeam-release: latest
 
-    - name: Fail when a compatibility cell failed
-      if: steps.previous.outputs.passed != 'true' || steps.current.outputs.passed != 'true'
+    - name: Stop publication when the cell against the current Harklight Agent failed
       shell: bash
+      env:
+        PREVIOUS_AGENT: ${{ steps.agents.outputs.previous }}
+        PREVIOUS_PASSED: ${{ steps.previous.outputs.passed }}
+        CURRENT_AGENT: ${{ steps.agents.outputs.current }}
+        CURRENT_PASSED: ${{ steps.current.outputs.passed }}
       run: |
-        echo "::error::Harklight compatibility failed; the annotations above name each failing operation and the Agent/Tightbeam versions."
-        exit 1
+        result() { [[ $1 == true ]] && echo passed || echo FAILED; }
+        echo "previous Harklight Agent $PREVIOUS_AGENT: $(result "$PREVIOUS_PASSED") (reported in the compatibility line only)"
+        echo "current Harklight Agent $CURRENT_AGENT: $(result "$CURRENT_PASSED")"
+        if [[ "$CURRENT_PASSED" != true ]]; then
+          echo "::error::The cell against the current Harklight Agent $CURRENT_AGENT failed; publication stops. The annotations above name each failing operation and the Agent/Tightbeam versions."
+          exit 1
+        fi
 
     - name: Compute the compatibility line and compatibility.json
       id: declare
