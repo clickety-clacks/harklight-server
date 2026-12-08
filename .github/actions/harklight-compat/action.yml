@@ -1,0 +1,64 @@
+name: Harklight compatibility
+description: >-
+  Checks a built Server package against Harklight Agent {current, previous} and Tightbeam current,
+  with the harness in the public tightbeam repository (compat/harklight). Fails when any cell fails;
+  the annotations name each failing operation and the Agent/Tightbeam versions.
+
+inputs:
+  dist-dir:
+    description: Directory holding harklight-server-*-linux-x86_64.tar.gz and its SHA256SUMS.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The tightbeam commit is pinned here; it carries both the harness and the support-window rule.
+    - uses: actions/checkout@v7
+      with:
+        repository: clickety-clacks/tightbeam
+        ref: 1d0005de7fe186dfa22728f08f2ad2836305ce8c
+        sparse-checkout: compat/harklight
+        persist-credentials: false
+        path: .compat/tightbeam
+
+    - uses: actions/setup-node@v6
+      with:
+        node-version: "24"
+        package-manager-cache: false
+
+    - name: Read the Harklight Agent support window
+      id: agents
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        window="$(node .compat/tightbeam/compat/harklight/window.mjs harklight-agent)"
+        echo "$window"
+        echo "previous=$(jq -er '.[0].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
+        echo "current=$(jq -er '.[1].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
+
+    - name: Check the previous Harklight Agent
+      id: previous
+      uses: ./.compat/tightbeam/compat/harklight
+      with:
+        label: server-agent-${{ steps.agents.outputs.previous }}-tightbeam-current
+        server-dir: ${{ inputs.dist-dir }}
+        agent-release: ${{ steps.agents.outputs.previous }}
+        tightbeam-release: latest
+
+    - name: Check the current Harklight Agent
+      id: current
+      uses: ./.compat/tightbeam/compat/harklight
+      with:
+        label: server-agent-${{ steps.agents.outputs.current }}-tightbeam-current
+        server-dir: ${{ inputs.dist-dir }}
+        agent-release: ${{ steps.agents.outputs.current }}
+        tightbeam-release: latest
+
+    - name: Fail when a compatibility cell failed
+      if: steps.previous.outputs.passed != 'true' || steps.current.outputs.passed != 'true'
+      shell: bash
+      run: |
+        echo "::error::Harklight compatibility failed; the annotations above name each failing operation and the Agent/Tightbeam versions."
+        exit 1

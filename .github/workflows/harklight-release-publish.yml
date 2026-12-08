@@ -178,6 +178,14 @@ jobs:
           fi
           exit 1
 
+      # The verified package × Harklight Agent {current, previous} × Tightbeam current. A failing
+      # cell stops publication. A rerun on an already-published tag (readback mode) skips it.
+      - name: Check Harklight compatibility of the verified package
+        if: steps.release.outputs.mode == 'build'
+        uses: ./.github/actions/harklight-compat
+        with:
+          dist-dir: ${{ env.DIST_DIR }}
+
       - name: Verify an existing published release without rebuilding
         id: existing
         if: steps.release.outputs.mode == 'readback'
