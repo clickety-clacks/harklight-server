@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tarfile
@@ -217,7 +218,16 @@ def serve_push_sink(port, captures):
 
         do_POST = do_PUT = do_GET = do_DELETE = do_PATCH = handle_one
 
-    http.server.ThreadingHTTPServer(("127.0.0.1", port), Sink).serve_forever()
+    class Server(http.server.ThreadingHTTPServer):
+        # HTTPServer.server_bind looks up the host's full name, which can stall
+        # for longer than the start wait on some macOS machines; the sink has no use for it.
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    server = Server(("127.0.0.1", port), Sink)
+    print(f"push sink listening on 127.0.0.1:{port}", flush=True)
+    server.serve_forever()
 
 
 def sink_alive(srv):
@@ -234,10 +244,14 @@ def start_push_sink(srv):
     proc = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "_push-sink", str(sink["port"]), sink["captures"]],
                             stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     sink["pid"] = proc.pid
-    deadline = time.time() + 30
+    started = time.time()
     while not listening("127.0.0.1", sink["port"]):
-        if proc.poll() is not None or time.time() > deadline:
-            die(f"push sink did not start; see {srv['dir']}/logs/push-sink.log")
+        if proc.poll() is not None:
+            die(f"push sink exited with code {proc.returncode} before listening on port {sink['port']}; "
+                f"see {srv['dir']}/logs/push-sink.log")
+        if time.time() - started > 30:
+            die(f"push sink (pid {proc.pid}) still not listening on port {sink['port']} after 30 s; "
+                f"see {srv['dir']}/logs/push-sink.log")
         time.sleep(0.2)
 
 
