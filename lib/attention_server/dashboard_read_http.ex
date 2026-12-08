@@ -1202,10 +1202,11 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
-  # The signed-in person is named by the readable label a hosted session carries,
-  # or by the person identifier a self-hosted owner signed in as.
+  # The signed-in person is named by what Hosted calls them, else the readable
+  # label a hosted session carries, or by the person identifier a self-hosted
+  # owner signed in as.
   defp display_name(principal) do
-    case Map.get(principal, :display_name) do
+    case Map.get(principal, :signed_in_as) || Map.get(principal, :display_name) do
       name when is_binary(name) -> name
       _ -> principal.person_id
     end

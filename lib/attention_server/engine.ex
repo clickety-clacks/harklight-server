@@ -945,6 +945,22 @@ defmodule AttentionServer.Engine do
     end
   end
 
+  @doc """
+  Record what the dashboard header calls a hosted person, shown to that person
+  only. It is not the account label. A missing or unreadable value keeps what is
+  already recorded.
+  """
+  def hosted_signed_in_as(%__MODULE__{} = engine, person, name) do
+    with true <- hosted_label?(name),
+         %{account_ref: ref} = account <- hosted_account(engine, person),
+         true <- Map.get(account, :signed_in_as) != name do
+      stored = account |> Map.delete(:account_ref) |> Map.put(:signed_in_as, name)
+      put_row(engine, :hosted_accounts, ref, stored)
+    else
+      _ -> engine
+    end
+  end
+
   @doc "The hosted account record owning a person, or nil for every self-hosted person."
   def hosted_account(%__MODULE__{} = engine, person) do
     Enum.find_value(engine.hosted_accounts, fn {ref, record} ->

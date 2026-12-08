@@ -269,8 +269,8 @@ defmodule AttentionServer.Relay do
   def browser_session(server, hash),
     do: GenServer.call(server, {:browser_session, hash}, :infinity)
 
-  def hosted_browser_grant(server, person, transaction, method),
-    do: GenServer.call(server, {:hosted_browser_grant, person, transaction, method}, :infinity)
+  def hosted_browser_grant(server, person, transaction, method, signed_in_as \\ nil),
+    do: GenServer.call(server, {:hosted_browser_grant, person, transaction, method, signed_in_as}, :infinity)
 
   def redeem_hosted_browser_grant(server, grant, transaction),
     do: GenServer.call(server, {:redeem_hosted_browser_grant, grant, transaction}, :infinity)
@@ -991,6 +991,13 @@ defmodule AttentionServer.Relay do
     case Engine.hosted_account(engine, person) do
       %{label: label} when is_binary(label) -> Map.put(map, key, label)
       _ -> map
+    end
+  end
+
+  defp with_signed_in_as(session, engine, person) do
+    case Engine.hosted_account(engine, person) do
+      %{signed_in_as: name} -> Map.put(session, :signed_in_as, name)
+      _ -> session
     end
   end
 
@@ -1923,7 +1930,7 @@ defmodule AttentionServer.Relay do
     {:reply, result, state}
   end
 
-  defp dispatch_call({:hosted_browser_grant, person, transaction, method}, _from, state) do
+  defp dispatch_call({:hosted_browser_grant, person, transaction, method, signed_in_as}, _from, state) do
     result =
       with :saas <- state.deployment_mode,
            %{auth_schema: %{}, db: db, engine: engine} <- state.store,
@@ -1937,7 +1944,27 @@ defmodule AttentionServer.Relay do
         _ -> {:error, :not_hosted}
       end
 
-    {:reply, result, state}
+    case result do
+      {:ok, _grant} -> record_signed_in_as(state, person, signed_in_as, result)
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp record_signed_in_as(state, person, signed_in_as, result) do
+    engine = state.store.engine
+
+    case Engine.hosted_signed_in_as(engine, person, signed_in_as) do
+      ^engine ->
+        {:reply, result, state}
+
+      next ->
+        audit = %{person: person, actor: "hosted_component", action: "hosted_signed_in_as"}
+
+        case commit(state.store, next, audit) do
+          {:ok, store} -> {:reply, result, %{state | store: store}}
+          _ -> {:reply, {:error, :storage_unavailable}, state}
+        end
+    end
   end
 
   defp dispatch_call({:redeem_hosted_browser_grant, grant, transaction}, _from, state) do
@@ -1959,7 +1986,8 @@ defmodule AttentionServer.Relay do
            {:ok, %{person: person, key: key, revision: revision} = session} <-
              BrowserAuth.session(db, hash),
            {:ok, ^revision} <- Engine.owner_revision(engine, person, key) do
-        {:ok, with_hosted_label(session, :display_name, engine, person)}
+        session = with_hosted_label(session, :display_name, engine, person)
+        {:ok, with_signed_in_as(session, engine, person)}
       else
         {:error, reason} when reason not in [:invalid_session, :forbidden] ->
           {:error, :storage_unavailable}

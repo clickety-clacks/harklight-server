@@ -201,10 +201,13 @@ defmodule AttentionServer.HostedRequests do
 
   defp create_session_grant(
          conn,
-         %{"purpose" => "browser", "person_id" => person, "transaction" => transaction, "method" => method},
+         %{"purpose" => "browser", "person_id" => person, "transaction" => transaction, "method" => method} = request,
          opts
        ) do
-    case Relay.hosted_browser_grant(opts.relay, person, transaction, method) do
+    # Optional: what the dashboard header calls this person, to this person only.
+    signed_in_as = Map.get(request, "signed_in_as")
+
+    case Relay.hosted_browser_grant(opts.relay, person, transaction, method, signed_in_as) do
       {:ok, grant} -> json(conn, 200, %{"grant" => grant})
       {:error, :invalid_request} -> json(conn, 400, %{"error" => "invalid_request"})
       {:error, :invalid_sign_in} -> json(conn, 401, %{"error" => "unauthorized"})

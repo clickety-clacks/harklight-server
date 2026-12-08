@@ -3602,8 +3602,12 @@ defmodule AttentionServer.Store do
   end
 
   defp valid_hosted_account?(engine, ref, record) do
+    base = Map.delete(record, :signed_in_as)
+    signed_in_as = Map.get(record, :signed_in_as)
+
     is_binary(ref) and byte_size(ref) >= 1 and
-      (map_size(record) == 3 or (map_size(record) == 4 and Map.has_key?(record, :agent_connected))) and
+      (map_size(base) == 3 or (map_size(base) == 4 and Map.has_key?(base, :agent_connected))) and
+      (is_nil(signed_in_as) or (is_binary(signed_in_as) and byte_size(signed_in_as) >= 1)) and
       Map.get(record, :agent_connected) in [true, false, nil] and
       Map.has_key?(engine.persons, record.person) and
       Map.has_key?(engine.owners, record.person) and

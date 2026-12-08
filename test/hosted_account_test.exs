@@ -2,7 +2,11 @@ defmodule AttentionServer.HostedAccountTest do
   use ExUnit.Case, async: false
 
   alias AttentionServer.{
+    BrowserAuth,
     ClientAPI,
+    ClientAPI.PeopleProfiles,
+    DashboardBackend,
+    DashboardBrowserSession,
     DashboardReadHTTP,
     DeviceIdentity,
     Engine,
@@ -779,6 +783,48 @@ defmodule AttentionServer.HostedAccountTest do
     setup ctx do
       server = start_hosted_listener(ctx)
       %{server: server, port: Server.hosted_port(server)}
+    end
+
+    test "the Connections header names a Hosted person by the email sent with their sign-in", %{
+      certs: certs,
+      dir: dir,
+      port: port,
+      server: server
+    } do
+      assert {200, %{"person_id" => alice}} =
+               post(port, "/accounts", %{"account_ref" => "acct-alice"})
+
+      relay = Server.relay(server)
+
+      # A grant without the field is accepted and the header is as before.
+      cookie = hosted_browser_cookie(port, relay, alice, %{})
+      assert connections_page(relay, cookie) =~ "<span>Signed in as #{alice}</span>"
+
+      email = %{"signed_in_as" => "alice@example.test"}
+      cookie = hosted_browser_cookie(port, relay, alice, email)
+      assert connections_page(relay, cookie) =~ "<span>Signed in as alice@example.test</span>"
+
+      # Nothing other people see takes the email.
+      engine = relay_engine(relay)
+      assert Engine.hosted_account(engine, alice).label == nil
+      assert PeopleProfiles.for_person(engine, alice)["display_name"] == "Harklight person"
+      owner = engine.owners[alice].key
+      assert {:ok, invitation} = Relay.owner_invite_create(relay, alice, owner)
+      assert {:ok, resolved} = Relay.invitation_resolve(relay, invitation["invite_token"])
+      refute Map.has_key?(resolved, "account_label")
+
+      # The email comes ahead of a label, and the label stays what it was.
+      assert {200, _} = post(port, "/sign-in-links", %{"person_id" => alice, "label" => "Alice"})
+      cookie = hosted_browser_cookie(port, relay, alice, %{})
+      assert connections_page(relay, cookie) =~ "<span>Signed in as alice@example.test</span>"
+      assert PeopleProfiles.for_person(relay_engine(relay), alice)["display_name"] == "Alice"
+      assert {:ok, resolved} = Relay.invitation_resolve(relay, invitation["invite_token"])
+      assert resolved["account_label"] == "Alice"
+
+      # It is stored with the account, so it is still there after a restart.
+      Supervisor.stop(server)
+      restarted = Server.relay(start_hosted_listener(%{certs: certs, dir: dir}))
+      assert connections_page(restarted, cookie) =~ "<span>Signed in as alice@example.test</span>"
     end
 
     test "creates accounts, issues sign-in links and resets the test account", %{
@@ -1592,6 +1638,43 @@ defmodule AttentionServer.HostedAccountTest do
   end
 
   defp post(port, path, body), do: raw_post(port, path, JSON.encode!(body))
+
+  defp hosted_browser_cookie(port, relay, person, extra) do
+    transaction = BrowserAuth.new_secret()
+
+    request =
+      Map.merge(extra, %{
+        "purpose" => "browser",
+        "person_id" => person,
+        "transaction" => transaction,
+        "method" => "email_code"
+      })
+
+    assert {200, %{"grant" => grant}} = post(port, "/session-grants", request)
+    assert {:ok, %{cookie: cookie}} = Relay.redeem_hosted_browser_grant(relay, grant, transaction)
+    cookie
+  end
+
+  defp connections_page(relay, cookie) do
+    {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+    backend = %DashboardBackend{relay: relay, sessions: sessions, origin: @origin}
+
+    dashboard =
+      DashboardReadHTTP.init(
+        backend: {DashboardBackend, backend},
+        hosted: true,
+        expected_origin: @origin,
+        skill_path: __ENV__.file
+      )
+
+    page =
+      %{Plug.Test.conn(:get, "/connections") | scheme: :https, port: 443}
+      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
+      |> DashboardReadHTTP.call(dashboard)
+
+    assert page.status == 200
+    page.resp_body
+  end
 
   defp start_hosted_listener(%{certs: certs, dir: dir}) do
     {:ok, server} =
