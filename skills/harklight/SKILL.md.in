@@ -13,10 +13,22 @@ description: >-
 Harklight is an attention-based UI that shows this agent's questions and notices
 in the person's attention list (iPhone app or web) and returns their answers.
 The person connects this computer with `harklight-agent setup` and uses the
-same command to refresh the skill. After setup, the `harklight-agent` command needs no connection options.
-If you need to check which Server and account this computer uses, ask the person to run `harklight-agent setup` with no arguments and share
-the status it prints. Connecting a disconnected computer requires their
-invitation and approval.
+same command to refresh the skill. Connecting a disconnected computer requires
+their invitation and approval.
+
+Agents the person runs themselves, such as Claude Code and Codex, share one
+connection of their own, set up with:
+
+```sh
+harklight-agent setup --account agents --label 'My agents on <computer>' '<invitation link>'
+```
+
+Run `harklight-agent accounts` to see this computer's accounts, and choose yours
+with `--account <name>`, for example `harklight-agent --account agents send ...`,
+or with `HARKLIGHT_ACCOUNT=agents` in the environment. Don't use Tightbeam's
+Harklight folders or connection for the person's own agents.
+If you need to check which Server and account a connection uses, ask the person
+to run `harklight-agent --account <name> setup` and share the status it prints.
 
 `--sender-id` is a friendly name you pick for yourself, such as `Claude Code`
 or `Codex`. Several agents can share this computer's connection; each picks
