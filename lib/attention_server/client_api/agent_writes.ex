@@ -96,7 +96,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
              :ok <- Settings.check_active(principal.person),
              scope = {principal.person, principal.key},
              {:ok, {status, receipt}} <-
-               Operations.lookup_agent(Tuple.append(scope, key), digest, System.system_time(:millisecond)),
+               Operations.lookup_agent(Tuple.append(scope, key), digest, AttentionServer.Clock.now_ms()),
              {:ok, response} <- postgres_replay_response(operation, scope, params, receipt, mode) do
           {:ok, {status, response}}
         else

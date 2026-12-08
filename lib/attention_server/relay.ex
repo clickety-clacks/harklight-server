@@ -106,7 +106,7 @@ defmodule AttentionServer.Relay do
 
   def save_dashboard_levels(:postgres, person, owner_key, levels) do
     actor = %{kind: :owner, person: person, key: owner_key}
-    Command.execute(:postgres, actor, {:dashboard_levels, levels}, nil, System.system_time(:millisecond))
+    Command.execute(:postgres, actor, {:dashboard_levels, levels}, nil, AttentionServer.Clock.now_ms())
   end
 
   def save_dashboard_levels(server, person, owner_key, levels),
@@ -586,7 +586,7 @@ defmodule AttentionServer.Relay do
   def init(opts) do
     case startup_store_with_cutoff(opts) do
       {:ok, store, cutoff} ->
-        clock = Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end)
+        clock = Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0)
 
         initialized =
           with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
@@ -840,7 +840,7 @@ defmodule AttentionServer.Relay do
   defp issue_browser_sign_in(state, engine, person, owner, actor) do
     token = "hbs1_" <> Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
     {:ok, hash} = AttentionServer.BrowserSignIn.token_hash(token)
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     case AttentionServer.BrowserSignIn.issue(engine, person, owner, hash, now) do
       {:ok, next, record} ->
@@ -1002,7 +1002,7 @@ defmodule AttentionServer.Relay do
     do: {:error, :join_unavailable}
 
   defp hosted_test_stage(engine, person, owner, target, state) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
     token = :crypto.strong_rand_bytes(32)
     hash = :crypto.hash(:sha256, token)
     %{cert: certificate} = hosted_test_device()
@@ -2212,7 +2212,7 @@ defmodule AttentionServer.Relay do
          _from,
          state
        ) do
-    now_ms = System.system_time(:millisecond)
+    now_ms = AttentionServer.Clock.now_ms()
 
     result =
       with :ok <- authorize_enrollment_account(state, person, code),
@@ -2385,7 +2385,7 @@ defmodule AttentionServer.Relay do
              grant_id,
              grantee,
              scopes,
-             System.system_time(:millisecond)
+             AttentionServer.Clock.now_ms()
            ),
            person,
            key,
@@ -2401,7 +2401,7 @@ defmodule AttentionServer.Relay do
           person,
           key,
           grant_id,
-          System.system_time(:millisecond)
+          AttentionServer.Clock.now_ms()
         ),
         person,
         key,
@@ -2724,7 +2724,7 @@ defmodule AttentionServer.Relay do
         name: attrs["name"],
         size: size,
         sha256: hash,
-        last_activity_ms: System.system_time(:millisecond)
+        last_activity_ms: AttentionServer.Clock.now_ms()
       }
 
       # Client API v2 (POST /v2/files) keeps the sent Content-Type. Only that
@@ -2811,7 +2811,7 @@ defmodule AttentionServer.Relay do
             end
 
           nil ->
-            upload = %{upload | last_activity_ms: System.system_time(:millisecond)}
+            upload = %{upload | last_activity_ms: AttentionServer.Clock.now_ms()}
 
             case Store.put_published_upload(state.store, upload) do
               {:ok, store} ->

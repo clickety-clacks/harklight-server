@@ -39,6 +39,23 @@ parse_optional_port = fn variable ->
   end
 end
 
+# Test setting, never set in production: moves the Server's product clock
+# (AttentionServer.Clock) by this many milliseconds so end-to-end tests can run
+# a packaged Server at a later time. Unset keeps the system clock.
+case System.get_env("ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS") do
+  nil ->
+    :ok
+
+  value ->
+    case Integer.parse(value) do
+      {ms, ""} ->
+        config :attention_server, test_clock_offset_ms: ms
+
+      _ ->
+        Logger.warning("event=harklight_test_clock_offset_ms outcome=default reason=invalid")
+    end
+end
+
 parse_optional_bind = fn variable ->
   value = System.get_env(variable, "127.0.0.1")
 
@@ -128,6 +145,39 @@ if server_enabled? and backend == "sqlite" do
               apns
           end
       end
+    end
+
+  # Test setting, never set in production: sends direct APNs pushes to this
+  # https address instead of Apple, trusting the PEM certificates in
+  # ATTENTION_SERVER_TEST_APNS_CA_FILE, so tests can capture push payloads.
+  apns =
+    case {apns, System.get_env("ATTENTION_SERVER_TEST_APNS_URL")} do
+      {apns, url} when is_list(apns) and url not in [nil, ""] ->
+        uri = URI.parse(url)
+
+        cacerts =
+          with path when path not in [nil, ""] <-
+                 System.get_env("ATTENTION_SERVER_TEST_APNS_CA_FILE"),
+               {:ok, pem} <- File.read(path) do
+            for {:Certificate, der, _} <- :public_key.pem_decode(pem), do: der
+          else
+            _ -> :public_key.cacerts_get()
+          end
+
+        if uri.scheme == "https" and is_binary(uri.host) and uri.host != "" do
+          Keyword.put(apns, :endpoint, %{
+            address: uri.host,
+            hostname: uri.host,
+            port: uri.port,
+            cacerts: cacerts
+          })
+        else
+          Logger.warning("event=harklight_test_apns_url outcome=default reason=invalid")
+          apns
+        end
+
+      {apns, _url} ->
+        apns
     end
 
   {deployment_mode, deployment_mode_valid?} =

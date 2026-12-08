@@ -162,6 +162,23 @@ Chat stays open after a message closes. It is read at start-up and defaults to
 600000 (10 minutes). Leave it unset in production; tests set it to exercise
 Chat closing without waiting 10 minutes. A value that is not an integer is
 ignored with a warning and the default is used.
+`ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS` is a test setting: a whole number of
+milliseconds, possibly negative, added to the Server's clock for everything it
+decides by time, such as ranking, bounce deadlines, Chat closing, grace
+periods, retention and recorded times. It is read at start-up. Leave it unset
+in production; tests set it to run a packaged Server later than real time and
+restart it with a larger value to move time forward. TLS and the Apple push
+provider token keep real time. A value that is not an integer is ignored with
+a warning.
+`ATTENTION_SERVER_TEST_APNS_URL` is a test setting: an `https://host:port`
+address that receives direct Apple push requests instead of Apple, so tests
+can capture the exact push payloads. It takes effect only with the Apple push
+key settings configured, and `ATTENTION_SERVER_TEST_APNS_CA_FILE` names the
+PEM certificates the Server trusts for that address. Leave both unset in
+production. An address that is not `https` with a host is ignored with a
+warning. To capture pushes in relay mode instead, set
+`ATTENTION_SERVER_PUSH_RELAY_URL` to a local `http://` address that answers
+the [push relay contract](docs/push-relay.md).
 
 ### Hosted loopback interface
 

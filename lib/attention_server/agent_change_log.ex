@@ -399,7 +399,7 @@ defmodule AttentionServer.AgentChangeLog do
 
   @doc "Appends the pending changes inside the store's snapshot transaction."
   def append(db, pending, version) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     result =
       Enum.reduce_while(pending, {:ok, %{}}, fn {{person, agent} = scope, rows}, {:ok, heads} ->
