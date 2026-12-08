@@ -588,6 +588,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
     headers = [{"harklight-features", "shared_messages"}]
 
+    assert {200, %{"rev" => before, "continuation" => continuation}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
+
     assert {200, %{"message" => %{"item_id" => open}}, _} =
              send_request(ctx, server, op_key(201), body([first]), true)
 
@@ -608,7 +611,8 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              get_request(ctx, server, "a1", "/v2/agent/messages/" <> open, headers)
 
     assert {200, %{"changes" => changes}, _} =
-             get_request(ctx, server, "a1", "/v2/agent/changes?after=0", [{"accept", "application/json"} | headers])
+             get_request(ctx, server, "a1", "/v2/agent/changes?after=#{before}",
+               [{"harklight-continuation", continuation} | headers])
 
     assert %{"data" => %{"chat" => ^sender_chat}} =
              changes
