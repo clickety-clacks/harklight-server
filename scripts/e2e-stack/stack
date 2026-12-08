@@ -336,6 +336,7 @@ def cmd_up(a):
     if a.server in stack["servers"]:
         die(f"server {a.server} already exists in {root}")
     srv_dir = f"{root}/{a.server}"
+    shutil.rmtree(srv_dir, ignore_errors=True)  # left by an earlier failed up of this Server
     os.makedirs(srv_dir, mode=0o700)
     package, digest = install_package(stack, srv_dir, a.server_package)
     if a.web:
