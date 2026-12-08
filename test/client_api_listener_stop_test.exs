@@ -111,14 +111,6 @@ defmodule AttentionServer.ClientAPIListenerStopTest do
     Resources.item_id(%{accepted_seq: seq})
   end
 
-  defp request(port, certs, method, path, headers, body) do
-    conn = ClientAPIFeedClient.connect(port, certs, "a2")
-    assert {:ok, conn, ref} = Mint.HTTP.request(conn, method, path, headers, body)
-    {conn, response} = ClientAPIFeedClient.collect(conn, ref)
-    Mint.HTTP.close(conn)
-    response
-  end
-
   defp raw_connect(certs, port, name) do
     :ssl.connect({127, 0, 0, 1}, port,
       versions: [:"tlsv1.3"],
