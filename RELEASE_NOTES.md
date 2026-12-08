@@ -2,7 +2,9 @@
 
 A Hosted account whose only agent is connected through the Harklight connector
 now counts as having an agent, so the inbox no longer asks it to connect its
-first agent. Accounts connected this way before the update are covered too.
+first agent. As with an agent set up directly, removing the connector later
+does not bring the prompt back. Accounts connected this way before the update
+are covered too.
 
 The dashboard's **Devices** page is now **Connections**, at `/connections`, and
 explains what a connection is. `/devices` redirects there.
