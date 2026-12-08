@@ -1,6 +1,6 @@
 defmodule AttentionServer.DashboardConnections do
   @moduledoc """
-  The person's connections as the dashboard's Devices page names them: devices
+  The person's connections as the dashboard's Connections page names them: devices
   and agent connections (engine device rows) and Hosted connector grants (MCP
   clients). A connector's id is its grant id. When a grant has its agent
   connection device row (marked `"connector_grant"`), that row is the same

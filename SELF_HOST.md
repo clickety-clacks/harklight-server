@@ -253,18 +253,18 @@ S1 is off by default. Before the first activation on a self-hosted Server:
 Use the existing owner TLS connection to run `harklight owner sign-in-code`
 with the owner connection options and the target person's ID. Give the
 person only the displayed code. It works once within ten minutes. An owner
-can also issue a code from the signed-in **Devices** page. The person enters
+can also issue a code from the signed-in **Connections** page. The person enters
 it on the selected Server or in the app. A signed-in browser can set up a
-passkey from **Devices**. App passkey availability follows real-device
+passkey from **Connections**. App passkey availability follows real-device
 acceptance.
 
 An S1 sign-in session survives Server restart. The browser's own cookie
 retention determines how long it survives browser close and reopen.
 Browser sign-out ends that browser session. Removing a phone from
-**Devices** ends that phone's sessions and delivery binding.
+**Connections** ends that phone's sessions and delivery binding.
 
 To add an Agent while S1 is active, use **Create Agent invitation** in
-**Devices**, then run `harklight-agent setup` with the full invitation.
+**Connections**, then run `harklight-agent setup` with the full invitation.
 Check the **Connection name** and approve the exact waiting key with
 **Approve this connection**. Self-hosted owners can also use
 `harklight owner invite` and `harklight owner approve`. A Hosted account
@@ -375,9 +375,9 @@ Set `ATTENTION_SERVER_JOIN_NAME` to the Server DNS name clients validate. Use
 an Agent CLI release that includes `setup`. On the computer running Claude Code
 or Codex, install the CLI with `brew install clickety-clacks/tap/harklight-agent`.
 
-1. In the dashboard, open **Devices** and choose **Create invitation**. Copy
+1. In the dashboard, open **Connections** and choose **Create invitation**. Copy
    the **On a computer** command and run it on the agent’s computer.
-2. In **Devices**, review the pending request, match the approval code printed
+2. In **Connections**, review the pending request, match the approval code printed
    by `setup`, check the **Connection name** and choose **Approve this
    connection**.
 3. Open Harklight and answer the test question. Then ask Claude Code or Codex

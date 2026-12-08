@@ -28,13 +28,13 @@ the device listener ignores it.
 - A `/v2` request with no header, more than one, or an unknown grant gets the
   ordinary `401 unauthorized`.
 - After the grant is revoked, by `DELETE /connector-grants/{grant_id}` or by
-  removing its connection on Devices, every pass-through call answers
+  removing its connection on Connections, every pass-through call answers
   `410 {"error": "grant_revoked", "retryable": false, "request_id": "..."}`.
 - Items, revisions and entries the connection writes carry
   `via: {kind: "connector", label, id}`: `label` is the connection name and
   `id` the grant ID. The connection's authority is that of any agent
   connection.
-- The connection is listed on Devices with the account's other connections,
+- The connection is listed on Connections with the account's other connections,
   named by the provision `label` (or `Connector`), and removable there like
   any connection. Re-provision with another `label` renames it.
 - A grant provisioned by an earlier Server gets its connection on its first
@@ -97,7 +97,7 @@ reply path records the reply and marks the first action on that Chat turn.
 Matching retries return the original reply entry ID.
 
 Revoke also removes the grant's agent connection, as removing that connection
-on Devices revokes the grant. Revoke succeeds again for the same revoked binding. A revoked ID cannot
+on Connections revokes the grant. Revoke succeeds again for the same revoked binding. A revoked ID cannot
 reactivate. Server retains customer-visible conversation history and denies
 further connector reads, writes and replays. Hosted commits local denial
 first, then retries the Server revoke durably. Use a fresh grant ID for new

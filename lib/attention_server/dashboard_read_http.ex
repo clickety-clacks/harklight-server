@@ -244,7 +244,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp complete_sign_out(conn, opts, :ok) do
     location =
       if opts.hosted,
-        do: opts.hosted_addresses.sign_out || "/devices",
+        do: opts.hosted_addresses.sign_out || "/connections",
         else: @signed_out_path
 
     conn
@@ -286,7 +286,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp no_session(conn, _opts), do: send_resp(conn, 401, "Sign in to view your devices")
 
   defp self_hosted_page_request?(path) do
-    path in ["/devices", "/components", "/prioritization", "/inbox", "/settings"] or
+    path in ["/connections", "/devices", "/components", "/prioritization", "/inbox", "/settings"] or
       String.starts_with?(path, "/app/")
   end
 
@@ -447,11 +447,22 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
-  defp route(%{method: "GET", request_path: "/devices"} = conn, opts, principal) do
+  # Bookmarks of the page's earlier address keep working.
+  defp route(%{method: "GET", request_path: "/devices"} = conn, _opts, _principal) do
+    location =
+      case conn.query_string do
+        "" -> "/connections"
+        query -> "/connections?" <> query
+      end
+
+    conn |> put_resp_header("location", location) |> send_resp(303, "")
+  end
+
+  defp route(%{method: "GET", request_path: "/connections"} = conn, opts, principal) do
     conn = fetch_query_params(conn)
 
     case send_devices_page(conn, opts, principal, 200, notice: &devices_notice(conn.query_params, &1)) do
-      :error -> send_resp(conn, 403, "Devices unavailable")
+      :error -> send_resp(conn, 403, "Connections unavailable")
       conn -> conn
     end
   end
@@ -482,7 +493,7 @@ defmodule AttentionServer.DashboardReadHTTP do
         {:ok, device} ->
           case backend_call(opts.backend, :rename_device, {principal, device_key, name}) do
             ok when ok == :ok or (is_tuple(ok) and elem(ok, 0) == :ok) ->
-              conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+              conn |> put_resp_header("location", "/connections") |> send_resp(303, "")
 
             {:error, :invalid_name} ->
               connection_failure(conn, opts, principal, 400, :invalid_name, device, :rename,
@@ -534,7 +545,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           case backend_call(opts.backend, :revoke_device, {principal, device_key}) do
             :ok ->
               conn
-              |> put_resp_header("location", "/devices?removed=" <> URI.encode_www_form(device_key))
+              |> put_resp_header("location", "/connections?removed=" <> URI.encode_www_form(device_key))
               |> send_resp(303, "")
 
             {:error, reason} when reason in [:not_found, :forbidden] ->
@@ -666,7 +677,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(%{method: "GET", request_path: "/devices/add"} = conn, _opts, _principal) do
-    conn |> put_resp_header("location", "/devices") |> send_resp(303, "")
+    conn |> put_resp_header("location", "/connections") |> send_resp(303, "")
   end
 
   defp route(%{method: "GET", request_path: "/invitation-share.js"} = conn, _opts, _principal) do
@@ -868,8 +879,8 @@ defmodule AttentionServer.DashboardReadHTTP do
 
     done =
       if action == "decline",
-        do: "/devices?declined=1",
-        else: "/devices?connected=" <> URI.encode_www_form(request.key)
+        do: "/connections?declined=1",
+        else: "/connections?connected=" <> URI.encode_www_form(request.key)
 
     case result do
       :ok ->
@@ -890,7 +901,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   # A refused or failed decision opens as a modal: over the approval page when
-  # the request is still waiting to be decided again, otherwise over Devices.
+  # the request is still waiting to be decided again, otherwise over Connections.
   defp approval_failure(conn, opts, principal, reason, code) do
     Diagnostics.failure(:dashboard_http, :request_dispatch, reason, :rejected)
     refusal = DashboardView.approval_refusal(reason, code)
@@ -909,7 +920,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
-  # The Devices page with a modal drawn over it.
+  # The Connections page with a modal drawn over it.
   defp devices_refusal(conn, opts, principal, status, refusal, page \\ []) do
     case send_devices_page(conn, opts, principal, status, [refusal: refusal] ++ page) do
       :error ->
@@ -952,7 +963,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
-  # The confirmation a finished change returns to Devices with, named from the
+  # The confirmation a finished change returns to Connections with, named from the
   # current list.
   defp devices_notice(%{"connected" => key}, devices) do
     case find_device(devices, key) do
@@ -1668,14 +1679,14 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp join_page(conn, %{hosted: true}) do
     html =
-      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect an iPhone</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Connect an iPhone</h1><p>This invitation is for adding an iPhone to your existing Hosted account.</p><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript.</noscript><p id="join-details"></p><p>If you have the Harklight iPhone app, reopen the original invitation on your iPhone and tap Open in Harklight when the invitation is ready. See the <a href="/account/setup#phone">Hosted iPhone setup steps</a>.</p><a id="open-harklight" hidden>Open in Harklight</a><p>After joining, match the code shown in the app to the request in Devices. Then approve that request separately.</p><p>To use Harklight on the Web, <a href="/account/sign-in">sign in to your Hosted account</a>.</p><h2>Agent CLI setup</h2><p>To connect an agent with the CLI, get the full Agent invitation from <a href="/devices">Devices</a> and follow the <a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>.</p></main><script src="/join.js" defer></script></body></html>|
+      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect an iPhone</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Connect an iPhone</h1><p>This invitation is for adding an iPhone to your existing Hosted account.</p><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript.</noscript><p id="join-details"></p><p>If you have the Harklight iPhone app, reopen the original invitation on your iPhone and tap Open in Harklight when the invitation is ready. See the <a href="/account/setup#phone">Hosted iPhone setup steps</a>.</p><a id="open-harklight" hidden>Open in Harklight</a><p>After joining, match the code shown in the app to the request in Connections. Then approve that request separately.</p><p>To use Harklight on the Web, <a href="/account/sign-in">sign in to your Hosted account</a>.</p><h2>Agent CLI setup</h2><p>To connect an agent with the CLI, get the full Agent invitation from <a href="/connections">Connections</a> and follow the <a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>.</p></main><script src="/join.js" defer></script></body></html>|
 
     conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(200, html)
   end
 
   defp join_page(conn, _opts) do
     html =
-      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Join Harklight</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Join Harklight</h1><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript. Ask the account owner for the full invitation link.</noscript><p id="join-details"></p><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap Open in Harklight when the invitation is ready. Check the account and trust details before choosing Join.</p><a id="open-harklight" hidden>Open in Harklight</a><p>After joining, ask the account owner to match the code shown in the app to the request in Devices and approve that request separately.</p></main><script src="/join.js" defer></script></body></html>|
+      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Join Harklight</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Join Harklight</h1><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript. Ask the account owner for the full invitation link.</noscript><p id="join-details"></p><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap Open in Harklight when the invitation is ready. Check the account and trust details before choosing Join.</p><a id="open-harklight" hidden>Open in Harklight</a><p>After joining, ask the account owner to match the code shown in the app to the request in Connections and approve that request separately.</p></main><script src="/join.js" defer></script></body></html>|
 
     conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(200, html)
   end

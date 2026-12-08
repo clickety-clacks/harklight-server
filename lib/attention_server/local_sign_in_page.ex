@@ -156,7 +156,7 @@ defmodule AttentionServer.LocalSignInPage do
         <h1>Set up a passkey</h1>
         <button id="create-passkey" type="button">Create passkey</button>
         <p id="sign-in-status" role="status"></p>
-        <p><a href="/devices">Back to Devices</a></p>
+        <p><a href="/connections">Back to Connections</a></p>
       </main>
       <script src="/sign-in/passkey.js" defer></script>
     </body>

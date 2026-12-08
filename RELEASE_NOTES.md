@@ -1,8 +1,13 @@
 # Harklight Server (unreleased)
 
-Bundled Harklight Web moves from 0.2.14 to 0.2.20 (source commit
-`ffff9cf2238595c358370f30cdfb139742fb1c3d`, archive SHA-256
-`2629c831f33fc48718a266076a960bdcbbb2e51a603245f5eece6d75bd695e5a`). In the web app:
+The dashboard's **Devices** page is now **Connections**, at `/connections`, and
+explains what a connection is. `/devices` redirects there.
+
+Bundles Harklight Web 0.2.21: Devices is now Connections.
+
+Bundled Harklight Web moves from 0.2.14 to 0.2.21 (source commit
+`01908404a6ff81d2bddb2f82b1c322ab68ea6f8c`, archive SHA-256
+`7522592b477e578f1ca509fb873401cbe8df121aa9a3af335075cbd5d7902033`). In the web app:
 
 - The inbox stays fast with thousands of items.
 - Message tabs and answer choices work from the keyboard.
@@ -25,8 +30,8 @@ For agents and self-hosting:
   It is meant for tests that need a short window. A value that is not an
   integer is ignored with a warning and the default is used.
 
-**Compatibility.** Protocol 0.2. Bundled Web is 0.2.20. The new Agent fields
-are additive; no data migration.
+**Compatibility.** Protocol 0.2. Bundled Web is 0.2.21, which needs a Server
+serving `/connections`. The new Agent fields are additive; no data migration.
 
 # Harklight Server v0.2.46
 

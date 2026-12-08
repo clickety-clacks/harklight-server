@@ -160,7 +160,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "device records are unavailable before sign-in", %{opts: opts} do
-    for path <- ["/devices", "/components", "/agent-skills", "/levels"] do
+    for path <- ["/connections", "/devices", "/components", "/agent-skills", "/levels"] do
       response = path |> secure_get() |> DashboardReadHTTP.call(opts)
       assert response.status == 401
       refute response.resp_body =~ "Mike's iPad"
@@ -240,7 +240,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "a resolved person sees only backend-authorized device records", %{opts: opts} do
-    response = "/devices" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
+    response = "/connections" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
 
     assert response.status == 200
     assert response.resp_body =~ "<b>Mike&#39;s iPad</b>"
@@ -347,7 +347,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
               %{
                 "install_command" => "brew install clickety-clacks/tap/harklight-agent",
                 "releases_url" => "https://github.com/clickety-clacks/harklight-agent/releases/latest",
-                "devices_url" => "/devices",
+                "devices_url" => "/connections",
                 "invitation_label" => "Create Agent invitation",
                 "enrollment_mode" => "agent_only",
                 "agent_connected" => nil,
@@ -379,7 +379,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     assert DashboardReadHTTP.call(secure_get(path, "member-session"), opts).status == 404
   end
 
-  test "Hosted Connect an agent reports its invitation action; Hosted Devices offers no device invitation", %{
+  test "Hosted Connect an agent reports its invitation action; Hosted Connections offers no device invitation", %{
     opts: opts
   } do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
@@ -397,7 +397,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
         |> DashboardReadHTTP.call(hosted)
 
       devices =
-        "/devices"
+        "/connections"
         |> secure_get()
         |> Plug.Conn.put_req_header("cookie", cookie)
         |> DashboardReadHTTP.call(hosted)
@@ -493,7 +493,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     assert page.status == 200
     assert page.resp_body =~ "<span>Signed in as Test account</span>"
     refute page.resp_body =~ "00000000-0000-4000-8000-000000000001"
-    assert page.resp_body =~ ~s(href="/devices")
+    assert page.resp_body =~ ~s(href="/connections")
 
     assert Regex.scan(~r{href="(/agent-skills/[^"]+)"}, page.resp_body, capture: :all_but_first) ==
              [
@@ -539,7 +539,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "an invitation failure is an actionable page and never invents a link", %{opts: opts} do
-    devices = "/devices" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
+    devices = "/connections" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
     assert Plug.Conn.get_resp_header(devices, "set-cookie") == []
     [_, request_id] = Regex.run(~r/name="request_id" value="([^"]+)"/, devices.resp_body)
 
@@ -557,8 +557,8 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       |> DashboardReadHTTP.call(opts)
 
     assert response.status == 503
-    # The modal opens over Devices.
-    assert response.resp_body =~ "<h1>Devices</h1>"
+    # The modal opens over Connections.
+    assert response.resp_body =~ "<h1>Connections</h1>"
     assert response.resp_body =~ ~s(<div class="scrim" data-refusal>)
     assert response.resp_body =~ "The invitation was not created"
     assert response.resp_body =~ "Harklight couldn’t create it just now."
@@ -569,10 +569,10 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "plain HTTP and an invalid browser session disclose no device list", %{opts: opts} do
-    plain = Plug.Test.conn(:get, "/devices")
+    plain = Plug.Test.conn(:get, "/connections")
     assert DashboardReadHTTP.call(plain, opts).status == 403
 
-    invalid = "/devices" |> secure_get("unknown") |> DashboardReadHTTP.call(opts)
+    invalid = "/connections" |> secure_get("unknown") |> DashboardReadHTTP.call(opts)
     assert invalid.status == 401
     refute invalid.resp_body =~ "Mike's iPad"
   end
