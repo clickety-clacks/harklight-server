@@ -6,6 +6,7 @@ Only the package's own tools are used: bin/harklight-bootstrap,
 bin/attention_server and bin/harklight. The Agent is always supplied by the caller.
 """
 import argparse
+import http.server
 import fcntl
 import glob
 import hashlib
@@ -185,10 +186,76 @@ def shlex_quote(s):
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
 
+# ---------------------------------------------------------------- push capture sink
+def serve_push_sink(port, captures):
+    """Answer the Server's push relay contract and append each request to captures as one JSON line."""
+
+    class Sink(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def handle_one(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
+            try:
+                body = json.loads(raw) if raw else None
+            except ValueError:
+                body = raw
+            with open(captures, "a") as f:
+                f.write(json.dumps({"at_ms": int(time.time() * 1000), "method": self.command, "path": self.path,
+                                    "headers": dict(self.headers.items()), "body": body}) + "\n")
+            if self.path.endswith("/servers"):
+                server = body.get("server") if isinstance(body, dict) else None
+                status, reply = 201, {"key": f"v1.{server}.capture"}
+            else:
+                status, reply = 200, {"apns_status": 200}
+            data = json.dumps(reply).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_POST = do_PUT = do_GET = do_DELETE = do_PATCH = handle_one
+
+    http.server.ThreadingHTTPServer(("127.0.0.1", port), Sink).serve_forever()
+
+
+def sink_alive(srv):
+    sink = srv.get("push_sink")
+    return bool(sink and sink.get("pid")) and any(
+        p == sink["pid"] and sink["captures"] in c for p, _, c in processes())
+
+
+def start_push_sink(srv):
+    sink = srv.get("push_sink")
+    if not sink or sink_alive(srv):
+        return
+    log = open(f"{srv['dir']}/logs/push-sink.log", "a")
+    proc = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "_push-sink", str(sink["port"]), sink["captures"]],
+                            stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    sink["pid"] = proc.pid
+    deadline = time.time() + 30
+    while not listening("127.0.0.1", sink["port"]):
+        if proc.poll() is not None or time.time() > deadline:
+            die(f"push sink did not start; see {srv['dir']}/logs/push-sink.log")
+        time.sleep(0.2)
+
+
+def stop_push_sink(srv):
+    sink = srv.get("push_sink")
+    if sink_alive(srv):
+        os.killpg(sink["pid"], signal.SIGTERM)
+    if sink:
+        sink["pid"] = None
+
+
 def start_server(stack, srv, package=None):
     package = package or srv["package_dir"]
     if alive(srv):
         return
+    os.makedirs(f"{srv['dir']}/logs", exist_ok=True)
+    start_push_sink(srv)
+    save(stack)  # the sink's pid stays on record even if the Server then fails to start
     write_fixture_env(srv)
     settings_read(srv)
     os.makedirs(f"{srv['dir']}/logs", exist_ok=True)
@@ -349,6 +416,12 @@ def cmd_up(a):
     if a.feature_flags:
         settings["ATTENTION_SERVER_FEATURE_FLAGS_PATH"] = os.path.abspath(a.feature_flags)
     ports = {k: free_port(connect) for k in ("device", "enroll", "owner", "origin", "dashboard")}
+    push_sink = None
+    if a.push_sink:
+        sink_port = free_port("127.0.0.1")
+        push_sink = {"url": f"http://127.0.0.1:{sink_port}", "captures": f"{srv_dir}/logs/push-captures.jsonl",
+                     "port": sink_port, "pid": None}
+        settings["ATTENTION_SERVER_PUSH_RELAY_URL"] = push_sink["url"]
     srv = {
         "dir": srv_dir, "version": bi["version"], "source_commit": bi.get("source_commit"),
         "package_sha256": digest, "package_dir": package, "history": [],
@@ -358,6 +431,8 @@ def cmd_up(a):
         "web_url": f"https://{a.cert_name}:{ports['dashboard']}/inbox",
         "settings": settings, "people": {}, "seeded": [],
     }
+    if push_sink:
+        srv["push_sink"] = push_sink
     stack["servers"][a.server] = srv
     run(stack, [f"{package}/bin/harklight-bootstrap", srv["state_dir"], a.cert_name])
     people = [p for p in a.people.split(",") if p]
@@ -507,6 +582,7 @@ def cmd_down(a):
     stack = load(root)
     for srv in stack["servers"].values():
         stop_server(srv)
+        stop_push_sink(srv)
     # Anything else still running from the stack (for example an Agent listener a test left behind).
     table = list(processes())
     parents = {pid: ppid for pid, ppid, _ in table}
@@ -544,6 +620,7 @@ def main():
     p.add_argument("--chat-window-ms", type=int, help="ATTENTION_SERVER_CHAT_WINDOW_MS (harklight-server PR #690)")
     p.add_argument("--feature-flags", help="ATTENTION_SERVER_FEATURE_FLAGS_PATH file")
     p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="extra Server start-up setting")
+    p.add_argument("--push-sink", action="store_true", help="capture the Server's pushes in a local sink (push_sink in stack.json)")
 
     p = verb("enroll", cmd_enroll)
     p.add_argument("kind", choices=["person", "device", "agent"])
@@ -576,6 +653,9 @@ def main():
 
     verb("down", cmd_down, server=False)
 
+    if sys.argv[1:2] == ["_push-sink"]:  # internal: the sink process started by up --push-sink
+        serve_push_sink(int(sys.argv[2]), sys.argv[3])
+        return
     a = ap.parse_args()
     if getattr(a, "args", None) and a.args[0] == "--":
         a.args = a.args[1:]
