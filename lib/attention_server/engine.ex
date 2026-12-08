@@ -952,11 +952,24 @@ defmodule AttentionServer.Engine do
     end)
   end
 
+  # A live connector grant is an agent connection too. It is read here rather
+  # than stored, so accounts connected before this change need no backfill.
   def hosted_agent_connected(%__MODULE__{} = engine, person) do
     case hosted_account(engine, person) do
-      account when is_map(account) -> {:ok, Map.get(account, :agent_connected)}
-      nil -> {:error, :unknown_person}
+      account when is_map(account) ->
+        if live_connector_grant?(engine, person),
+          do: {:ok, true},
+          else: {:ok, Map.get(account, :agent_connected)}
+
+      nil ->
+        {:error, :unknown_person}
     end
+  end
+
+  defp live_connector_grant?(engine, person) do
+    Enum.any?(engine.connector_grants, fn {_id, grant} ->
+      match?(%{person: ^person, revoked: false}, grant)
+    end)
   end
 
   defp record_agent_enrollment(engine, _person, "device"), do: engine
