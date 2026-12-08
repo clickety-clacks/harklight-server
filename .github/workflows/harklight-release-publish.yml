@@ -71,9 +71,9 @@ jobs:
             "$proof_dir/history-proof.json" "$RELEASE_VERSION" "$RELEASE_COMMIT"
           # Publish the package the history check tested. Proof runs without one
           # (older runs and supplied client results) build at the tag as before.
-          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
-              --jq '.artifacts[] | select(.expired | not) | .name' |
-              grep -qx release-candidate-package; then
+          artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+            --jq '.artifacts[] | select(.expired | not) | .name')"
+          if grep -qx release-candidate-package <<<"$artifacts"; then
             gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
               --name release-candidate-package --dir "$proof_dir/package"
             archive="$proof_dir/package/harklight-server-$RELEASE_VERSION-linux-x86_64.tar.gz"
