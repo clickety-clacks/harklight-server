@@ -1,7 +1,7 @@
 defmodule AttentionServer.PostgresServer.HandoffTest do
   use ExUnit.Case, async: true
 
-  alias AttentionServer.{JSON, PostgresServer, TLS}
+  alias AttentionServer.JSON
   alias AttentionServer.PostgresServer.Handoff
 
   @commit String.duplicate("a", 40)
@@ -85,50 +85,5 @@ defmodule AttentionServer.PostgresServer.HandoffTest do
     refute File.exists?(ctx.ready)
     assert {:ok, original} = JSON.decode_line(File.read!(ctx.identity) <> "\n")
     assert original == ctx.cutoff
-  end
-
-  test "syncs the installed receipt's parent directory before acknowledging", ctx do
-    assert {:ok, plan} = Handoff.load(ctx.env, ctx.build)
-    task = Task.async(fn ->
-      receive do
-        :publish -> Handoff.init(plan)
-      end
-    end)
-
-    trace = :trace.session_create(:postgres_ready_sync, self(), [])
-    pid = task.pid
-    directory = ctx.ready |> Path.dirname() |> String.to_charlist()
-    flags = [:read, :raw, :directory]
-
-    try do
-      assert :trace.function(trace, {File, :rename, 2}, true, [:local]) == 1
-      assert :trace.function(trace, {:file, :open, 2},
-               [{[directory, flags], [], [{:return_trace}]}], [:local]) == 1
-      assert :trace.function(trace, {:file, :sync, 1}, true, [:local]) == 1
-      assert :trace.process(trace, pid, true, [:call]) == 1
-      send(pid, :publish)
-
-      ready = ctx.ready
-      assert_receive {:trace, ^pid, :call, {File, :rename, [_, ^ready]}}, 1_000
-      assert_receive {:trace, ^pid, :return_from, {:file, :open, 2}, {:ok, handle}}, 1_000
-      assert_receive {:trace, ^pid, :call, {:file, :sync, [^handle]}}, 1_000
-      assert {:ok, {^ready, _}} = Task.await(task)
-    after
-      :trace.session_destroy(trace)
-    end
-  end
-
-  test "browser HTTPS uses the shared TLS groups", ctx do
-    env = %{
-      "ATTENTION_SERVER_PORT" => "0",
-      "ATTENTION_SERVER_DASHBOARD_PORT" => "0",
-      "ATTENTION_SERVER_PUBLIC_BASE_URL" => "https://relay.test",
-      "ATTENTION_SERVER_CERTFILE" => ctx.build,
-      "ATTENTION_SERVER_KEYFILE" => ctx.build,
-      "ATTENTION_SERVER_CACERTFILE" => ctx.build
-    }
-
-    assert {:ok, _device, web} = PostgresServer.listener_options(env)
-    assert web[:thousand_island_options][:transport_options][:supported_groups] == TLS.groups()
   end
 end

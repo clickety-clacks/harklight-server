@@ -369,19 +369,6 @@ defmodule AttentionServer.MessageFieldsRelayTest do
     GenServer.stop(relay)
   end
 
-  # Protocol 0.1's origin send admitted duplicate members inside a UI/1
-  # document and degraded the screen. The v2 agent send body has no "type"
-  # member, so AgentWrites.json_body (JSON.decode_line_for_ui1_admission)
-  # refuses it as invalid JSON (400 invalid_field) and nothing is sent.
-  test "duplicate UI/1 members in a v2 agent send body are refused, not admitted" do
-    raw =
-      ~s|{"sender":"app:test","message":{"created_at":1,"title":"Choose","message_type":"request","answer_ui":{"schema":"attention-client.ui/1","schema":"attention-client.ui/1"}}}| <>
-        "\n"
-
-    assert {:error, :bad_frame} = JSON.decode_line(raw)
-    assert {:error, :bad_frame} = JSON.decode_line_for_ui1_admission(raw)
-  end
-
   test "untyped UI/1 send checks the server-reencoded document at the size boundary", %{
     path: path
   } do

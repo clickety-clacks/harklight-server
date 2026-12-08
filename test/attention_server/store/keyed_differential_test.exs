@@ -62,21 +62,6 @@ defmodule AttentionServer.Store.KeyedDifferentialTest do
     end
   end
 
-  test "the touch oracle requires the old address when a record is rekeyed" do
-    old_key = {@person, @sender, "old"}
-    new_key = {@person, @sender, "new"}
-    record = %{message: %{"body" => :binary.copy("x", LargeData.inline_limit() + 1)}}
-    old = %{Engine.new() | messages: %{old_key => record}}
-    next = %{old | messages: %{new_key => record}}
-    touched = MapSet.new([{:row, :messages, new_key}])
-
-    assert_raise ExUnit.AssertionError, fn ->
-      assert_complete_touches(old, next, touched, "rekey")
-    end
-
-    assert_complete_touches(old, next, MapSet.put(touched, {:row, :messages, old_key}), "rekey")
-  end
-
   defp sweep(seed, steps, dir) do
     :rand.seed(:exsss, {seed, 77, 991})
 

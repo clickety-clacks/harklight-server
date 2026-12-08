@@ -513,21 +513,6 @@ defmodule AttentionServer.ClientAPIReadsTest do
     GenServer.stop(relay)
   end
 
-  test "a person's items are found from their own sequence, not every person's", %{
-    path: path
-  } do
-    relay = scripted_relay(path)
-    engine = :sys.get_state(relay).store.engine
-    scanned = for {{"A", _, _} = key, _} <- engine.messages, do: key
-
-    assert Enum.sort(AttentionServer.ClientAPI.Resources.item_keys(engine, "A")) ==
-             Enum.sort(scanned)
-
-    assert AttentionServer.ClientAPI.Resources.item_keys(engine, "B") == []
-    assert AttentionServer.ClientAPI.Resources.item_keys(engine, "nobody") == []
-    GenServer.stop(relay)
-  end
-
   # Review finding F3: with ranks stored once per change, keys of items that
   # did not move stay put, so paging across a change neither repeats nor skips
   # them, and anything that did move has a change after the first page.

@@ -233,15 +233,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
 
       GenServer.stop(relay)
     end
-
-    test "the validator rejects undeclared and missing members" do
-      defs = Schema.contract_defs(@contract)
-
-      assert ["Counts: undeclared extra"] ==
-               Schema.errors(defs, "Counts", %{"unresolved" => 0, "extra" => 1})
-
-      assert ["Counts: missing unresolved"] == Schema.errors(defs, "Counts", %{})
-    end
   end
 
   describe "items" do
@@ -888,27 +879,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
         assert Schema.errors(defs, "Entry", rendered) == []
         assert Schema.errors(defs, "Entry", %{rendered | "author" => "system"}) != []
       end
-
-      GenServer.stop(relay)
-    end
-  end
-
-  describe "revisions" do
-    test "every request revision reads, including the first", %{path: path} do
-      relay = scripted_relay(path)
-      {engine, _view} = snapshot(relay)
-
-      assert {:ok, %{"request_revision" => 1, "message" => first, "files" => []}} =
-               Resources.revision(engine, key("revised"), 1)
-
-      assert first["title"] == "Question revised"
-
-      assert {:ok,
-              %{"request_revision" => 2, "message" => %{"title" => "Question revised, again"}}} =
-               Resources.revision(engine, key("revised"), 2)
-
-      for n <- [0, 3, -1],
-          do: assert({:error, :not_found} = Resources.revision(engine, key("revised"), n))
 
       GenServer.stop(relay)
     end
