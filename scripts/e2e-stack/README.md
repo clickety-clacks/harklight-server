@@ -41,7 +41,7 @@ stack down --root R
 
 | Verb | What it does |
 |---|---|
-| `up` | Copies or unpacks the package into the root, bootstraps state with its own CA, creates one person per name in `--people` (default `owner`), picks free ports and starts the Server. Add more Servers to the same root with `--server NAME`. Options: `--listen ADDR` (address every listener binds and clients connect to; default 127.0.0.1), `--cert-name NAME` (DNS name in the Server certificate; default localhost), `--web DIST` (a Web bundle laid over the bundled one), `--chat-window-ms N`, `--feature-flags FILE`, and `--env KEY=VALUE` for any other start-up setting. |
+| `up` | Copies or unpacks the package into the root, bootstraps state with its own CA, creates one person per name in `--people` (default `owner`), picks free ports and starts the Server. Add more Servers to the same root with `--server NAME`. Options: `--listen ADDR` (address every listener binds and clients connect to; default 127.0.0.1), `--cert-name NAME` (DNS name in the Server certificate; default localhost), `--web DIST` (a Web bundle laid over the bundled one), `--chat-window-ms N`, `--feature-flags FILE`, `--push-sink` (see below), and `--env KEY=VALUE` for any other start-up setting. |
 | `enroll person NAME` | Adds a person with its own owner credential. If the Server is running it is stopped and started around this, because only one process may write the store; that cuts every open connection. Tests that run in parallel should create their people with `up --people`. |
 | `enroll device NAME` / `enroll agent NAME` | Real enrolment: the package's `harklight enroll start`, owner approval of that exact request, then `enroll status`. `--person` picks the person (default: the first). `--agent` records the Agent this identity uses. An `agent` identity is also granted the sender prefix `--sender-grant` (default `app:e2e/`) on Servers that use sender grants. |
 | `owner [--person P] COMMAND ARGS` | Runs the package's `harklight owner COMMAND` with that person's owner credential and the Server's owner endpoint: `approve --code`, `decline --code`, `invite`, `sign-in-code`, `browser-sign-in`, `revoke-device --device` and the rest. Confirmation words are typed for you. `invite` and `browser-sign-in` write to a private file in the root unless you pass `--output`. |
@@ -61,6 +61,27 @@ such as `app:e2e/my-test`. Servers that no longer use grants accept any sender i
 Messages between people follow the Server's own rules: a person sees what is
 sent to them. Seed from an agent identity that belongs to the person you want
 to receive the messages.
+
+`--push-sink` starts a small HTTP listener on 127.0.0.1 next to the Server and
+points the Server's `ATTENTION_SERVER_PUSH_RELAY_URL` at it, so the Server accepts
+push registration and its pushes are captured instead of sent. The sink answers
+the push relay contract: `POST .../servers` gets `201 {"key": "v1.<server>.capture"}`
+and every other request gets `200 {"apns_status": 200}`. It appends each request
+to `push_sink.captures` as one JSON line: `at_ms`, `method`, `path`, `headers`
+and `body` (parsed JSON when it is JSON). The Server registers with the sink and
+sends pushes on its own schedule. Pushes to one device are about five minutes
+apart, so wait on the captures file with a deadline rather than a fixed sleep. The
+sink keeps running across `stop`, `start` and `upgrade`, and `down` stops it.
+
+The relay route carries no alert text. To capture what the Server would send to
+Apple directly (alert text, sender names, badge), bring your own sink: the
+Server's APNs client speaks only HTTP/2 over TLS, which this script does not
+serve. Pass its address and trust root with `up --env
+ATTENTION_SERVER_TEST_APNS_URL=https://...` and `--env
+ATTENTION_SERVER_TEST_APNS_CA_FILE=...`, together with the normal
+`ATTENTION_SERVER_APNS_KEY_PATH`, `ATTENTION_SERVER_APNS_KEY_ID` and
+`ATTENTION_SERVER_APNS_TEAM_ID` settings (any P-256 key and ten-character ids).
+Servers built from harklight-server PR #694 onward honour the test address.
 
 `--chat-window-ms` sets the Server's `ATTENTION_SERVER_CHAT_WINDOW_MS` start-up
 setting, which shortens the Chat window for tests. Servers that predate the
@@ -123,7 +144,8 @@ from it.
           }
         }
       },
-      "seeded": [{"identity": "bot", "kind": "request-choice", "title": "Seed choice ...", "result": {}}]
+      "seeded": [{"identity": "bot", "kind": "request-choice", "title": "Seed choice ...", "result": {}}],
+      "push_sink": {"url": "http://127.0.0.1:<port>", "captures": "/abs/root/main/logs/push-captures.jsonl", "port": 0, "pid": 12346}
     }
   },
   "hosted": {"site_url": "https://...", "mail_url": "http://..."}
