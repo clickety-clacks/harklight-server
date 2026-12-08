@@ -115,6 +115,8 @@ def info(package):
 def install_package(stack, srv_dir, source):
     """Copy or unpack a Server package into the stack so overlays never touch the input."""
     source = os.path.abspath(source)
+    if not os.path.exists(source):
+        die(f"no Server package at {source}")
     digest = None
     tmp = tempfile.mkdtemp(dir=srv_dir)
     if os.path.isfile(source):
