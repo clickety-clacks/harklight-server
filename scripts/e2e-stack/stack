@@ -578,9 +578,10 @@ def main():
         a.args = a.args[1:]
     if a.fn is cmd_up:
         os.makedirs(a.root, mode=0o700, exist_ok=True)
-    elif not os.path.exists(f"{a.root}/stack.json"):
-        if a.fn is cmd_down:
+    elif a.fn is cmd_down:
+        if not os.path.exists(f"{a.root}/.lock"):  # never a stack root: leave it alone
             return
+    elif not os.path.exists(f"{a.root}/stack.json"):
         die(f"no stack at {a.root}")
     # The Server's command line carries the physical path; process lookups match on it.
     a.root = os.path.realpath(a.root)
