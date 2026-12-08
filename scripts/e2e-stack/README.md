@@ -11,8 +11,9 @@ current release, the previous one, a candidate or an older release such as
 0.1.49. It uses only the package's own `bin/harklight-bootstrap`,
 `bin/attention_server` and `bin/harklight`, so older packages work unchanged.
 
-It needs Linux x86_64, Python 3.12 or later and `openssl`. It runs plain processes,
-with no containers and no root. Each Server listens on free ports, so several stacks
+It needs Python 3.12 or later and `openssl`, and runs plain processes, with no
+containers and no root. Release packages are Linux x86_64. The script itself uses
+nothing Linux-only, so it can also start a package folder built on macOS. Each Server listens on free ports, so several stacks
 and several runs can share a host.
 
 The Agent is an input. Every verb that uses an Agent takes the path of a
@@ -41,7 +42,7 @@ stack down --root R
 | Verb | What it does |
 |---|---|
 | `up` | Copies or unpacks the package into the root, bootstraps state with its own CA, creates one person per name in `--people` (default `owner`), picks free ports and starts the Server. Add more Servers to the same root with `--server NAME`. Options: `--listen ADDR` (address every listener binds and clients connect to; default 127.0.0.1), `--cert-name NAME` (DNS name in the Server certificate; default localhost), `--web DIST` (a Web bundle laid over the bundled one), `--chat-window-ms N`, `--feature-flags FILE`, and `--env KEY=VALUE` for any other start-up setting. |
-| `enroll person NAME` | Adds a person with its own owner credential. If the Server is running it is stopped and started around this, because only one process may write the store. |
+| `enroll person NAME` | Adds a person with its own owner credential. If the Server is running it is stopped and started around this, because only one process may write the store; that cuts every open connection. Tests that run in parallel should create their people with `up --people`. |
 | `enroll device NAME` / `enroll agent NAME` | Real enrolment: the package's `harklight enroll start`, owner approval of that exact request, then `enroll status`. `--person` picks the person (default: the first). `--agent` records the Agent this identity uses. An `agent` identity is also granted the sender prefix `--sender-grant` (default `app:e2e/`) on Servers that use sender grants. |
 | `owner [--person P] COMMAND ARGS` | Runs the package's `harklight owner COMMAND` with that person's owner credential and the Server's owner endpoint: `approve --code`, `decline --code`, `invite`, `sign-in-code`, `browser-sign-in`, `revoke-device --device` and the rest. Confirmation words are typed for you. `invite` and `browser-sign-in` write to a private file in the root unless you pass `--output`. |
 | `person [--agent BIN] IDENTITY ARGS` | Runs the identity's Agent with ARGS and that identity's client environment: `answer`, `seen`, `person-reply`, `dismiss`, `inbox`, `item-get` and so on. When the Agent has no such command (Agents for protocol 0.1 have no person commands), ARGS go to the package's own `harklight device` client instead (`read`, `respond`). Output and exit status are the client's. |
@@ -50,13 +51,22 @@ stack down --root R
 | `upgrade --server-package NEW [--via BRIDGE]...` | Stops the Server, keeps a stopped backup of its state under `backups/`, starts and stops each `--via` package in turn, runs NEW's stopped-store converter when NEW writes FORMAT31 or later, then starts NEW. A 0.1 store needs `--via` a 0.2.16 to 0.2.20 package, as SELF_HOST.md describes. |
 | `down` | Stops every Server in the root and anything else still running from it, then deletes the root. |
 
+Verbs that change the stack (everything except `person`) take a lock on the root,
+so they run one at a time and can be called from parallel tests. `person` doesn't
+change `stack.json` and runs freely.
+
+An `agent` identity's sender grant is a prefix: send with any sender id under it,
+such as `app:e2e/my-test`. Servers that no longer use grants accept any sender id.
+
 Messages between people follow the Server's own rules: a person sees what is
 sent to them. Seed from an agent identity that belongs to the person you want
 to receive the messages.
 
 `--chat-window-ms` sets the Server's `ATTENTION_SERVER_CHAT_WINDOW_MS` start-up
 setting, which shortens the Chat window for tests. Servers that predate the
-setting ignore it.
+setting ignore it. `settings_read` in `stack.json` says, for each setting, whether
+the running package's start-up configuration reads it, so a test can tell that a
+short window did not apply and report that instead of waiting.
 
 ## stack.json
 
@@ -85,6 +95,7 @@ from it.
       "state_dir": "/abs/root/main/state",
       "web_url": "https://localhost:<dashboard port>/inbox",
       "settings": {"ATTENTION_SERVER_CHAT_WINDOW_MS": "5000"},
+      "settings_read": {"ATTENTION_SERVER_CHAT_WINDOW_MS": false},
       "people": {
         "owner": {
           "person_id": "<uuid>",

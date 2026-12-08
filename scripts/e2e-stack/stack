@@ -6,6 +6,8 @@ Only the package's own tools are used: bin/harklight-bootstrap,
 bin/attention_server and bin/harklight. The Agent is always supplied by the caller.
 """
 import argparse
+import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -91,15 +93,18 @@ def listening(addr, port):
         return s.connect_ex((addr, port)) == 0
 
 
+def processes():
+    """(pid, command line) of every process; ps works the same on Linux and macOS."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit():
+            yield int(pid), command
+
+
 def alive(srv):
     pid = srv.get("pid")
-    if not pid:
-        return False
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return srv["dir"].encode() in f.read()
-    except OSError:
-        return False
+    return bool(pid) and any(p == pid and srv["dir"] in c for p, c in processes())
 
 
 def info(package):
@@ -132,6 +137,12 @@ def install_package(stack, srv_dir, source):
     os.rename(unpacked, dest)
     shutil.rmtree(tmp)
     return dest, digest
+
+
+def settings_read(srv):
+    """Which settings the package's start-up configuration reads; a Server ignores the rest."""
+    text = "".join(open(f).read() for f in glob.glob(f"{srv['package_dir']}/releases/*/runtime.exs"))
+    srv["settings_read"] = {k: k in text for k in srv["settings"]}
 
 
 def overlay_web(package, dist):
@@ -176,6 +187,7 @@ def start_server(stack, srv, package=None):
     if alive(srv):
         return
     write_fixture_env(srv)
+    settings_read(srv)
     os.makedirs(f"{srv['dir']}/logs", exist_ok=True)
     log = open(srv["log"], "a")
     log.write(f"\n==== start {os.path.basename(package)} {time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
@@ -489,12 +501,10 @@ def cmd_down(a):
         stop_server(srv)
     # Anything else still running from the stack (for example an Agent listener a test left behind).
     me = {os.getpid(), os.getppid()}
-    for pid in os.listdir("/proc"):
-        if pid.isdigit() and int(pid) not in me:
+    for pid, command in processes():
+        if pid not in me and root + "/" in command:
             try:
-                with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    if (root + "/").encode() in f.read():
-                        os.kill(int(pid), signal.SIGKILL)
+                os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
     shutil.rmtree(root, ignore_errors=True)
@@ -556,6 +566,12 @@ def main():
     a = ap.parse_args()
     if getattr(a, "args", None) and a.args[0] == "--":
         a.args = a.args[1:]
+    if a.fn is not cmd_person:
+        # Verbs that change the stack run one at a time per root; person only reads stack.json.
+        root = os.path.abspath(a.root)
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        lock = open(f"{root}/.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
     a.fn(a)
 
 
