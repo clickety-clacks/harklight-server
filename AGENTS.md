@@ -95,10 +95,14 @@ End every release's notes with a **Compatibility** paragraph. Name the protocol
 version and list the verified compatible versions of Harklight Server, the
 app, the web client, and Harklight Agent.
 
-The intended process is CI publishing releases, but this repository currently
-has no automatic release-building or publishing workflow. Implementing that
-automation is separate work. Source CI does not publish, and publishing does
-not install.
+CI publishes releases. Pushing an annotated `vMAJOR.MINOR.PATCH` tag on `main`
+runs [harklight-release-publish.yml](.github/workflows/harklight-release-publish.yml).
+It requires a successful
+[harklight-history-verification.yml](.github/workflows/harklight-history-verification.yml)
+run on the exact tagged commit, named in the tag message. It builds the package
+with the Server CI toolchain pins, verifies it, compares it with the tag's
+rehearsal record, and then publishes the release and reads it back. Source CI
+does not publish, and publishing does not install.
 
 Installation is separately authorized and manually dispatched through
 [harklight-release-install.yml](.github/workflows/harklight-release-install.yml)
