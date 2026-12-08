@@ -1,0 +1,563 @@
+#!/usr/bin/env -S python3 -I
+"""Harklight e2e stack fixture: real Servers from extracted release packages.
+
+See README.md next to this file. Every verb reads and rewrites ROOT/stack.json.
+Only the package's own tools are used: bin/harklight-bootstrap,
+bin/attention_server and bin/harklight. The Agent is always supplied by the caller.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+SCHEMA = 1
+DEFAULT_GRANT = "app:e2e/"
+CHOICES = ("Proceed", "Defer")
+CONFIRM = {"approve": "APPROVE", "decline": "DECLINE", "revoke-device": "REVOKE"}
+
+
+def die(msg):
+    print(f"stack: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------- stack.json
+def load(root):
+    path = f"{root}/stack.json"
+    if not os.path.exists(path):
+        return {"schema": SCHEMA, "root": root, "servers": {}}
+    with open(path) as f:
+        return json.load(f)
+
+
+def save(stack):
+    path = f"{stack['root']}/stack.json"
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(stack, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def server_of(stack, name):
+    if name not in stack["servers"]:
+        die(f"no server named {name} in {stack['root']}/stack.json")
+    return stack["servers"][name]
+
+
+def identity_of(srv, name):
+    for pname, person in srv["people"].items():
+        if name in person["identities"]:
+            return pname, person["identities"][name]
+    die(f"no identity named {name}")
+
+
+# ---------------------------------------------------------------- processes
+def base_env(stack, **extra):
+    env = dict(os.environ)
+    env["HOME"] = f"{stack['root']}/home"
+    env.update(extra)
+    return env
+
+
+def run(stack, argv, input=None, env=None, check=True):
+    p = subprocess.run(argv, input=input, capture_output=True, text=True,
+                       env=env or base_env(stack), stdin=None if input is not None else subprocess.DEVNULL)
+    with open(f"{stack['root']}/fixture.log", "a") as log:
+        log.write(f"$ {' '.join(argv)}\nrc={p.returncode}\n{p.stdout}{p.stderr}\n")
+    if check and p.returncode != 0:
+        die(f"{os.path.basename(argv[0])} {' '.join(argv[1:3])} failed (rc={p.returncode}): {(p.stdout + p.stderr)[-800:]}")
+    return p
+
+
+def free_port(addr):
+    with socket.socket() as s:
+        s.bind((addr, 0))
+        return s.getsockname()[1]
+
+
+def listening(addr, port):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex((addr, port)) == 0
+
+
+def alive(srv):
+    pid = srv.get("pid")
+    if not pid:
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return srv["dir"].encode() in f.read()
+    except OSError:
+        return False
+
+
+def info(package):
+    with open(f"{package}/BUILD_INFO") as f:
+        return dict(line.split("=", 1) for line in f.read().splitlines() if "=" in line)
+
+
+def install_package(stack, srv_dir, source):
+    """Copy or unpack a Server package into the stack so overlays never touch the input."""
+    source = os.path.abspath(source)
+    digest = None
+    tmp = tempfile.mkdtemp(dir=srv_dir)
+    if os.path.isfile(source):
+        with open(source, "rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        with tarfile.open(source) as t:
+            t.extractall(tmp, filter="tar")
+        entries = os.listdir(tmp)
+        if len(entries) != 1:
+            die(f"unexpected archive layout in {source}: {entries}")
+        unpacked = f"{tmp}/{entries[0]}"
+    else:
+        unpacked = f"{tmp}/package"
+        shutil.copytree(source, unpacked, symlinks=True)
+    version = info(unpacked)["version"]
+    dest = f"{srv_dir}/packages/{version}"
+    if os.path.exists(dest):
+        shutil.rmtree(dest)
+    os.makedirs(f"{srv_dir}/packages", exist_ok=True)
+    os.rename(unpacked, dest)
+    shutil.rmtree(tmp)
+    return dest, digest
+
+
+def overlay_web(package, dist):
+    apps = [d for d in os.listdir(f"{package}/lib") if d.startswith("attention_server-")]
+    target = f"{package}/lib/{apps[0]}/priv/static/app"
+    shutil.rmtree(target, ignore_errors=True)
+    shutil.copytree(os.path.abspath(dist), target)
+
+
+def write_fixture_env(srv):
+    """Settings layered over the bootstrap's server.env; the package and ports may change on upgrade."""
+    p = srv["ports"]
+    first = next(iter(srv["people"].values()))
+    lines = {
+        "ATTENTION_SERVER_PORT": p["device"],
+        "ATTENTION_SERVER_ENROLL_PORT": p["enroll"],
+        "ATTENTION_SERVER_OWNER_PORT": p["owner"],
+        "ATTENTION_SERVER_ORIGIN_PORT": p["origin"],
+        "ATTENTION_SERVER_DASHBOARD_PORT": p["dashboard"],
+        "ATTENTION_SERVER_BIND": srv["connect"],
+        "ATTENTION_SERVER_ENROLL_BIND": srv["connect"],
+        "ATTENTION_SERVER_OWNER_BIND": srv["connect"],
+        "ATTENTION_SERVER_ORIGIN_BIND": srv["connect"],
+        "ATTENTION_SERVER_DASHBOARD_BIND": srv["connect"],
+        "ATTENTION_SERVER_DASHBOARD_OWNER_PERSON": first["person_id"],
+        "ATTENTION_SERVER_DASHBOARD_SKILL_PATH": f"{srv['package_dir']}/skills/harklight-agent/SKILL.md",
+        # Several Servers on one host: no Erlang distribution, so no node-name clash.
+        "RELEASE_DISTRIBUTION": "none",
+    }
+    lines.update(srv["settings"])
+    with open(f"{srv['dir']}/fixture.env", "w") as f:
+        for k, v in lines.items():
+            f.write(f"export {k}={shlex_quote(str(v))}\n")
+
+
+def shlex_quote(s):
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+
+def start_server(stack, srv, package=None):
+    package = package or srv["package_dir"]
+    if alive(srv):
+        return
+    write_fixture_env(srv)
+    os.makedirs(f"{srv['dir']}/logs", exist_ok=True)
+    log = open(srv["log"], "a")
+    log.write(f"\n==== start {os.path.basename(package)} {time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+    log.flush()
+    proc = subprocess.Popen(
+        ["bash", "-c", f'set -a; . "{srv["state_dir"]}/server.env"; . "{srv["dir"]}/fixture.env"; '
+                       f'exec "{package}/bin/attention_server" start'],
+        env=base_env(stack), stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+    srv["pid"] = proc.pid
+    want = [srv["ports"][k] for k in ("device", "enroll", "owner")]
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            srv["pid"] = None
+            die(f"Server {os.path.basename(package)} exited during start; see {srv['log']}")
+        if all(listening(srv["connect"], port) for port in want):
+            srv["running"] = True
+            return
+        time.sleep(0.5)
+    stop_server(srv)
+    die(f"Server {os.path.basename(package)} did not listen within 120s; see {srv['log']}")
+
+
+def stop_server(srv):
+    pid = srv.get("pid")
+    if alive(srv):
+        for sig, wait in ((signal.SIGTERM, 60), (signal.SIGKILL, 10)):
+            try:
+                os.killpg(pid, sig)
+            except ProcessLookupError:
+                break
+            deadline = time.time() + wait
+            while time.time() < deadline and alive(srv):
+                time.sleep(0.3)
+            if not alive(srv):
+                break
+    deadline = time.time() + 30
+    while time.time() < deadline and listening(srv["connect"], srv["ports"]["device"]):
+        time.sleep(0.3)
+    srv["pid"] = None
+    srv["running"] = False
+
+
+# ---------------------------------------------------------------- people and identities
+def harklight(srv):
+    return f"{srv['package_dir']}/bin/harklight"
+
+
+def endpoint(srv, port):
+    return ["--connect", srv["connect"], "--name", srv["name"], "--port", str(port), "--ca", srv["ca_file"]]
+
+
+def new_owner_credential(stack, directory):
+    os.makedirs(directory, mode=0o700)
+    run(stack, ["openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "365",
+                "-subj", "/CN=Harklight owner", "-keyout", f"{directory}/identity.key", "-out", f"{directory}/identity.pem",
+                "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "keyUsage=critical,digitalSignature",
+                "-addext", "extendedKeyUsage=clientAuth"])
+
+
+def add_person(stack, srv, name):
+    """A person is an operator bootstrap with its own owner credential; the store needs its sole writer stopped."""
+    if name in srv["people"]:
+        die(f"person {name} already exists")
+    owner = f"{srv['dir']}/people/{name}/owner"
+    new_owner_credential(stack, owner)
+    p = run(stack, [harklight(srv), "operator", "bootstrap", "--store", f"{srv['state_dir']}/relay.sqlite3",
+                    "--owner-cert", f"{owner}/identity.pem"], env=base_env(stack, ATTENTION_SERVER_ENABLE="0"))
+    person = p.stdout.strip().splitlines()[-1].strip()
+    srv["people"][name] = {"person_id": person, "owner_cert": f"{owner}/identity.pem",
+                           "owner_key": f"{owner}/identity.key", "identities": {}}
+
+
+def owner_cmd(stack, srv, person, command, args, check=True):
+    p = srv["people"][person]
+    argv = [harklight(srv), "owner", command, *endpoint(srv, srv["ports"]["owner"]),
+            "--cert", p["owner_cert"], "--key", p["owner_key"], "--person", p["person_id"], *args]
+    word = CONFIRM.get(command)
+    return run(stack, argv, input=f"{word}\n" if word else None, check=check)
+
+
+def client_env(srv, ident):
+    return {
+        "HARKLIGHT_IDENTITY_DIR": f"{ident}/identity",
+        "HARKLIGHT_CA_FILE": srv["ca_file"],
+        "HARKLIGHT_DEVICE_PORT": str(srv["ports"]["device"]),
+        "HARKLIGHT_AGENT_STATE_DIR": f"{ident}/state",
+        "HARKLIGHT_ORIGIN_PORT": str(srv["ports"]["origin"]),
+    }
+
+
+def write_client_env(srv, entry):
+    entry["env"] = client_env(srv, entry["dir"])
+    with open(f"{entry['dir']}/client.env", "w") as f:
+        for k, v in entry["env"].items():
+            f.write(f"export {k}={shlex_quote(v)}\n")
+
+
+def enroll_identity(stack, srv, kind, name, person, agent, grant, label):
+    for p in srv["people"].values():
+        if name in p["identities"]:
+            die(f"identity {name} already exists")
+    ident = f"{srv['dir']}/identities/{name}"
+    os.makedirs(f"{ident}/state", mode=0o700)
+    directory = f"{ident}/identity"
+    p = run(stack, [harklight(srv), "enroll", "start", "--directory", directory,
+                    *endpoint(srv, srv["ports"]["enroll"]), "--label", label or f"e2e {name}"])
+    code = re.search(r"approval code: (\w+)", p.stdout + p.stderr)
+    if not code:
+        die(f"enroll start printed no approval code: {(p.stdout + p.stderr)[-400:]}")
+    owner_cmd(stack, srv, person, "approve", ["--code", code.group(1)] + (["--senders", grant] if kind == "agent" else []))
+    # The device port flag was named --relay-port in protocol-0.1 packages.
+    for flag in ("--device-port", "--relay-port"):
+        st = run(stack, [harklight(srv), "enroll", "status", "--directory", directory,
+                         *endpoint(srv, srv["ports"]["enroll"]), flag, str(srv["ports"]["device"])], check=False)
+        if "approved" in st.stdout:
+            break
+    else:
+        die(f"enrollment of {name} was not approved: {(st.stdout + st.stderr)[-400:]}")
+    entry = {"kind": kind, "dir": ident, "agent": agent and os.path.abspath(agent)}
+    if kind == "agent":
+        entry["sender_grant"] = grant
+    write_client_env(srv, entry)
+    srv["people"][person]["identities"][name] = entry
+
+
+def agent_commands(stack, agent, sub=None):
+    p = run(stack, [agent, *([sub] if sub else []), "--help"], check=False)
+    text = p.stdout + p.stderr
+    if sub:
+        return set(re.findall(r"^\s+(--[a-z][a-z-]*)", text, re.M))
+    return set(re.findall(r"^\s{2}([a-z][a-z0-9-]*)\s", text.split("Commands:", 1)[-1].split("Options:", 1)[0], re.M))
+
+
+# ---------------------------------------------------------------- verbs
+def cmd_up(a):
+    root = os.path.abspath(a.root)
+    os.makedirs(f"{root}/home", mode=0o700, exist_ok=True)
+    os.chmod(root, 0o700)
+    stack = load(root)
+    if a.server in stack["servers"]:
+        die(f"server {a.server} already exists in {root}")
+    srv_dir = f"{root}/{a.server}"
+    os.makedirs(srv_dir, mode=0o700)
+    package, digest = install_package(stack, srv_dir, a.server_package)
+    if a.web:
+        overlay_web(package, a.web)
+    bi = info(package)
+    connect = a.listen
+    settings = dict(kv.split("=", 1) for kv in a.env)
+    if a.chat_window_ms is not None:
+        settings["ATTENTION_SERVER_CHAT_WINDOW_MS"] = str(a.chat_window_ms)
+    if a.feature_flags:
+        settings["ATTENTION_SERVER_FEATURE_FLAGS_PATH"] = os.path.abspath(a.feature_flags)
+    ports = {k: free_port(connect) for k in ("device", "enroll", "owner", "origin", "dashboard")}
+    srv = {
+        "dir": srv_dir, "version": bi["version"], "source_commit": bi.get("source_commit"),
+        "package_sha256": digest, "package_dir": package, "history": [],
+        "running": False, "pid": None, "log": f"{srv_dir}/logs/server.log",
+        "connect": connect, "name": a.cert_name, "ports": ports,
+        "state_dir": f"{srv_dir}/state", "ca_file": f"{srv_dir}/state/tls/ca.pem",
+        "web_url": f"https://{a.cert_name}:{ports['dashboard']}/inbox",
+        "settings": settings, "people": {}, "seeded": [],
+    }
+    stack["servers"][a.server] = srv
+    run(stack, [f"{package}/bin/harklight-bootstrap", srv["state_dir"], a.cert_name])
+    people = [p for p in a.people.split(",") if p]
+    with open(f"{srv['state_dir']}/person-id") as f:
+        srv["people"][people[0]] = {"person_id": f.read().strip(),
+                                    "owner_cert": f"{srv['state_dir']}/owner/identity.pem",
+                                    "owner_key": f"{srv['state_dir']}/owner/identity.key", "identities": {}}
+    for name in people[1:]:
+        add_person(stack, srv, name)
+    save(stack)
+    start_server(stack, srv)
+    save(stack)
+    print(f"{root}/stack.json")
+
+
+def cmd_enroll(a):
+    stack = load(os.path.abspath(a.root))
+    srv = server_of(stack, a.server)
+    if a.kind == "person":
+        was = alive(srv)
+        if was:
+            stop_server(srv)
+        add_person(stack, srv, a.name)
+        if was:
+            start_server(stack, srv)
+    else:
+        person = a.person or next(iter(srv["people"]))
+        if person not in srv["people"]:
+            die(f"no person named {person}")
+        if a.kind == "agent" and not a.agent:
+            die("an agent identity needs --agent BIN")
+        enroll_identity(stack, srv, a.kind, a.name, person, a.agent, a.sender_grant, a.label)
+    save(stack)
+
+
+def cmd_owner(a):
+    stack = load(os.path.abspath(a.root))
+    srv = server_of(stack, a.server)
+    person = a.person or next(iter(srv["people"]))
+    args = list(a.args)
+    if a.command in ("invite", "browser-sign-in") and "--output" not in args and "--handoff" not in args:
+        out = f"{srv['dir']}/people/{person}/{a.command}-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"
+        os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
+        args += ["--output", out]
+    p = owner_cmd(stack, srv, person, a.command, args, check=False)
+    sys.stdout.write(p.stdout)
+    sys.stderr.write(p.stderr)
+    sys.exit(p.returncode)
+
+
+def cmd_person(a):
+    stack = load(os.path.abspath(a.root))
+    srv = server_of(stack, a.server)
+    _, ident = identity_of(srv, a.identity)
+    agent = a.agent or ident.get("agent")
+    args = list(a.args)
+    if agent and args and args[0] in agent_commands(stack, agent):
+        argv = [agent, *args]
+    else:
+        # Protocol-0.1 Agents have no person commands; the package's own device client answers instead.
+        argv = [harklight(srv), "device", *args[:1], "--directory", ident["env"]["HARKLIGHT_IDENTITY_DIR"],
+                *endpoint(srv, srv["ports"]["device"]), *args[1:]]
+    p = run(stack, argv, env=base_env(stack, **ident["env"]), check=False)
+    sys.stdout.write(p.stdout)
+    sys.stderr.write(p.stderr)
+    sys.exit(p.returncode)
+
+
+def cmd_seed(a):
+    stack = load(os.path.abspath(a.root))
+    srv = server_of(stack, a.server)
+    _, ident = identity_of(srv, a.identity)
+    agent = ident.get("agent")
+    if ident["kind"] != "agent" or not agent:
+        die(f"{a.identity} is not an agent identity with an Agent")
+    grant = ident["sender_grant"]
+    sender = grant + "seed" if grant.endswith("/") else grant
+    flags = agent_commands(stack, agent, "send")
+    common = ["send", "--session", "new", "--sender-id", sender]
+    if "--route" in flags:
+        common += ["--route", "other"]
+    token = f"{time.strftime('%H%M%S')}-{os.getpid()}"
+    sets = [
+        ("fyi", ["--type", "fyi", "--title", f"Seed FYI {token}", "--body", "Seeded FYI"]),
+        ("request-choice", ["--type", "request", "--title", f"Seed choice {token}", "--body", "Seeded request",
+                            *[x for c in CHOICES for x in ("--choice", c)]]),
+        ("request-reply", ["--type", "request", "--title", f"Seed reply {token}", "--body", "Seeded written request", "--reply"]),
+    ]
+    for kind, extra in sets:
+        p = run(stack, [agent, *common, *extra], env=base_env(stack, **ident["env"]))
+        result = None
+        for line in reversed(p.stdout.splitlines()):
+            try:
+                result = json.loads(line)
+                break
+            except ValueError:
+                continue
+        srv["seeded"].append({"identity": a.identity, "kind": kind, "title": extra[3], "result": result})
+        print(json.dumps(srv["seeded"][-1]))
+    save(stack)
+
+
+def cmd_stop(a):
+    stack = load(os.path.abspath(a.root))
+    srv = server_of(stack, a.server)
+    stop_server(srv)
+    save(stack)
+
+
+def cmd_start(a):
+    stack = load(os.path.abspath(a.root))
+    srv = server_of(stack, a.server)
+    start_server(stack, srv)
+    save(stack)
+
+
+def cmd_upgrade(a):
+    stack = load(os.path.abspath(a.root))
+    srv = server_of(stack, a.server)
+    stop_server(srv)
+    backup = f"{srv['dir']}/backups/{srv['version']}-{time.strftime('%Y%m%dT%H%M%S')}"
+    os.makedirs(os.path.dirname(backup), exist_ok=True)
+    shutil.copytree(srv["state_dir"], backup, symlinks=True)
+    srv["history"].append({"version": srv["version"], "source_commit": srv["source_commit"],
+                           "package_sha256": srv["package_sha256"], "backup": backup})
+    for via in a.via:
+        bridge, _ = install_package(stack, srv["dir"], via)
+        start_server(stack, srv, bridge)
+        stop_server(srv)
+    package, digest = install_package(stack, srv["dir"], a.server_package)
+    if a.web:
+        overlay_web(package, a.web)
+    bi = info(package)
+    srv.update(version=bi["version"], source_commit=bi.get("source_commit"), package_sha256=digest, package_dir=package)
+    if int(bi.get("relay_store_format", "0")) >= 31:
+        run(stack, [harklight(srv), "store", "convert-stopped", f"{srv['state_dir']}/relay.sqlite3"],
+            env=base_env(stack, ATTENTION_SERVER_ENABLE="0"))
+    save(stack)
+    start_server(stack, srv)
+    save(stack)
+
+
+def cmd_down(a):
+    root = os.path.abspath(a.root)
+    stack = load(root)
+    for srv in stack["servers"].values():
+        stop_server(srv)
+    # Anything else still running from the stack (for example an Agent listener a test left behind).
+    me = {os.getpid(), os.getppid()}
+    for pid in os.listdir("/proc"):
+        if pid.isdigit() and int(pid) not in me:
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    if (root + "/").encode() in f.read():
+                        os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="stack", description="Harklight e2e stack fixture; see README.md")
+    sub = ap.add_subparsers(dest="verb", required=True)
+
+    def verb(name, fn, server=True):
+        p = sub.add_parser(name)
+        p.add_argument("--root", required=True, help="scratch folder holding stack.json")
+        if server:
+            p.add_argument("--server", default="main", help="Server name inside the root (default main)")
+        p.set_defaults(fn=fn)
+        return p
+
+    p = verb("up", cmd_up)
+    p.add_argument("--server-package", required=True, help="extracted Server package or its .tar.gz")
+    p.add_argument("--people", default="owner", help="comma-separated person names (default owner)")
+    p.add_argument("--listen", default="127.0.0.1", help="address every listener binds and clients connect to")
+    p.add_argument("--cert-name", default="localhost", help="DNS name in the Server certificate")
+    p.add_argument("--web", help="Web bundle dist folder laid over the bundled one")
+    p.add_argument("--chat-window-ms", type=int, help="ATTENTION_SERVER_CHAT_WINDOW_MS (harklight-server PR #690)")
+    p.add_argument("--feature-flags", help="ATTENTION_SERVER_FEATURE_FLAGS_PATH file")
+    p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="extra Server start-up setting")
+
+    p = verb("enroll", cmd_enroll)
+    p.add_argument("kind", choices=["person", "device", "agent"])
+    p.add_argument("name")
+    p.add_argument("--person", help="person the identity belongs to (default: the first person)")
+    p.add_argument("--agent", help="harklight-agent binary this identity uses")
+    p.add_argument("--sender-grant", default=DEFAULT_GRANT, help=f"sender grant for agent identities (default {DEFAULT_GRANT})")
+    p.add_argument("--label", help="device label shown to the owner")
+
+    p = verb("owner", cmd_owner)
+    p.add_argument("--person", help="owner person (default: the first person)")
+    p.add_argument("command")
+    p.add_argument("args", nargs=argparse.REMAINDER)
+
+    p = verb("person", cmd_person)
+    p.add_argument("--agent", help="use this harklight-agent instead of the identity's")
+    p.add_argument("identity")
+    p.add_argument("args", nargs=argparse.REMAINDER)
+
+    p = verb("seed", cmd_seed)
+    p.add_argument("identity")
+
+    verb("stop", cmd_stop)
+    verb("start", cmd_start)
+
+    p = verb("upgrade", cmd_upgrade)
+    p.add_argument("--server-package", required=True)
+    p.add_argument("--via", action="append", default=[], help="package to start and stop first (e.g. 0.2.16 for a 0.1 store)")
+    p.add_argument("--web", help="Web bundle dist folder laid over the new package's")
+
+    verb("down", cmd_down, server=False)
+
+    a = ap.parse_args()
+    if getattr(a, "args", None) and a.args[0] == "--":
+        a.args = a.args[1:]
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

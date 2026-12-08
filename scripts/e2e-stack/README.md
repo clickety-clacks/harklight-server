@@ -1,0 +1,123 @@
+# E2e stack fixture
+
+`stack` starts real Harklight Servers from release packages for end-to-end tests,
+each in a scratch folder with its own certificate authority, free ports and data.
+It writes `stack.json`, which tells any client how to connect. Harklight's and
+Tightbeam's e2e harnesses both use it.
+
+It ships in every Server package as `fixtures/e2e-stack/stack`. Take it from the
+release marked latest and point it at whichever package you want to start: the
+current release, the previous one, a candidate or an older release such as
+0.1.49. It uses only the package's own `bin/harklight-bootstrap`,
+`bin/attention_server` and `bin/harklight`, so older packages work unchanged.
+
+It needs Linux x86_64, Python 3.12 or later and `openssl`. It runs plain processes,
+with no containers and no root. Each Server listens on free ports, so several stacks
+and several runs can share a host.
+
+The Agent is an input. Every verb that uses an Agent takes the path of a
+`harklight-agent` binary that you supply. The fixture never downloads one.
+
+## Verbs
+
+Every verb takes `--root DIR`, the scratch folder that holds `stack.json`.
+Verbs that act on one Server take `--server NAME` (default `main`).
+
+```sh
+stack up --root R --server-package harklight-server-0.2.46-linux-x86_64.tar.gz --people owner,alice
+stack enroll --root R agent bot --agent ./harklight-agent             # agent sender for the first person
+stack enroll --root R device phone --agent ./harklight-agent          # the person's own client
+stack enroll --root R device alicephone --person alice --agent ./harklight-agent
+stack enroll --root R person bob                                      # another person
+stack seed --root R bot                                               # standard messages
+stack person --root R phone inbox                                     # act as the person
+stack person --root R phone answer --item-id i2 --request-revision 1 --choice choice-1
+stack owner --root R invite                                           # owner actions
+stack stop --root R; stack start --root R
+stack upgrade --root R --server-package NEWER.tar.gz [--via BRIDGE.tar.gz]
+stack down --root R
+```
+
+| Verb | What it does |
+|---|---|
+| `up` | Copies or unpacks the package into the root, bootstraps state with its own CA, creates one person per name in `--people` (default `owner`), picks free ports and starts the Server. Add more Servers to the same root with `--server NAME`. Options: `--listen ADDR` (address every listener binds and clients connect to; default 127.0.0.1), `--cert-name NAME` (DNS name in the Server certificate; default localhost), `--web DIST` (a Web bundle laid over the bundled one), `--chat-window-ms N`, `--feature-flags FILE`, and `--env KEY=VALUE` for any other start-up setting. |
+| `enroll person NAME` | Adds a person with its own owner credential. If the Server is running it is stopped and started around this, because only one process may write the store. |
+| `enroll device NAME` / `enroll agent NAME` | Real enrolment: the package's `harklight enroll start`, owner approval of that exact request, then `enroll status`. `--person` picks the person (default: the first). `--agent` records the Agent this identity uses. An `agent` identity is also granted the sender prefix `--sender-grant` (default `app:e2e/`) on Servers that use sender grants. |
+| `owner [--person P] COMMAND ARGS` | Runs the package's `harklight owner COMMAND` with that person's owner credential and the Server's owner endpoint: `approve --code`, `decline --code`, `invite`, `sign-in-code`, `browser-sign-in`, `revoke-device --device` and the rest. Confirmation words are typed for you. `invite` and `browser-sign-in` write to a private file in the root unless you pass `--output`. |
+| `person [--agent BIN] IDENTITY ARGS` | Runs the identity's Agent with ARGS and that identity's client environment: `answer`, `seen`, `person-reply`, `dismiss`, `inbox`, `item-get` and so on. When the Agent has no such command (Agents for protocol 0.1 have no person commands), ARGS go to the package's own `harklight device` client instead (`read`, `respond`). Output and exit status are the client's. |
+| `seed IDENTITY` | Sends a standard set through an agent identity's Agent: an FYI, a Request with the choices Proceed and Defer, and a Request asking for a written reply. Titles are unique per run. Each send's result is recorded under `seeded`. |
+| `stop` / `start` | Stops or starts the Server on the same data and ports. |
+| `upgrade --server-package NEW [--via BRIDGE]...` | Stops the Server, keeps a stopped backup of its state under `backups/`, starts and stops each `--via` package in turn, runs NEW's stopped-store converter when NEW writes FORMAT31 or later, then starts NEW. A 0.1 store needs `--via` a 0.2.16 to 0.2.20 package, as SELF_HOST.md describes. |
+| `down` | Stops every Server in the root and anything else still running from it, then deletes the root. |
+
+Messages between people follow the Server's own rules: a person sees what is
+sent to them. Seed from an agent identity that belongs to the person you want
+to receive the messages.
+
+`--chat-window-ms` sets the Server's `ATTENTION_SERVER_CHAT_WINDOW_MS` start-up
+setting, which shortens the Chat window for tests. Servers that predate the
+setting ignore it.
+
+## stack.json
+
+`stack.json` is rewritten after every verb. Clients take every address and path
+from it.
+
+```json
+{
+  "schema": 1,
+  "root": "/abs/root",
+  "servers": {
+    "main": {
+      "version": "0.2.46",
+      "source_commit": "<commit>",
+      "package_sha256": "<sha256 of the .tar.gz; null when started from a folder>",
+      "package_dir": "/abs/root/main/packages/0.2.46",
+      "history": [{"version": "0.1.49", "source_commit": "...", "package_sha256": "...", "backup": "/abs/..."}],
+      "running": true,
+      "pid": 12345,
+      "log": "/abs/root/main/logs/server.log",
+      "dir": "/abs/root/main",
+      "connect": "127.0.0.1",
+      "name": "localhost",
+      "ports": {"device": 0, "enroll": 0, "owner": 0, "origin": 0, "dashboard": 0},
+      "ca_file": "/abs/root/main/state/tls/ca.pem",
+      "state_dir": "/abs/root/main/state",
+      "web_url": "https://localhost:<dashboard port>/inbox",
+      "settings": {"ATTENTION_SERVER_CHAT_WINDOW_MS": "5000"},
+      "people": {
+        "owner": {
+          "person_id": "<uuid>",
+          "owner_cert": "/abs/.../identity.pem",
+          "owner_key": "/abs/.../identity.key",
+          "identities": {
+            "phone": {
+              "kind": "device",
+              "dir": "/abs/root/main/identities/phone",
+              "agent": "/abs/harklight-agent",
+              "env": {
+                "HARKLIGHT_IDENTITY_DIR": "/abs/root/main/identities/phone/identity",
+                "HARKLIGHT_CA_FILE": "/abs/root/main/state/tls/ca.pem",
+                "HARKLIGHT_DEVICE_PORT": "<port>",
+                "HARKLIGHT_AGENT_STATE_DIR": "/abs/root/main/identities/phone/state",
+                "HARKLIGHT_ORIGIN_PORT": "<port>"
+              }
+            },
+            "bot": {"kind": "agent", "sender_grant": "app:e2e/", "...": "same fields as above"}
+          }
+        }
+      },
+      "seeded": [{"identity": "bot", "kind": "request-choice", "title": "Seed choice ...", "result": {}}]
+    }
+  }
+}
+```
+
+The first name in `people` is the person the bootstrap created; the Web dashboard
+belongs to that person. Identity names are unique within a Server. Each identity
+folder also has `client.env`, the same environment as shell `export` lines.
+`ports.origin` is used only by protocol-0.1 Agents. `fixture.log` in the root
+records every command the fixture ran and its output.
+
+The root holds private keys and synthetic data. Keep it on the test host and
+don't upload it.
