@@ -92,6 +92,15 @@ jobs:
           name: accepted-connected-history-proof
           path: ${{ runner.temp }}/history-dist/history-proof.json
           if-no-files-found: error
+      - name: Keep the tested package for publication
+        uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: release-candidate-package
+          path: |
+            ${{ runner.temp }}/history-dist/harklight-server-*-linux-x86_64.tar.gz
+            ${{ runner.temp }}/history-dist/SHA256SUMS
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
