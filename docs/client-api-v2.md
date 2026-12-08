@@ -111,7 +111,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "required": ["kind", "label", "id"],
       "properties": {
         "kind": { "enum": ["device", "connector", "harklight"], "description": "device: an approved device or agent connection; connector: a Hosted connector; harklight: the Server's own notices and entries, produced only by the Server" },
-        "label": { "type": "string", "description": "device: the connection's current Devices label; connector: the label given at provision, or Connector; harklight: Harklight" },
+        "label": { "type": "string", "description": "device: the connection's current Connections label; connector: the label given at provision, or Connector; harklight: Harklight" },
         "id": { "type": "string", "description": "Opaque, for grouping and debugging; not for display" }
       }
     },
@@ -331,7 +331,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
           "properties": {
             "person_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled person's ID carried in a push." },
             "device_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled device's ID carried in a push. Present only for device principals." },
-            "connection_name": { "type": "string", "description": "The connection's own name: its current Devices label, which is also the via.label on what it sends. Present only for an enrolled device or agent connection that has a label. A client may use it as its default sender label." }
+            "connection_name": { "type": "string", "description": "The connection's own name: its current Connections label, which is also the via.label on what it sends. Present only for an enrolled device or agent connection that has a label. A client may use it as its default sender label." }
           }
         },
         "sender_names": { "type": "array", "items": { "type": "string" }, "description": "Retired, kept only for Agent CLI setup up to 0.2.14: an agent connection's stored grants, otherwise [\"app:agent/\"]; empty for other connections. The Server attaches no meaning to it; new clients do not read it." },
@@ -396,7 +396,7 @@ item-level `via` holds for every revision. Origin- and server-authored
 entries carry `entry.via`; person-authored entries have none.
 
 - `kind: "device"`: an approved device or agent connection. `label` is its
-  current Devices label (the connection name chosen at approval). A removed
+  current Connections label (the connection name chosen at approval). A removed
   connection keeps its last label.
 - `kind: "connector"`: a Hosted connector. `label` is the label given at
   provision, or `Connector`.
