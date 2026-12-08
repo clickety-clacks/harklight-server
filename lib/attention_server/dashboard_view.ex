@@ -42,7 +42,7 @@ defmodule AttentionServer.DashboardView do
 
   @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
 
-  @connections_intro "A connection is one way your agents reach Harklight from a computer. Tightbeam is one connection, covering every agent it runs. The Harklight Agent command-line tool is another, shared by Claude Code, Codex and your other coding agents on that computer. Harklight's MCP connector is another: desktop apps like Claude Desktop can use MCP or the command-line tool. So a computer running Tightbeam plus your own Claude Code and Codex has 2 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
+  @connections_intro "You set up one connection for each way your agents reach Harklight: one for Tightbeam (covering all its agents), one for agents you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 2 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
 
   @kinds %{
     "device" => {"Device", "phone"},
