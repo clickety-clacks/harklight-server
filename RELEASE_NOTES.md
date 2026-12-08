@@ -1,7 +1,8 @@
-# Harklight Server (unreleased)
+# Harklight Server v0.2.47
 
 The dashboard's **Devices** page is now **Connections**, at `/connections`, and
-explains what a connection is. `/devices` redirects there.
+explains what a connection is: one connection per agent app. `/devices`
+redirects there.
 
 Bundles Harklight Web 0.2.21: Devices is now Connections.
 
@@ -37,10 +38,17 @@ For agents and self-hosting:
   `ATTENTION_SERVER_TEST_APNS_CA_FILE` send direct Apple push requests to a
   test address instead of Apple, so tests can capture push payloads. Unset,
   pushes go to Apple as before.
+- **E2e stack fixture:** the package now ships `fixtures/e2e-stack/stack`,
+  which starts real Servers from release packages in a scratch folder for
+  end-to-end tests and writes `stack.json` for clients. `up --push-sink`
+  starts a local push relay sink that records every push the Server sends. A
+  failed `up` of one Server can be retried in the same folder.
 
-**Compatibility.** Protocol 0.2. Bundled Web is 0.2.21, which needs a Server
-serving `/connections`. The new Agent fields are additive; no data migration.
-The test settings change no protocol or data.
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration. Existing SQLite and PostgreSQL schemas are unchanged, the new Agent
+fields are additive, and the test settings change no protocol or data. Bundled
+Web is 0.2.21, which needs a Server serving `/connections`. Rolling back to
+0.2.46 is a plain executable switch.
 
 # Harklight Server v0.2.46
 
