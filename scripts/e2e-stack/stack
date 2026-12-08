@@ -255,6 +255,7 @@ def start_server(stack, srv, package=None):
         return
     os.makedirs(f"{srv['dir']}/logs", exist_ok=True)
     start_push_sink(srv)
+    save(stack)  # the sink's pid stays on record even if the Server then fails to start
     write_fixture_env(srv)
     settings_read(srv)
     os.makedirs(f"{srv['dir']}/logs", exist_ok=True)
