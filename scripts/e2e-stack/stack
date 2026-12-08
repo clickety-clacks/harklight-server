@@ -94,17 +94,17 @@ def listening(addr, port):
 
 
 def processes():
-    """(pid, command line) of every process; ps works the same on Linux and macOS."""
-    out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
+    """(pid, parent pid, command line) of every process; ps works the same on Linux and macOS."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
     for line in out.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        if pid.isdigit():
-            yield int(pid), command
+        fields = line.split(None, 2)
+        if len(fields) == 3 and fields[0].isdigit():
+            yield int(fields[0]), int(fields[1]), fields[2]
 
 
 def alive(srv):
     pid = srv.get("pid")
-    return bool(pid) and any(p == pid and srv["dir"] in c for p, c in processes())
+    return bool(pid) and any(p == pid and srv["dir"] in c for p, _, c in processes())
 
 
 def info(package):
@@ -291,6 +291,7 @@ def enroll_identity(stack, srv, kind, name, person, agent, grant, label):
         if name in p["identities"]:
             die(f"identity {name} already exists")
     ident = f"{srv['dir']}/identities/{name}"
+    shutil.rmtree(ident, ignore_errors=True)  # left by an earlier failed attempt
     os.makedirs(f"{ident}/state", mode=0o700)
     directory = f"{ident}/identity"
     p = run(stack, [harklight(srv), "enroll", "start", "--directory", directory,
@@ -324,7 +325,7 @@ def agent_commands(stack, agent, sub=None):
 
 # ---------------------------------------------------------------- verbs
 def cmd_up(a):
-    root = os.path.abspath(a.root)
+    root = a.root
     os.makedirs(f"{root}/home", mode=0o700, exist_ok=True)
     os.chmod(root, 0o700)
     stack = load(root)
@@ -368,12 +369,13 @@ def cmd_up(a):
 
 
 def cmd_enroll(a):
-    stack = load(os.path.abspath(a.root))
+    stack = load(a.root)
     srv = server_of(stack, a.server)
     if a.kind == "person":
         was = alive(srv)
         if was:
             stop_server(srv)
+            save(stack)
         add_person(stack, srv, a.name)
         if was:
             start_server(stack, srv)
@@ -388,7 +390,7 @@ def cmd_enroll(a):
 
 
 def cmd_owner(a):
-    stack = load(os.path.abspath(a.root))
+    stack = load(a.root)
     srv = server_of(stack, a.server)
     person = a.person or next(iter(srv["people"]))
     args = list(a.args)
@@ -403,7 +405,7 @@ def cmd_owner(a):
 
 
 def cmd_person(a):
-    stack = load(os.path.abspath(a.root))
+    stack = load(a.root)
     srv = server_of(stack, a.server)
     _, ident = identity_of(srv, a.identity)
     agent = a.agent or ident.get("agent")
@@ -421,7 +423,7 @@ def cmd_person(a):
 
 
 def cmd_seed(a):
-    stack = load(os.path.abspath(a.root))
+    stack = load(a.root)
     srv = server_of(stack, a.server)
     _, ident = identity_of(srv, a.identity)
     agent = ident.get("agent")
@@ -455,21 +457,21 @@ def cmd_seed(a):
 
 
 def cmd_stop(a):
-    stack = load(os.path.abspath(a.root))
+    stack = load(a.root)
     srv = server_of(stack, a.server)
     stop_server(srv)
     save(stack)
 
 
 def cmd_start(a):
-    stack = load(os.path.abspath(a.root))
+    stack = load(a.root)
     srv = server_of(stack, a.server)
     start_server(stack, srv)
     save(stack)
 
 
 def cmd_upgrade(a):
-    stack = load(os.path.abspath(a.root))
+    stack = load(a.root)
     srv = server_of(stack, a.server)
     stop_server(srv)
     backup = f"{srv['dir']}/backups/{srv['version']}-{time.strftime('%Y%m%dT%H%M%S')}"
@@ -477,6 +479,7 @@ def cmd_upgrade(a):
     shutil.copytree(srv["state_dir"], backup, symlinks=True)
     srv["history"].append({"version": srv["version"], "source_commit": srv["source_commit"],
                            "package_sha256": srv["package_sha256"], "backup": backup})
+    save(stack)  # a failed step below leaves the stopped state and the backup on record
     for via in a.via:
         bridge, _ = install_package(stack, srv["dir"], via)
         start_server(stack, srv, bridge)
@@ -495,14 +498,19 @@ def cmd_upgrade(a):
 
 
 def cmd_down(a):
-    root = os.path.abspath(a.root)
+    root = a.root
     stack = load(root)
     for srv in stack["servers"].values():
         stop_server(srv)
     # Anything else still running from the stack (for example an Agent listener a test left behind).
-    me = {os.getpid(), os.getppid()}
-    for pid, command in processes():
-        if pid not in me and root + "/" in command:
+    table = list(processes())
+    parents = {pid: ppid for pid, ppid, _ in table}
+    spare, pid = set(), os.getpid()
+    while pid and pid not in spare:  # this process and every caller above it
+        spare.add(pid)
+        pid = parents.get(pid)
+    for pid, _, command in table:
+        if pid not in spare and root + "/" in command:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
@@ -567,10 +575,12 @@ def main():
     if getattr(a, "args", None) and a.args[0] == "--":
         a.args = a.args[1:]
     if a.fn is not cmd_person:
+        os.makedirs(a.root, mode=0o700, exist_ok=True)
+    # The Server's command line carries the physical path; process lookups match on it.
+    a.root = os.path.realpath(a.root)
+    if a.fn is not cmd_person:
         # Verbs that change the stack run one at a time per root; person only reads stack.json.
-        root = os.path.abspath(a.root)
-        os.makedirs(root, mode=0o700, exist_ok=True)
-        lock = open(f"{root}/.lock", "w")
+        lock = open(f"{a.root}/.lock", "w")
         fcntl.flock(lock, fcntl.LOCK_EX)
     a.fn(a)
 
