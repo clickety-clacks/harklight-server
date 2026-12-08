@@ -254,6 +254,7 @@ def add_person(stack, srv, name):
     if name in srv["people"]:
         die(f"person {name} already exists")
     owner = f"{srv['dir']}/people/{name}/owner"
+    shutil.rmtree(owner, ignore_errors=True)  # left by an earlier failed attempt
     new_owner_credential(stack, owner)
     p = run(stack, [harklight(srv), "operator", "bootstrap", "--store", f"{srv['state_dir']}/relay.sqlite3",
                     "--owner-cert", f"{owner}/identity.pem"], env=base_env(stack, ATTENTION_SERVER_ENABLE="0"))
