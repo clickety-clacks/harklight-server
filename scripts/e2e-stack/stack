@@ -140,8 +140,9 @@ def install_package(stack, srv_dir, source):
 
 
 def settings_read(srv):
-    """Which settings the package's start-up configuration reads; a Server ignores the rest."""
-    text = "".join(open(f).read() for f in glob.glob(f"{srv['package_dir']}/releases/*/runtime.exs"))
+    """Which settings the package's start-up configuration or start script reads; a Server ignores the rest."""
+    files = glob.glob(f"{srv['package_dir']}/releases/*/runtime.exs") + glob.glob(f"{srv['package_dir']}/releases/*/env.sh")
+    text = "".join(open(f, errors="replace").read() for f in files + [f"{srv['package_dir']}/bin/attention_server"])
     srv["settings_read"] = {k: k in text for k in srv["settings"]}
 
 
@@ -574,8 +575,12 @@ def main():
     a = ap.parse_args()
     if getattr(a, "args", None) and a.args[0] == "--":
         a.args = a.args[1:]
-    if a.fn is not cmd_person:
+    if a.fn is cmd_up:
         os.makedirs(a.root, mode=0o700, exist_ok=True)
+    elif not os.path.exists(f"{a.root}/stack.json"):
+        if a.fn is cmd_down:
+            return
+        die(f"no stack at {a.root}")
     # The Server's command line carries the physical path; process lookups match on it.
     a.root = os.path.realpath(a.root)
     if a.fn is not cmd_person:
