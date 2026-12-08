@@ -181,6 +181,7 @@ jobs:
       # The verified package × Harklight Agent {current, previous} × Tightbeam current. A failing
       # cell stops publication. A rerun on an already-published tag (readback mode) skips it.
       - name: Check Harklight compatibility of the verified package
+        id: compat
         if: steps.release.outputs.mode == 'build'
         uses: ./.github/actions/harklight-compat
         with:
@@ -224,6 +225,7 @@ jobs:
           RELEASE_TAG: ${{ steps.source.outputs.tag }}
           RELEASE_VERSION: ${{ steps.source.outputs.version }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+          NOTES_FILE: ${{ steps.compat.outputs.notes-file }}
         run: |
           set -euo pipefail
           archive="$DIST_DIR/harklight-server-$RELEASE_VERSION-linux-x86_64.tar.gz"
@@ -232,26 +234,32 @@ jobs:
             --verify-tag \
             --target "$RELEASE_COMMIT" \
             --title "Harklight Server $RELEASE_TAG" \
-            --notes-file RELEASE_NOTES.md
+            --notes-file "$NOTES_FILE"
           gh release upload "$RELEASE_TAG" \
             "$archive" \
             "$DIST_DIR/SHA256SUMS" \
-            "$DIST_DIR/SELF_HOST.md"
+            "$DIST_DIR/SELF_HOST.md" \
+            "$DIST_DIR/compatibility.json"
           python3 .github/scripts/harklight_release_publish.py assert-draft \
             --tag "$RELEASE_TAG" \
             --commit "$RELEASE_COMMIT" \
             --version "$RELEASE_VERSION" \
-            --dist-dir "$DIST_DIR"
+            --dist-dir "$DIST_DIR" \
+            --notes-file "$NOTES_FILE"
           gh release edit "$RELEASE_TAG" --draft=false --verify-tag
 
       - name: Read the public release back and compare every file
         env:
           EXPECTED_HASHES: ${{ steps.built.outputs.hashes || steps.existing.outputs.hashes }}
+          COMPATIBILITY_SHA256: ${{ steps.compat.outputs.compatibility-sha256 }}
           RELEASE_TAG: ${{ steps.source.outputs.tag }}
           RELEASE_VERSION: ${{ steps.source.outputs.version }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
+          if [[ -n "$COMPATIBILITY_SHA256" ]]; then
+            EXPECTED_HASHES="$(jq -c --arg digest "$COMPATIBILITY_SHA256" '. + {"compatibility.json": $digest}' <<<"$EXPECTED_HASHES")"
+          fi
           python3 .github/scripts/harklight_release_publish.py public-readback \
             --tag "$RELEASE_TAG" \
             --version "$RELEASE_VERSION" \
