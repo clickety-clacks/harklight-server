@@ -213,7 +213,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
       audit.person,
       audit.actor,
       audit.action,
-      System.system_time(:millisecond)
+      AttentionServer.Clock.now_ms()
     ])
   end
 

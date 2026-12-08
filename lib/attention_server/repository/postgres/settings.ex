@@ -31,7 +31,7 @@ defmodule AttentionServer.Repository.Postgres.Settings do
   """
 
   def browser(cookie) do
-    params = [BrowserAuth.hash(cookie), System.system_time(:millisecond)]
+    params = [BrowserAuth.hash(cookie), AttentionServer.Clock.now_ms()]
 
     with {:ok, view} <- read_view(Identities.browser_scope_sql(), params) do
       {:ok, render(view)}

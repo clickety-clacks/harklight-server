@@ -408,7 +408,7 @@ defmodule AttentionServer.Engine do
         failure("stale_push_binding")
 
       true ->
-        now_ms = System.system_time(:millisecond)
+        now_ms = AttentionServer.Clock.now_ms()
         high = Map.fetch!(engine.persons, person)
         acknowledged = Map.get(engine.cursors, key, 0)
         pending_high = if high > acknowledged, do: high, else: 0
@@ -1235,7 +1235,7 @@ defmodule AttentionServer.Engine do
       respond_grants: respond,
       revoked: revoked,
       action: action,
-      at_ms: System.system_time(:millisecond)
+      at_ms: AttentionServer.Clock.now_ms()
     }
   end
 
@@ -2081,7 +2081,7 @@ defmodule AttentionServer.Engine do
     Inactive/unknown keys are refused before parsing, as TLS admission would do.
     """
     def request_line(%__MODULE__{} = engine, key, raw) do
-      request_line(engine, key, raw, System.system_time(:millisecond))
+      request_line(engine, key, raw, AttentionServer.Clock.now_ms())
     end
 
     def request_line(%__MODULE__{} = engine, key, raw, request_at) when is_integer(request_at) do
@@ -2676,7 +2676,7 @@ defmodule AttentionServer.Engine do
     |> Map.merge(%{
       "kind" => "delivery_ack",
       "stage" => stage,
-      "at_ms" => System.system_time(:millisecond),
+      "at_ms" => AttentionServer.Clock.now_ms(),
       "acknowledger" => acknowledger
     })
   end
@@ -3192,7 +3192,7 @@ defmodule AttentionServer.Engine do
                   "target" => target,
                   "state" => Atom.to_string(state),
                   "enrollment_revision" => revision,
-                  "observed_at" => DateTime.utc_now() |> DateTime.to_iso8601()
+                  "observed_at" => DateTime.utc_now() |> DateTime.add(AttentionServer.Clock.offset_ms(), :millisecond) |> DateTime.to_iso8601()
                 }
 
                 {:ok, engine, %{"proof" => proof}}
@@ -3634,7 +3634,7 @@ defmodule AttentionServer.Engine do
              do: :ok,
              else: {:error, "files"}
            ) do
-      accepted_at = Map.get(principal, :request_at, System.system_time(:millisecond))
+      accepted_at = Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
       {message, field_warnings} = Message.normalize_optional_fields(original_message, accepted_at)
 
       semantic =
@@ -3997,7 +3997,7 @@ defmodule AttentionServer.Engine do
                 semantic,
                 frame,
                 answer?,
-                Map.get(principal, :request_at, System.system_time(:millisecond))
+                Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
               )
 
             {:error, current} ->
@@ -4169,7 +4169,7 @@ defmodule AttentionServer.Engine do
                 key,
                 record,
                 op_id,
-                Map.get(principal, :request_at, System.system_time(:millisecond))
+                Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
               )
 
             {:duplicate, reply} -> {:ok, engine, reply}
@@ -4775,7 +4775,7 @@ defmodule AttentionServer.Engine do
             semantic,
             files,
             uploaded,
-            Map.get(principal, :request_at, System.system_time(:millisecond))
+            Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
           )
       end
     else
@@ -5086,7 +5086,7 @@ defmodule AttentionServer.Engine do
             principal,
             frame,
             semantic,
-            Map.get(principal, :request_at, System.system_time(:millisecond))
+            Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
           )
       end
     else
@@ -5566,7 +5566,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp queue_push_hint(engine, person, high, delivery \\ nil) do
-    now_ms = if delivery, do: delivery.accepted_at, else: System.system_time(:millisecond)
+    now_ms = if delivery, do: delivery.accepted_at, else: AttentionServer.Clock.now_ms()
 
     immediate? =
       not is_nil(delivery) and alerts?(engine, person, delivery) and
@@ -5619,7 +5619,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp queue_conversation_hint(engine, person, high) do
-    now_ms = System.system_time(:millisecond)
+    now_ms = AttentionServer.Clock.now_ms()
 
     bindings =
       Map.new(engine.push_bindings, fn

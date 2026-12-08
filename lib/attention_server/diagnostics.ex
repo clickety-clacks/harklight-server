@@ -400,7 +400,7 @@ defmodule AttentionServer.Diagnostics do
         _ -> nil
       end
 
-    {_snapshot, message} = relay_snapshot_message(info, System.system_time(:millisecond))
+    {_snapshot, message} = relay_snapshot_message(info, AttentionServer.Clock.now_ms())
     Logger.warning(message)
     :ok
   end

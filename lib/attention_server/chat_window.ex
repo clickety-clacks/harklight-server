@@ -14,7 +14,7 @@ defmodule AttentionServer.ChatWindow do
   def window_ms, do: Application.get_env(:attention_server, :chat_window_ms, @default_window_ms)
 
   @doc "The current time in milliseconds."
-  def now, do: System.system_time(:millisecond)
+  def now, do: AttentionServer.Clock.now_ms()
 
   @doc "When Chat closes for a terminal time, or nil while the item is open."
   def closes_at(at) when is_integer(at), do: at + window_ms()

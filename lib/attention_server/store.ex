@@ -1262,7 +1262,7 @@ defmodule AttentionServer.Store do
          projected
        ) do
     old = store.engine
-    {next, touched} = AttentionServer.SharedReminders.schedule(old, next, touched, System.system_time(:millisecond))
+    {next, touched} = AttentionServer.SharedReminders.schedule(old, next, touched, AttentionServer.Clock.now_ms())
     {next, touched} = AttentionServer.SharedPush.enqueue(old, next, touched, audit)
     items = for {:row, :messages, key} <- touched, do: key
 
@@ -2458,7 +2458,7 @@ defmodule AttentionServer.Store do
            run(
              db,
              "INSERT INTO relay_audit (person_id, actor_id, action, at_ms) VALUES (?, ?, ?, ?)",
-             [audit.person, audit.actor, audit.action, System.system_time(:millisecond)]
+             [audit.person, audit.actor, audit.action, AttentionServer.Clock.now_ms()]
            ),
          {:ok, heads, agent_heads} <- KeyedTransaction.append_change_logs(db, log, version + 1),
          :ok <- KeyedTransaction.write_progress_dismissal_receipt(db, audit),
@@ -2574,7 +2574,7 @@ defmodule AttentionServer.Store do
              run(
                store.db,
                "INSERT INTO relay_audit (person_id, actor_id, action, at_ms) VALUES (?, ?, ?, ?)",
-               [audit.person, audit.actor, audit.action, System.system_time(:millisecond)]
+               [audit.person, audit.actor, audit.action, AttentionServer.Clock.now_ms()]
              ),
            :ok <- Sqlite3.execute(store.db, "COMMIT") do
         {:ok, %{store | engine: next, progress_version: store.progress_version + 1}}

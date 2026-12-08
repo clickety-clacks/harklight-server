@@ -879,7 +879,7 @@ defmodule AttentionServer.ChangeLog do
   @spec append(term(), pending, %{person => boolean()}, non_neg_integer(), map()) ::
           {:ok, %{person => position}} | {:error, term()}
   def append(db, pending, seeded, store_version, created \\ %{}) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     result =
       Enum.reduce_while(pending, {:ok, %{}}, fn {person, rows}, {:ok, heads} ->
@@ -1172,7 +1172,7 @@ defmodule AttentionServer.ChangeLog do
   def append_ranks(%AttentionServer.Store{}, _person, _keys, _item_of), do: {:error, :disabled}
 
   defp write_ranks(db, engine, person, keys, items, dropped) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     result =
       with :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE"),
@@ -1458,7 +1458,7 @@ defmodule AttentionServer.ChangeLog do
   end
 
   defp write_stored_ranks(db, engine, person, change) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     result =
       with :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE"),

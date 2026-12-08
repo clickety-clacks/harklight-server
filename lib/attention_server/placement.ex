@@ -627,6 +627,6 @@ defmodule AttentionServer.Placement.JevSet do
         Baseline.ordered_items(items),
         connection.endpoint,
         connection.model,
-        Map.get(connection, :now, System.system_time(:millisecond))
+        Map.get(connection, :now, AttentionServer.Clock.now_ms())
       )
 end

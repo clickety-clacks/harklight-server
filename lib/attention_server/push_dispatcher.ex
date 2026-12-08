@@ -238,7 +238,7 @@ defmodule AttentionServer.PushDispatcher.Worker do
 
   @impl true
   def handle_info(:dispatch, state) do
-    now_ms = System.system_time(:millisecond)
+    now_ms = AttentionServer.Clock.now_ms()
 
     case relay_call(state.operation, :push_claim, nil, fn ->
            Relay.claim_push(state.relay, now_ms)
@@ -250,7 +250,7 @@ defmodule AttentionServer.PushDispatcher.Worker do
         {outcome, cached_token} = deliver_claim(state, claim)
 
         case relay_call(state.operation, :push_finish, claim.claim_id, fn ->
-               Relay.finish_push(state.relay, claim, outcome, System.system_time(:millisecond))
+               Relay.finish_push(state.relay, claim, outcome, AttentionServer.Clock.now_ms())
              end) do
           :ok ->
             :ok

@@ -116,7 +116,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       {:ok, principal} ->
         bulk_seen_response(conn, principal, fn item, revision, capability ->
           PostgresBulkSeen.run_row(principal, auth, item, revision, capability,
-            ctx.shared_features, op_id(nil), System.system_time(:millisecond))
+            ctx.shared_features, op_id(nil), AttentionServer.Clock.now_ms())
         end)
 
       {:error, token} when token in [:unauthorized, :forbidden, :account_paused, "forbidden"] ->
@@ -253,7 +253,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       end
       digest = Idempotency.digest(conn.method, conn.path_info, body) |> Base.decode16!(case: :lower)
       response = ProgressDismissal.execute(authorize, ctx.params.item_id, revision, key, digest,
-        capability, ctx.shared_features, System.system_time(:millisecond), project)
+        capability, ctx.shared_features, AttentionServer.Clock.now_ms(), project)
       case response do
         {:ok, {status, {:encoded_json, _} = body, true}} ->
           respond(conn, {:ok, status, body, true})
@@ -433,7 +433,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   defp postgres_settings(ctx, request, key) do
-    case Command.execute(:postgres, ctx.principal, request, key, System.system_time(:millisecond)) do
+    case Command.execute(:postgres, ctx.principal, request, key, AttentionServer.Clock.now_ms()) do
       {:ok, _, _, _} = success -> success
       error -> result(error, false)
     end

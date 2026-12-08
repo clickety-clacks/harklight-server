@@ -29,9 +29,18 @@ For agents and self-hosting:
   the Chat window in milliseconds at start-up (default 600000, 10 minutes).
   It is meant for tests that need a short window. A value that is not an
   integer is ignored with a warning and the default is used.
+- **Test clock setting:** `ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS` moves the
+  Server's clock by a number of milliseconds at start-up, so end-to-end tests
+  can exercise time-dependent behaviour on a packaged Server. Unset, the Server
+  uses the system clock as before.
+- **Test push address setting:** `ATTENTION_SERVER_TEST_APNS_URL` and
+  `ATTENTION_SERVER_TEST_APNS_CA_FILE` send direct Apple push requests to a
+  test address instead of Apple, so tests can capture push payloads. Unset,
+  pushes go to Apple as before.
 
 **Compatibility.** Protocol 0.2. Bundled Web is 0.2.21, which needs a Server
 serving `/connections`. The new Agent fields are additive; no data migration.
+The test settings change no protocol or data.
 
 # Harklight Server v0.2.46
 
