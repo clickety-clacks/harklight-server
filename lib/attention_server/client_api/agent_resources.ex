@@ -31,7 +31,8 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       "revision" => Map.get(record, :revision, 1),
       "message" => current["message"],
       "files" => current["files"],
-      "seen" => seen
+      "seen" => seen,
+      "chat" => ChatWindow.sent_chat(ChatWindow.record_closes_at(record), false, ChatWindow.now())
     }
     |> put("session", Map.get(record, :session_handle))
     |> put("created_at_ms", Map.get(record, :accepted_at))

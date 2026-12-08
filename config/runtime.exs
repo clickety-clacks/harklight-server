@@ -10,6 +10,22 @@ optional_warning = fn feature, reason ->
   Logger.warning("event=harklight_optional_feature_disabled feature=#{feature} reason=#{reason}")
 end
 
+# How long Chat stays open after a message closes, in milliseconds. Meant for
+# tests that need a short window; unset keeps the 10-minute default.
+case System.get_env("ATTENTION_SERVER_CHAT_WINDOW_MS") do
+  nil ->
+    :ok
+
+  value ->
+    case Integer.parse(value) do
+      {ms, ""} ->
+        config :attention_server, chat_window_ms: ms
+
+      _ ->
+        Logger.warning("event=harklight_chat_window_ms outcome=default reason=invalid")
+    end
+end
+
 parse_optional_port = fn variable ->
   case System.get_env(variable) do
     nil ->

@@ -481,7 +481,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     close_key = "10000000-0000-4000-8000-000000000003"
     retract_key = "10000000-0000-4000-8000-000000000004"
 
-    assert {200, %{"message" => %{"shared" => %{"chat_open" => false}}}, _} =
+    assert {200, %{"message" => %{"shared" => %{"chat_open" => false}, "chat" => %{"closed" => true}}}, _} =
              write_request(ctx, server, "a1", "POST", sender_path <> "/chat/close", close_key, %{}, authority)
 
     assert {200, %{"message" => %{"terminal" => %{"state" => "retracted"}}}, _} =
@@ -588,6 +588,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
     headers = [{"harklight-features", "shared_messages"}]
 
+    assert {200, %{"rev" => before, "continuation" => continuation}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
+
     assert {200, %{"message" => %{"item_id" => open}}, _} =
              send_request(ctx, server, op_key(201), body([first]), true)
 
@@ -602,6 +605,19 @@ defmodule AttentionServer.ClientAPISharedSendTest do
                op_key(203), %{}, headers)
 
     closes_at = retracted_at + 600_000
+    sender_chat = %{"closes_at_ms" => closes_at, "closed" => false}
+
+    assert {200, %{"message" => %{"chat" => ^sender_chat, "shared" => %{"chat_open" => true}}}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> open, headers)
+
+    assert {200, %{"changes" => changes}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/changes?after=#{before}",
+               [{"harklight-continuation", continuation} | headers])
+
+    assert %{"data" => %{"chat" => ^sender_chat}} =
+             changes
+             |> Enum.filter(&(&1["kind"] == "message" and &1["data"]["item_id"] == open))
+             |> List.last()
 
     assert {200, %{"item" => %{"chat" => chat, "shared" => %{"chat_writable" => true}}}, _} =
              get_request(ctx, server, "a2", open_path, headers)
@@ -640,6 +656,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
 
     assert {200, %{"item" => %{"chat" => %{"closed" => true}, "shared" => %{"chat_writable" => false}}}, _} =
              get_request(ctx, server, "a2", late_path, headers)
+
+    assert {200, %{"message" => %{"chat" => %{"closed" => true, "closes_at_ms" => _}, "shared" => %{"chat_open" => false}}}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> late, headers)
 
     assert {409, %{"error" => "already_closed"}, _} =
              write_request(ctx, server, "a2", "POST", late_path <> "/replies", op_key(207),

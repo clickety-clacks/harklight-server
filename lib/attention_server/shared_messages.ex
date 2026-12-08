@@ -291,7 +291,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   @doc """
-  When the shared message's Chat closes: 10 minutes after the message closes
+  When the shared message's Chat closes: the Chat window after the message closes
   (its resolved answer, clearing or retraction), or nil while it is open.
   """
   def chat_closes_at(engine, record), do: ChatWindow.closes_at(terminal_at(engine, record))
@@ -722,6 +722,7 @@ defmodule AttentionServer.SharedMessages do
       "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "seen" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),
+      "chat" => ChatWindow.sent_chat(chat_closes_at(engine, record), not record.chat_open, ChatWindow.now()),
       "shared" => %{
         "shared_id" => record.id,
         "organization_id" => record.organization_id,

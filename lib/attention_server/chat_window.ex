@@ -1,22 +1,23 @@
 defmodule AttentionServer.ChatWindow do
   @moduledoc """
-  Chat on an item stays open for 10 minutes after the item closes (reaches a
+  Chat on an item stays open for a window after the item closes (reaches a
   terminal state: answered, Seen on an FYI, Progress done or retracted), then
-  closes. The deadline is derived from the terminal time; nothing is stored.
+  closes. The window is 10 minutes unless the start-up setting
+  `ATTENTION_SERVER_CHAT_WINDOW_MS` (config `:chat_window_ms`) sets it. The deadline is derived from the terminal time; nothing is stored.
   No change is emitted when it passes: clients switch on their own clock at
   `closes_at_ms`, and writes after it are refused with `already_closed`.
   """
 
-  @window_ms 600_000
+  @default_window_ms 600_000
 
   @doc "The window length in milliseconds."
-  def window_ms, do: @window_ms
+  def window_ms, do: Application.get_env(:attention_server, :chat_window_ms, @default_window_ms)
 
   @doc "The current time in milliseconds."
   def now, do: System.system_time(:millisecond)
 
   @doc "When Chat closes for a terminal time, or nil while the item is open."
-  def closes_at(at) when is_integer(at), do: at + @window_ms
+  def closes_at(at) when is_integer(at), do: at + window_ms()
   def closes_at(_at), do: nil
 
   @doc "The deadline of an ordinary item record, from its terminal."
@@ -43,6 +44,16 @@ defmodule AttentionServer.ChatWindow do
   end
 
   def put_chat(chat, _closes_at, _explicitly_closed?, _now), do: chat
+
+  @doc """
+  The `chat` an agent sees on its sent message: `closes_at_ms` once the message
+  is terminal, and `closed`, true once the deadline has passed or Chat was
+  closed explicitly.
+  """
+  def sent_chat(closes_at, explicitly_closed?, now) do
+    chat = put_chat(%{}, closes_at, explicitly_closed?, now)
+    Map.put_new(chat, "closed", false)
+  end
 
   @doc """
   The `chat_window` an agent sees on a person Chat entry written after the item

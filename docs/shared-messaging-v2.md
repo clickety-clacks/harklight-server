@@ -180,6 +180,8 @@ withdraws for active recipients. Chat stays open for 10 minutes after the
 message closes (its resolved answer, clear or retraction), as on individual
 items: `Item.chat.closes_at_ms` is the shared terminal `at_ms` + 600000, and
 `Item.chat.closed` is true once that time passes or the sender closed chat.
+The sender's `SharedSentMessage.chat` carries the same `closes_at_ms` and
+`closed`.
 After that, recipient and sender Chat answers 409 `already_closed`, and
 `chat_writable` and `chat_open` are false. No change is emitted at the
 deadline. A person Chat entry written after the message closed carries
