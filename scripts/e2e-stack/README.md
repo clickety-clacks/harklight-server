@@ -68,6 +68,11 @@ setting ignore it. `settings_read` in `stack.json` says, for each setting, wheth
 the running package's start-up configuration reads it, so a test can tell that a
 short window did not apply and report that instead of waiting.
 
+Other test-only start-up settings work the same way through `up --env`, for
+example `ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS`, `ATTENTION_SERVER_TEST_APNS_URL`
+and `ATTENTION_SERVER_TEST_APNS_CA_FILE` (harklight-server PR #694). Each is
+recorded under `settings`, with `settings_read` showing whether the Server reads it.
+
 ## stack.json
 
 `stack.json` is rewritten after every verb. Clients take every address and path
@@ -120,9 +125,18 @@ from it.
       },
       "seeded": [{"identity": "bot", "kind": "request-choice", "title": "Seed choice ...", "result": {}}]
     }
-  }
+  },
+  "hosted": {"site_url": "https://...", "mail_url": "http://..."}
 }
 ```
+
+`hosted` is written only by Hosted's candidate-stack scripts, when they wrap a
+Server in the Hosted site: `site_url` is the Hosted site address and `mail_url`
+the local mail catcher. The fixture never writes it and keeps it as it is. A
+script that writes `stack.json` holds an exclusive `flock` on `ROOT/.lock` while
+it reads and rewrites the file, as the fixture's own verbs do.
+
+The schema stays at 1 and only grows: fields are added, never renamed or removed.
 
 The first name in `people` is the person the bootstrap created; the Web dashboard
 belongs to that person. Identity names are unique within a Server. Each identity
