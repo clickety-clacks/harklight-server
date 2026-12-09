@@ -289,7 +289,7 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
     end
   end
 
-  defp origin_changes(%{store: %{engine: engine}} = state, {_person, origin} = scope, session, owners, page, stop) do
+  defp origin_changes(%{store: %{engine: engine}} = state, {person, origin} = scope, session, owners, page, stop) do
     entries = get_in(engine.origin_feeds, [scope, :entries]) || %{}
 
     Enum.reduce_while((page.position + 1)..stop//1, {:ok, []}, fn seq, {:ok, found} ->
@@ -299,7 +299,9 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
            true <- Owners.heard?(owners, owner),
            true <- pending?(engine, scope, entry, page.attempt),
            {:ok, change, target} <- render(state, scope, entry) do
-        owned = Owners.owned?(owners, owner)
+        # A connection removed after the baseline was prepared can no longer
+        # record delivery; its turns are served as observations.
+        owned = Owners.owned?(owners, owner) and FeedStep.recordable?(engine, person, origin)
         {:cont, {:ok, [{tag(change, page.rev, owner, owned), origin, owned && target} | found]}}
       else
         {:error, :not_found} -> {:cont, {:ok, found}}

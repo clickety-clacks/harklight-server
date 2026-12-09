@@ -152,6 +152,7 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
   def handle_info(:project, nil, state), do: project(state)
 
   def handle_info(action, {:owners, person, owner, session} = scope, state) do
+    state = reopen_owned(state, scope, action)
     previous = activity(state)
     current = update(previous, scope, action)
     state = Map.put(state, :agent_feed_activity, current)
@@ -216,6 +217,23 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
   end
 
   defp maybe_reopen(state, _, _), do: state
+
+  # A declared reader scoped to one session reopens that session where it
+  # holds a conversation the reader owns, as a connection's own reader does.
+  defp reopen_owned(state, {:owners, person, owner, session}, :open) when is_binary(session) do
+    engine = state.store.engine
+
+    origins =
+      for {{^person, origin, ^session} = scope, %{gone: true}} <- engine.origin_sessions,
+          Enum.any?(RouteBIndex.session_messages(engine.route_b_index, scope), fn {_, sender, _} ->
+            Owners.matches?(owner, sender)
+          end),
+          do: origin
+
+    Enum.reduce(origins, state, &maybe_reopen(&2, {person, &1, session}, :open))
+  end
+
+  defp reopen_owned(state, _scope, _action), do: state
 
   defp covered?(activity, scope),
     do: Map.has_key?(activity.open, scope) or Map.has_key?(activity.batches, scope)
