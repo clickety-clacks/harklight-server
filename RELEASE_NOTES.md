@@ -1,3 +1,28 @@
+# Harklight Server v0.2.49
+
+Several systems can now share one Harklight connection without taking each
+other's answers. An Agent reader can declare which conversations it owns, by
+the sender ID that started them. It still hears every conversation on the
+account, but the Server marks a conversation Delivered only for its owner.
+Declaring owners is optional, and most people don't need it: it matters only
+when several systems share one connection. Older Agents, and readers that
+don't declare owners, behave exactly as before. The upgrade migrates existing
+conversations by itself, with no reconnection or re-invite. Declaring owners
+needs Harklight Agent 0.2.19 (`read` and `listen` with `--owner`).
+
+Releases are now checked against current Harklight Agent and Tightbeam before
+publication, and the release notes list the versions that passed.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. The Server
+adds new tables for the account feed at start; nothing existing is rewritten.
+Bundled Web is 0.2.21, as in 0.2.48. Harklight Agent 0.2.3 and later, the app
+and the web reader need nothing new. Rolling back to 0.2.48 is a plain
+executable switch: the older Server ignores the new tables, and readers that
+declared owners get `unsupported` until they stop declaring. Upgrading again
+makes each such reader take a fresh baseline, so it still receives what arrived
+in between. A PostgreSQL-backed Server doesn't serve the account feed, so a
+reader that declares owners there starts from a fresh baseline.
+
 # Harklight Server v0.2.48
 
 Each Server now gives its notifications its own collapse id. On a phone signed
