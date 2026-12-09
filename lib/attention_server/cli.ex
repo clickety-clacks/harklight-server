@@ -75,3 +75,5 @@ defmodule AttentionServer.CLI.Shell do
   def info(message), do: IO.puts(message)
   def prompt(message), do: IO.gets(message <> " ")
 end
+
+# docs-rail test
