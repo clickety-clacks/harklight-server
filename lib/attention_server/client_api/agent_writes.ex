@@ -446,8 +446,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         _from,
         state
       ) do
-    scope = {person, agent}
-    receipt_scope = receipt_scope(scope)
+    receipt_scope = receipt_scope({person, agent})
+    scope = delivery_scope(state, {person, agent}, operation, item_id)
 
     case authorize(state, scope, operation) do
       :ok ->
@@ -527,7 +527,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         _from,
         state
       ) do
-    scope = {person, agent}
+    scope = delivery_scope(state, {person, agent}, request_operation, item)
 
     operation = if receipt["account_retract"], do: :retract, else: :other
 
@@ -602,6 +602,29 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp put_resource(body, field, resource), do: Map.put(body, field, resource)
 
   defp receipt_scope({person, agent}), do: Idempotency.agent_scope(person, agent)
+
+  # A reader that declares owners can hear and acknowledge conversations from
+  # any connection of the account. Its handoff receipts are recorded as the
+  # conversation's own connection would record them. Idempotency stays with
+  # the caller.
+  defp delivery_scope(state, scope, operation, %{item_id: item_id}),
+    do: delivery_scope(state, scope, operation, item_id)
+
+  defp delivery_scope(state, {person, agent} = scope, operation, item_id)
+       when operation in [:chat_receipt, :answer_receipt] and is_binary(item_id) do
+    engine = state.store.engine
+
+    with {:ok, ^person} <- Engine.authorized_person(engine, agent),
+         {:ok, key} <- Resources.item_key(engine, person, item_id),
+         %{origin: origin} when is_binary(origin) and origin != agent <- engine.messages[key],
+         {:ok, ^person} <- Engine.authorized_person(engine, origin) do
+      {person, origin}
+    else
+      _ -> scope
+    end
+  end
+
+  defp delivery_scope(_state, scope, _operation, _item_id), do: scope
 
   defp select_files(state, scope, :revise, key, body) do
     record = state.store.engine.messages[key]

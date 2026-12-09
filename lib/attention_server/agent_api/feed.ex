@@ -5,14 +5,30 @@ defmodule AttentionServer.AgentAPI.Feed do
 
   import Plug.Conn
 
-  alias AttentionServer.AgentAPI.{FeedActivity, FeedStep}
+  alias AttentionServer.AgentAPI.{FeedActivity, FeedStep, Owners}
   alias AttentionServer.ClientAPI.{Errors, Feed, FeedStream, SharedCapability}
   alias AttentionServer.Message
 
   @impl true
-  def routes, do: [{"GET", ["agent", "changes"], :changes, stream: true}]
+  def routes,
+    do: [
+      {"GET", ["agent", "changes"], :changes, stream: true},
+      {"POST", ["agent", "changes"], :declared_changes, stream: true}
+    ]
 
-  def changes(conn, %{principal: %{kind: :device}} = ctx) do
+  # The account-wide feed for a reader that declares its owners in the body.
+  def declared_changes(conn, %{principal: %{kind: :device}} = ctx) do
+    case Owners.parse(conn) do
+      {:ok, owners, conn} -> changes(conn, ctx, owners)
+      {:error, field} -> Errors.send_error(conn, "invalid_field", field: field)
+    end
+  end
+
+  def declared_changes(conn, _ctx), do: Errors.send_error(conn, "forbidden")
+
+  def changes(conn, ctx), do: changes(conn, ctx, nil)
+
+  defp changes(conn, %{principal: %{kind: :device}} = ctx, owners) do
     conn = fetch_query_params(conn)
 
     with {:ok, shared} <- SharedCapability.parse(conn),
@@ -24,7 +40,13 @@ defmodule AttentionServer.AgentAPI.Feed do
       ctx = %{
         ctx
         | params:
-            Map.merge(ctx.params, %{session: session, ack2: ack2, shared_capability: shared, focus: focus})
+            Map.merge(ctx.params, %{
+              session: session,
+              ack2: ack2,
+              shared_capability: shared,
+              focus: focus,
+              owners: owners
+            })
       }
 
       if Feed.event_stream?(conn) do
@@ -39,7 +61,7 @@ defmodule AttentionServer.AgentAPI.Feed do
     end
   end
 
-  def changes(conn, _ctx), do: Errors.send_error(conn, "forbidden")
+  defp changes(conn, _ctx, _owners), do: Errors.send_error(conn, "forbidden")
 
   defp batch(conn, ctx, cursor, limit) do
     case FeedStep.read(ctx, cursor, limit) do
@@ -90,9 +112,10 @@ defmodule AttentionServer.AgentAPI.FeedStep do
   @moduledoc false
 
   alias AttentionServer.{AgentChangeLog, Diagnostics, Engine, Relay, SharedAnswers, SharedMessages, Store}
-  alias AttentionServer.AgentAPI.{FeedActivity, FeedRenderer, Focus}
+  alias AttentionServer.AgentAPI.{FeedActivity, FeedRenderer, Focus, Owners}
   alias AttentionServer.ClientAPI.{FeedStep, Projection, Resources, SharedCapability, SharedContinuation}
 
+  def scope(%{principal: %{person: person}, params: %{owners: %Owners{}}}), do: {:agent_account, person}
   def scope(%{principal: %{person: person, key: key}}), do: {:agent, person, key}
 
   def read(
@@ -104,7 +127,7 @@ defmodule AttentionServer.AgentAPI.FeedStep do
         call(
           relay,
           {:read, principal, session, cursor, limit,
-           Keyword.new(Map.take(params, [:ack2, :stream, :shared_capability]))}
+           Keyword.new(Map.take(params, [:ack2, :stream, :shared_capability, :owners]))}
         )
 
   def opened(ctx) do
@@ -133,11 +156,24 @@ defmodule AttentionServer.AgentAPI.FeedStep do
   defp call(relay, request),
     do: GenServer.call(relay, {:client_api, __MODULE__, request}, :infinity)
 
-  def handle_call(
-        {:read, principal, session, cursor, limit, opts},
-        _from,
-        %{store: store} = state
-      ) do
+  def handle_call({:read, principal, session, cursor, limit, opts}, from, state) do
+    case opts[:owners] do
+      %Owners{} = owners -> read_declared(principal, session, cursor, limit, owners, opts, state)
+      nil -> read_connection(principal, session, cursor, limit, opts, from, state)
+    end
+  end
+
+  defp read_declared(principal, session, cursor, limit, owners, opts, %{store: store} = state) do
+    with {:ok, {person, _}, changes, more, position} <-
+           read_account(state, principal, session, cursor, limit, owners),
+         {:ok, store} <- commit_owned(store, person, changes, opts) do
+      {:reply, {:ok, Enum.map(changes, &elem(&1, 0)), more, position}, %{state | store: store}}
+    else
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  defp read_connection(principal, session, cursor, limit, opts, _from, %{store: store} = state) do
     with {:ok, agent, changes, more, position} <-
            read_rows(state, principal, session, cursor, limit, opts[:shared_capability]),
          targets = Enum.flat_map(changes, &delivery_target/1),
@@ -203,6 +239,102 @@ defmodule AttentionServer.AgentAPI.FeedStep do
   defp delivery_failure(reason) do
     Diagnostics.failure(:client_api, :state_commit, reason, :failed)
     {:error, :delivery_unavailable}
+  end
+
+  @doc false
+  # Records Delivered for the owned rows, under each conversation's own
+  # connection, so the same owner gets the same result from any connection.
+  def commit_owned(store, person, changes, opts) do
+    changes
+    |> Enum.filter(fn {change, _agent} -> change["owned"] end)
+    |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+    |> Enum.reduce_while({:ok, store}, fn {agent, owned}, {:ok, store} ->
+      targets = Enum.flat_map(owned, &delivery_target/1)
+
+      case Engine.authorized_person(store.engine, agent) do
+        {:ok, ^person} ->
+          case commit_delivery(store, {person, agent}, targets, opts) do
+            {:ok, store} -> {:cont, {:ok, store}}
+            error -> {:halt, error}
+          end
+
+        # A removed connection's conversations stay readable; nothing can
+        # be recorded for it.
+        _ ->
+          {:cont, {:ok, store}}
+      end
+    end)
+  end
+
+  defp read_account(%{store: store} = state, principal, session, cursor, limit, owners) do
+    engine = store.engine
+
+    with {:ok, {person, _} = agent} <- authorized(engine, principal),
+         keep = fn row ->
+           not is_nil(row.rev) and
+             Owners.heard?(owners, Owners.of(engine, person, row.resource, row.agent, row.session))
+         end,
+         {:ok, rows, more, position} <-
+           AgentChangeLog.read_account(store, person, cursor, limit, session, keep),
+         {:ok, changes} <- render_account(state, person, owners, rows) do
+      {:ok, agent, changes, more, position}
+    else
+      {:error, %Projection{}} = error ->
+        error
+
+      {:error, reason}
+      when reason in [:cursor_expired, :account_paused, :unauthorized, :disabled, :unsupported] ->
+        {:error, reason}
+
+      {:error, reason} ->
+        Diagnostics.failure(:client_api, :stream_read, reason, :failed)
+        {:error, :storage_unavailable}
+    end
+  rescue
+    error ->
+      Diagnostics.failure(:client_api, :stream_read, error, :failed)
+      {:error, :storage_unavailable}
+  end
+
+  # Each row renders as its own connection sees it. The change's `rev` is the
+  # account position; `owner` and `owned` tell the reader whose it is.
+  defp render_account(state, person, owners, rows) do
+    engine = state.store.engine
+
+    Projection.capture(fn ->
+      Projection.run(:feed, fn ->
+        rows
+        |> Enum.group_by(& &1.agent)
+        |> Enum.flat_map(fn {agent, group} ->
+          FeedRenderer.render_many(state, %{person: person, key: agent}, group)
+        end)
+        |> Enum.sort_by(fn {row, _} -> row.account_rev end)
+        |> account_changes(engine, person, owners)
+      end)
+    end)
+  end
+
+  defp account_changes(results, engine, person, owners) do
+    if Enum.any?(results, &match?({_row, {:error, :storage_unavailable}}, &1)) do
+      {:error, :storage_unavailable}
+    else
+      changes =
+        for {%{kind: kind} = row, {:ok, data}} when is_map(data) <- results do
+          owner = Owners.of(engine, person, row.resource, row.agent, row.session)
+
+          change = %{
+            "rev" => row.account_rev,
+            "kind" => Atom.to_string(kind),
+            "data" => data,
+            "owner" => owner,
+            "owned" => Owners.owned?(owners, owner)
+          }
+
+          {change, row.agent}
+        end
+
+      {:ok, changes}
+    end
   end
 
   defp read_rows(%{store: store} = state, principal, session, cursor, limit, capability) do

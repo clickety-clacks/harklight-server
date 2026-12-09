@@ -56,6 +56,26 @@ defmodule AttentionServer.AgentChangeLog do
     ON agent_item_advisory_changes (person_id, agent_key, session, rev) WHERE at_ms IS NOT NULL;
   CREATE INDEX IF NOT EXISTS agent_item_advisory_changes_by_age
     ON agent_item_advisory_changes (at_ms) WHERE at_ms IS NOT NULL;
+  -- The account log: every agent row of the person's connections, in one
+  -- account-wide order, for readers that declare the owners they answer for.
+  CREATE TABLE IF NOT EXISTS agent_account_log_meta (
+    person_id TEXT NOT NULL PRIMARY KEY,
+    head INTEGER NOT NULL,
+    floor INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS agent_account_changes (
+    person_id TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    agent_key TEXT NOT NULL,
+    session TEXT,
+    at_ms INTEGER,
+    PRIMARY KEY (person_id, resource_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS agent_account_changes_by_rev
+    ON agent_account_changes (person_id, rev) WHERE at_ms IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS agent_account_changes_by_age
+    ON agent_account_changes (at_ms) WHERE at_ms IS NOT NULL;
   """
 
   @doc """
@@ -338,6 +358,9 @@ defmodule AttentionServer.AgentChangeLog do
                ),
              :ok <- run(db, "DELETE FROM agent_changes", []),
              :ok <- run(db, "DELETE FROM agent_item_advisory_changes", []),
+             :ok <-
+               run(db, "UPDATE agent_account_log_meta SET head = head + 1, floor = head + 1", []),
+             :ok <- run(db, "DELETE FROM agent_account_changes", []),
              :ok <- seed(db, engine) do
           run(db, "UPDATE agent_change_log_state SET store_version = ? WHERE id = 1", [version])
         end
@@ -410,6 +433,7 @@ defmodule AttentionServer.AgentChangeLog do
       end)
 
     with {:ok, heads} <- result,
+         {:ok, heads} <- append_accounts(db, pending, heads, now),
          :ok <-
            run(db, "UPDATE agent_change_log_state SET store_version = ? WHERE id = 1", [version]),
          {:ok, 1} <- Sqlite3.changes(db) do
@@ -458,6 +482,138 @@ defmodule AttentionServer.AgentChangeLog do
         error -> {:halt, error}
       end
     end)
+  end
+
+  # Shared messaging keeps its own capability and continuation; the account
+  # log carries the connections' own messages, entries and advisories.
+  defp append_accounts(db, pending, heads, now) do
+    pending
+    |> Enum.flat_map(fn {{person, agent}, rows} ->
+      for {_kind, "" <> resource_id, session} <- rows,
+          not String.starts_with?(resource_id, "shared-"),
+          do: {person, agent, resource_id, session}
+    end)
+    |> Enum.group_by(&elem(&1, 0))
+    |> Enum.reduce_while({:ok, heads}, fn {person, rows}, {:ok, heads} ->
+      with {:ok, {head, _floor}} <- account_meta(db, person),
+           {:ok, head} <- write_account_rows(db, rows, head, now),
+           :ok <-
+             run(
+               db,
+               """
+               INSERT INTO agent_account_log_meta VALUES (?, ?, 0)
+               ON CONFLICT (person_id) DO UPDATE SET head = excluded.head
+               """,
+               [person, head]
+             ) do
+        {:cont, {:ok, Map.put(heads, {:agent_account, person}, head)}}
+      else
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp write_account_rows(db, rows, head, now) do
+    Enum.reduce_while(rows, {:ok, head}, fn {person, agent, resource_id, session}, {:ok, previous} ->
+      rev = previous + 1
+
+      case run(
+             db,
+             """
+             INSERT INTO agent_account_changes VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (person_id, resource_id) DO UPDATE SET
+               rev = excluded.rev, agent_key = excluded.agent_key,
+               session = excluded.session, at_ms = excluded.at_ms
+             """,
+             [person, resource_id, rev, agent, session, now]
+           ) do
+        :ok -> {:cont, {:ok, rev}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp account_meta(db, person) do
+    case one(db, "SELECT head, floor FROM agent_account_log_meta WHERE person_id = ?", [person]) do
+      {:ok, [head, floor]} -> {:ok, {head, floor}}
+      {:ok, nil} -> {:ok, {0, 0}}
+      error -> error
+    end
+  end
+
+  @doc "The account-wide position across every connection of the person."
+  def account_head(%Store{change_log: true, db: db}, person) do
+    with {:ok, {head, _}} <- account_meta(db, person), do: {:ok, head}
+  end
+
+  def account_head(%Store{}, _person), do: {:error, :disabled}
+
+  @doc """
+  Reads one page of the account log. `keep` selects rows; the scan moves past
+  rows it does not keep, so a filtered page can end later than its last row.
+  Each row carries its connection (`agent`) and that connection's own `rev`
+  for the resource (`agent_rev`), which the resource projections use.
+  """
+  def read_account(%Store{change_log: true, db: db}, person, after_rev, limit, session, keep) do
+    with {:ok, {head, floor}} <- account_meta(db, person),
+         true <- after_rev >= floor and after_rev <= head do
+      scan_account(db, person, after_rev, limit, session, keep, head, [])
+    else
+      false -> {:error, :cursor_expired}
+      error -> error
+    end
+  end
+
+  def read_account(%Store{}, _person, _after, _limit, _session, _keep), do: {:error, :disabled}
+
+  defp scan_account(db, person, after_rev, limit, session, keep, head, kept) do
+    with {:ok, rows} <- account_page(db, person, after_rev, limit, session) do
+      rows =
+        Enum.map(rows, fn [rev, id, agent, row_session, agent_rev] ->
+          {kind, _} = resource = decode_resource(person, id)
+
+          %{rev: agent_rev, account_rev: rev, kind: kind, resource: resource,
+            session: row_session, agent: agent}
+        end)
+
+      kept = kept ++ Enum.filter(rows, keep)
+
+      cond do
+        length(kept) >= limit ->
+          {page, rest} = Enum.split(kept, limit)
+          more = rest != [] or List.last(page).account_rev < head
+          {:ok, page, more, if(more, do: List.last(page).account_rev, else: head)}
+
+        length(rows) < limit ->
+          {:ok, kept, false, head}
+
+        true ->
+          scan_account(db, person, List.last(rows).account_rev, limit, session, keep, head, kept)
+      end
+    end
+  end
+
+  defp account_page(db, person, after_rev, limit, session) do
+    {session_filter, params} =
+      case session do
+        nil -> {"", [person, after_rev]}
+        _ -> {"AND a.session = ?", [person, after_rev, session]}
+      end
+
+    all(
+      db,
+      """
+      SELECT a.rev, a.resource_id, a.agent_key, a.session, COALESCE(c.rev, i.rev)
+      FROM agent_account_changes a
+      LEFT JOIN agent_changes c
+        ON c.person_id = a.person_id AND c.agent_key = a.agent_key AND c.resource_id = a.resource_id
+      LEFT JOIN agent_item_advisory_changes i
+        ON i.person_id = a.person_id AND i.agent_key = a.agent_key AND i.resource_id = a.resource_id
+      WHERE a.person_id = ? AND a.rev > ? AND a.at_ms IS NOT NULL #{session_filter}
+      ORDER BY a.rev LIMIT ?
+      """,
+      params ++ [limit]
+    )
   end
 
   defp meta(db, {person, agent}) do
@@ -601,8 +757,27 @@ defmodule AttentionServer.AgentChangeLog do
   still need in order to stamp snapshots.
   """
   def prune(db, before_ms) do
-    with :ok <- prune_table(db, "agent_changes", before_ms) do
-      prune_table(db, "agent_item_advisory_changes", before_ms)
+    with :ok <- prune_table(db, "agent_changes", before_ms),
+         :ok <- prune_table(db, "agent_item_advisory_changes", before_ms) do
+      prune_account(db, before_ms)
+    end
+  end
+
+  defp prune_account(db, before_ms) do
+    with {:ok, floors} <-
+           all(
+             db,
+             "SELECT person_id, MAX(rev) FROM agent_account_changes WHERE at_ms < ? GROUP BY person_id",
+             [before_ms]
+           ),
+         :ok <-
+           Enum.reduce_while(floors, :ok, fn [person, rev], :ok ->
+             case run(db, "UPDATE agent_account_log_meta SET floor = MAX(floor, ?) WHERE person_id = ?", [rev, person]) do
+               :ok -> {:cont, :ok}
+               error -> {:halt, error}
+             end
+           end) do
+      run(db, "UPDATE agent_account_changes SET at_ms = NULL, session = NULL WHERE at_ms < ?", [before_ms])
     end
   end
 
