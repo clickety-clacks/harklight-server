@@ -1,0 +1,53 @@
+name: Harklight compatibility check
+
+# Runs the publish workflow's Harklight compatibility check against a package built from this
+# ref, without publishing anything. Runs by hand and on pull requests that change the check.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/actions/harklight-compat/**
+      - .github/workflows/harklight-compat-check.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harklight-compat-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read Server CI toolchain pins
+        id: pins
+        run: python3 .github/scripts/harklight_release_publish.py toolchain
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.pins.outputs.otp }}
+          elixir-version: ${{ steps.pins.outputs.elixir }}
+          version-type: strict
+
+      - name: Build the package
+        run: |
+          set -euo pipefail
+          echo "DIST_DIR=$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
+          scripts/build-package.sh "$RUNNER_TEMP/dist"
+
+      - name: Check Harklight compatibility of the package
+        uses: ./.github/actions/harklight-compat
+        with:
+          dist-dir: ${{ env.DIST_DIR }}
