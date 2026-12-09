@@ -26,7 +26,7 @@ defmodule Mix.Tasks.Attention.ApiVersions do
       |> Enum.map(&"- **`#{&1.version()}`**: #{&1.summary()}")
 
     changelog =
-      Enum.join(entries ++ ["- **`#{ApiVersions.baseline()}`** (baseline): the API as every Server before versioning serves it (0.2.49 and earlier)."], "\n")
+      Enum.join(entries ++ ["- **`#{ApiVersions.baseline()}`** (baseline): the API as every Server before versioning serves it (0.2.50 and earlier)."], "\n")
 
     doc = File.read!(@path)
     [before, rest] = String.split(doc, @start, parts: 2)
