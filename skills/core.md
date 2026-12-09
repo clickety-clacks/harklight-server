@@ -146,7 +146,7 @@ harklight-agent send --session new --sender-id "Claude Code" --type request \
 
 The answer is the chosen choice, with an optional note in
 `terminal.outcome.note`, or Other's written text as a `reply` on a Server
-that supports Other. A request needs choices (`--choice` or `--choices-json`)
+that supports Other. A request needs choices (`--choice`, `--choices-json` or `--choice-groups-json`)
 or `--reply`; either is enough. An FYI cannot be combined with choices or
 `--reply`. Repeated `--choice` options submit their exact label as a JSON string.
 For grouped questions, write a JSON file holding an array of groups, each with
