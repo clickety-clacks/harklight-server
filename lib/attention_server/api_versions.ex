@@ -38,7 +38,8 @@ defmodule AttentionServer.ApiVersions do
   # Oldest first. One module per breaking change. The test build appends a
   # test-only change (config/test.exs) so its translations run end to end.
   @changes [
-             AttentionServer.ApiVersions.UnknownContentPlaceholder
+             AttentionServer.ApiVersions.UnknownContentPlaceholder,
+             AttentionServer.ApiVersions.ChoiceGroups
            ] ++ Application.compile_env(:attention_server, :api_version_test_changes, [])
 
   @header "harklight-api-version"
