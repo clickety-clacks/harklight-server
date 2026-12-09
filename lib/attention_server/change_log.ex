@@ -247,6 +247,7 @@ defmodule AttentionServer.ChangeLog do
       [
         Enum.filter(changed.messages, &person_message_changed?(old, next, &1)),
         changed_keys(old.chat_read_positions, next.chat_read_positions),
+        changed_keys(old.viewed_revisions, next.viewed_revisions),
         changed_keys(
           old.route_b_index.conversation_summary_by_item,
           next.route_b_index.conversation_summary_by_item
@@ -389,7 +390,7 @@ defmodule AttentionServer.ChangeLog do
   # `changes/3` from touched addresses. Each derived resource expands from the
   # records it depends on:
   #
-  #   * chat read positions: the touched position's item;
+  #   * chat read positions and viewed revisions: the touched row's item;
   #   * conversation summaries (latest entry, chat start, availability after a
   #     session ends, file use): the item of each touched conversation event,
   #     the only writer of `conversation_summary_by_item`;
@@ -403,6 +404,11 @@ defmodule AttentionServer.ChangeLog do
       grouped
       |> touched_rows(:chat_read_positions)
       |> touched_changes(old.chat_read_positions, next.chat_read_positions)
+
+    viewed =
+      grouped
+      |> touched_rows(:viewed_revisions)
+      |> touched_changes(old.viewed_revisions, next.viewed_revisions)
 
     summaries =
       for(
@@ -430,6 +436,7 @@ defmodule AttentionServer.ChangeLog do
       [
         Enum.filter(changed.messages, &person_message_changed?(old, next, &1)),
         read_positions,
+        viewed,
         summaries,
         changed.bounce,
         changed.opened,

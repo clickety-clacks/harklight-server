@@ -65,7 +65,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
       Projection.run({:item, item_id}, fn ->
         {:ok,
          context.engine
-         |> Resources.item(key, rank)
+         |> Resources.item(key, rank, Map.get(context, :viewed?, false))
          |> Resources.stamp(rev)
          |> then(&Resources.render(:item, &1, principal))}
       end)
@@ -138,7 +138,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   defp render_row(:settings, :settings, context, principal, rev) do
     {:ok,
      context.engine
-     |> Resources.settings(principal.person)
+     |> Resources.settings(principal.person, Map.get(context, :viewed?, false))
      |> Resources.stamp(rev)
      |> then(&Resources.render(:settings, &1, principal))}
   end

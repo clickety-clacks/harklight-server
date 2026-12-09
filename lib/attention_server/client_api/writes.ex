@@ -75,6 +75,8 @@ defmodule AttentionServer.ClientAPI.Writes do
       {"POST", ["items", :item_id, "seen"], :post_seen},
       {"POST", ["items", "seen"], :post_bulk_seen},
       {"POST", ["items", :item_id, "dismiss"], :post_dismiss_progress},
+      {"POST", ["items", "viewed"], :post_bulk_viewed},
+      {"POST", ["items", :item_id, "viewed"], :post_viewed},
       {"PUT", ["items", :item_id, "read-position"], :put_read_position},
       {"POST", ["items", :item_id, "replies"], :post_replies},
       {"POST", ["items", :item_id, "answer"], :post_answer},
@@ -182,6 +184,46 @@ defmodule AttentionServer.ClientAPI.Writes do
       do: {:answer, item, revision, {:choice, "seen"}},
       else: {:seen, item}
   end
+
+  @doc false
+  # Seen (viewed), docs/progress-seen.md. Without the flag these answer as
+  # unknown routes do.
+  def post_viewed(conn, %Context{} = ctx) do
+    with :ok <- viewed_route(ctx),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision"]),
+         {:ok, revision} <- request_revision(body) do
+      respond(conn, result(call(ctx.relay, {:viewed, ctx.principal, ctx.params.item_id, revision}), false))
+    else
+      {:error, :not_found} -> Errors.send_error(conn, "not_found")
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  @doc false
+  def post_bulk_viewed(conn, %Context{} = ctx) do
+    with :ok <- viewed_route(ctx),
+         {:ok, body, conn} <- json_body(conn),
+         {:ok, items} <- BulkSeen.snapshot(body) do
+      results =
+        BulkSeen.results(items, fn item, revision ->
+          call(ctx.relay, {:bulk_viewed, ctx.principal, item, revision})
+        end)
+
+      Errors.send_json(conn, 200, %{"results" => results})
+    else
+      {:error, :not_found} -> Errors.send_error(conn, "not_found")
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  defp viewed_route(ctx) do
+    if viewed_available?(ctx.relay), do: :ok, else: {:error, :not_found}
+  end
+
+  defp viewed_available?(relay), do: call(relay, :viewed_available) == true
 
   @doc false
   def post_seen(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
@@ -457,12 +499,13 @@ defmodule AttentionServer.ClientAPI.Writes do
     with :ok <- device_only(ctx.principal),
          {:ok, key} <- optional_key(conn),
          {:ok, body, conn} <- json_body(conn),
-         :ok <- only_members(body, ["token", "environment", "revision", "features"]),
+         :ok <- only_members(body, push_members(ctx.relay, body)),
          {:ok, token} <- string_member(body, "token"),
          {:ok, environment} <- environment(body),
          {:ok, revision} <- push_revision(body),
-         {:ok, features} <- push_features(body) do
-      respond(conn, push(ctx.relay, ctx.principal, token, environment, revision, key, features))
+         {:ok, features} <- push_features(body),
+         {:ok, badge} <- push_badge(body) do
+      respond(conn, push(ctx.relay, ctx.principal, token, environment, revision, key, features, badge))
     else
       {:error, token, field, conn} -> Errors.send_error(conn, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
@@ -480,6 +523,20 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   defp push_features(%{"features" => _}), do: {:error, "invalid_field", "features"}
   defp push_features(_body), do: {:ok, nil}
+
+  # `badge` is a member only while Seen (viewed) is served; otherwise it is
+  # refused as any unknown member is.
+  defp push_members(relay, body) do
+    members = ["token", "environment", "revision", "features"]
+
+    if Map.has_key?(body, "badge") and viewed_available?(relay),
+      do: ["badge" | members],
+      else: members
+  end
+
+  defp push_badge(%{"badge" => badge}) when badge in ["unviewed", "unresolved"], do: {:ok, badge}
+  defp push_badge(%{"badge" => _}), do: {:error, "invalid_field", "badge"}
+  defp push_badge(_body), do: {:ok, nil}
 
   @doc false
   def delete_push(conn, %Context{} = ctx) do
@@ -671,14 +728,15 @@ defmodule AttentionServer.ClientAPI.Writes do
     push(relay, who, token, environment, revision, idempotency_key, nil)
   end
 
-  def push(relay, who, token, environment, revision, idempotency_key, features) do
+  def push(relay, who, token, environment, revision, idempotency_key, features, badge \\ nil) do
     body = %{
       "token" => token, "environment" => environment, "revision" => revision,
       "receipt_version" => @push_receipt_version
     }
     body = if is_nil(features), do: body, else: Map.put(body, "features", features)
+    body = if is_nil(badge), do: body, else: Map.put(body, "badge", badge)
 
-    write(relay, who, idempotency_key, {:push, token, environment, revision, features}, %{
+    write(relay, who, idempotency_key, {:push, token, environment, revision, features, badge}, %{
       method: "PUT",
       path: ["devices", "me", "push"],
       body: body
@@ -862,6 +920,42 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   def handle_call({:bulk_seen, _, _, _, _} = request, _from, state),
     do: handle_bulk_seen(request, state)
+
+  def handle_call(:viewed_available, _from, state),
+    do: {:reply, Reads.viewed_available?(state), state}
+
+  def handle_call({:viewed, who, "shared_" <> _, _revision}, _from, state) do
+    case principal(state.store.engine, who) do
+      {:ok, _} -> {:reply, {:error, :unsupported}, state}
+      error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:viewed, who, item, revision}, from, state) do
+    case view_item(state, who, item, revision) do
+      {:viewed, _person, next} ->
+        {:reply, Projection.capture(fn -> render_item(item, who, from, next) end), next}
+
+      :already_viewed ->
+        {:reply, Projection.capture(fn -> render_item(item, who, from, state) end), state}
+
+      {:error, _} = error ->
+        {:reply, error, state}
+
+      {:error, _, _} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  def handle_call({:bulk_viewed, who, item, revision}, _from, state) do
+    case view_item(state, who, item, revision) do
+      {:viewed, _person, next} -> {:reply, :viewed, next}
+      :already_viewed -> {:reply, :already_viewed, state}
+      {:error, :stale_request, _} -> {:reply, :stale, state}
+      {:error, :storage_unavailable} -> {:reply, :retryable, state}
+      _ -> {:reply, :ineligible, state}
+    end
+  end
 
   def handle_call({:dismiss_progress, who, item, revision, key, digest, capability}, from, state) do
     engine = state.store.engine
@@ -1117,6 +1211,31 @@ defmodule AttentionServer.ClientAPI.Writes do
       true -> {:error, :already_closed}
       {:error, :disabled} -> {:error, :not_found}
       other -> other
+    end
+  end
+
+  # Seen (viewed) at the item's current request revision, for any ordinary
+  # item the person can read. Shared items are outside this version.
+  defp view_item(_state, _who, "shared_" <> _, _revision), do: {:error, :unsupported}
+
+  defp view_item(state, who, item, revision) do
+    engine = state.store.engine
+
+    with {:ok, %{person: person, engine_key: actor}} <- principal(engine, who),
+         true <- not Engine.delivery_stopped?(engine, person) || {:error, :account_paused},
+         {:ok, key, record} <- RecipientItems.fetch(engine, person, item),
+         true <- Map.get(record, :revision, 1) == revision || {:error, :stale_request, "request_revision"},
+         false <- Engine.viewed?(engine, key, record) do
+      next = Engine.put_viewed(engine, key, revision, AttentionServer.Clock.now_ms())
+      audit = %{person: person, actor: actor, action: "item_viewed"}
+
+      case Store.commit(state.store, next, audit) do
+        {:ok, store} -> {:viewed, person, %{state | store: store}}
+        {:error, _reason, _store} -> {:error, :storage_unavailable}
+      end
+    else
+      true -> :already_viewed
+      error -> error
     end
   end
 
@@ -1449,10 +1568,10 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   defp precondition(_state, _who, _principal, _operation), do: :ok
 
-  defp shared_push?({:push, _, _, _, features}) when is_list(features), do: "shared_messages" in features
+  defp shared_push?({:push, _, _, _, features, _}) when is_list(features), do: "shared_messages" in features
   defp shared_push?(_operation), do: false
 
-  defp group_push?({:push, _, _, _, features}) when is_list(features), do: "groups" in features
+  defp group_push?({:push, _, _, _, features, _}) when is_list(features), do: "groups" in features
   defp group_push?(_operation), do: false
 
   @doc false
@@ -1556,20 +1675,22 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   # PUT is idempotent: the same binding at the same revision is an unchanged
   # success, so a retry after a lost response is not a stale 412.
-  defp frame(engine, principal, key, {:push, token, environment, revision, _features} = operation) do
+  defp frame(engine, principal, key, {:push, token, environment, revision, _features, badge} = operation) do
     shared? = shared_push?(operation)
     groups? = group_push?(operation)
+    unviewed? = badge == "unviewed"
 
     case Map.get(engine.push_bindings, {principal.person, principal.engine_key}) do
       %{revision: ^revision, active: true, address: address, profile_id: profile_id} = binding ->
         if address == String.downcase(token) and profile_id == "harklight-" <> environment and
              Map.get(binding, :shared_messages, false) == shared? and
-             Map.get(binding, :groups, false) == groups?,
+             Map.get(binding, :groups, false) == groups? and
+             (Map.get(binding, :badge) == "unviewed") == unviewed?,
           do: {:ok, :unchanged},
-          else: push_frame(key, token, environment, revision, shared?, groups?)
+          else: push_frame(key, token, environment, revision, shared?, groups?, unviewed?)
 
       _ ->
-        push_frame(key, token, environment, revision, shared?, groups?)
+        push_frame(key, token, environment, revision, shared?, groups?, unviewed?)
     end
   end
 
@@ -1592,7 +1713,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     if is_binary(Map.get(record, :session_handle)), do: :ok, else: {:error, :unsupported}
   end
 
-  defp push_frame(key, token, environment, revision, shared?, groups?) do
+  defp push_frame(key, token, environment, revision, shared?, groups?, unviewed?) do
     frame = %{
       "type" => "push_register",
       "op_id" => op_id(key),
@@ -1602,6 +1723,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       "profile_id" => "harklight-" <> environment
     }
     frame = if shared?, do: Map.put(frame, :shared_messages, true), else: frame
+    frame = if unviewed?, do: Map.put(frame, :badge, "unviewed"), else: frame
     {:ok, if(groups?, do: Map.put(frame, :groups, true), else: frame)}
   end
 

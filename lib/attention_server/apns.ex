@@ -639,8 +639,8 @@ defmodule AttentionServer.APNS do
 
   defp payload_size(payload), do: byte_size(JSON.encode!(payload)) + @server_field_bytes
 
-  defp valid_push_locator?(%{stream: :shared, presentation: :background, locator: nil, badge: badge})
-       when is_integer(badge) and badge >= 0,
+  defp valid_push_locator?(%{stream: stream, presentation: :background, locator: nil, badge: badge})
+       when stream in [:shared, :badge] and is_integer(badge) and badge >= 0,
        do: true
 
   defp valid_push_locator?(claim), do: valid_locator?(Map.get(claim, :locator))

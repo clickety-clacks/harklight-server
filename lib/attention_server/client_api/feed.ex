@@ -253,7 +253,8 @@ defmodule AttentionServer.ClientAPI.FeedStep do
         shared?: shared?(principal),
         capability: Map.get(principal, :shared_capability),
         compact_entries?: mode == :catch_up,
-        view: Map.get(Map.get(state, :priority_views, %{}), person)
+        view: Map.get(Map.get(state, :priority_views, %{}), person),
+        viewed?: Reads.viewed_available?(state)
       }
 
       with {:ok, changes} <- Projection.capture(fn -> render_rows(context, principal, rows) end),
