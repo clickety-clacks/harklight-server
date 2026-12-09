@@ -56,6 +56,23 @@ case System.get_env("ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS") do
     end
 end
 
+# Test setting, never set in production: "<floor_ms>,<spacing_ms>" replaces the
+# Progress reminder timings (30 minutes after an update at the earliest, then 24
+# hours between reminders) so end-to-end tests can see reminders in seconds.
+case System.get_env("ATTENTION_SERVER_TEST_PROGRESS_REMINDER_MS") do
+  nil ->
+    :ok
+
+  value ->
+    case String.split(value, ",") |> Enum.map(&Integer.parse/1) do
+      [{floor, ""}, {spacing, ""}] when floor >= 0 and spacing >= 0 ->
+        config :attention_server, test_progress_reminder_ms: {floor, spacing}
+
+      _ ->
+        Logger.warning("event=harklight_test_progress_reminder_ms outcome=default reason=invalid")
+    end
+end
+
 parse_optional_bind = fn variable ->
   value = System.get_env(variable, "127.0.0.1")
 

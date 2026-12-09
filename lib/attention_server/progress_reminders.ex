@@ -36,6 +36,10 @@ defmodule AttentionServer.ProgressReminders do
 
   def advisory_type, do: @advisory_type
 
+  # ATTENTION_SERVER_TEST_PROGRESS_REMINDER_MS (config/runtime.exs) replaces these in tests.
+  defp floor_ms, do: elem(Application.get_env(:attention_server, :test_progress_reminder_ms, {@floor_ms, @spacing_ms}), 0)
+  defp spacing_ms, do: elem(Application.get_env(:attention_server, :test_progress_reminder_ms, {@floor_ms, @spacing_ms}), 1)
+
   @doc """
   Sets the due time on a send or revision accepted at `accepted_at`. `due` is
   the frame's `:progress_due`: nil when the flag is off or the write is not an
@@ -73,8 +77,8 @@ defmodule AttentionServer.ProgressReminders do
          updated when is_integer(updated) <- Map.get(record, @updated),
          true <- remindable?(record) do
       case Map.get(record, @cycle) do
-        nil -> max(due, updated + @floor_ms)
-        %{"sent" => 1, "last_at_ms" => last} -> last + @spacing_ms
+        nil -> max(due, updated + floor_ms())
+        %{"sent" => 1, "last_at_ms" => last} -> last + spacing_ms()
         _ -> nil
       end
     else
