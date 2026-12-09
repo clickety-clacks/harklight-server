@@ -4869,7 +4869,8 @@ defmodule AttentionServer.Relay do
   end
 
   defp put_push_revision(_store, nil), do: {:ok, nil}
-  defp put_push_revision(_store, %{locator: nil, stream: :shared} = claim), do: {:ok, claim}
+  defp put_push_revision(_store, %{locator: nil, stream: stream} = claim) when stream in [:shared, :badge],
+    do: {:ok, claim}
 
   defp put_push_revision(store, %{person: person, locator: locator} = claim)
        when is_map(locator) do

@@ -1819,6 +1819,247 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp schema_defs,
     do: ClientAPISchema.contract_defs(Path.expand("../docs/client-api-v2.md", __DIR__))
 
+  describe "Seen (viewed)" do
+    @describetag :viewed
+
+    setup ctx do
+      flag = Map.get(ctx, :flag, true)
+
+      ctx =
+        Map.merge(
+          ctx,
+          web_origin(ctx, [client_api_routes: [ClientAPI.Reads, ClientAPI.Writes, ClientAPI.Feed]],
+            progress_seen: flag)
+        )
+
+      listener =
+        start_supervised!(
+          {ClientAPI.Listener,
+           relay: ctx.relay,
+           certfile: Path.join(ctx.certs, "server.pem"),
+           keyfile: Path.join(ctx.certs, "server.key"),
+           cacertfile: Path.join(ctx.certs, "ca.pem")}
+        )
+
+      {:ok, origin} =
+        DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+
+      assert :ok = Relay.setup_sender(ctx.relay, origin, "app:test")
+
+      assert {:ok, device} =
+               Relay.setup_device_certificate(
+                 ctx.relay,
+                 ctx.person,
+                 TLSFixtures.certificate_der!(ctx.certs, "b1")
+               )
+
+      # A second device of the same person.
+      assert {:ok, _} =
+               Relay.setup_device_certificate(
+                 ctx.relay,
+                 ctx.person,
+                 TLSFixtures.certificate_der!(ctx.certs, "unknown")
+               )
+
+      Map.merge(ctx, %{port: ClientAPI.Listener.port(listener), device: device})
+    end
+
+    @tag flag: false
+    test "without the flag nothing changes: no field, no feature, routes not found", ctx do
+      id = send_progress(ctx, viewed_request())
+
+      for surface <- [:device, :browser] do
+        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
+        refute Map.has_key?(json(me)["features"], "viewed")
+
+        assert %{status: 200} = item = progress_request(ctx, surface, "GET", "/v2/items/#{id}")
+        refute Map.has_key?(json(item)["item"], "viewed")
+
+        assert %{status: 200} = inbox = progress_request(ctx, surface, "GET", "/v2/inbox")
+        assert [listed] = json(inbox)["items"]
+        refute Map.has_key?(listed, "viewed")
+
+        assert %{status: 404} = unknown =
+                 viewed_write(ctx, surface, "/v2/items/#{id}/unknown", %{"request_revision" => 1})
+
+        for path <- ["/v2/items/#{id}/viewed", "/v2/items/viewed"] do
+          # Even a malformed body: the route is unknown, as it is today.
+          assert %{status: 404} = refused = viewed_write(ctx, surface, path, %{"x" => 1})
+          assert Map.delete(json(refused), "request_id") == Map.delete(json(unknown), "request_id")
+        end
+      end
+
+      # The badge member is refused as any unknown member is.
+      assert %{status: 400} = push =
+               progress_request(ctx, :device, "PUT", "/v2/devices/me/push",
+                 [{"content-type", "application/json"}],
+                 JSON.encode!(%{"token" => String.duplicate("ab", 32), "environment" => "sandbox",
+                                "revision" => 1, "badge" => "unviewed"}))
+      assert %{"error" => "invalid_field", "field" => "badge"} = json(push)
+    end
+
+    for surface <- [:device, :browser] do
+      @tag surface: surface
+      test "#{surface} views an item at its revision and the other client converges", ctx do
+        surface = ctx.surface
+        other = if surface == :device, do: :browser, else: :device
+        id = send_progress(ctx, viewed_request())
+        path = "/v2/items/#{id}"
+
+        for client <- [:device, :browser] do
+          assert %{status: 200} = me = progress_request(ctx, client, "GET", "/v2/me")
+          assert json(me)["features"]["viewed"] == true
+        end
+
+        assert %{status: 200} = detail = progress_request(ctx, other, "GET", path)
+        assert %{"item" => %{"request_revision" => 1, "viewed" => false, "seen" => false}} = json(detail)
+
+        assert %{status: 200} = sent_before =
+                 progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
+        assert %{status: 200} = agent_head = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=0")
+        agent_changes = "/v2/agent/changes?after=#{json(agent_head)["rev"]}"
+
+        changes = "/v2/changes?after=#{json(detail)["rev"]}"
+        {conn, feed} = open_progress_feed(ctx, other, changes)
+
+        assert %{status: 200} = viewed = view_item(ctx, surface, id, 1)
+        assert %{"item" => %{"item_id" => ^id, "viewed" => true, "seen" => false} = item} = json(viewed)
+
+        # The other client of the same person receives the change.
+        rev = item["rev"]
+        {conn, event} = progress_change_at(conn, feed, rev)
+        assert %{event: "item", id: ^rev, data: ^item} = event
+        Mint.HTTP.close(conn)
+        for client <- [other, :second_device] do
+          assert %{status: 200} = batch = progress_request(ctx, client, "GET", changes)
+          assert %{"changes" => [%{"kind" => "item", "data" => ^item}]} = json(batch)
+        end
+
+        # Already viewed: the current item, and no new change.
+        assert %{status: 200} = repeat = view_item(ctx, other, id, 1)
+        assert json(repeat)["item"] == item
+        assert %{status: 200} = after_repeat =
+                 progress_request(ctx, other, "GET", "/v2/changes?after=#{rev}")
+        assert json(after_repeat)["changes"] == []
+
+        # Agents never observe it, and Acknowledged is unchanged.
+        assert %{status: 200} = sent_after =
+                 progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
+        assert json(sent_after) == json(sent_before)
+        assert json(sent_after)["message"]["seen"] == false
+        refute json(sent_after) |> JSON.encode!() |> String.contains?("viewed")
+        assert %{status: 200} = agent_feed = progress_request(ctx, :agent, "GET", agent_changes)
+        assert json(agent_feed)["changes"] == []
+
+        assert %{status: 200} = listed = progress_request(ctx, other, "GET", "/v2/inbox")
+        assert [%{"item_id" => ^id, "viewed" => true}] = json(listed)["items"]
+
+        # Only the current revision can be viewed; a new revision is unviewed.
+        assert %{status: 409} = stale = view_item(ctx, surface, id, 2)
+        assert %{"error" => "stale_request", "field" => "request_revision"} = json(stale)
+
+        assert %{status: 200} =
+                 revise_progress(ctx, id, 1, Map.put(viewed_request(), "title", "Revised"))
+        assert %{status: 200} = revised = progress_request(ctx, other, "GET", path)
+        assert %{"item" => %{"request_revision" => 2, "viewed" => false}} = json(revised)
+        assert %{status: 409} = view_item(ctx, other, id, 1)
+        assert %{status: 200} = again = view_item(ctx, other, id, 2)
+        assert %{"item" => %{"request_revision" => 2, "viewed" => true}} = json(again)
+
+        for {body, field} <- [
+              {%{}, "request_revision"},
+              {%{"request_revision" => "2"}, "request_revision"},
+              {%{"request_revision" => 0}, "request_revision"},
+              {%{"request_revision" => 2, "extra" => true}, "extra"}
+            ] do
+          assert %{status: 400} = invalid = viewed_write(ctx, surface, path <> "/viewed", body)
+          assert %{"error" => "invalid_field", "field" => ^field} = json(invalid)
+        end
+
+        assert %{status: 404} = missing = view_item(ctx, surface, "i999", 1)
+        assert json(missing)["error"] == "not_found"
+        assert %{status: 400} = shared = view_item(ctx, surface, "shared_abc", 1)
+        assert json(shared)["error"] == "unsupported"
+      end
+    end
+
+    test "bulk viewed reports one outcome per row in order", ctx do
+      request = send_progress(ctx, viewed_request())
+      fyi = send_progress(ctx, progress_message())
+      bar = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 40}})
+      settled = send_progress(ctx, viewed_request())
+      stale = send_progress(ctx, progress_message())
+
+      assert %{status: 200} =
+               progress_request(ctx, :device, "POST", "/v2/items/#{settled}/answer",
+                 [{"content-type", "application/json"}, {"idempotency-key", progress_op()}],
+                 ~s({"request_revision":1,"choice":"later"}))
+
+      assert %{status: 200} = view_item(ctx, :browser, request, 1)
+      assert %{status: 200} = revise_progress(ctx, stale, 1, Map.put(progress_message(), "title", "New"))
+
+      rows = [
+        {fyi, 1, "viewed"},
+        {request, 1, "already_viewed"},
+        {bar, 1, "viewed"},
+        {settled, 1, "viewed"},
+        {stale, 1, "stale"},
+        {"shared_0000", 1, "ineligible"},
+        {"i999", 1, "ineligible"}
+      ]
+
+      snapshot = for {item, revision, _} <- rows, do: %{"item_id" => item, "request_revision" => revision}
+
+      assert %{status: 200} = bulk =
+               viewed_write(ctx, :device, "/v2/items/viewed", %{"items" => snapshot})
+
+      assert json(bulk)["results"] ==
+               for({item, revision, outcome} <- rows,
+                   do: %{"item_id" => item, "request_revision" => revision, "outcome" => outcome})
+
+      assert %{status: 200} = inbox = progress_request(ctx, :browser, "GET", "/v2/inbox")
+      viewed = Map.new(json(inbox)["items"], &{&1["item_id"], &1["viewed"]})
+      assert %{^fyi => true, ^request => true, ^bar => true, ^stale => false} = viewed
+
+      assert %{status: 200} = repeat =
+               viewed_write(ctx, :browser, "/v2/items/viewed", %{"items" => Enum.take(snapshot, 1)})
+      assert [%{"outcome" => "already_viewed"}] = json(repeat)["results"]
+
+      assert %{status: 200} = empty = viewed_write(ctx, :device, "/v2/items/viewed", %{"items" => []})
+      assert json(empty) == %{"results" => []}
+
+      for body <- [%{}, %{"items" => [%{"item_id" => stale}]}, %{"items" => snapshot, "x" => 1},
+                   %{"items" => [%{"item_id" => stale, "request_revision" => 2}, %{"item_id" => ""}]}] do
+        assert %{status: 400} = invalid = viewed_write(ctx, :device, "/v2/items/viewed", body)
+        assert %{"error" => "invalid_field", "field" => "items"} = json(invalid)
+      end
+
+      # The malformed snapshot wrote nothing.
+      assert %{status: 200} = still = progress_request(ctx, :device, "GET", "/v2/items/#{stale}")
+      assert json(still)["item"]["viewed"] == false
+    end
+
+    test "viewed survives a store restart", ctx do
+      id = send_progress(ctx, viewed_request())
+      assert %{status: 200} = view_item(ctx, :device, id, 1)
+
+      stop_supervised!(:web_origin)
+      stop_supervised!(:web_relay)
+
+      relay =
+        start_supervised!(
+          {Relay,
+           store_path: Path.join(ctx.dir, "web.sqlite3"), enrollment_fixture_mode: true,
+           progress_seen: true},
+          restart: :temporary,
+          id: :restarted_relay
+        )
+
+      assert {:ok, %{"item" => %{"item_id" => ^id, "viewed" => true}}} =
+               ClientAPI.Reads.item(relay, ctx.device, id)
+    end
+  end
+
   defp progress_paths(:agent, id),
     do: {"/v2/agent/messages/#{id}", "/v2/agent/changes", "message"}
 
@@ -2029,6 +2270,9 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp progress_connection(ctx, :device),
     do: {ClientAPIFeedClient.connect(ctx.port, ctx.certs, "b1"), []}
 
+  defp progress_connection(ctx, :second_device),
+    do: {ClientAPIFeedClient.connect(ctx.port, ctx.certs, "unknown"), []}
+
   defp progress_connection(ctx, :agent),
     do: {ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a2"), []}
 
@@ -2065,6 +2309,29 @@ defmodule AttentionServer.ClientAPIListenerTest do
   end
 
   defp progress_op, do: AttentionServer.ConversationFiles.new_upload_id()
+
+  defp viewed_request do
+    %{
+      "title" => "Review",
+      "created_at" => 1,
+      "message_type" => "request",
+      "answer_ui" => %{
+        "schema" => "attention-client.actions/1",
+        "actions" => [
+          %{"id" => "later", "label" => "Later", "kind" => "value", "value" => %{"choice" => "later"}}
+        ]
+      }
+    }
+  end
+
+  defp view_item(ctx, surface, id, revision),
+    do: viewed_write(ctx, surface, "/v2/items/#{id}/viewed", %{"request_revision" => revision})
+
+  defp viewed_write(ctx, surface, path, body) do
+    headers = [{"content-type", "application/json"}, {"origin", ctx.origin}]
+    progress_request(ctx, surface, "POST", path, headers, JSON.encode!(body))
+  end
+
 
   # -- web origin fixture ---------------------------------------------------
 

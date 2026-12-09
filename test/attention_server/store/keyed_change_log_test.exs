@@ -172,6 +172,26 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
     :ok = Store.close(state.store)
   end
 
+  # Seen (viewed) is a person-only item change (docs/progress-seen.md).
+  test "a viewed revision alone names its item and never the agent log", %{tmp_dir: directory} do
+    state = start(directory)
+    state = forward(state, 1, "m1", hd(@sessions), false)
+    old = state.store.engine
+    [key] = Map.keys(old.messages)
+    next = Engine.put_viewed(%{old | touched_keys: MapSet.new()}, key, 1, at(2))
+    touched = next.touched_keys
+    assert touched == MapSet.new([{:row, :viewed_revisions, key}])
+    next = %{next | touched_keys: nil}
+    changed = ChangeLog.changed_resources_touched(old, next, touched, [])
+    pending = ChangeLog.changes_touched(old, next, changed)
+    assert pending == ChangeLog.changes(old, next, ChangeLog.changed_resources(old, next))
+    assert pending == %{@person => [{:item, ChangeLog.item_resource(key)}]}
+    assert %{agent_pending: agent} = ChangeLog.commit_log_touched(old, next, touched, [])
+    assert agent == %{}
+    assert Store.incremental_verdict(state.store, next, touched) == :ok
+    :ok = Store.close(state.store)
+  end
+
   test "a person's seed follows the delivery and conversation highs", %{tmp_dir: directory} do
     state = start(directory)
     refute ChangeLog.seeded_from_highs?(state.store.engine, @person)

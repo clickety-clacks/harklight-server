@@ -70,6 +70,7 @@ defmodule AttentionServer.Engine do
             conversation_highs: %{},
             conversation_events: %{},
             chat_read_positions: %{},
+            viewed_revisions: %{},
             reply_group_history: %{},
             conversation_cursors: %{},
             conversation_opened: MapSet.new(),
@@ -151,7 +152,8 @@ defmodule AttentionServer.Engine do
           cond do
             binding.pending_high > 0 -> :request
             binding.pending_conversation_high > 0 -> :conversation
-            true -> :shared
+            SharedPush.pending?(binding) -> :shared
+            true -> :badge
           end
 
         gathered =
@@ -187,6 +189,7 @@ defmodule AttentionServer.Engine do
               get_in(next.conversation_events, [{person, conversation_high}, :key])
 
             {_, _, :shared} -> nil
+            {_, _, :badge} -> nil
           end
 
         claim = %{
@@ -205,10 +208,14 @@ defmodule AttentionServer.Engine do
               :request -> binding.pending_conversation_high > 0 or SharedPush.pending?(binding)
               :conversation -> SharedPush.pending?(binding)
               :shared -> false
+              :badge -> false
             end,
           presentation: presentation,
           locator: push_locator(next, item_key, person, device, binding.binding_id, chat),
           badge: binding_badge(next, person, binding),
+          # The viewed badge work this claim carries: every claim carries the
+          # current badge, so an accepted one settles it.
+          badge_work: Map.get(binding, :pending_badge),
           registered_at: binding.registered_at,
           claim_id: claim_id
         }
@@ -285,13 +292,19 @@ defmodule AttentionServer.Engine do
             next_at: nil
         }
 
-        claimed = if stream == :shared, do: Map.put(claimed, :claim_shared, true), else: claimed
+        claimed =
+          case stream do
+            :shared -> Map.put(claimed, :claim_shared, true)
+            :badge -> Map.put(claimed, :claim_badge, true)
+            _ -> claimed
+          end
         {:ok, put_row(next, :push_bindings, key, claimed), claim}
     end
   end
 
   def push_pending?(binding) do
-    binding.pending_high > 0 or binding.pending_conversation_high > 0 or SharedPush.pending?(binding)
+    binding.pending_high > 0 or binding.pending_conversation_high > 0 or SharedPush.pending?(binding) or
+      Map.has_key?(binding, :pending_badge)
   end
 
   def refresh_push_claim(engine, claim, shared?, groups?) do
@@ -383,6 +396,8 @@ defmodule AttentionServer.Engine do
           frame[:shared_messages] == true -> Map.put(semantic, "features", ["shared_messages"])
           true -> semantic
         end
+
+      semantic = if frame[:badge] == "unviewed", do: Map.put(semantic, "badge", "unviewed"), else: semantic
 
       case receipt(engine, person, device, frame["op_id"], semantic) do
         {:duplicate, reply} ->
@@ -491,6 +506,14 @@ defmodule AttentionServer.Engine do
             |> Map.delete(:groups)
             |> SharedPush.retain_named(engine)
           end
+
+        # The badge basis (docs/progress-seen.md "Badges") is kept until the
+        # next registration. A registering app sets its own badge, so queued
+        # viewed badge work is dropped.
+        binding =
+          if frame[:badge] == "unviewed",
+            do: binding |> Map.put(:badge, "unviewed") |> Map.delete(:pending_badge),
+            else: Map.drop(binding, [:badge, :pending_badge])
 
         reply = %{
           "revision" => revision,
@@ -654,11 +677,12 @@ defmodule AttentionServer.Engine do
 
   defp clear_push_claim(binding) do
     binding = %{binding | claim_id: nil, claim_high: nil, claim_conversation_high: nil, claim_at: nil}
-    Map.delete(binding, :claim_shared)
+    Map.drop(binding, [:claim_shared, :claim_badge])
   end
 
-  defp finish_push_binding(binding, %{stream: :shared} = claim, %{state: "suppressed"}, now_ms),
-    do: complete_push(binding, claim, now_ms)
+  defp finish_push_binding(binding, %{stream: stream} = claim, %{state: "suppressed"}, now_ms)
+       when stream in [:shared, :badge],
+       do: complete_push(binding, claim, now_ms)
 
   defp finish_push_binding(binding, _claim, %{state: "suppressed"}, now_ms),
     do: clear_push_claim(%{binding | state: "waiting_retry", next_at: now_ms})
@@ -686,7 +710,7 @@ defmodule AttentionServer.Engine do
         invalidated_at = Map.get(outcome, :invalidated_at_ms)
 
         if is_integer(invalidated_at) and invalidated_at >= binding.registered_at do
-          base = Map.delete(base, :pending_shared)
+          base = Map.drop(base, [:pending_shared, :pending_badge])
           clear_push_claim(%{
             base
             | active: false,
@@ -702,7 +726,7 @@ defmodule AttentionServer.Engine do
         end
 
       "expired" ->
-        base = Map.delete(base, :pending_shared)
+        base = Map.drop(base, [:pending_shared, :pending_badge])
         clear_push_claim(%{
           base
           | state: "expired",
@@ -732,6 +756,13 @@ defmodule AttentionServer.Engine do
                       pending_conversation_high:
                         if(binding.pending_conversation_high <= claim.conversation_high,
                            do: 0, else: binding.pending_conversation_high)}
+        :badge -> binding
+      end
+
+    binding =
+      case Map.get(claim, :badge_work) do
+        nil -> binding
+        work -> if Map.get(binding, :pending_badge) == work, do: Map.delete(binding, :pending_badge), else: binding
       end
 
     if push_pending?(binding) do
@@ -5743,7 +5774,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp binding_badge(engine, person, binding) do
-    individual = inbox_badge(engine, person)
+    individual = inbox_badge(engine, person, Map.get(binding, :badge) == "unviewed")
 
     if Map.get(binding, :shared_messages, false),
       do: individual + SharedMessages.badge_count(engine, person, %{groups?: Map.get(binding, :groups, false)}),
@@ -5751,14 +5782,67 @@ defmodule AttentionServer.Engine do
   end
 
   # The recipient's active Inbox count excludes settled and full-bounced items.
-  defp inbox_badge(engine, person) do
+  # The unviewed basis also excludes items viewed at their current revision.
+  defp inbox_badge(engine, person, unviewed?) do
     Enum.count(engine.messages, fn
-      {{^person, _sender, _id}, %{message: message} = record} ->
-        BounceDecision.inbox_open?(record) and not Message.progress_message?(message)
+      {{^person, _sender, _id} = key, record} ->
+        badge_counted?(record) and not (unviewed? and viewed?(engine, key, record))
 
       _ ->
         false
     end)
+  end
+
+  defp badge_counted?(%{message: message} = record),
+    do: BounceDecision.inbox_open?(record) and not Message.progress_message?(message)
+
+  defp badge_counted?(_record), do: false
+
+  @doc """
+  Whether the person viewed the item's current request revision
+  (docs/progress-seen.md "Seen (viewed)").
+  """
+  def viewed?(%__MODULE__{} = engine, key, record),
+    do: Map.get(engine.viewed_revisions, key) == Map.get(record, :revision, 1)
+
+  @doc """
+  Records that the person viewed the item's current request revision. When
+  that lowers an unviewed badge, each of the person's active bindings that
+  counts unviewed items is queued a badge-only push.
+  """
+  def put_viewed(%__MODULE__{} = engine, {person, _sender, _id} = key, revision, now_ms) do
+    record = Map.fetch!(engine.messages, key)
+    lowered? = badge_counted?(record) and not viewed?(engine, key, record)
+    next = put_row(engine, :viewed_revisions, key, revision)
+
+    if lowered? and viewed?(next, key, record),
+      do: queue_viewed_badges(next, person, now_ms),
+      else: next
+  end
+
+  defp queue_viewed_badges(engine, person, now_ms) do
+    work = uuid_v4()
+
+    Enum.reduce(engine.push_bindings, engine, fn
+      {{^person, _device} = key, %{active: true, badge: "unviewed"} = binding}, next ->
+        put_row(next, :push_bindings, key, queue_badge(binding, work, now_ms))
+
+      _, next ->
+        next
+    end)
+  end
+
+  # As SharedPush queues shared badge work: a binding mid-send keeps its
+  # claim and sends again as soon as it completes; a blocked one stays blocked.
+  defp queue_badge(binding, work, now_ms) do
+    binding = Map.put(binding, :pending_badge, work)
+
+    case binding.state do
+      "sending" -> %{binding | next_at: binding.next_at || now_ms}
+      "blocked_configuration" -> binding
+      _ -> %{binding | state: "queued", next_at: binding.next_at || now_ms,
+                       deadline_at: binding.deadline_at || now_ms}
+    end
   end
 
   defp grouped_push_alert(gathered) do

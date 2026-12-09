@@ -231,25 +231,29 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   @doc """
   The person-level Item for one engine key, without `rev`. `rank` is the item's
-  Rank from `ranks/4`.
+  Rank from `ranks/4`. `viewed?` adds `Item.viewed` (features.viewed).
   """
-  def item(%Engine{} = engine, key, %{"key" => _} = rank) do
+  def item(%Engine{} = engine, key, %{"key" => _} = rank, viewed? \\ false) do
     Projection.run(item_projection_key(engine, key), fn ->
-      project_item(engine, key, rank)
+      project_item(engine, key, rank, viewed?)
     end)
   end
 
-  defp project_item(engine, key, rank) do
+  defp project_item(engine, key, rank, viewed?) do
     record = Map.fetch!(engine.messages, key)
     summary = Map.get(engine.route_b_index.conversation_summary_by_item, key, %{})
 
-    ordinary_item_payload(key, record, rank, %{
+    facts = %{
       files: item_file_refs(record, engine.uploads),
       seen: seen?(engine, key, record),
       chat: chat(engine, key, record, summary, rank["_reply"]),
       availability: AttentionServer.AgentAPI.FeedActivity.item_availability(engine, key),
       via: AttentionServer.Via.origin(engine, record.origin)
-    })
+    }
+
+    facts = if viewed?, do: Map.put(facts, :viewed, Engine.viewed?(engine, key, record)), else: facts
+
+    ordinary_item_payload(key, record, rank, facts)
     |> AttentionServer.ProgressReminders.put_fields(record)
   end
 
@@ -281,7 +285,11 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_present("result", origin_result(record))
     |> put_present("via", Map.get(facts, :via))
     |> put_progress_dismissal(record.message, record)
+    |> put_viewed(facts)
   end
+
+  defp put_viewed(item, %{viewed: viewed}) when is_boolean(viewed), do: Map.put(item, "viewed", viewed)
+  defp put_viewed(item, _facts), do: item
 
   # Chat stays open 10 minutes after the item closes (AttentionServer.ChatWindow).
   defp chat_window(chat, record),
@@ -1427,17 +1435,17 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   @doc """
   The person-level Settings, without `rev`. Push binding status is per device
-  and is chosen by `render/3`.
+  and is chosen by `render/3`. `badge?` adds `push.badge` (features.viewed).
   """
-  def settings(%Engine{} = engine, person) do
-    Projection.run(:settings, fn -> project_settings(engine, person) end)
+  def settings(%Engine{} = engine, person, badge? \\ false) do
+    Projection.run(:settings, fn -> project_settings(engine, person, badge?) end)
   end
 
-  defp project_settings(engine, person) do
+  defp project_settings(engine, person, badge?) do
     push =
       for {{^person, device}, binding} <- engine.push_bindings,
           into: %{},
-          do: {device, push_status(binding)}
+          do: {device, push_status(binding, badge?)}
 
     settings_payload(BounceDecision.levels(engine, person), Engine.alert_choice(engine, person), push)
   end
@@ -1447,8 +1455,9 @@ defmodule AttentionServer.ClientAPI.Resources do
     do: %{"priority_levels" => levels, "alerts" => alerts, @viewer => %{"push" => push}}
 
   @doc false
-  def push_status(binding) do
+  def push_status(binding, badge? \\ false) do
     %{"state" => binding.state, "revision" => binding.revision}
+    |> put_present("badge", if(badge? and binding.active, do: Map.get(binding, :badge, "unresolved")))
     |> put_present("binding_id", if(binding.active, do: Map.get(binding, :binding_id)))
     |> put_present("environment", if(binding.active, do: environment(binding.profile_id)))
     |> put_present("last_attempt_at_ms", time_ms(Map.get(binding, :last_attempt_at)))

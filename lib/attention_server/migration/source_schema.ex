@@ -81,7 +81,7 @@ defmodule AttentionServer.Migration.SourceSchema do
   @rows ~w(persons people_profiles owners pending_enrollments pending_history join_invitations browser_sign_ins
     maintainer_grants devices agents sender_grants messages groups hosted_group_refs shared_messages
     shared_recipients shared_entries shared_seen shared_answers events free_order_highs conversation_highs
-    conversation_events chat_read_positions reply_group_history conversation_cursors receipts origin_sessions
+    conversation_events chat_read_positions viewed_revisions reply_group_history conversation_cursors receipts origin_sessions
     item_availability origin_receipts origin_actions uploads source_report_grants enrollment_read_grants
     subscriptions cursors hosted_accounts hosted_organizations local_organizations delivery_states
     algorithm_choices alert_choices push_bindings bounce_levels bounce_revisions bounce_waiting_routes)a

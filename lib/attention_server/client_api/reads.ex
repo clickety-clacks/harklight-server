@@ -679,7 +679,8 @@ defmodule AttentionServer.ClientAPI.Reads do
         {:ok, revisions} ->
           items =
             Enum.map(rows, fn {key, rank, id} ->
-              render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id))
+              render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id),
+                viewed_available?(state))
             end)
 
           next_key = if more?, do: elem(List.last(shown), 1)["key"]
@@ -810,6 +811,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> me_base(engine.relay_instance_id, Engine.delivery_stopped?(engine, person), flags, state.upload_cap)
         |> me_bulk_seen(principal)
         |> me_progress_dismissal(principal, state.store)
+        |> me_viewed(principal, state)
         |> me_progress_seen(state)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
@@ -827,7 +829,7 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, position} <- head(state, principal.person) do
       settings =
         engine
-        |> Resources.settings(principal.person)
+        |> Resources.settings(principal.person, viewed_available?(state))
         |> Resources.stamp(rev(state, principal.person, "settings"))
         |> then(&Resources.render(:settings, &1, principal))
 
@@ -967,6 +969,22 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp me_progress_dismissal(response, _principal, _store), do: response
 
+  # Seen (viewed), its writes, Item.viewed and the unviewed push badge
+  # (docs/progress-seen.md). The PostgreSQL path does not advertise it.
+  defp me_viewed(response, %{kind: kind}, state) when kind in [:device, :browser] do
+    if viewed_available?(state),
+      do: put_in(response, ["features", "viewed"], true),
+      else: response
+  end
+
+  defp me_viewed(response, _principal, _state), do: response
+
+  @doc """
+  Whether this Relay serves Seen (viewed): the `progress_seen` flag is on and
+  the store keeps the change log its item changes travel through.
+  """
+  def viewed_available?(state),
+    do: Map.get(state, :progress_seen, false) == true and match?(%{change_log: true}, Map.get(state, :store))
   # Temporary progress_seen flag (docs/progress-seen.md, "Discovery"). The
   # PostgreSQL routes do not advertise these.
   defp me_progress_seen(response, %{progress_seen: true}) do
@@ -1065,12 +1083,12 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp render_item(state, principal, item_key, rank) do
     revision = rev(state, principal.person, ChangeLog.item_resource(item_key))
-    render_item_at_revision(state.store.engine, principal, item_key, rank, revision)
+    render_item_at_revision(state.store.engine, principal, item_key, rank, revision, viewed_available?(state))
   end
 
-  defp render_item_at_revision(engine, principal, item_key, rank, revision) do
+  defp render_item_at_revision(engine, principal, item_key, rank, revision, viewed?) do
     engine
-    |> Resources.item(item_key, rank)
+    |> Resources.item(item_key, rank, viewed?)
     |> Resources.stamp(revision)
     |> then(&Resources.render(:item, &1, principal))
   end
