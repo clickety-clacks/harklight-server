@@ -1515,7 +1515,6 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp save(state, scope, key, digest, receipt),
     do: Idempotency.save(state.store, scope, key, digest, 200, receipt)
 
-  # A UI/1 answer screen that cannot be shown is refused with its exact problem.
   # Grouped choices (docs/grouped-choices.md section 4): a grouped request is
   # refused when a device or browser a recipient used recently cannot show it.
   defp grouped_choices_shown(state, people, message, audience) do
@@ -1535,10 +1534,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp grouped_choices_message(:shared),
     do: "A device or browser that someone this message goes to has used recently cannot show grouped questions. Send each question as its own request message instead."
 
-  defp shared_people(state, record) do
-    for {{shared_id, person}, _recipient} <- state.store.engine.shared_recipients, shared_id == record.id, do: person
-  end
+  # A revision reaches only the people who still receive the message.
+  defp shared_people(state, record),
+    do: SharedMessages.live_recipients(state.store.engine, record.id)
 
+  # A UI/1 answer screen that cannot be shown is refused with its exact problem.
   defp answer_ui_invalid(detail, field),
     do: {:error, {"invalid_field", %{"reason" => "answer_ui_invalid", "message" => detail}}, field}
 

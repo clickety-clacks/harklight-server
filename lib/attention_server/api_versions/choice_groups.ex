@@ -17,6 +17,15 @@ defmodule AttentionServer.ApiVersions.ChoiceGroups do
   @impl true
   def older(:item, item), do: item |> without_groups("answer") |> shared_without_groups("answer")
   def older(:sent_message, message), do: message |> without_groups("outcome") |> shared_without_groups("outcome")
+
+  # A shared answer on the sender's feed: its data is one person's answer, not
+  # a walked resource.
+  def older(:change, %{"kind" => "answer", "data" => %{} = data} = change),
+    do: Map.put(change, "data", without_groups(data, "outcome"))
+
+  # 409 already_answered on a shared item carries the person's terminal.
+  def older(:error, error), do: without_groups(error, "answer")
+
   def older(_kind, resource), do: resource
 
   defp without_groups(%{"terminal" => %{} = terminal} = resource, key),
