@@ -15,6 +15,7 @@ defmodule AttentionServer.ApiVersions.Walker do
   |---|---|
   | `:me` | the top-level body with `server`, `principal` and `features` |
   | `:error` | the top-level body with `error` and `request_id` |
+  | `:answer_result` | the top-level body with `rev` and `terminal` (the reply to a shared answer) |
   | `:item` | `item_id` and `rank` (person Item) |
   | `:sent_message` | `item_id`, `revision` and `message` (Agent SentMessage) |
   | `:entry` | `entry_id` (person Entry and Agent entry) |
@@ -44,6 +45,9 @@ defmodule AttentionServer.ApiVersions.Walker do
 
       Map.has_key?(map, "error") and Map.has_key?(map, "request_id") ->
         change.older(:error, map)
+
+      Map.has_key?(map, "rev") and Map.has_key?(map, "terminal") and not Map.has_key?(map, "kind") ->
+        change.older(:answer_result, map)
 
       true ->
         node(map, change)

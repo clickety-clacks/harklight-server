@@ -24,7 +24,8 @@ defmodule AttentionServer.ApiVersions.Change do
     route's `{module, handler}`.
   - `older/2`: rewrites a resource from the shape at this version into the
     shape before it. `kind` is one of `:item`, `:sent_message`, `:entry`,
-    `:change`, `:counts`, `:bulk_result`, `:me`, `:error`, `:event` or `:push`
+    `:change`, `:counts`, `:bulk_result`, `:me`, `:error`, `:answer_result`,
+    `:event` or `:push`
     (see `AttentionServer.ApiVersions.Walker`).
 
   `older/2` must return a resource it does not touch unchanged, so it needs a
@@ -43,6 +44,7 @@ defmodule AttentionServer.ApiVersions.Change do
           | :bulk_result
           | :me
           | :error
+          | :answer_result
           | :event
           | :push
 
