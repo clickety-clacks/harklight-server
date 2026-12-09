@@ -66,6 +66,20 @@ prints the waiting messages and answers for that scope.
 History has no retention limit; keep adequate disk space. Resetting this state
 is not a reply-retrieval or uncertain-send recovery procedure.
 
+## API versions
+
+The client API v2 is versioned by date. A client may declare the version it
+was written for in the `Harklight-Api-Version` request header, or with
+`?api_version=` where it cannot set a header; the header wins. The Server
+applies the newest version not later than that date. No value, an unreadable
+one or a date before the first version (`2026-12-09`) means that first
+version, which is the API as Servers served it before versioning; a date later
+than the Server knows means its newest. Every reply carries the applied
+version in a `Harklight-Api-Version` header, and `GET /v2/me` reports
+`"api": {"version", "oldest", "newest"}`. The `harklight-agent` CLI declares no
+version, so it gets the first version. Feature tokens (`Harklight-Features`)
+are unchanged.
+
 ## Choose the displayed sender name
 
 Use `send --display-name NAME` only with a sender release

@@ -220,6 +220,13 @@ defmodule AttentionServer.Engine do
           claim_id: claim_id
         }
 
+        # Pushes are shaped for the API version the registering build declared.
+        claim =
+          case Map.get(binding, "api_version") do
+            nil -> claim
+            api_version -> Map.put(claim, :api_version, api_version)
+          end
+
         claim =
           if gathered != [] and
                Enum.all?(gathered, fn {_key, record} ->
@@ -399,6 +406,11 @@ defmodule AttentionServer.Engine do
 
       semantic = if frame[:badge] == "unviewed", do: Map.put(semantic, "badge", "unviewed"), else: semantic
 
+      semantic =
+        if is_binary(frame[:api_version]),
+          do: Map.put(semantic, "api_version", frame[:api_version]),
+          else: semantic
+
       case receipt(engine, person, device, frame["op_id"], semantic) do
         {:duplicate, reply} ->
           {:ok, engine, Map.put(reply, "profile_id", frame["profile_id"])}
@@ -514,6 +526,15 @@ defmodule AttentionServer.Engine do
           if frame[:badge] == "unviewed",
             do: binding |> Map.put(:badge, "unviewed") |> Map.delete(:pending_badge),
             else: Map.drop(binding, [:badge, :pending_badge])
+
+        # The API version the registering build declared, kept so its pushes
+        # are shaped for it. Absent means none was declared. A string key, so
+        # the stored binding holds no atom an older Server lacks and earlier
+        # Servers can still open the store.
+        binding =
+          if is_binary(frame[:api_version]),
+            do: Map.put(binding, "api_version", frame[:api_version]),
+            else: Map.delete(binding, "api_version")
 
         reply = %{
           "revision" => revision,

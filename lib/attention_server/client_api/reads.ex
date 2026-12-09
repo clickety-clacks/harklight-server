@@ -454,14 +454,14 @@ defmodule AttentionServer.ClientAPI.Reads do
   def respond(conn, result, etag_of \\ &etag/1)
 
   def respond(conn, {:ok, body}, etag_of) do
-    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
+    body = AttentionServer.ApiVersions.reply(conn, body)
     tag = Projection.run(Projection.response_key(body), fn -> etag_of.(body) end)
 
     conn = read_headers(conn, tag)
 
     if not_modified?(conn, tag),
       do: send_resp(conn, 304, ""),
-      else: Errors.send_json(conn, 200, body)
+      else: Errors.send_replied_json(conn, 200, body)
   end
 
   def respond(conn, {:error, %Projection{} = fault}, _etag_of),

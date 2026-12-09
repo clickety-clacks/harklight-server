@@ -21,6 +21,7 @@ defmodule AttentionServer.AgentAPI.Owners do
   def parse(conn) do
     with {:ok, raw, conn} <- read_all(conn, ""),
          {:ok, body} <- decode(raw),
+         body = AttentionServer.ApiVersions.request(conn, body),
          {:ok, owner} <- entries(body, "owner"),
          {:ok, filter} <- entries(body, "filter_owner") do
       {:ok, %__MODULE__{owner: canonical(owner), filter_owner: canonical(filter)},
