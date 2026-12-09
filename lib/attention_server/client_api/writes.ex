@@ -34,6 +34,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   alias AttentionServer.{
     BrowserRecipient,
     ChangeLog,
+    ChoiceGroups,
     ConversationFiles,
     Engine,
     JSON,
@@ -368,7 +369,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   def post_answer(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
-         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections"]),
+         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections", "groups"]),
          {:ok, _revision} <- request_revision(body),
          {:ok, _value} <- answer_value(body) do
       SharedChat.respond(conn, ctx, :person, :answer, body, key)
@@ -381,7 +382,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   def post_answer(conn, %Context{} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
-         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections"]),
+         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections", "groups"]),
          {:ok, revision} <- request_revision(body),
          {:ok, value} <- answer_value(body) do
       respond(conn, answer(ctx.relay, ctx.principal, ctx.params.item_id, revision, value, key))
@@ -683,6 +684,7 @@ defmodule AttentionServer.ClientAPI.Writes do
         {:comment, text} -> %{"comment" => text}
         {:result, result} -> %{"result" => result}
         {:result, result, selections} -> %{"result" => result, "selections" => selections}
+        {:groups, groups} -> %{"groups" => Enum.map(groups, &group_answer_body/1)}
         :no_comment -> %{}
       end
 
@@ -692,6 +694,10 @@ defmodule AttentionServer.ClientAPI.Writes do
       body: Map.put(body, "request_revision", request_revision)
     })
   end
+
+  defp group_answer_body({id, {:choice, choice}}), do: %{"id" => id, "choice" => choice}
+  defp group_answer_body({id, {:choice, choice, note}}), do: %{"id" => id, "choice" => choice, "comment" => note}
+  defp group_answer_body({id, {:comment, text}}), do: %{"id" => id, "comment" => text}
 
   @doc """
   `PUT /v2/settings/priority-levels`: replace the person's priority levels.
@@ -1734,6 +1740,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp answer_path({:comment, _}), do: "comment"
   defp answer_path({:choice, _}), do: "choice"
   defp answer_path({:choice, _, _}), do: "choice"
+  defp answer_path({:groups, _}), do: "groups"
 
   # A choice's optional note travels beside the choice's raw value, so
   # `answer` keeps exactly the shape existing senders parse.
@@ -1742,6 +1749,9 @@ defmodule AttentionServer.ClientAPI.Writes do
   # The UI/1 selections the client sent with its result (features.ui1_selections).
   defp put_answer_note(frame, {:result, _result, selections}),
     do: Map.put(frame, "answer_selections", selections)
+
+  # A grouped answer's per-group outcomes (docs/grouped-choices.md).
+  defp put_answer_note(frame, {:groups_outcome, outcomes}), do: Map.put(frame, "answer_groups", outcomes)
 
   defp put_answer_note(frame, _value), do: frame
 
@@ -1783,6 +1793,14 @@ defmodule AttentionServer.ClientAPI.Writes do
                 |> Map.put("answer_path", answer_path(value))
 
               {:ok, put_answer_note(frame, value)}
+
+            {:answer, answer, outcomes} ->
+              frame =
+                key
+                |> answer_frame(sender, message_id, revision, answer)
+                |> Map.put("answer_path", answer_path(value))
+
+              {:ok, put_answer_note(frame, {:groups_outcome, outcomes})}
           end
         end
     end
@@ -1797,6 +1815,13 @@ defmodule AttentionServer.ClientAPI.Writes do
   # comment its text, a UI/1 result the result object.
   defp stored_answer(_record, :no_comment), do: {:ok, :no_comment}
   defp stored_answer(_record, {:comment, text}), do: {:ok, {:answer, text}}
+
+  defp stored_answer(record, {:groups, _} = value) do
+    case ChoiceGroups.answer(record.message, value) do
+      {:ok, raw, outcomes} -> {:ok, {:answer, raw, outcomes}}
+      error -> error
+    end
+  end
 
   defp stored_answer(record, {:choice, id}) do
     case Map.get(record.message, "answer_ui") do
@@ -1973,6 +1998,12 @@ defmodule AttentionServer.ClientAPI.Writes do
       {:error, _, _} = error -> error
       _ -> {:error, "invalid_field", "selections"}
     end
+  end
+
+  def answer_value(%{"groups" => groups} = body) do
+    if Enum.any?(["choice", "comment", "result"], &Map.has_key?(body, &1)),
+      do: {:error, "invalid_field", "groups"},
+      else: ChoiceGroups.parse(groups)
   end
 
   def answer_value(body) do

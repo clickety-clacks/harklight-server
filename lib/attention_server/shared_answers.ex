@@ -1,7 +1,7 @@
 defmodule AttentionServer.SharedAnswers do
   @moduledoc false
 
-  alias AttentionServer.{Engine, Message}
+  alias AttentionServer.{ChoiceGroups, Engine, Message}
   alias AttentionServer.ClientAPI.PeopleProfiles
 
   def answer(engine, record, recipient, person, revision, value, at) do
@@ -278,6 +278,11 @@ defmodule AttentionServer.SharedAnswers do
         do: {:ok, raw, Map.put(outcome, "note", note)},
         else: {:error, :invalid_field, "comment"}
     end
+  end
+
+  defp format_answer(message, {:groups, _} = value) do
+    with {:ok, raw, outcomes} <- ChoiceGroups.answer(message, value),
+         do: {:ok, {:stored, raw}, ChoiceGroups.outcome(outcomes)}
   end
 
   defp format_answer(_message, {:choice, _}), do: {:error, :invalid_field, "choice"}

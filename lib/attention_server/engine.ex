@@ -4173,6 +4173,7 @@ defmodule AttentionServer.Engine do
           _, acc -> acc
         end)
       |> put_selections(frame["answer_selections"])
+      |> put_answer_groups(frame["answer_groups"])
     else
       terminal
     end
@@ -4184,6 +4185,13 @@ defmodule AttentionServer.Engine do
     do: Map.put(terminal, "selections", selections)
 
   defp put_selections(terminal, _selections), do: terminal
+
+  # A grouped answer's per-group outcomes (docs/grouped-choices.md), also under
+  # a string key.
+  defp put_answer_groups(terminal, groups) when is_list(groups),
+    do: Map.put(terminal, "answer_groups", groups)
+
+  defp put_answer_groups(terminal, _groups), do: terminal
 
   defp answer_no_comment(engine, principal, request_id, request_revision),
     do: answer_no_comment(engine, principal, request_id, request_revision, nil)
@@ -5443,7 +5451,7 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  @answer_paths ~w(result comment choice)
+  @answer_paths ~w(result comment choice groups)
 
   defp valid_terminal_fields(frame, true) do
     cond do
@@ -5457,6 +5465,10 @@ defmodule AttentionServer.Engine do
       Map.has_key?(frame, "answer_selections") and
           not (is_list(frame["answer_selections"]) and frame["answer_path"] == "result") ->
         {:error, "answer_selections"}
+
+      Map.has_key?(frame, "answer_groups") != (frame["answer_path"] == "groups") or
+          (Map.has_key?(frame, "answer_groups") and not is_list(frame["answer_groups"])) ->
+        {:error, "answer_groups"}
 
       true -> :ok
     end
@@ -5486,7 +5498,7 @@ defmodule AttentionServer.Engine do
       "message_id" => frame["message_id"],
       "answer" => frame["answer"]
     }
-    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note answer_selections)))
+    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note answer_selections answer_groups)))
   end
 
   def terminal_semantic(frame, false) do
