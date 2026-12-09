@@ -194,12 +194,13 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "description": "Today's person-facing answer_outcome, unchanged in shape. Never the origin-only raw answer. Seen by every principal that can see the item.",
       "required": ["kind"],
       "properties": {
-        "kind": { "enum": ["seen", "choice", "reply", "result", "default", "no_comment"] },
+        "kind": { "enum": ["seen", "choice", "reply", "result", "default", "no_comment", "groups"] },
         "id": { "type": "string", "description": "kind choice: the matched answer_ui action's id" },
         "label": { "type": "string", "description": "kind choice: that action's label" },
         "note": { "type": "string", "minLength": 1, "description": "kind choice: the person's optional note on that choice (features.choice_notes)" },
         "text": { "type": "string", "description": "kind reply: the plain-text answer" },
-        "value": { "description": "kind result: the structured answer, any JSON value including null; kind default: the default answer's value" }
+        "value": { "description": "kind result: the structured answer, any JSON value including null; kind default: the default answer's value" },
+        "groups": { "type": "array", "items": { "type": "object" }, "description": "kind groups: one {id, answer} per group of a grouped request, answer being that group's choice or reply outcome (features.choice_groups, grouped-choices.md)" }
       }
     },
 
@@ -562,6 +563,13 @@ show the label alone. Push payloads carry the sender label only.
   any listed choice. A client offers the note field only when it is true;
   against a Server without it, `choice` plus `comment` is refused.
 
+- **`GET /v2/me` features: `choice_groups`.** `choice_groups: true`
+  advertises grouped choices ([grouped-choices.md](grouped-choices.md)): the
+  Server admits `attention-client.choice-groups/1` requests, adds Other to
+  each group, accepts a `groups` answer, serves the `groups` outcome and
+  refuses a grouped send when a recently used device of the person cannot
+  show it. Agent tools send grouped choices only when it is true.
+
 - **`GET /v2/me` features: `ui1_selections`.** `ui1_selections: true`
   means the Server accepts `selections` with a UI/1 `result` answer and
   serves it on the terminal. A client sends `selections` only when it is
@@ -616,7 +624,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 | `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
-| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections) |
+| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections). On a grouped request, `"groups"` alone (features.choice_groups) |
 | `PUT /v2/settings/priority-levels` | `{"levels": [PriorityLevel]}` with `If-Match` |
 | `PUT /v2/settings/alerts` | `{"alerts": "important" \| "all"}` with `If-Match` |
 | `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}` |
@@ -657,13 +665,17 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
         "choice": { "type": "string", "minLength": 1 },
         "comment": { "type": "string", "description": "Alone: the plain-text answer. With choice: that choice's optional note (features.choice_notes)" },
         "result": { "description": "Any JSON value, null included; presence selects a structured answer" },
-        "selections": { "type": "array", "items": { "type": "object" }, "description": "Only with result on a UI/1 item: what the person chose (UI1Selections), stored unchanged and served on the terminal (features.ui1_selections)" }
+        "selections": { "type": "array", "items": { "type": "object" }, "description": "Only with result on a UI/1 item: what the person chose (UI1Selections), stored unchanged and served on the terminal (features.ui1_selections)" },
+        "groups": { "type": "array", "items": { "type": "object" }, "description": "Only on a grouped request, alone: one {id, choice?, comment?} per group (features.choice_groups, grouped-choices.md)" }
       },
       "additionalProperties": false,
       "not": { "anyOf": [
         { "required": ["choice", "result"] },
         { "required": ["comment", "result"] },
-        { "required": ["selections"], "not": { "required": ["result"] } }
+        { "required": ["selections"], "not": { "required": ["result"] } },
+        { "required": ["groups", "choice"] },
+        { "required": ["groups", "comment"] },
+        { "required": ["groups", "result"] }
       ] }
     },
     "FileCreated": {
@@ -769,6 +781,16 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   `comment`). Clients show the text action as the last choice, labelled
   Other, rather than as a separate Reply. On a shared item each person's
   answer carries its own note, and the sender reads each in `answers[]`.
+- **Grouped choices** (`features.choice_groups`). A request can ask several
+  questions, each a group with its own question, choices and Other, under the
+  `attention-client.choice-groups/1` schema. Each group follows the Choices
+  and Other rules above. The person answers every group with one `groups`
+  answer; the outcome is kind `groups`, one choice or reply outcome per
+  group. The Server refuses a grouped send (`400 invalid_field`,
+  `field: "answer_ui"`, `reason: "choice_groups_unsupported"`) when a device
+  or browser the person used in the last 30 days cannot show grouped
+  choices, and the message tells the agent to send each question as its own
+  request. The full contract is [grouped-choices.md](grouped-choices.md).
 - **Upload handle.** `POST /v2/files` returns `FileCreated.file_id`. Use this
   handle only in a write's `file_ids` (replies, agent sends and revisions) or
   in `DELETE /v2/files/{id}` to discard an unattached upload (204, no body).
@@ -1728,7 +1750,13 @@ send replay. It leaves the acceptance of the write and the Agent reply
   again. In a UI/1 screen, `illustrations` is optional and defaults to `[]`:
   a screen without it is stored and delivered with `"illustrations": []`.
   An `answer_ui` with a schema this Server does not know is stored and
-  delivered unchanged. The sender label never causes a refusal. Revise requires `If-Match` with the current
+  delivered unchanged. A grouped request
+  (`attention-client.choice-groups/1`) is refused on send and revise, with
+  nothing stored, when a device or browser of a recipient used in the last 30
+  days cannot show grouped choices: `400 invalid_field`, `field: "answer_ui"`,
+  `reason: "choice_groups_unsupported"`, and a `message` telling the agent to
+  send each question as its own request message
+  ([grouped-choices.md](grouped-choices.md) §4). The sender label never causes a refusal. Revise requires `If-Match` with the current
   integer `revision`; a missing or mismatched precondition answers
   `412 precondition_failed`. A retracted message refuses revision with
   `409 already_retracted`. Progress updates are revisions of a Progress message using
