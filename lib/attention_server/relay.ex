@@ -601,6 +601,7 @@ defmodule AttentionServer.Relay do
               feature_flags_path: Keyword.get(opts, :feature_flags_path),
               shared_messages: Keyword.get(opts, :shared_messages, false) == true,
               groups: Keyword.get(opts, :groups, false) == true,
+              progress_seen: Keyword.get(opts, :progress_seen, false) == true,
               feature_flags_warned: false,
               clock: clock,
               default_index: Engine.default_index(store.engine),
