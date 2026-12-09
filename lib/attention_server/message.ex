@@ -1,6 +1,8 @@
 defmodule AttentionServer.Message do
   @moduledoc false
 
+  alias AttentionServer.ChoiceGroups
+
   @control ~r/\p{Cc}/u
   @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
   @uuid_v4 ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
@@ -112,7 +114,7 @@ defmodule AttentionServer.Message do
   def validate_typed_message(message) when is_map(message) and not is_struct(message) do
     with :ok <- validate_present_message_type(message) do
       case Map.fetch(message, "message_type") do
-        :error -> :ok
+        :error -> if ChoiceGroups.grouped?(message), do: validate_request(message), else: :ok
         {:ok, "fyi"} -> validate_fyi(message)
         {:ok, "progress"} -> validate_progress(message)
         {:ok, "request"} -> validate_request(message)
@@ -132,6 +134,9 @@ defmodule AttentionServer.Message do
       not seen_action?(action) and match?({:ok, _}, validate_action(action, 1, MapSet.new()))
     end)
   end
+
+  def request_for_alert?(%{"answer_ui" => %{"schema" => "attention-client.choice-groups/1", "groups" => [_ | _]}}),
+    do: true
 
   def request_for_alert?(%{"answer_ui" => %{"schema" => @ui_schema, "inputs" => [_ | _]}}),
     do: true
@@ -197,6 +202,9 @@ defmodule AttentionServer.Message do
       not plain_object?(answer_ui) ->
         request_unsupported_schema(answer_ui)
 
+      Map.get(answer_ui, "schema") == ChoiceGroups.schema() ->
+        ChoiceGroups.validate(answer_ui)
+
       Map.get(answer_ui, "schema") != @actions_schema ->
         # A custom screen (UI/1, or a version this Server does not know) never
         # refuses the message. UI/1 is checked by the single send-time
@@ -205,12 +213,18 @@ defmodule AttentionServer.Message do
         # the plain reply instead.
         :ok
 
-      Map.get(answer_ui, "actions") == [] ->
-        request_needs_controls()
-
       true ->
-        validate_request_actions(answer_ui)
+        validate_request_descriptor(answer_ui)
     end
+  end
+
+  @doc false
+  # The single-question rules for an actions descriptor; grouped choices apply
+  # them to each group.
+  def validate_request_descriptor(answer_ui) do
+    if Map.get(answer_ui, "actions") == [],
+      do: request_needs_controls(),
+      else: validate_request_actions(answer_ui)
   end
 
   @doc false
@@ -266,6 +280,11 @@ defmodule AttentionServer.Message do
       when is_list(actions) ->
         {with_other(message, answer_ui, actions), []}
 
+      %{"schema" => "attention-client.choice-groups/1"} ->
+        if Map.get(message, "message_type", "request") == "request",
+          do: {ChoiceGroups.with_others(message), []},
+          else: {message, []}
+
       _ ->
         # The actions descriptor is validated with the message type; a version
         # this Server does not know is passed through for the client to show or
@@ -313,31 +332,35 @@ defmodule AttentionServer.Message do
   # action, labelled Other. A sender's single text action becomes the Other;
   # a request with none gets the reserved Other action appended. A request
   # without choices (an open question) and every non-request is unchanged.
-  defp with_other(%{"message_type" => "request"} = message, answer_ui, actions) do
+  defp with_other(%{"message_type" => "request"} = message, answer_ui, actions),
+    do: Map.put(message, "answer_ui", Map.put(answer_ui, "actions", actions_with_other(actions)))
+
+  defp with_other(message, _answer_ui, _actions), do: message
+
+  @doc false
+  # The actions of one question with Other applied: appended when there are
+  # choices and no text action, or the single text action relabelled Other.
+  def actions_with_other(actions) do
     choices? = Enum.any?(actions, &choice_action?/1)
 
     case Enum.split_with(actions, &match?(%{"kind" => "text"}, &1)) do
       {[], _} when choices? ->
-        Map.put(message, "answer_ui", Map.put(answer_ui, "actions", actions ++ [@other_action]))
+        actions ++ [@other_action]
 
       {[_text], _} when choices? ->
-        relabelled =
-          Enum.map(actions, fn
-            %{"kind" => "text"} = action -> Map.put(action, "label", @other_action["label"])
-            action -> action
-          end)
-
-        Map.put(message, "answer_ui", Map.put(answer_ui, "actions", relabelled))
+        Enum.map(actions, fn
+          %{"kind" => "text"} = action -> Map.put(action, "label", @other_action["label"])
+          action -> action
+        end)
 
       _ ->
-        message
+        actions
     end
   end
 
-  defp with_other(message, _answer_ui, _actions), do: message
-
-  defp choice_action?(%{"kind" => "value"} = action), do: not seen_action?(action)
-  defp choice_action?(_action), do: false
+  @doc false
+  def choice_action?(%{"kind" => "value"} = action), do: not seen_action?(action)
+  def choice_action?(_action), do: false
 
   @doc """
   Whether `id` names a choice the person may answer with a note: a value

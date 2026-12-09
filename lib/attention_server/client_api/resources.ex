@@ -26,7 +26,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   alias AttentionServer.ClientAPI.Projection
 
-  alias AttentionServer.{BounceDecision, ChatWindow, Conversation, Engine, LargeData, Message, ReplyPriority}
+  alias AttentionServer.{BounceDecision, ChatWindow, ChoiceGroups, Conversation, Engine, LargeData, Message, ReplyPriority}
   alias AttentionServer.Repository.Postgres.LargeText
 
   @viewer "_viewer"
@@ -494,6 +494,9 @@ defmodule AttentionServer.ClientAPI.Resources do
 
       # Round 16: on an answer-screen (UI/1) item the outcome follows the
       # item's schema, not the value's shape.
+      {_, "answer", true, _answer} when is_map_key(terminal, "answer_groups") ->
+        ChoiceGroups.outcome(Map.fetch!(terminal, "answer_groups"))
+
       {_, "answer", true, answer} ->
         if ui1?(record.message),
           do: structured_outcome(terminal, answer),
