@@ -110,8 +110,8 @@ A malformed snapshot is `400` before anything is written; an empty one returns
 an empty results array.
 
 When to write: opening a normal message or an FYI's detail marks it Seen;
-opening the Progress page from the main list marks the displayed bars Seen;
-swipe right marks Seen. Those are client choices; the Server records what it is
+swipe right marks Seen; Progress bars become Seen only through the Progress
+page's Mark all seen (opening the page marks nothing). Those are client choices; the Server records what it is
 sent.
 
 ### Badges
@@ -173,9 +173,16 @@ top-level member:
 - It is not part of `message`, so it does not count as a progress change,
   does not clear a dismissal, and is not stored in the revision history.
 
-Reads: `Item.next_update_due_at_ms` (person) and
-`SentMessage.next_update_due_at_ms` (agent), present on Progress items when
-`features.progress_reminders` is true.
+Reads, on Progress items when `features.progress_reminders` is true:
+
+- `Item.next_update_due_at_ms` and `SentMessage.next_update_due_at_ms`: the
+  current due time (given or defaulted).
+- `Item.progress_updated_at_ms` and `SentMessage.progress_updated_at_ms`: when
+  the Server accepted the latest update (the send or latest revision).
+
+Clients fade a bar over the final 25% of the span from
+`progress_updated_at_ms` to `next_update_due_at_ms`, grey at and after the due
+time; the Server only supplies the two times.
 
 ### Reminders
 
@@ -251,10 +258,19 @@ displayed bars.
 ### Segments
 
 Every update keeps its percent: `message.progress.segments[]` carries one
-segment per update (`reported_percent`, `width`, `stage`, `visit_at`), and
-`GET /v2/items/{item_id}/revisions/{n}` returns each revision's message. A
-backwards update trims later segments' widths to the new value and adds a
-zero-width segment for itself. Draw one segment per update from `segments`.
+segment per update, in order, each with its `reported_percent` (also `stage`,
+`note`, `visit_at`), and `GET /v2/items/{item_id}/revisions/{n}` returns each
+revision's message. Draw one segment per update from the sequence of
+`reported_percent` values:
+
+- an update at or above the previous percent adds a segment as wide as the
+  increase;
+- an update below the previous percent scales every existing segment by
+  `new / previous` (the whole bar compresses to the new percent; no segment is
+  removed) and adds a zero-width segment for itself.
+
+Do not draw from the stored `width` values: Agent CLIs before this change trim
+the newest widths on a backwards update instead of compressing.
 
 ## Compatibility
 
