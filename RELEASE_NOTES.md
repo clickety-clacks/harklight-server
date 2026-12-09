@@ -1,4 +1,8 @@
-# Harklight Server (next release)
+# Harklight Server v0.2.48
+
+Each Server now gives its notifications its own collapse id. On a phone signed
+in to accounts on more than one Server, one Server's notification no longer
+replaces another's, so notifications from every account show.
 
 A Hosted account whose only agent is connected through the Harklight connector
 now counts as having an agent, so the inbox no longer asks it to connect its
