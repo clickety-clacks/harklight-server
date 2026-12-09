@@ -306,7 +306,8 @@ defmodule AttentionServer.PushDispatcher.Worker do
     # The linked task owns the passive Mint connection. Stop it before handing
     # the serial dispatch lane to the next claim.
     started_at = System.monotonic_time(:millisecond)
-    task = Task.async(fn -> state.apns_send.(state.apns, claim, state.cached_token) end)
+    push = AttentionServer.ApiVersions.push(Map.get(claim, :api_version), claim)
+    task = Task.async(fn -> state.apns_send.(state.apns, push, state.cached_token) end)
 
     {result, outcome} =
       case Task.yield(task, state.attempt_timeout_ms) do

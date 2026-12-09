@@ -741,6 +741,69 @@ defmodule AttentionServer.APNSPushTest do
     assert status["push"]["state"] == "ready"
   end
 
+  test "a push is shaped for the API version its binding's registering build declared", ctx do
+    %{certs: certs, dir: dir} = ctx
+    store_path = Path.join(dir, "relay.sqlite3")
+
+    {:ok, first_server} =
+      Server.start_link(server_options(certs, store_path) ++ [apns: apns_options(ctx)])
+
+    Process.unlink(first_server)
+    on_exit(fn -> if Process.alive?(first_server), do: Supervisor.stop(first_server) end)
+    assert :ok = Supervisor.terminate_child(first_server, :push_dispatcher)
+
+    relay = Server.relay(first_server)
+    assert :ok = Relay.setup_person(relay, "person-a")
+
+    assert {:ok, a1_key} =
+             Relay.setup_device_certificate(relay, "person-a", TLSFixtures.certificate_der!(certs, "a1"))
+
+    assert {:ok, _a2_key} =
+             Relay.setup_device_certificate(relay, "person-a", TLSFixtures.certificate_der!(certs, "a2"))
+
+    assert :ok = Relay.setup_sender(relay, a1_key, "app:test")
+
+    # A build declaring 2026-12-10 is older than the test build's test-only
+    # change (2099-01-01), so its request is read through that change too.
+    registered =
+      v2(
+        first_server,
+        certs,
+        "a2",
+        "PUT",
+        "/v2/devices/me/push",
+        %{"api_version_test_token" => @device_token, "environment" => "sandbox", "revision" => 1},
+        [{"idempotency-key", op(1)}, {"harklight-api-version", "2026-12-10"}]
+      )
+
+    assert registered.status == 200, registered.body
+
+    # Kept under a string key, so an older Server can still open the store.
+    assert [binding] = Map.values(:sys.get_state(relay).store.engine.push_bindings)
+    assert binding["api_version"] == "2026-12-10"
+    refute Map.has_key?(binding, :api_version)
+
+    accept_test_delivery(relay, a1_key, 3, "versioned-push", %{
+      "display_name" => "api-version-test",
+      "body" => "current body"
+    })
+
+    assert :ok = Supervisor.stop(first_server)
+    make_queued_push_eligible(store_path)
+
+    {:ok, server} = Server.start_link(server_options(certs, store_path) ++ [apns: apns_options(ctx)])
+    Process.unlink(server)
+    on_exit(fn -> if Process.alive?(server), do: Supervisor.stop(server) end)
+
+    assert_receive {:apns_request, "POST", _path, _headers, body}, 12_000
+    assert {:ok, payload} = JSON.decode_line(body <> "\n")
+
+    assert payload["aps"]["alert"] == %{
+             "title" => "api-version-test",
+             "body" => "shaped for an older build"
+           }
+  end
+
   test "authenticated token registration survives restart and alerts with sender identity and locator",
        ctx do
     %{certs: certs, dir: dir, key_path: key_path, provider_port: provider_port} = ctx

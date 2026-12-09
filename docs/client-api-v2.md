@@ -52,6 +52,36 @@ It is the only client protocol in Server 0.2.x.
 | `If-Match` | request | Required on `PUT /v2/settings/priority-levels` and `PUT /v2/settings/alerts`. A mismatch answers `412 precondition_failed`. |
 | `Retry-After` | response | Seconds. On every `503`. |
 | `Last-Event-ID` | request | On the feed. Takes precedence over `?after`. |
+| `Harklight-Api-Version` | request | Optional. The dated API version this client build speaks, `YYYY-MM-DD` (§2.1). Where a header cannot be set, `?api_version=` carries the same value; the header wins. |
+| `Harklight-Api-Version` | response | Every response. The version applied to the request (§2.1). |
+
+## 2.1 Versions
+
+The API has dated versions (docs/api-versions.md has the rules, the naming
+rule and the changelog).
+
+- A client build sends one version, fixed when the build is made, on every
+  request: `Harklight-Api-Version: 2026-12-10`, or `?api_version=2026-12-10` on
+  an `EventSource` URL. A stream keeps the version of the request that opened
+  it.
+- The Server applies the newest version it has that is not later than the
+  date sent. No value, an unreadable value or a date before the baseline
+  `2026-12-09` means the baseline; a date later than every version means the
+  newest. A version is never refused.
+- Every response carries `Harklight-Api-Version` with the version applied, and
+  `GET /v2/me` carries `api` (§3 `Me`). A response without the header came
+  from a Server that predates versioning: read it as the baseline.
+- Replies, feed batches and events, and pushes are shaped for the version
+  applied. A push is shaped for the version declared on the request that
+  registered the device (`PUT /v2/devices/me/push`).
+- This document describes the newest version. Where a member, path or token
+  differs in an earlier version, the change that introduced it says so.
+- `Harklight-Features` tokens keep working in every version.
+
+| Version | Change |
+|---|---|
+| `2026-12-09` | Baseline. |
+| `2026-12-10` | Unknown content is shown as a placeholder. Clients at or after it show a message type, answer format or entry kind they do not recognise as "Can't show this message. Please update Harklight." Nothing on the wire changes. |
 
 ## 3. Resources
 
@@ -334,6 +364,16 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
             "person_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled person's ID carried in a push." },
             "device_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled device's ID carried in a push. Present only for device principals." },
             "connection_name": { "type": "string", "description": "The connection's own name: its current Connections label, which is also the via.label on what it sends. Present only for an enrolled device or agent connection that has a label. A client may use it as its default sender label." }
+          }
+        },
+        "api": {
+          "type": "object",
+          "description": "The client API versions (§2.1). Absent from Servers that predate versioning.",
+          "required": ["version", "oldest", "newest"],
+          "properties": {
+            "version": { "type": "string", "description": "The version applied to this request, YYYY-MM-DD" },
+            "oldest": { "type": "string", "description": "The oldest version this Server serves" },
+            "newest": { "type": "string", "description": "The newest version this Server serves" }
           }
         },
         "sender_names": { "type": "array", "items": { "type": "string" }, "description": "Retired, kept only for Agent CLI setup up to 0.2.14: an agent connection's stored grants, otherwise [\"app:agent/\"]; empty for other connections. The Server attaches no meaning to it; new clients do not read it." },
@@ -864,7 +904,10 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 - **`PUT /v2/devices/me/push`** is supported when the Server has Apple push
   keys or a [push relay URL](push-relay.md) configured. Both transports use
   the same registration request and response. Without either configuration,
-  registration answers `400 unsupported`.
+  registration answers `400 unsupported`. The binding keeps the
+  `Harklight-Api-Version` declared on the registering request, and pushes to
+  the device are shaped for it (§2.1). A build whose version changes registers
+  again at the next `revision`.
 - **`DELETE /v2/devices/me/push`** answers `200` with `WriteResult` carrying
   `settings`.
 - A keyed push PUT or DELETE replays its original response for that device,

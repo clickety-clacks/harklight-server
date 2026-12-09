@@ -505,7 +505,12 @@ defmodule AttentionServer.ClientAPI.Writes do
          {:ok, revision} <- push_revision(body),
          {:ok, features} <- push_features(body),
          {:ok, badge} <- push_badge(body) do
-      respond(conn, push(ctx.relay, ctx.principal, token, environment, revision, key, features, badge))
+      api_version = AttentionServer.ApiVersions.declared(conn)
+
+      respond(
+        conn,
+        push(ctx.relay, ctx.principal, token, environment, revision, key, features, badge, api_version)
+      )
     else
       {:error, token, field, conn} -> Errors.send_error(conn, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
@@ -728,15 +733,19 @@ defmodule AttentionServer.ClientAPI.Writes do
     push(relay, who, token, environment, revision, idempotency_key, nil)
   end
 
-  def push(relay, who, token, environment, revision, idempotency_key, features, badge \\ nil) do
+  # `api_version` is the version the registering build declared (nil when it
+  # declared none); the binding keeps it so pushes match that build.
+  def push(relay, who, token, environment, revision, idempotency_key, features, badge \\ nil, api_version \\ nil) do
     body = %{
       "token" => token, "environment" => environment, "revision" => revision,
       "receipt_version" => @push_receipt_version
     }
     body = if is_nil(features), do: body, else: Map.put(body, "features", features)
     body = if is_nil(badge), do: body, else: Map.put(body, "badge", badge)
+    body = if is_nil(api_version), do: body, else: Map.put(body, "api_version", api_version)
+    operation = {:push, token, environment, revision, features, badge, api_version}
 
-    write(relay, who, idempotency_key, {:push, token, environment, revision, features, badge}, %{
+    write(relay, who, idempotency_key, operation, %{
       method: "PUT",
       path: ["devices", "me", "push"],
       body: body
@@ -1568,10 +1577,10 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   defp precondition(_state, _who, _principal, _operation), do: :ok
 
-  defp shared_push?({:push, _, _, _, features, _}) when is_list(features), do: "shared_messages" in features
+  defp shared_push?({:push, _, _, _, features, _, _}) when is_list(features), do: "shared_messages" in features
   defp shared_push?(_operation), do: false
 
-  defp group_push?({:push, _, _, _, features, _}) when is_list(features), do: "groups" in features
+  defp group_push?({:push, _, _, _, features, _, _}) when is_list(features), do: "groups" in features
   defp group_push?(_operation), do: false
 
   @doc false
@@ -1675,7 +1684,7 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   # PUT is idempotent: the same binding at the same revision is an unchanged
   # success, so a retry after a lost response is not a stale 412.
-  defp frame(engine, principal, key, {:push, token, environment, revision, _features, badge} = operation) do
+  defp frame(engine, principal, key, {:push, token, environment, revision, _features, badge, api_version} = operation) do
     shared? = shared_push?(operation)
     groups? = group_push?(operation)
     unviewed? = badge == "unviewed"
@@ -1685,12 +1694,13 @@ defmodule AttentionServer.ClientAPI.Writes do
         if address == String.downcase(token) and profile_id == "harklight-" <> environment and
              Map.get(binding, :shared_messages, false) == shared? and
              Map.get(binding, :groups, false) == groups? and
-             (Map.get(binding, :badge) == "unviewed") == unviewed?,
+             (Map.get(binding, :badge) == "unviewed") == unviewed? and
+             Map.get(binding, "api_version") == api_version,
           do: {:ok, :unchanged},
-          else: push_frame(key, token, environment, revision, shared?, groups?, unviewed?)
+          else: push_frame(key, token, environment, revision, shared?, groups?, unviewed?, api_version)
 
       _ ->
-        push_frame(key, token, environment, revision, shared?, groups?, unviewed?)
+        push_frame(key, token, environment, revision, shared?, groups?, unviewed?, api_version)
     end
   end
 
@@ -1713,7 +1723,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     if is_binary(Map.get(record, :session_handle)), do: :ok, else: {:error, :unsupported}
   end
 
-  defp push_frame(key, token, environment, revision, shared?, groups?, unviewed?) do
+  defp push_frame(key, token, environment, revision, shared?, groups?, unviewed?, api_version) do
     frame = %{
       "type" => "push_register",
       "op_id" => op_id(key),
@@ -1724,6 +1734,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     }
     frame = if shared?, do: Map.put(frame, :shared_messages, true), else: frame
     frame = if unviewed?, do: Map.put(frame, :badge, "unviewed"), else: frame
+    frame = if is_nil(api_version), do: frame, else: Map.put(frame, :api_version, api_version)
     {:ok, if(groups?, do: Map.put(frame, :groups, true), else: frame)}
   end
 
@@ -2238,12 +2249,15 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp json_body(conn) do
     case read_body(conn, length: @max_body_bytes) do
       {:ok, "", conn} ->
-        {:ok, %{}, conn}
+        {:ok, AttentionServer.ApiVersions.request(conn, %{}), conn}
 
       {:ok, raw, conn} ->
         case JSON.decode_line(raw <> "\n") do
-          {:ok, body} when is_map(body) and not is_struct(body) -> {:ok, body, conn}
-          _ -> {:error, "invalid_field", nil, conn}
+          {:ok, body} when is_map(body) and not is_struct(body) ->
+            {:ok, AttentionServer.ApiVersions.request(conn, body), conn}
+
+          _ ->
+            {:error, "invalid_field", nil, conn}
         end
 
       {:more, _partial, conn} ->
@@ -2262,11 +2276,11 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   def respond(conn, {:ok, status, {:encoded_json, body}, true}),
-    do: conn |> replayed(true) |> Errors.send_encoded_json(status, body)
+    do: conn |> replayed(true) |> Errors.send_stored_json(status, body)
 
   def respond(conn, {:ok, status, {:encoded_json_ref, ref}, replayed?}) do
     case Projection.capture(fn ->
-           conn |> replayed(replayed?) |> Errors.send_encoded_json_ref(status, ref)
+           conn |> replayed(replayed?) |> Errors.send_stored_json_ref(status, ref)
          end) do
       {:error, %Projection{} = fault} -> Errors.projection_error(conn, fault)
       response -> response

@@ -116,7 +116,7 @@ defmodule AttentionServer.ClientAPI.Errors do
 
     conn
     |> assign(:client_api_error, token)
-    |> send_encoded_json(status, JSON.encode!(body))
+    |> send_encoded_json(status, JSON.encode!(AttentionServer.ApiVersions.reply(conn, body)))
   end
 
   @doc false
@@ -138,8 +138,13 @@ defmodule AttentionServer.ClientAPI.Errors do
 
   @doc "Send a JSON body with `status`."
   @spec send_json(Plug.Conn.t(), pos_integer(), map()) :: Plug.Conn.t()
-  def send_json(conn, status, body) when is_map(body) do
-    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
+  def send_json(conn, status, body) when is_map(body),
+    do: send_replied_json(conn, status, AttentionServer.ApiVersions.reply(conn, body))
+
+  @doc false
+  # Send a body that has already been through `ApiVersions.reply/2`, for a
+  # caller that needed the client's shape first (an ETag over the sent bytes).
+  def send_replied_json(conn, status, body) when is_map(body) do
     encoded = Projection.run(Projection.response_key(body), fn -> JSON.encode!(body) end)
     send_encoded_json(conn, status, encoded)
   end
@@ -162,6 +167,27 @@ defmodule AttentionServer.ClientAPI.Errors do
   end
 
   @doc false
+  # A stored reply to a repeated write, replayed through `ApiVersions.reply/2`
+  # like any other reply. Bytes that are not a JSON object are sent as stored.
+  def send_stored_json(conn, status, encoded) when is_binary(encoded) do
+    case JSON.decode_line(encoded <> "\n") do
+      {:ok, body} when is_map(body) and not is_struct(body) -> send_json(conn, status, body)
+      _ -> send_encoded_json(conn, status, encoded)
+    end
+  end
+
+  @doc false
+  # The same for a stored reply kept as large text.
+  def send_stored_json_ref(conn, status, ref) do
+    encoded = ref |> LargeText.raw_stream() |> Enum.to_list() |> IO.iodata_to_binary()
+
+    case JSON.decode_line(encoded <> "\n") do
+      {:ok, body} when is_map(body) and not is_struct(body) -> send_streamed_json(conn, status, body)
+      _ -> send_encoded_json_ref(conn, status, ref)
+    end
+  end
+
+  @doc false
   def send_encoded_json_ref(conn, status, ref) do
     write = fn file ->
       ref
@@ -177,7 +203,7 @@ defmodule AttentionServer.ClientAPI.Errors do
   # exists only while the caller's callback runs.
   def with_streamed_json(conn, body, use_file)
       when is_map(body) and is_function(use_file, 2) do
-    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
+    body = AttentionServer.ApiVersions.reply(conn, body)
     key = Projection.response_key(body)
 
     write = fn file ->

@@ -345,8 +345,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         raw = if raw == "", do: "{}", else: raw
 
         case JSON.decode_line_for_ui1_admission(raw <> "\n") do
-          {:ok, body} when is_map(body) and not is_struct(body) -> {:ok, body, conn}
-          _ -> {:error, "invalid_field", nil, conn}
+          {:ok, body} when is_map(body) and not is_struct(body) ->
+            {:ok, AttentionServer.ApiVersions.request(conn, body), conn}
+
+          _ ->
+            {:error, "invalid_field", nil, conn}
         end
 
       {:more, chunk, conn} ->
