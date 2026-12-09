@@ -30,6 +30,9 @@ paths = [
   "lib/mix/tasks/attention.owner.ex",
   "priv/dashboard/**",
   "priv/harklight-production-agent-ca.pem",
+  "priv/harklight-web/**",
+  "priv/static/**",
+  "lib/attention_server/tool_endpoint.ex",
 ]
 major = true
 
@@ -55,6 +58,12 @@ paths = [
   "lib/attention_server/client_api/agent_resources.ex",
   "lib/attention_server/client_api/agent_reads.ex",
   "lib/attention_server/client_api/progress_kind.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
 ]
 
 [areas.answer]
@@ -76,6 +85,17 @@ paths = [
   "lib/attention_server/shared_answers.ex",
   "lib/attention_server/client_api/writes.ex",
   "lib/attention_server/client_api/bulk_seen.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
+  "lib/attention_server/headless_device.ex",
+  "lib/attention_server/headless_v2_write.ex",
 ]
 
 [areas.chat]
@@ -100,6 +120,15 @@ paths = [
   "lib/attention_server/client_api/writes.ex",
   "lib/attention_server/client_api/agent_writes.ex",
   "lib/attention_server/client_api/shared_chat.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
 ]
 
 [areas.feed]
@@ -132,6 +161,15 @@ paths = [
   "lib/attention_server/client_api/feed_shutdown.ex",
   "lib/attention_server/client_api/feed_stream.ex",
   "lib/attention_server/client_api/shared_continuation.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
 ]
 
 [areas.files]
@@ -154,6 +192,15 @@ paths = [
   "lib/attention_server/client_api/shared_attachments.ex",
   "lib/attention_server/client_api/agent_writes.ex",
   "lib/attention_server/client_api/writes.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
 ]
 
 [areas.inbox]
@@ -179,6 +226,18 @@ paths = [
   "lib/attention_server/client_api/people_profiles.ex",
   "lib/attention_server/client_api/shared_reads.ex",
   "lib/attention_server/client_api/bulk_seen.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
+  "lib/attention_server/placement.ex",
+  "lib/attention_server/bounce_decision.ex",
+  "lib/attention_server/headless_device.ex",
 ]
 
 [areas.fyi-progress]
@@ -199,6 +258,15 @@ paths = [
   "lib/attention_server/client_api/progress_kind.ex",
   "lib/attention_server/client_api/bulk_seen.ex",
   "lib/attention_server/client_api/agent_writes.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
 ]
 
 [areas.focus-priority]
@@ -226,6 +294,16 @@ paths = [
   "lib/attention_server/agent_api/advisories.ex",
   "lib/attention_server/client_api/focus.ex",
   "lib/attention_server/client_api/agent_show.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
+  "lib/attention_server/placement.ex",
 ]
 
 [areas.push]
@@ -248,6 +326,13 @@ paths = [
   "lib/attention_server/push_*.ex",
   "lib/attention_server/shared_push.ex",
   "lib/attention_server/shared_reminders.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
 ]
 
 [areas.shared-groups]
@@ -269,13 +354,22 @@ paths = [
   "lib/attention_server/shared_*.ex",
   "lib/attention_server/client_api/group_routes.ex",
   "lib/attention_server/client_api/shared_*.ex",
+  "lib/attention_server/message.ex",
+  "lib/attention_server/store.ex",
+  "lib/attention_server/store/**",
+  "lib/attention_server/repository/command.ex",
+  "lib/attention_server/repository/committed_read.ex",
+  "lib/attention_server/repository/agent_items.ex",
+  "lib/attention_server/repository/recipient_items.ex",
+  "priv/harklight-web/**",
+  "priv/static/**",
+  "lib/attention_server/hosted_requests.ex",
 ]
 
 [areas.mcp]
 paths = [
   "lib/attention_server/connector_grants.ex",
   "lib/attention_server/hosted_requests.ex",
-  "lib/attention_server/tool_endpoint.ex",
 ]
 
 [areas.hosted-account]
@@ -318,7 +412,6 @@ paths = [
   "lib/attention_server.ex",
   "lib/attention_server/application.ex",
   "lib/attention_server/server.ex",
-  "lib/attention_server/placement.ex",
   "lib/attention_server/diagnostics.ex",
   "lib/attention_server/cli.ex",
   "lib/attention_server/cli/operator.ex",
@@ -339,11 +432,23 @@ paths = [
 ]
 major = true
 
-# The wire contract.
+# The wire contract, the change feed, push and Hosted account rules.
 [major]
 paths = [
   "docs/client-api-v2.md",
   "docs/mcp-tools.json",
+  "lib/attention_server/change_log.ex",
+  "lib/attention_server/change_log/**",
+  "lib/attention_server/agent_change_log.ex",
+  "lib/attention_server/http2_feed_handler.ex",
+  "lib/attention_server/agent_api/feed*.ex",
+  "lib/attention_server/client_api/feed*.ex",
+  "lib/attention_server/apns.ex",
+  "lib/attention_server/apns/**",
+  "lib/attention_server/push_*.ex",
+  "lib/attention_server/shared_push.ex",
+  "lib/attention_server/hosted_http.ex",
+  "lib/attention_server/hosted_requests.ex",
 ]
 
 [ignore]
@@ -360,4 +465,5 @@ paths = [
   "lib/attention_server/commit_profile.ex",
   "scripts/relay-memory.exs",
   ".github/workflows/server-ci.yml",
+  "e2e/areas.toml",
 ]
