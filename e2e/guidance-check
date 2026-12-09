@@ -53,8 +53,10 @@ changed = git("diff", "--no-renames", "--name-only", base, "HEAD").splitlines()
 with open(os.path.join(root, "e2e", "areas.toml"), "rb") as f:
     area = tomllib.load(f)["areas"]["guidance"]
 
-agent_facing = matching(changed, area["paths"])
-if agent_facing and not matching(changed, area["guidance"]):
+# A path in both lists counts as guidance.
+guidance = matching(changed, area["guidance"])
+agent_facing = [p for p in matching(changed, area["paths"]) if p not in guidance]
+if agent_facing and not guidance:
     print(f"Agent-facing code changed without guidance: update the guidance ([areas.guidance] in "
           f"e2e/areas.toml) if needed, and at minimum bump the date in {DATE_FILE} (last line). "
           f"Compared with {base[:12]}. Agent-facing files: {', '.join(agent_facing)}")

@@ -433,14 +433,17 @@ paths = [
 ]
 major = true
 
-# The wire contract, the change feed, push and Hosted account rules.
 [areas.guidance]
 # The guidance check (e2e/guidance-check), run by the harklight-e2e `guidance`
 # leg. Agent-facing Server code and the guidance agents read about it change
 # together. `paths` is the agent-facing code; `guidance` is the guidance. A
 # change to `paths` with no change to `guidance` fails the check. Bumping the
-# date in guidance-last-updated.txt counts as a guidance change.
+# date in guidance-last-updated.txt counts as a guidance change. A path in
+# both lists counts as guidance; the date file and the check itself are in
+# both so that changing them selects only this area.
 paths = [
+  "guidance-last-updated.txt",
+  "e2e/guidance-check",
   "lib/attention_server/agent_api/**",
   "lib/attention_server/cli.ex",
   "lib/attention_server/cli/**",
@@ -449,9 +452,11 @@ paths = [
 ]
 guidance = [
   "guidance-last-updated.txt",
+  "e2e/guidance-check",
   "skills/**",
 ]
 
+# The wire contract, the change feed, push and Hosted account rules.
 [major]
 paths = [
   "docs/client-api-v2.md",
@@ -474,7 +479,8 @@ paths = [
 [ignore]
 paths = [
   "**/*.md",
-  "docs/**",
+  # docs/** is not ignored: docs/mcp-tools.json selects the guidance area, and
+  # the rest of docs/ is Markdown, ignored above.
   "test/**",
   "support/**",
   "examples/**",
