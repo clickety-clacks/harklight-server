@@ -422,7 +422,7 @@ defmodule AttentionServer.APNSPushTest do
     {outcome, _} = APNS.send(config, claim, nil)
     assert outcome.state == "provider_accepted"
     assert_receive {:apns_request, "POST", _path, headers, body}, 12_000
-    assert {"apns-collapse-id", "attention-chat-sync"} in headers
+    assert {"apns-collapse-id", "attention-chat-sync-" <> @test_server} in headers
     assert byte_size(body) <= 4_096
     assert {:ok, payload} = JSON.decode_line(body <> "\n")
     assert payload["attention"]["server"] == @test_server
@@ -437,7 +437,7 @@ defmodule AttentionServer.APNSPushTest do
     {outcome, _} = APNS.send(config, ordinary, nil)
     assert outcome.state == "provider_accepted"
     assert_receive {:apns_request, "POST", _path, headers, body}, 12_000
-    assert {"apns-collapse-id", "attention-sync"} in headers
+    assert {"apns-collapse-id", "attention-sync-" <> @test_server} in headers
     assert {:ok, payload} = JSON.decode_line(body <> "\n")
     assert payload["attention"]["server"] == @test_server
     assert payload["attention"]["locator"] == ordinary.locator
@@ -859,7 +859,7 @@ defmodule AttentionServer.APNSPushTest do
     assert headers["apns-topic"] == "co.clicketyclacks.Harklight"
     assert headers["apns-push-type"] == "alert"
     assert headers["apns-priority"] == "10"
-    assert headers["apns-collapse-id"] == "attention-sync"
+    assert headers["apns-collapse-id"] =~ ~r/\Aattention-sync-[0-9a-f]{32}\z/
     assert String.starts_with?(headers["authorization"], "bearer ")
     assert {:ok, payload} = JSON.decode_line(body <> "\n")
 
@@ -965,7 +965,7 @@ defmodule AttentionServer.APNSPushTest do
     quiet_headers = Map.new(quiet_headers)
     assert quiet_headers["apns-push-type"] == "alert"
     assert quiet_headers["apns-priority"] == "10"
-    assert quiet_headers["apns-collapse-id"] == "attention-terminal-sync"
+    assert quiet_headers["apns-collapse-id"] =~ ~r/\Aattention-terminal-sync-[0-9a-f]{32}\z/
     assert {:ok, quiet_payload} = JSON.decode_line(quiet_body <> "\n")
 
     assert quiet_payload == %{
@@ -1697,7 +1697,7 @@ defmodule AttentionServer.APNSPushTest do
       expected_collapse =
         if options["kind"] == "background", do: "attention-terminal-sync", else: "attention-sync"
 
-      assert request_headers["apns-collapse-id"] == expected_collapse
+      assert String.starts_with?(request_headers["apns-collapse-id"], expected_collapse <> "-")
 
       assert {:ok, %{"aps" => aps, "attention" => %{"server" => @test_server}}} =
                JSON.decode_line(body <> "\n")
