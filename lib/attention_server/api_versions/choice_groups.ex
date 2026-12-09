@@ -26,7 +26,8 @@ defmodule AttentionServer.ApiVersions.ChoiceGroups do
   # 409 already_answered on a shared item carries the person's terminal.
   def older(:error, error), do: without_groups(error, "answer")
 
-  # The reply to a person's shared answer carries the sender's view of it.
+  # The agent's reply when it acts on one person's answer to its shared message
+  # (shared_chat.ex result/3 with answer_id) carries that answer's terminal.
   def older(:answer_result, result), do: without_groups(result, "outcome")
 
   def older(_kind, resource), do: resource
