@@ -19,9 +19,10 @@ error tells the agent to send each question as its own message.
 A grouped request carries a new `answer_ui` schema,
 `attention-client.choice-groups/1`. It is a separate schema rather than new
 members inside `attention-client.actions/1`, so a client that does not know
-it treats it as an answer screen it cannot show, exactly as it treats any
-unknown schema today (it offers the plain written reply), and never misreads
-it as a single question.
+it treats it as an answer screen it cannot show and never misreads it as a
+single question. A Server without grouped choices stores and delivers it
+unchanged, as it does any `answer_ui` schema it does not know (§9.2 of
+client-api-v2.md); a Server with grouped choices checks it as below.
 
 ```json
 {
@@ -117,8 +118,12 @@ action, its Other. Clients show it as the group's last choice, labelled Other.
 
 Revision, inheritance and immutability follow today's `answer_ui` rules. A
 revision may change a grouped request to a single-question request or the
-reverse; the device check in §4 applies to a revision that carries the
-grouped schema.
+reverse. The device check in §4 applies only to a send or revision whose
+body carries the grouped schema; a revision that leaves `answer_ui` out is
+not checked again.
+
+A `default` answer on a grouped request names no group's choice, so it is
+handled exactly as a default whose value matches no choice is today.
 
 ## 2. How the person answers
 
@@ -235,7 +240,10 @@ Where it appears:
   `terminal.answer` is an object keyed by group id; each value is what that
   group stored, as today's single answer does: the picked action's `value`,
   or the Other text. Notes are never in the raw answer; they are in
-  `terminal.outcome`.
+  `terminal.outcome`. Each group's outcome is recorded when the person
+  answers, from what they sent for that group (a `choice` or the Other
+  `comment`); it is never inferred from the raw value, so an Other text that
+  equals a choice's value still reads as `reply`.
 
   ```json
   { "day": "tue", "place": "The library meeting room" }
@@ -257,46 +265,53 @@ A written answer to the whole message reads as `reply`, and no comment as
 
 ### 4.1 The version
 
-Grouped choices is an API version, following Harklight's API versioning
-design (§4.6): the version is named by the date
-its Server change merges to `main`, written here as `CHOICE_GROUPS`. A client
-build that can show and answer grouped choices declares a version at or after
-`CHOICE_GROUPS` with `Harklight-Api-Version` (or `api_version=` on an
-`EventSource` URL). A client that declares nothing, or an earlier version,
-cannot.
+Grouped choices is a dated API version (see §4.6). Its name is the date
+its version change merges to `main`; until then this document writes it as
+`CHOICE_GROUPS`, and the commit that merges the version change replaces it
+here with the real date. A client build that can show and answer grouped
+choices declares a version at or after `CHOICE_GROUPS` with
+`Harklight-Api-Version` (or `api_version=` on an `EventSource` URL). A
+declared version covers every version change up to it, so a client moves its
+pin only once it handles all of them. A client that declares nothing, or an
+earlier version, cannot show grouped choices.
 
 ### 4.2 What the Server records
 
 For each person device (app enrollment) and each browser session, the Server
 records the API version it last declared and when it last contacted the
-Server. A device or browser counts as **recently used** when it contacted the
-Server within the last 30 days.
+Server. A device or browser that declares nothing is recorded at the baseline
+version. A device or browser counts as **recently used** when it contacted
+the Server within the last 30 days. Agent and connector connections are not
+counted. A device or browser that has not contacted the Server since the
+record began is not counted until it does; an app keeps a live feed open, so
+an active device is recorded as soon as it reconnects.
 
 ### 4.3 The send check
 
 When an agent sends or revises a message whose `answer_ui` is
 `attention-client.choice-groups/1`, the Server checks every recently used
 device and browser of the person it goes to (of each recipient, on shared and
-group sends). If any declared a version before `CHOICE_GROUPS`, nothing is
+group sends). If any of them last declared a version before
+`CHOICE_GROUPS`, including one that never declared a version, nothing is
 stored and the request is refused:
 
 ```json
 {
-  "error": "invalid_field",
+  "error": "unsupported",
   "field": "answer_ui",
-  "reason": "choice_groups_unsupported",
+  "reason": "grouped_choices_unsupported",
   "message": "A device or browser this person has used recently cannot show grouped questions. Send each question as its own request message instead.",
   "retryable": false,
   "request_id": "..."
 }
 ```
 
-Status `400`. The token is the existing `invalid_field`, so every shipped
-client already handles it. On shared and group sends the message says
+Status `400`, with the existing `unsupported` token. On shared and group
+sends the message says
 "someone this message goes to" instead of "this person". A person with no
 recently used device or browser does not cause a refusal.
 
-Agents: on `reason: "choice_groups_unsupported"`, send each group as its own
+Agents: on `reason: "grouped_choices_unsupported"`, send each group as its own
 request message with its question as the title or body and its choices as
 the choices. The same send is refused again until that person's devices are
 updated.
@@ -304,14 +319,14 @@ updated.
 ### 4.4 Clients on an older version
 
 Everything about how the API looked before `CHOICE_GROUPS` lives in the
-version change `api_versions/choice_groups.ex`, as the versioning design
-requires (design §4.4); handlers and renderers speak only the newest shape.
+version change `api_versions/choice_groups.ex`. As for every version change,
+handlers and renderers speak only the newest shape; the older shape exists
+only in that file.
 For a client that declares a version before `CHOICE_GROUPS`:
 
 - an outcome of kind `groups` is omitted: `Item.terminal.answer` and the agent
   `terminal.outcome` are absent, so the item still reads as answered (the
   raw keyed `terminal.answer` is unchanged);
-- `features.choice_groups` is absent from `/v2/me`;
 - the message content, including the grouped `answer_ui`, is passed through
   unchanged, as all sender content is.
 
@@ -323,17 +338,19 @@ and `message` changes.
 
 `features.choice_groups: true` means this Server admits
 `attention-client.choice-groups/1`, accepts `groups` answers, serves the
-`groups` outcome and performs the send check. Agent tools send grouped
-choices only when it is true; against a Server without it they refuse
-locally with the same split-your-questions message, because an older Server
-would store the screen without checking the person's devices. App and Web
+`groups` outcome and performs the send check. The Server advertises it only
+once the send check is live. Agent tools send grouped choices only when it is
+true: an older Server would store the screen unchanged without checking the
+person's devices, so against it they give the same split-your-questions
+advice instead of sending. App and Web
 show and answer grouped choices whenever the item carries the schema.
 
 ### 4.6 Dependencies
 
 The version declaration (`Harklight-Api-Version`), the per-device record in
-§4.2 and the version change in §4.4 use the groundwork of the Harklight API
-versioning design (Server steps S1 and S2). Until that groundwork is built,
+§4.2 and the version change in §4.4 use the Server's API versioning
+groundwork: a gate that reads each request's declared version, and the
+per-connection record. Until that groundwork is built,
 the schema, answers and outcomes in §1 to §3 can be implemented and tested;
 the send check and the older-version view land with the groundwork.
 
@@ -353,5 +370,5 @@ descriptions:
   question and its choices; Harklight adds Other to each group;
 - the person answers every group before submitting, and the answer has one
   entry per group;
-- if the send is refused with `choice_groups_unsupported`, send each question
+- if the send is refused with `grouped_choices_unsupported`, send each question
   as its own request message.

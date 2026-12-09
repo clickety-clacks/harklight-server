@@ -568,7 +568,8 @@ show the label alone. Push payloads carry the sender label only.
   Server admits `attention-client.choice-groups/1` requests, adds Other to
   each group, accepts a `groups` answer, serves the `groups` outcome and
   refuses a grouped send when a recently used device of the person cannot
-  show it. Agent tools send grouped choices only when it is true.
+  show it. It is true only once that check is live. Agent tools send grouped
+  choices only when it is true.
 
 - **`GET /v2/me` features: `ui1_selections`.** `ui1_selections: true`
   means the Server accepts `selections` with a UI/1 `result` answer and
@@ -786,8 +787,8 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   `attention-client.choice-groups/1` schema. Each group follows the Choices
   and Other rules above. The person answers every group with one `groups`
   answer; the outcome is kind `groups`, one choice or reply outcome per
-  group. The Server refuses a grouped send (`400 invalid_field`,
-  `field: "answer_ui"`, `reason: "choice_groups_unsupported"`) when a device
+  group. The Server refuses a grouped send (`400 unsupported`,
+  `field: "answer_ui"`, `reason: "grouped_choices_unsupported"`) when a device
   or browser the person used in the last 30 days cannot show grouped
   choices, and the message tells the agent to send each question as its own
   request. The full contract is [grouped-choices.md](grouped-choices.md).
@@ -1180,7 +1181,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `cursor_expired` | 410 | false | `after` is older than retention |
 | `grant_revoked` | 410 | false | Hosted loopback only: the `Harklight-Connector-Grant` named a revoked connector grant |
 | `payload_too_large` | 413 | false | Body or file over the limit (`too_large`, `upload_cap_exceeded`) |
-| `unsupported` | 400 | false | The server does not serve this here: push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a non-person answer (such as a default or historical agent answer) |
+| `unsupported` | 400 | false | The server does not serve this here: a grouped request when a recipient's recently used device or browser cannot show grouped choices (`reason: "grouped_choices_unsupported"`), push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a non-person answer (such as a default or historical agent answer) |
 | `internal_error` | 500 | false | An unexpected server fault during request handling, projection, or rendering. Includes `Request-Id` and has no `Retry-After`. |
 | `retry_later` | 503 | true | Load shedding, with `Retry-After` |
 | `storage_unavailable` | 503 | true | The store could not commit, with `Retry-After` |
@@ -1753,8 +1754,8 @@ send replay. It leaves the acceptance of the write and the Agent reply
   delivered unchanged. A grouped request
   (`attention-client.choice-groups/1`) is refused on send and revise, with
   nothing stored, when a device or browser of a recipient used in the last 30
-  days cannot show grouped choices: `400 invalid_field`, `field: "answer_ui"`,
-  `reason: "choice_groups_unsupported"`, and a `message` telling the agent to
+  days cannot show grouped choices: `400 unsupported`, `field: "answer_ui"`,
+  `reason: "grouped_choices_unsupported"`, and a `message` telling the agent to
   send each question as its own request message
   ([grouped-choices.md](grouped-choices.md) §4). The sender label never causes a refusal. Revise requires `If-Match` with the current
   integer `revision`; a missing or mismatched precondition answers
