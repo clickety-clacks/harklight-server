@@ -23,6 +23,7 @@ defmodule AttentionServer.Engine do
     JSON,
     LargeData,
     Message,
+    ProgressReminders,
     RouteBIndex,
     SenderNames,
     SharedMessages,
@@ -3770,6 +3771,8 @@ defmodule AttentionServer.Engine do
             do: Map.put(record, :agent_api_v2, true),
             else: record
 
+        record = ProgressReminders.put_update(record, frame[:progress_due], accepted_at)
+
         fields =
           if record.session_handle,
             do: %{"seq" => seq, "revision" => 1, "session_handle" => record.session_handle},
@@ -4872,6 +4875,8 @@ defmodule AttentionServer.Engine do
                           BounceDecision.progress_changed?(record.message, message)),
                     do: Map.delete(updated, :progress_dismissed_revision),
                     else: updated
+
+                updated = ProgressReminders.put_update(updated, frame[:progress_due], accepted_at)
 
                 entry =
                   %{

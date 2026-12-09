@@ -234,7 +234,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     do: Errors.send_error(conn, "not_found")
 
   defp dispatch_write(conn, ctx, operation, key, body) do
-    with :ok <- Writes.only_members(body, Map.fetch!(@members, operation)) do
+    with :ok <- Writes.only_members(body, members(ctx, operation, body)) do
       precondition = get_req_header(conn, "if-match")
       digest = write_digest(conn, precondition, body)
       op_id = key || ConversationFiles.new_upload_id()
@@ -251,6 +251,17 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
     end
   end
+
+  # The Progress due time is a member only while the progress_seen flag is on;
+  # otherwise it is refused as any unknown member is.
+  defp members(ctx, operation, body)
+       when operation in [:send, :revise] and is_map_key(body, "next_update_due_at_ms") do
+    if call(ctx, :progress_seen?),
+      do: ["next_update_due_at_ms" | Map.fetch!(@members, operation)],
+      else: Map.fetch!(@members, operation)
+  end
+
+  defp members(_ctx, operation, _body), do: Map.fetch!(@members, operation)
 
   defp mutate_with_files(ctx, {:shared_mutation, _, _, _, _, :revise, _, %{"file_ids" => [_ | _]}, _capability} = request) do
     case call(ctx, {:prepare_shared_revision, request}) do
@@ -358,6 +369,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   @doc false
+  def handle_call(:progress_seen?, _from, state),
+    do: {:reply, Map.get(state, :progress_seen, false) == true, state}
+
   def handle_call({:prepare_shared_files, %{person: person, key: origin}, key, digest, body, capability}, _from, state) do
     scope = {person, origin}
     engine = state.store.engine
@@ -1078,6 +1092,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          {:ok, message} <- content(body),
          :ok <- session(body),
          :ok <- files(body),
+         {:ok, due} <- progress_due(state, body),
          {:ok, targets, warnings} <- supersedes(state, scope, sender, body) do
       id =
         :crypto.hash(:sha256, :erlang.term_to_binary({agent, op_id}))
@@ -1090,7 +1105,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       frame =
         if body["session"], do: Map.put(frame, "session_handle", body["session"]), else: frame
 
-      {:ok, {person, sender, id}, frame, warnings}
+      {:ok, {person, sender, id}, put_progress_due(frame, due), warnings}
     else
       false -> {:error, "invalid_field", "sender"}
       error -> error
@@ -1130,6 +1145,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          :ok <- if_match(match, record.revision),
          {:ok, message} <- content(body),
          :ok <- files(body),
+         {:ok, due} <- progress_due(state, body),
          {:ok, correlation, position} <- correlation(state, key, record, body) do
       frame = %{
         "type" => "conversation_revise",
@@ -1137,7 +1153,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         "base_revision" => record.revision
       }
 
-      {:ok, Map.merge(frame, correlation), position}
+      {:ok, frame |> Map.merge(correlation) |> put_progress_due(due), position}
     end
   end
 
@@ -1311,6 +1327,21 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   defp correlation(_state, _key, _record, _body), do: {:ok, %{}, nil}
+
+  # With the progress_seen flag on, every agent send and revision sets the
+  # Progress due time afresh: given, or defaulted by the engine. It travels as
+  # an atom-keyed frame extra, outside the wire frame and its receipts.
+  defp progress_due(%{progress_seen: true}, %{"next_update_due_at_ms" => due}) do
+    if is_integer(due) and due >= 0,
+      do: {:ok, due},
+      else: {:error, "invalid_field", "next_update_due_at_ms"}
+  end
+
+  defp progress_due(%{progress_seen: true}, _body), do: {:ok, :default}
+  defp progress_due(_state, _body), do: {:ok, nil}
+
+  defp put_progress_due(frame, nil), do: frame
+  defp put_progress_due(frame, due), do: Map.put(frame, :progress_due, due)
 
   defp content(%{"message" => message}) when is_map(message) and not is_struct(message) do
     case Enum.find(~w(sender_id message_id supersedes), &Map.has_key?(message, &1)) do

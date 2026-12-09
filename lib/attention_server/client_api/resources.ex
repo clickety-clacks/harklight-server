@@ -250,6 +250,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       availability: AttentionServer.AgentAPI.FeedActivity.item_availability(engine, key),
       via: AttentionServer.Via.origin(engine, record.origin)
     })
+    |> AttentionServer.ProgressReminders.put_fields(record)
   end
 
   @doc false

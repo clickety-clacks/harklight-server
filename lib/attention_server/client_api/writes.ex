@@ -75,6 +75,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       {"POST", ["items", :item_id, "seen"], :post_seen},
       {"POST", ["items", "seen"], :post_bulk_seen},
       {"POST", ["items", :item_id, "dismiss"], :post_dismiss_progress},
+      {"POST", ["items", "dismiss"], :post_bulk_dismiss_progress},
       {"PUT", ["items", :item_id, "read-position"], :put_read_position},
       {"POST", ["items", :item_id, "replies"], :post_replies},
       {"POST", ["items", :item_id, "answer"], :post_answer},
@@ -222,6 +223,30 @@ defmodule AttentionServer.ClientAPI.Writes do
     else
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  # Clear completed (docs/progress-seen.md, "Cleared"): the single dismissal
+  # per row, pinned to its revision, with no Idempotency-Key. Without the
+  # progress_seen flag the route is answered as an unknown route.
+  @doc false
+  def post_bulk_dismiss_progress(conn, %Context{} = ctx) do
+    if call(ctx.relay, :bulk_progress_dismissal?) do
+      with {:ok, capability} <- SharedCapability.parse(conn),
+           {:ok, body, conn} <- json_body(conn),
+           {:ok, items} <- BulkSeen.snapshot(body) do
+        results =
+          BulkSeen.results(items, fn item, revision ->
+            call(ctx.relay, {:bulk_dismiss_progress, ctx.principal, item, revision, capability})
+          end)
+
+        Errors.send_json(conn, 200, %{"results" => results})
+      else
+        {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+        {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      end
+    else
+      Errors.send_error(conn, "not_found")
     end
   end
 
@@ -901,6 +926,37 @@ defmodule AttentionServer.ClientAPI.Writes do
     else
       {:replay, status, body} -> {:reply, {:retained_replay, status, body}, state}
       error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call(:bulk_progress_dismissal?, _from, state),
+    do: {:reply, Map.get(state, :progress_seen) == true and state.store.change_log == true, state}
+
+  def handle_call({:bulk_dismiss_progress, who, item, revision, capability}, _from, state) do
+    engine = state.store.engine
+
+    with {:ok, %{person: person, engine_key: actor}} <- principal(engine, who),
+         true <- not Engine.delivery_stopped?(engine, person) || :ineligible,
+         {:ok, resource, record, recipient} <- dismiss_target(state, person, item, capability),
+         true <- Message.progress_message?(record.message) || :ineligible,
+         :ok <- dismiss_eligible(record, revision),
+         false <- Map.has_key?(recipient, :progress_dismissed_revision) do
+      audit = %{
+        person: person,
+        actor: actor,
+        action: "dismiss_progress",
+        progress_dismissal: {person, nil, nil, nil, resource}
+      }
+
+      case commit_dismissal(state.store, recipient, revision, audit) do
+        {:ok, store} -> {:reply, :dismissed, %{state | store: store}}
+        {:error, _} -> {:reply, :retryable, state}
+      end
+    else
+      true -> {:reply, :already_dismissed, state}
+      {:error, :stale_request, _field} -> {:reply, :stale, state}
+      {:error, reason} when reason in [:storage_unavailable, :retry_later] -> {:reply, :retryable, state}
+      _ -> {:reply, :ineligible, state}
     end
   end
 

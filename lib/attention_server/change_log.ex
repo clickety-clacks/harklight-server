@@ -278,10 +278,13 @@ defmodule AttentionServer.ChangeLog do
     log_rows(old, next, item_keys, changed.entries, counts, settings)
   end
 
-  # Item-associated sender advisories are absent from the person projection.
+  # Item-associated sender advisories and the Progress reminder cycle are
+  # absent from the person projection.
+  @agent_only ["item_advisories", "progress_reminder_cycle"]
+
   defp person_message_changed?(old, next, key) do
-    Map.delete(Map.get(old.messages, key, %{}), "item_advisories") !=
-      Map.delete(Map.get(next.messages, key, %{}), "item_advisories")
+    Map.drop(Map.get(old.messages, key, %{}), @agent_only) !=
+      Map.drop(Map.get(next.messages, key, %{}), @agent_only)
   end
 
   defp log_rows(old, next, item_keys, entry_keys, counts, settings) do

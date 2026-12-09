@@ -17,7 +17,8 @@ defmodule AttentionServer.ClientAPI.AgentResources do
          request_revision = Map.get(record, :revision, 1),
          {:ok, current} <- revision(state, key, request_revision) do
       Projection.run({:item, Resources.item_id(record)}, fn ->
-        {:ok, project_message(engine, scope, key, record, rev, current, Resources.seen?(engine, key, record))}
+        message = project_message(engine, scope, key, record, rev, current, Resources.seen?(engine, key, record))
+        {:ok, AttentionServer.ProgressReminders.put_fields(message, record)}
       end)
     end
   end
