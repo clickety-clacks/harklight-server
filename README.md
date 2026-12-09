@@ -198,3 +198,5 @@ member is present.
 
 This project is licensed under the MIT license (see `LICENSE`). Third-party
 dependency notices remain in their shipped distribution files.
+
+<!-- docs-rail test -->
