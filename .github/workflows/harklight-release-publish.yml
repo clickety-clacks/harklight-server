@@ -48,6 +48,7 @@ jobs:
             --tag "$RELEASE_TAG"
 
       - name: Require connected history proof for the exact release candidate
+        id: history
         if: steps.release.outputs.mode == 'build'
         env:
           RELEASE_TAG: ${{ steps.source.outputs.tag }}
@@ -68,6 +69,25 @@ jobs:
             --name accepted-connected-history-proof --dir "$proof_dir"
           python3 scripts/history-continuity/verify.py release-gate \
             "$proof_dir/history-proof.json" "$RELEASE_VERSION" "$RELEASE_COMMIT"
+          # Publish the package the history check tested. Proof runs without one
+          # (older runs and supplied client results) build at the tag as before.
+          artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+            --jq '.artifacts[] | select(.expired | not) | .name')"
+          if grep -qx release-candidate-package <<<"$artifacts"; then
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name release-candidate-package --dir "$proof_dir/package"
+            archive="$proof_dir/package/harklight-server-$RELEASE_VERSION-linux-x86_64.tar.gz"
+            tested="$(jq -r '.package_sha256 // ""' "$proof_dir/history-proof.json")"
+            actual="$(sha256sum "$archive" | cut -d' ' -f1)"
+            if [[ "$actual" != "$tested" ]]; then
+              echo "::error::The stored package ($actual) is not the package the history check tested ($tested)."
+              exit 1
+            fi
+            echo "Publishing the package the history check tested (SHA-256 $tested)."
+            printf 'package_dir=%s\n' "$proof_dir/package" >> "$GITHUB_OUTPUT"
+          else
+            echo "The history proof run has no tested package; rebuilding the package at the tag."
+          fi
 
       - name: Prepare an isolated package directory
         run: |
@@ -79,23 +99,34 @@ jobs:
 
       - name: Read Server CI toolchain pins
         id: pins
-        if: steps.release.outputs.mode == 'build'
+        if: steps.release.outputs.mode == 'build' && steps.history.outputs.package_dir == ''
         run: python3 .github/scripts/harklight_release_publish.py toolchain
 
       - uses: erlef/setup-beam@v1
-        if: steps.release.outputs.mode == 'build'
+        if: steps.release.outputs.mode == 'build' && steps.history.outputs.package_dir == ''
         with:
           otp-version: ${{ steps.pins.outputs.otp }}
           elixir-version: ${{ steps.pins.outputs.elixir }}
           version-type: strict
 
       - name: Build the tagged release package
-        if: steps.release.outputs.mode == 'build'
+        if: steps.release.outputs.mode == 'build' && steps.history.outputs.package_dir == ''
         env:
           RELEASE_VERSION: ${{ steps.source.outputs.version }}
         run: |
           set -euo pipefail
           scripts/build-package.sh "$DIST_DIR"
+          install -m 644 SELF_HOST.md "$DIST_DIR/SELF_HOST.md"
+
+      - name: Use the package the history check tested
+        if: steps.release.outputs.mode == 'build' && steps.history.outputs.package_dir != ''
+        env:
+          PACKAGE_DIR: ${{ steps.history.outputs.package_dir }}
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          install -m 644 "$PACKAGE_DIR/harklight-server-$RELEASE_VERSION-linux-x86_64.tar.gz" \
+            "$PACKAGE_DIR/SHA256SUMS" "$DIST_DIR/"
           install -m 644 SELF_HOST.md "$DIST_DIR/SELF_HOST.md"
 
       - name: Verify the package before publication
