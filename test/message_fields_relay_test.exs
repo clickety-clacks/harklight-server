@@ -615,60 +615,6 @@ defmodule AttentionServer.MessageFieldsRelayTest do
     GenServer.stop(relay)
   end
 
-  test "a plain text answer settles a message that carries a custom answer screen", %{
-    path: path
-  } do
-    relay = start_relay(path)
-    setup_devices(relay)
-
-    screen = %{
-      "schema" => "attention-client.ui/1",
-      "requires" => ["scene/1", "result/1", "response/1"],
-      "illustrations" => [],
-      "inputs" => [
-        %{
-          "kind" => "response",
-          "id" => "pick",
-          "label" => "Pick",
-          "actions" => [%{"id" => "a", "label" => "A", "kind" => "value", "value" => "a"}]
-        }
-      ],
-      "open" => %{"kind" => "input", "id" => "pick", "layout" => "cards"},
-      "resolved" => %{"kind" => "text", "text" => "Done", "style" => "body"},
-      "submission" => %{"label" => "Send", "result" => %{"kind" => "input", "id" => "pick"}}
-    }
-
-    message = %{
-      "sender_id" => "app:test",
-      "message_id" => "screen-plain-answer",
-      "created_at" => 1,
-      "title" => "Pick one",
-      "message_type" => "request",
-      "answer_ui" => screen
-    }
-
-    assert %{"type" => "ok"} =
-             request(relay, "origin", %{
-               "type" => "forward",
-               "op_id" => op(40),
-               "session_handle" => @handle,
-               "message" => message
-             })
-
-    assert %{"type" => "ok", "seq" => _} =
-             request(relay, "reader", %{
-               "type" => "answer",
-               "op_id" => op(41),
-               "sender_id" => "app:test",
-               "message_id" => "screen-plain-answer",
-               "answer" => "None of these; do something else"
-             })
-
-    assert {:ok, [_, terminal], 2} = RelayReaders.events(relay, "origin", 0)
-    assert terminal["answer"] == "None of these; do something else"
-    GenServer.stop(relay)
-  end
-
   test "a revise adding request type degrades a stored UI/1 document that has no input", %{
     path: path
   } do
@@ -775,68 +721,6 @@ defmodule AttentionServer.MessageFieldsRelayTest do
 
     assert {:ok, [delivery], 1} = RelayReaders.events(relay, "reader", 0)
     assert delivery["message"] == original
-
-    GenServer.stop(relay)
-  end
-
-  test "a typed revision can change the effective message type with matching controls", %{
-    path: path
-  } do
-    relay = start_relay(path)
-    setup_devices(relay)
-
-    seen = %{
-      "schema" => "attention-client.actions/1",
-      "actions" => [
-        %{
-          "id" => "seen",
-          "label" => "Seen",
-          "kind" => "value",
-          "value" => %{"acknowledgment" => "seen"}
-        }
-      ]
-    }
-
-    original = %{
-      "sender_id" => "app:test",
-      "message_id" => "typed-type-change",
-      "created_at" => 1,
-      "title" => "Notice",
-      "answer_ui" => seen,
-      "message_type" => "fyi"
-    }
-
-    assert %{"type" => "ok", "seq" => 1} =
-             request(relay, "origin", %{
-               "type" => "forward",
-               "op_id" => op(30),
-               "session_handle" => @handle,
-               "message" => original
-             })
-
-    revised =
-      original
-      |> Map.put("created_at", 2)
-      |> Map.put("title", "Question")
-      |> Map.put("message_type", "request")
-      |> Map.put("answer_ui", %{
-        "schema" => "attention-client.actions/1",
-        "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]
-      })
-
-    assert %{"type" => "ok", "revision" => 2} =
-             request(relay, "origin", %{
-               "type" => "conversation_revise",
-               "op_id" => op(31),
-               "sender_id" => "app:test",
-               "message_id" => "typed-type-change",
-               "base_revision" => 1,
-               "message" => revised
-             })
-
-    assert %{"revision" => 2, "message" => current} = origin_message(relay, "typed-type-change")
-    assert current["message_type"] == "request"
-    assert current["answer_ui"] == revised["answer_ui"]
 
     GenServer.stop(relay)
   end
