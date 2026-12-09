@@ -101,7 +101,9 @@ caller can try the code first and fall back to the link.
 
 Other test-only start-up settings work the same way through `up --env`, for
 example `ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS`, `ATTENTION_SERVER_TEST_APNS_URL`
-and `ATTENTION_SERVER_TEST_APNS_CA_FILE` (harklight-server PR #694). Each is
+`ATTENTION_SERVER_TEST_APNS_CA_FILE` (harklight-server PR #694) and
+`ATTENTION_SERVER_TEST_PROGRESS_REMINDER_MS=<floor_ms>,<spacing_ms>` (Progress
+reminder timings, normally 30 minutes and 24 hours). Each is
 recorded under `settings`, with `settings_read` showing whether the Server reads it.
 
 ## stack.json

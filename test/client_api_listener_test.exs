@@ -8,6 +8,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
     APNS,
     ClientAPI,
     ClientAPIFeedClient,
+    ClientAPISchema,
     DashboardBrowserSession,
     DashboardHTTPS,
     DeviceIdentity,
@@ -19,6 +20,10 @@ defmodule AttentionServer.ClientAPIListenerTest do
   }
 
   alias AttentionServer.ClientAPI.Idempotency
+
+  @progress_t0 1_795_507_200_000
+  @progress_session "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  @day 86_400_000
 
   defmodule TestRoutes do
     @behaviour AttentionServer.ClientAPI.Routes
@@ -1046,36 +1051,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
   describe "Seen on Progress revisions" do
     @describetag :progress_seen
 
-    setup ctx do
-      ctx =
-        Map.merge(
-          ctx,
-          web_origin(ctx, client_api_routes: [ClientAPI.Reads, ClientAPI.Writes, ClientAPI.Feed])
-        )
-
-      listener =
-        start_supervised!(
-          {ClientAPI.Listener,
-           relay: ctx.relay,
-           certfile: Path.join(ctx.certs, "server.pem"),
-           keyfile: Path.join(ctx.certs, "server.key"),
-           cacertfile: Path.join(ctx.certs, "ca.pem")}
-        )
-
-      {:ok, origin} =
-        DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
-
-      assert :ok = Relay.setup_sender(ctx.relay, origin, "app:test")
-
-      assert {:ok, _} =
-               Relay.setup_device_certificate(
-                 ctx.relay,
-                 ctx.person,
-                 TLSFixtures.certificate_der!(ctx.certs, "b1")
-               )
-
-      Map.put(ctx, :port, ClientAPI.Listener.port(listener))
-    end
+    setup ctx, do: progress_fixture(ctx, [])
 
     for surface <- [:device, :browser, :agent] do
       @tag surface: surface
@@ -1432,7 +1408,416 @@ defmodule AttentionServer.ClientAPIListenerTest do
 
       assert json(refused)["error"] == "already_closed"
     end
+
+    test "without the progress_seen flag there is no due time, reminder or Clear completed", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+
+      for surface <- [:device, :browser, :agent] do
+        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
+        features = json(me)["features"]
+        refute Map.has_key?(features, "progress_reminders")
+        refute Map.has_key?(features, "bulk_progress_dismissal")
+      end
+
+      message = %{progress_message() | "progress" => %{"percent" => 10}}
+      id = send_progress(ctx, message)
+      body = %{"sender" => "app:test", "session" => @progress_session, "message" => message}
+
+      assert %{status: 400} = refused =
+               progress_write(ctx, "POST", "/v2/agent/messages",
+                 Map.put(body, "next_update_due_at_ms", t0), [])
+      assert %{"error" => "invalid_field", "field" => "next_update_due_at_ms"} = json(refused)
+
+      assert %{status: 400} = refused =
+               revise_progress(ctx, id, 1, message, %{"next_update_due_at_ms" => t0})
+      assert %{"error" => "invalid_field", "field" => "next_update_due_at_ms"} = json(refused)
+
+      for surface <- [:device, :browser] do
+        item = person_item(ctx, surface, id)
+        refute Map.has_key?(item, "next_update_due_at_ms")
+        refute Map.has_key?(item, "progress_updated_at_ms")
+
+        for snapshot <- [%{"items" => [%{"item_id" => id, "request_revision" => 1}]}, %{}] do
+          assert %{status: 404} = unknown = bulk_dismiss(ctx, surface, snapshot)
+          assert json(unknown)["error"] == "not_found"
+        end
+      end
+
+      sweep_at(ctx, t0 + 3 * @day)
+      sent = sent_message(ctx, id)
+      refute Map.has_key?(sent, "next_update_due_at_ms")
+      refute Map.has_key?(sent, "progress_updated_at_ms")
+      assert Map.get(sent, "advisories", []) == []
+      assert next_reminder(ctx) == nil
+      refute person_item(ctx, :device, id)["progress_dismissed"]
+    end
   end
+
+  describe "Progress due times, reminders and Clear completed" do
+    @describetag :progress_seen
+
+    setup ctx, do: progress_fixture(ctx, progress_seen: true)
+
+    test "/v2/me advertises the reminders and bulk Clear", ctx do
+      for surface <- [:device, :browser, :agent] do
+        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
+        assert %{"progress_reminders" => true, "progress_dismissal" => true,
+                 "bulk_progress_dismissal" => true} = json(me)["features"]
+      end
+    end
+
+    test "a due time is given or defaulted, set afresh by each revision, and is not message content",
+         ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      message = %{progress_message() | "progress" => %{"percent" => 10}}
+      id = send_progress(ctx, message, %{"next_update_due_at_ms" => t0 + 7_200_000})
+
+      for surface <- [:device, :browser] do
+        assert %{"next_update_due_at_ms" => due, "progress_updated_at_ms" => ^t0} =
+                 person_item(ctx, surface, id)
+        assert due == t0 + 7_200_000
+      end
+
+      assert %{"next_update_due_at_ms" => due, "progress_updated_at_ms" => ^t0} = sent = sent_message(ctx, id)
+      assert due == t0 + 7_200_000
+      assert ClientAPISchema.errors(schema_defs(), "SentMessage", sent) == []
+      refute Map.has_key?(sent["message"], "next_update_due_at_ms")
+
+      # A revision without the member resets the due time to one day after it.
+      t1 = t0 + 60_000
+      at_clock(ctx, t1)
+      assert %{status: 200} = revised = revise_progress(ctx, id, 1, %{message | "progress" => %{"percent" => 20}})
+      assert %{"next_update_due_at_ms" => due, "progress_updated_at_ms" => ^t1} = json(revised)["message"]
+      assert due == t1 + @day
+      assert %{"next_update_due_at_ms" => ^due, "progress_updated_at_ms" => ^t1} = person_item(ctx, :device, id)
+
+      # Only the due time changes: no progress change, so the dismissal stays.
+      assert %{status: 200} = dismiss_progress(ctx, :device, id, 2, progress_op())
+      t2 = t1 + 60_000
+      at_clock(ctx, t2)
+      assert %{status: 200} =
+               revise_progress(ctx, id, 2, %{message | "progress" => %{"percent" => 20}},
+                 %{"next_update_due_at_ms" => 0})
+      assert %{"request_revision" => 3, "progress_dismissed" => true, "next_update_due_at_ms" => 0,
+               "progress_updated_at_ms" => ^t2} = person_item(ctx, :device, id)
+      assert %{status: 200} = history = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/3")
+      refute json(history) |> inspect() |> String.contains?("next_update_due_at_ms")
+
+      for bad <- [-1, "soon", 1.5, nil] do
+        assert %{status: 400} = refused = revise_progress(ctx, id, 3, message, %{"next_update_due_at_ms" => bad})
+        assert %{"error" => "invalid_field", "field" => "next_update_due_at_ms"} = json(refused)
+      end
+
+      # Other kinds ignore it.
+      fyi = send_progress(ctx, Map.delete(progress_message(), "progress"), %{"next_update_due_at_ms" => t0})
+      refute Map.has_key?(person_item(ctx, :device, fyi), "next_update_due_at_ms")
+      refute Map.has_key?(sent_message(ctx, fyi), "next_update_due_at_ms")
+    end
+
+    test "reminders come at max(due, update + 30 minutes) and 24 hours later, reach only the agent, and reset on update",
+         ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      message = %{progress_message() | "progress" => %{"percent" => 40}, "title" => "Index rebuild"}
+      id = send_progress(ctx, message, %{"next_update_due_at_ms" => t0 + 60_000})
+      first = t0 + 1_800_000
+
+      # The 30-minute floor applies to an earlier due time, and the Relay's timer is armed.
+      assert next_reminder(ctx) == first
+      state = :sys.get_state(ctx.relay)
+      assert Process.read_timer(state.bounce_deadline_timer) in (1_800_000 - 5_000)..1_800_000
+
+      # Reading the agent feed marks the session listening, a person item change.
+      agent_rev = json(progress_request(ctx, :agent, "GET", "/v2/agent/changes"))["rev"]
+      person_rev = json(progress_request(ctx, :device, "GET", "/v2/changes"))["rev"]
+
+      sweep_at(ctx, first - 1)
+      assert reminders(ctx, id) == []
+
+      sweep_at(ctx, first)
+      assert [%{"advisory_id" => first_id} = reminder] = reminders(ctx, id)
+
+      assert %{"author" => "server", "request_revision" => 1, "reminder" => 1, "percent" => 40,
+               "updated_at_ms" => ^t0, "evaluated_at_ms" => ^first, "delivered" => false,
+               "moot" => false} = reminder
+      assert reminder["due_at_ms"] == t0 + 60_000
+      assert reminder["text"] ==
+               "Your Progress message “Index rebuild” is at 40% and was due for an update at " <>
+                 "#{iso(t0 + 60_000)}. Send a progress update, or finish or retract it."
+      assert ClientAPISchema.errors(schema_defs(), "AgentAdvisory", reminder) == []
+
+      assert %{status: 200} = changes = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=#{agent_rev}")
+      assert Enum.any?(json(changes)["changes"], &match?(
+               %{"kind" => "advisory", "data" => %{"item_id" => ^id, "advisory" => %{"advisory_id" => ^first_id}}}, &1))
+
+      # Person clients never see it, and the reminder is no item change for them.
+      for surface <- [:device, :browser] do
+        assert %{status: 200} = person = progress_request(ctx, surface, "GET", "/v2/changes?after=#{person_rev}")
+        assert json(person)["changes"] == []
+        refute person_item(ctx, surface, id) |> inspect() |> String.contains?(first_id)
+      end
+
+      second = first + @day
+      assert next_reminder(ctx) == second
+      sweep_at(ctx, second - 1)
+      assert [_] = reminders(ctx, id)
+      sweep_at(ctx, second)
+      assert [%{"reminder" => 1}, %{"reminder" => 2, "evaluated_at_ms" => ^second, "request_revision" => 1}] =
+               reminders(ctx, id)
+
+      # No third reminder until the next update.
+      assert next_reminder(ctx) == nil
+      sweep_at(ctx, second + 10 * @day)
+      assert [_, _] = reminders(ctx, id)
+
+      assert %{status: 200} = acked =
+               progress_write(ctx, "POST", "/v2/agent/messages/#{id}/advisories/ack", %{"advisory_id" => first_id}, [])
+      assert %{"advisory_id" => ^first_id, "delivered" => true} = json(acked)
+      assert [%{"delivered" => true}, %{"delivered" => false}] = reminders(ctx, id)
+
+      update_at = second + 11 * @day
+      at_clock(ctx, update_at)
+      agent_rev = json(progress_request(ctx, :agent, "GET", "/v2/agent/changes"))["rev"]
+      assert %{status: 200} = revise_progress(ctx, id, 1, %{message | "progress" => %{"percent" => 50}})
+      assert [%{"moot" => true}, %{"moot" => true}] = reminders(ctx, id)
+
+      assert %{status: 200} = changes = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=#{agent_rev}")
+      mooted = for %{"kind" => "advisory", "data" => %{"advisory" => %{"moot" => true} = a}} <- json(changes)["changes"],
+                   do: a["advisory_id"]
+      assert first_id in mooted
+
+      assert next_reminder(ctx) == update_at + @day
+      sweep_at(ctx, update_at + @day)
+      assert [_, _, %{"request_revision" => 2, "reminder" => 1, "percent" => 50, "moot" => false}] =
+               reminders(ctx, id)
+    end
+
+    test "cleared and Seen bars are reminded; finished, retracted and answered ones are not", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      running = %{progress_message() | "progress" => %{"percent" => 10}}
+
+      cleared = send_progress(ctx, running)
+      assert %{status: 200} = dismiss_progress(ctx, :device, cleared, 1, progress_op())
+      assert %{status: 200} = mark_progress_seen(ctx, :device, cleared)
+
+      finished = send_progress(ctx, %{running | "progress" => %{"percent" => 100}})
+
+      retracted = send_progress(ctx, running)
+      assert %{status: 200} = progress_write(ctx, "POST", "/v2/agent/messages/#{retracted}/retract", %{}, [])
+
+      answered = send_progress(ctx, running)
+      headers = [{"idempotency-key", progress_op()}, {"content-type", "application/json"}]
+      assert %{status: 200} =
+               progress_request(ctx, :device, "POST", "/v2/items/#{answered}/answer", headers,
+                 ~s({"request_revision":1,"choice":"seen"}))
+
+      sweep_at(ctx, t0 + 2 * @day)
+      assert [%{"reminder" => 1}] = reminders(ctx, cleared)
+      assert person_item(ctx, :device, cleared)["progress_dismissed"]
+
+      for id <- [finished, retracted, answered], do: assert(reminders(ctx, id) == [])
+    end
+
+    test "Progress is never bounced, running or finished", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      levels = [%{"name" => "Urgent", "lower_bound" => 0, "bounce_after_days" => 0.5}]
+      headers = [{"content-type", "application/json"}, {"if-match", "*"}, {"idempotency-key", progress_op()}]
+      assert %{status: 200} =
+               progress_request(ctx, :device, "PUT", "/v2/settings/priority-levels", headers,
+                 JSON.encode!(%{"levels" => levels}))
+
+      running = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 10}})
+      finished = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 100}})
+      control = send_progress(ctx, Map.delete(progress_message(), "progress"))
+
+      sweep_at(ctx, t0 + 43_200_001)
+      sweep_at(ctx, t0 + 2 * @day)
+
+      # The same interval bounces an ordinary FYI.
+      assert [%{"advisory_type" => "unseen_interval_elapsed"}] = sent_message(ctx, control)["advisories"]
+
+      for id <- [running, finished] do
+        types = Enum.map(Map.get(sent_message(ctx, id), "advisories", []), & &1["advisory_type"])
+        assert Enum.all?(types, &(&1 == "progress_update_due"))
+        refute Map.has_key?(person_item(ctx, :device, id), "bounced")
+      end
+
+      assert %{status: 200} = inbox = progress_request(ctx, :device, "GET", "/v2/inbox")
+      ids = Enum.map(json(inbox)["items"], & &1["item_id"])
+      assert running in ids and finished in ids
+    end
+
+    test "a restarted Server sends overdue reminders, then keeps 24-hour spacing", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      id = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 20}},
+             %{"next_update_due_at_ms" => t0 + 60_000})
+
+      for child <- [:progress_listener, :web_origin, :web_relay], do: :ok = stop_supervised(child)
+
+      restart_at = t0 + 5 * @day
+      relay =
+        start_supervised!(
+          {Relay,
+           store_path: Path.join(ctx.dir, "web.sqlite3"),
+           enrollment_fixture_mode: true,
+           progress_seen: true,
+           clock: fn -> restart_at end},
+          restart: :temporary,
+          id: :restarted_relay
+        )
+
+      :sys.get_state(relay)
+      ctx = %{ctx | relay: relay, port: ClientAPI.Listener.port(progress_listener(relay, ctx.certs))}
+
+      assert [%{"reminder" => 1, "evaluated_at_ms" => ^restart_at}] = reminders(ctx, id)
+      assert next_reminder(ctx) == restart_at + @day
+    end
+
+    test "Clear completed dismisses a displayed snapshot row by row", ctx do
+      progress = progress_message()
+      done = send_progress(ctx, %{progress | "progress" => %{"percent" => 100}})
+      running = send_progress(ctx, %{progress | "progress" => %{"percent" => 30}})
+      fyi = send_progress(ctx, Map.delete(progress, "progress"))
+      assert %{status: 200} = revise_progress(ctx, running, 1, %{progress | "progress" => %{"percent" => 40}})
+
+      person_rev = json(progress_request(ctx, :device, "GET", "/v2/changes"))["rev"]
+      agent_before = sent_message(ctx, done)
+
+      rows = [
+        {done, 1, "dismissed"},
+        {running, 1, "stale"},
+        {fyi, 1, "ineligible"},
+        {"i999999", 1, "ineligible"},
+        {done, 1, "already_dismissed"}
+      ]
+
+      snapshot = %{"items" => Enum.map(rows, fn {id, n, _} -> %{"item_id" => id, "request_revision" => n} end)}
+      assert %{status: 200} = cleared = bulk_dismiss(ctx, :device, snapshot)
+
+      assert json(cleared) == %{
+               "results" =>
+                 Enum.map(rows, fn {id, n, outcome} ->
+                   %{"item_id" => id, "request_revision" => n, "outcome" => outcome}
+                 end)
+             }
+
+      assert person_item(ctx, :browser, done)["progress_dismissed"]
+      refute person_item(ctx, :browser, running)["progress_dismissed"]
+      assert %{status: 200} = feed = progress_request(ctx, :browser, "GET", "/v2/changes?after=#{person_rev}")
+      assert [%{"kind" => "item", "data" => %{"item_id" => ^done, "progress_dismissed" => true}}] =
+               json(feed)["changes"]
+      assert sent_message(ctx, done) == agent_before
+
+      row = %{"items" => [%{"item_id" => running, "request_revision" => 2}]}
+      assert %{status: 200} = browser = bulk_dismiss(ctx, :browser, row)
+      assert [%{"outcome" => "dismissed"}] = json(browser)["results"]
+      assert %{status: 200} = again = bulk_dismiss(ctx, :browser, row)
+      assert [%{"outcome" => "already_dismissed"}] = json(again)["results"]
+
+      assert %{status: 403} =
+               bulk_dismiss(ctx, :browser, row, [{"content-type", "application/json"}])
+
+      assert %{status: 200} = empty = bulk_dismiss(ctx, :device, %{"items" => []})
+      assert json(empty) == %{"results" => []}
+
+      undone = send_progress(ctx, %{progress | "progress" => %{"percent" => 100}})
+
+      for malformed <- [
+            %{},
+            %{"items" => %{}},
+            %{"items" => [%{"item_id" => undone}]},
+            %{"items" => [%{"item_id" => undone, "request_revision" => 0}]},
+            %{"items" => [%{"item_id" => undone, "request_revision" => 1}], "extra" => true}
+          ] do
+        assert %{status: 400} = refused = bulk_dismiss(ctx, :device, malformed)
+        assert %{"error" => "invalid_field", "field" => "items"} = json(refused)
+      end
+
+      refute person_item(ctx, :device, undone)["progress_dismissed"]
+    end
+  end
+
+  defp progress_fixture(ctx, relay_options) do
+    ctx =
+      Map.merge(
+        ctx,
+        web_origin(
+          ctx,
+          [client_api_routes: [ClientAPI.Reads, ClientAPI.Writes, ClientAPI.Feed]],
+          relay_options
+        )
+      )
+
+    {:ok, origin} =
+      DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+
+    assert :ok = Relay.setup_sender(ctx.relay, origin, "app:test")
+
+    assert {:ok, _} =
+             Relay.setup_device_certificate(
+               ctx.relay,
+               ctx.person,
+               TLSFixtures.certificate_der!(ctx.certs, "b1")
+             )
+
+    Map.put(ctx, :port, ClientAPI.Listener.port(progress_listener(ctx.relay, ctx.certs)))
+  end
+
+  defp progress_listener(relay, certs) do
+    start_supervised!(
+      {ClientAPI.Listener,
+       relay: relay,
+       certfile: Path.join(certs, "server.pem"),
+       keyfile: Path.join(certs, "server.key"),
+       cacertfile: Path.join(certs, "ca.pem")},
+      id: :progress_listener
+    )
+  end
+
+  defp at_clock(ctx, at), do: :sys.replace_state(ctx.relay, &%{&1 | clock: fn -> at end})
+
+  # Runs the Relay's bounce and reminder sweep as its timer does, at `at`.
+  defp sweep_at(ctx, at) do
+    state = at_clock(ctx, at)
+    send(ctx.relay, {:bounce_due, state.bounce_deadline_generation})
+    :sys.get_state(ctx.relay)
+  end
+
+  defp next_reminder(ctx),
+    do: AttentionServer.ProgressReminders.next_deadline(:sys.get_state(ctx.relay).store.engine)
+
+  defp sent_message(ctx, id) do
+    assert %{status: 200} = read = progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
+    json(read)["message"]
+  end
+
+  defp person_item(ctx, surface, id) do
+    assert %{status: 200} = read = progress_request(ctx, surface, "GET", "/v2/items/#{id}")
+    json(read)["item"]
+  end
+
+  defp reminders(ctx, id) do
+    ctx
+    |> sent_message(id)
+    |> Map.get("advisories", [])
+    |> Enum.filter(&(&1["advisory_type"] == "progress_update_due"))
+  end
+
+  defp bulk_dismiss(ctx, surface, body, headers \\ nil) do
+    headers = headers || [{"content-type", "application/json"}, {"origin", ctx.origin}]
+    progress_request(ctx, surface, "POST", "/v2/items/dismiss", headers, JSON.encode!(body))
+  end
+
+  defp iso(ms),
+    do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+  defp schema_defs,
+    do: ClientAPISchema.contract_defs(Path.expand("../docs/client-api-v2.md", __DIR__))
 
   describe "Seen (viewed)" do
     @describetag :viewed

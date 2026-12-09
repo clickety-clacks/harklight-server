@@ -812,6 +812,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> me_bulk_seen(principal)
         |> me_progress_dismissal(principal, state.store)
         |> me_viewed(principal, state)
+        |> me_progress_seen(state)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
         |> with_sender_names(engine, principal)
@@ -984,6 +985,17 @@ defmodule AttentionServer.ClientAPI.Reads do
   """
   def viewed_available?(state),
     do: Map.get(state, :progress_seen, false) == true and match?(%{change_log: true}, Map.get(state, :store))
+  # Temporary progress_seen flag (docs/progress-seen.md, "Discovery"). The
+  # PostgreSQL routes do not advertise these.
+  defp me_progress_seen(response, %{progress_seen: true}) do
+    response = put_in(response, ["features", "progress_reminders"], true)
+
+    if response["features"]["progress_dismissal"] == true,
+      do: put_in(response, ["features", "bulk_progress_dismissal"], true),
+      else: response
+  end
+
+  defp me_progress_seen(response, _state), do: response
 
   defp me_organization_features(response, [], _groups?), do: response
 

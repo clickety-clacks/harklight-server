@@ -42,6 +42,7 @@ defmodule AttentionServer.Relay do
     LocalPasskeys,
     LocalSignIn,
     Placement,
+    ProgressReminders,
     RouteBIndex,
     Store
   }
@@ -3050,10 +3051,14 @@ defmodule AttentionServer.Relay do
     now_ms = state.clock.()
 
     case sweep_shared_reminders(state, now_ms) do
-      {:ok, state} -> sweep_individual_bounces(state, now_ms)
+      {:ok, state} ->
+        case sweep_progress_reminders(state, now_ms) do
+          {:ok, state} -> sweep_individual_bounces(state, now_ms)
+          {:error, reason} -> bounce_sweep_failed(state, reason)
+        end
+
       {:error, reason} ->
-        Diagnostics.failure(:bounce_schedule, :decision_commit, reason, :unavailable)
-        {:noreply, schedule_bounce_retry(state)}
+        bounce_sweep_failed(state, reason)
     end
   end
 
@@ -4761,6 +4766,32 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  # Progress update reminders (docs/progress-seen.md), only with the flag on.
+  defp sweep_progress_reminders(%{progress_seen: true} = state, now_ms) do
+    {next, changed} = ProgressReminders.sweep(state.store.engine, now_ms)
+
+    if changed == [] do
+      {:ok, state}
+    else
+      audit = %{person: "system", actor: "progress_reminders", action: "progress_reminder_due"}
+
+      with {:ok, next} <- AttentionServer.AgentAPI.Advisories.stamp_decisions(state.store, next, changed),
+           {:ok, store} <- commit(state.store, next, audit) do
+        {:ok, %{state | store: store}}
+      else
+        {:error, reason, _} -> {:error, reason}
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defp sweep_progress_reminders(state, _now_ms), do: {:ok, state}
+
+  defp bounce_sweep_failed(state, reason) do
+    Diagnostics.failure(:bounce_schedule, :decision_commit, reason, :unavailable)
+    {:noreply, schedule_bounce_retry(state)}
+  end
+
   defp stamp_shared_reminders(store, engine, notices) do
     Enum.reduce_while(notices, {:ok, engine}, fn {id, advisory}, {:ok, current} ->
       record = current.shared_messages[id]
@@ -4814,8 +4845,9 @@ defmodule AttentionServer.Relay do
     engine = state.store.engine
     legacy = BounceDecision.next_deadline(engine)
     shared = if state.shared_messages, do: AttentionServer.SharedReminders.next_deadline(engine, state.groups)
+    progress = if Map.get(state, :progress_seen) == true, do: ProgressReminders.next_deadline(engine)
 
-    case Enum.min(Enum.reject([legacy, shared], &is_nil/1), fn -> nil end) do
+    case Enum.min(Enum.reject([legacy, shared, progress], &is_nil/1), fn -> nil end) do
       due_at when is_integer(due_at) ->
         delay = min(max(due_at - state.clock.(), 0), @max_timer_delay_ms)
         timer = Process.send_after(self(), {:bounce_due, generation}, delay)
@@ -4950,7 +4982,8 @@ defmodule AttentionServer.Relay do
     end
 
     if match?({:ok, _}, result) and
-         BounceDecision.next_deadline(store.engine) != BounceDecision.next_deadline(next) do
+         (BounceDecision.next_deadline(store.engine) != BounceDecision.next_deadline(next) or
+            ProgressReminders.next_deadline(store.engine) != ProgressReminders.next_deadline(next)) do
       send(self(), :refresh_bounce_sweep)
     end
 

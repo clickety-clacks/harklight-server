@@ -252,7 +252,9 @@ defmodule AttentionServer.ClientAPI.Resources do
     }
 
     facts = if viewed?, do: Map.put(facts, :viewed, Engine.viewed?(engine, key, record)), else: facts
+
     ordinary_item_payload(key, record, rank, facts)
+    |> AttentionServer.ProgressReminders.put_fields(record)
   end
 
   @doc false

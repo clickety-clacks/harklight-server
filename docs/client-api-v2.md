@@ -94,6 +94,8 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "seen": { "type": "boolean", "description": "Mark Seen for the current substantive revision (today's opened)" },
         "progress_dismissed": { "type": "boolean", "description": "The recipient dismissed this Progress item. Missing means false." },
         "viewed": { "type": "boolean", "description": "The person viewed the current request revision (product name: Seen; docs/progress-seen.md). Present when features.viewed; missing means false. Never on shared items." },
+        "next_update_due_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the sender expects its next update, given or defaulted. See progress-seen.md" },
+        "progress_updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the Server accepted the latest update (the send or latest revision)" },
         "created_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Display only: the record's stored acceptance time. Absent when the record has none; every item accepted by 0.2 has it." },
         "arrival": { "type": "integer", "minimum": 1, "description": "Today's per-person free-order arrival counter; orders the new-messages area. Absent on items from before free order, which sit in Rank.group earlier_messages." },
         "thread": { "type": "string", "description": "The item's effective group thread (possibly inherited). Group key is (sender, thread); members are adjacent in Rank.key order." },
@@ -588,6 +590,16 @@ show the label alone. Push payloads carry the sender label only.
   in item reads, the change feed and SSE, and the Agent feed. It is absent
   when the client sent none, including answers stored before this.
 
+- **`GET /v2/me` features: `progress_reminders`, `bulk_progress_dismissal`.**
+  Behind the temporary `progress_seen` flag on the Relay-backed API
+  ([progress-seen.md](progress-seen.md), "Discovery"). `progress_reminders:
+  true` (device, browser and agent connections) advertises
+  `next_update_due_at_ms` on agent sends and revisions, the Item and
+  SentMessage due and update times, and the `progress_update_due` advisory.
+  `bulk_progress_dismissal: true` (with `progress_dismissal`) advertises
+  `POST /v2/items/dismiss`. Absent or false: send none of them. The
+  PostgreSQL API does not advertise them.
+
 ## 5. Writes
 
 The opt-in device [bulk Seen operation](bulk-seen.md) marks an explicit
@@ -597,6 +609,16 @@ Discover Progress dismissal with `GET /v2/me` and
 `features.progress_dismissal: true` on the Relay-backed device or browser
 API. Older servers and the native PostgreSQL read-only API omit this
 capability. Clients offer dismissal only when it is advertised.
+
+With `features.bulk_progress_dismissal: true` (requires
+`progress_dismissal`; behind the temporary `progress_seen` flag), Clear
+completed dismisses a displayed snapshot in one request:
+`POST /v2/items/dismiss` with `{"items": [{"item_id", "request_revision"}]}`
+and no `Idempotency-Key`. It answers `200 {"results": [...]}`, one row per
+input row in order, each with `outcome` `dismissed`, `already_dismissed`,
+`stale`, `ineligible` or `retryable`. A malformed snapshot is `400` before
+any write; an empty one returns empty results. Without the feature the route
+is unknown (`404`). See [progress-seen.md](progress-seen.md).
 
 Dismiss takes the displayed Progress item's positive `request_revision`
 and a required `Idempotency-Key`. Use the usual browser write Origin and
@@ -640,6 +662,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 | `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
 | `POST /v2/items/{item_id}/viewed` | `{"request_revision": int}` (features.viewed) |
 | `POST /v2/items/viewed` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.viewed); answers `{"results": [...]}` |
+| `POST /v2/items/dismiss` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_progress_dismissal; answers `{"results": [...]}`) |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
 | `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections). On a grouped request, `"groups"` alone (features.choice_groups) |
@@ -1329,6 +1352,8 @@ agents with existing data. Clients apply newer versions of each resource.
         "result": { "$ref": "#/$defs/OriginResult" },
         "availability": { "$ref": "#/$defs/Availability" },
         "advisories": { "type": "array", "items": { "$ref": "#/$defs/AgentAdvisory" } },
+        "next_update_due_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: the current due time, given or defaulted" },
+        "progress_updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the Server accepted the latest update" },
         "recipient_reach": { "enum": ["reachable", "none"] },
         "chat": {
           "type": "object",
@@ -1564,7 +1589,8 @@ send replay. It leaves the acceptance of the write and the Agent reply
         "session": { "$ref": "#/$defs/AgentSession" },
         "supersedes": { "type": "array", "items": { "$ref": "#/$defs/OpaqueId" } },
         "message": { "$ref": "#/$defs/AgentMessageContent" },
-        "file_ids": { "$ref": "#/$defs/AgentFileIds" }
+        "file_ids": { "$ref": "#/$defs/AgentFileIds" },
+        "next_update_due_at_ms": { "type": "integer", "minimum": 0, "description": "Only when features.progress_reminders. Progress only: when the sender expects its next update. Omitted: one day after acceptance" }
       }
     },
     "RetractMessageBody": {
@@ -1579,7 +1605,8 @@ send replay. It leaves the acceptance of the write and the Agent reply
       "properties": {
         "message": { "$ref": "#/$defs/AgentMessageContent" },
         "file_ids": { "$ref": "#/$defs/AgentFileIds" },
-        "in_reply_to": { "$ref": "#/$defs/OpaqueId" }
+        "in_reply_to": { "$ref": "#/$defs/OpaqueId" },
+        "next_update_due_at_ms": { "type": "integer", "minimum": 0, "description": "Only when features.progress_reminders. Progress only: when the sender expects its next update. Omitted: one day after this revision is accepted" }
       }
     },
     "AgentLifecycleBody": {
@@ -1784,6 +1811,17 @@ send replay. It leaves the acceptance of the write and the Agent reply
   recipient Chat route. An explicitly declared process sender has no writable
   Chat. A changed Progress payload can make a dismissed recipient item
   reappear with the same ID. Dismissal has no Agent write or feed event.
+- **Progress due time.** With `features.progress_reminders: true` (temporary
+  `progress_seen` flag), send and revise accept an optional top-level
+  `next_update_due_at_ms`. It applies to Progress messages; other kinds
+  ignore it. Each send or revision sets it afresh: omitted, it is one day
+  after acceptance. It is not part of `message`, so it is not a progress
+  change, does not clear a dismissal and is not in the revision history.
+  `SentMessage` and `Item` then carry `next_update_due_at_ms` and
+  `progress_updated_at_ms`. When the due time passes with the bar below 100%
+  and the item open, the sender gets `progress_update_due` advisories (§9.3).
+  Without the feature the member is refused as unknown. See
+  [progress-seen.md](progress-seen.md).
   On send, `supersedes` closes earlier messages of
   the same agent and sender under today's transition rules. Duplicates
   are considered once in input order. Invalid, missing or inaccessible,
@@ -1967,7 +2005,7 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
       "properties": {
         "advisory_id": { "$ref": "#/$defs/OpaqueId" },
         "author": { "const": "server" },
-        "advisory_type": { "enum": ["unseen_interval_elapsed", "soft_bounce", "possible_contradictions"] },
+        "advisory_type": { "enum": ["unseen_interval_elapsed", "soft_bounce", "possible_contradictions", "progress_update_due"] },
         "delivered": { "type": "boolean" },
         "moot": { "type": "boolean" },
         "request_revision": { "type": "integer", "minimum": 1 },
@@ -1977,6 +2015,9 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
         "evaluated_at_ms": { "$ref": "#/$defs/TimeMs" },
         "level_name": { "type": "string" },
         "bounce_after_days": { "type": "number", "exclusiveMinimum": 0 },
+        "reminder": { "enum": [1, 2], "description": "progress_update_due: the reminder's place in the current update cycle" },
+        "updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "progress_update_due: when the revision whose due time passed was accepted" },
+        "percent": { "type": "number", "description": "progress_update_due: message.progress.percent of that revision, when it has one" },
         "decided_at_rev": { "$ref": "#/$defs/Position" },
         "status": { "enum": ["checked", "incomplete"] },
         "reason": { "enum": ["timeout", "unavailable"] },
@@ -1998,7 +2039,11 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
       },
       "if": { "properties": { "advisory_type": { "enum": ["unseen_interval_elapsed", "soft_bounce"] } } },
       "then": { "required": ["text", "accepted_at_ms", "due_at_ms", "evaluated_at_ms", "level_name", "bounce_after_days", "decided_at_rev"] },
-      "else": { "required": ["status"] }
+      "else": {
+        "if": { "properties": { "advisory_type": { "const": "progress_update_due" } } },
+        "then": { "required": ["text", "reminder", "due_at_ms", "updated_at_ms", "evaluated_at_ms", "decided_at_rev"] },
+        "else": { "required": ["status"] }
+      }
     },
     "AgentChangeBatch": {
       "type": "object",
@@ -2023,6 +2068,7 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
 | `message` | Full SentMessage |
 | `entry` | Full AgentEntry |
 | `advisory` / `unseen_interval_elapsed` or `soft_bounce` | Item and advisory ID, substantive request revision, accepted/due/evaluated times, priority level and interval, text, delivered state, optional moot status and `decided_at_rev` |
+| `advisory` / `progress_update_due` | Item and advisory ID, the request revision whose due time passed, `reminder` (1 or 2), due, update-accepted and evaluated times, `percent` when the bar has one, text, delivered and moot state (`moot` once a newer revision is accepted or the item is terminal). Behind the temporary `progress_seen` flag; see [progress-seen.md](progress-seen.md) |
 | `advisory` / `possible_contradictions` | Item and advisory ID, request revision, check status, reason and unchecked count when incomplete, and warning and matched sender/message identifiers and titles when present (`Contradictions.result`) |
 | SSE `focus`, `heartbeat`, `closing` | Ephemeral, without an SSE ID |
 

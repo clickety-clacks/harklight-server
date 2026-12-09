@@ -25,7 +25,8 @@ defmodule AttentionServer.RouteBIndex do
       origin_replies_by_person: %{},
       push_badges: %{},
       conversation_summary_by_item: %{},
-      unresolved_count_by_person: %{}
+      unresolved_count_by_person: %{},
+      progress_reminders: %{}
     }
   end
 
@@ -208,6 +209,7 @@ defmodule AttentionServer.RouteBIndex do
     index = put_v2_session(index, key, record)
     index = put_agent_message(index, key, previous, record)
     index = put_pending_message(index, key, previous, record)
+    index = AttentionServer.ProgressReminders.put_index(index, key, record)
     previous_resolved? = visible_resolved?(previous)
     current_resolved? = visible_resolved?(record)
 
