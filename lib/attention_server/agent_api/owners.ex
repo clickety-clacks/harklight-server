@@ -23,7 +23,8 @@ defmodule AttentionServer.AgentAPI.Owners do
          {:ok, body} <- decode(raw),
          {:ok, owner} <- entries(body, "owner"),
          {:ok, filter} <- entries(body, "filter_owner") do
-      {:ok, %__MODULE__{owner: canonical(owner), filter_owner: canonical(filter)}, conn}
+      {:ok, %__MODULE__{owner: canonical(owner), filter_owner: canonical(filter)},
+       assign(conn, :declared_body, body)}
     end
   end
 
@@ -107,5 +108,26 @@ defmodule AttentionServer.AgentAPI.Owners do
     end
   end
 
+  def of(engine, _person, {kind, id}, _agent, _session)
+      when kind in [:shared_message, :shared_entry, :shared_answer, :shared_seen, :shared_advisory],
+      do: shared_sender(engine, shared_id(engine, kind, id))
+
   def of(_engine, _person, _resource, _agent, _session), do: nil
+
+  # A shared or group conversation is started by one sender too.
+  defp shared_id(_engine, :shared_message, id), do: id
+  defp shared_id(_engine, :shared_advisory, {id, _advisory}), do: id
+  defp shared_id(engine, :shared_entry, id), do: get_in(engine.shared_entries, [id, :shared_id])
+  defp shared_id(engine, :shared_answer, id), do: get_in(engine.shared_answers, [id, :shared_id])
+  defp shared_id(engine, :shared_seen, id), do: get_in(engine.shared_seen, [id, :shared_id])
+
+  @doc false
+  def shared_sender(_engine, nil), do: nil
+
+  def shared_sender(engine, id) do
+    case Map.get(engine.shared_messages, id) do
+      %{sender_id: sender} -> sender
+      _ -> nil
+    end
+  end
 end

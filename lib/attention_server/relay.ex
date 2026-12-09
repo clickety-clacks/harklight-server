@@ -4648,7 +4648,7 @@ defmodule AttentionServer.Relay do
       activity = AttentionServer.AgentAPI.FeedActivity.activity(state)
 
       listening =
-        AttentionServer.AgentAPI.FeedActivity.listening?(engine, activity, {person, key, handle})
+        AttentionServer.AgentAPI.FeedActivity.listening?(engine, activity, {person, key, handle}, message["sender_id"])
 
       Engine.agent_feed_delivery_availability(engine, person, seq, listening)
     else

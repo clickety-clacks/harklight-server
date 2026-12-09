@@ -2178,15 +2178,20 @@ declares the owners it answers for and hears the whole account.
 
 `POST /v2/agent/changes?after=<rev>&session=<session>&limit=<n>&focus=1`
 
-`POST /v2/agent/delivery-baseline?session=<session>&page=<token>&limit=<n>`
+`POST /v2/agent/delivery-baseline?session=<session>&limit=<n>`
 
 Both take the same query parameters, headers (`Harklight-Ack2`,
-`Last-Event-ID`, `Accept: text/event-stream`) and response shapes as the `GET`
-routes above, and a JSON body:
+`Harklight-Features`, `Harklight-Continuation`, `Last-Event-ID`,
+`Accept: text/event-stream`) and response shapes as the `GET` routes above,
+and a JSON body:
 
 ```json
-{ "owner": ["Tightbeam", "Claude Code", "app:example/*"], "filter_owner": [] }
+{ "owner": ["Tightbeam", "Claude Code", "app:example/*"], "filter_owner": [], "page": "<token>" }
 ```
+
+`page` is the baseline's `next_page` token, sent in the body (never the URL)
+on every page after the first. It does not grow with the number of
+connections the account has.
 
 - `owner` lists the owners this reader answers for. `filter_owner` limits what
   it hears; absent or empty, it hears every owner. Both are optional arrays of
@@ -2195,9 +2200,13 @@ routes above, and a JSON body:
   character, so each name is its own array element. Lists of any length are
   accepted; the body carries what a header or URL would not.
 - The reader hears changes from every connection of the account, in one
-  account-wide order. `rev`, the SSE `id` and the baseline `rev` are account
-  positions, not the connection positions of the `GET` routes. Keep a separate
-  checkpoint for each declaration and never mix the two.
+  account-wide order. `rev`, the SSE `id`, the baseline `rev` and each row's
+  `data.rev` are account positions, not the connection positions of the `GET`
+  routes. Every baseline row carries the baseline's `rev`, in `rev` and in
+  `data.rev`. Item and receipt responses, and the person's own reads, carry the
+  conversation's connection revision instead; do not order or deduplicate
+  account rows against them. Keep a separate checkpoint for each declaration
+  and never mix the two.
 - Each change carries `owner`, the conversation's owner, and `owned`: true
   when it matches an `owner` entry. JSON batches and baseline pages carry them
   beside `kind`, `rev` and `data`; an SSE event carries them in its `data`.
@@ -2206,9 +2215,11 @@ routes above, and a JSON body:
   it, under the conversation's own connection, exactly as that connection's
   own reader would record them. The same owner gets the same result from any
   connection. Every other change is an observation: nothing is recorded, and
-  the turn stays pending for its owner.
-- The baseline prepares an account position and a bound for every connection
-  of the account. Its pages hold every pending turn the reader hears, owned or
+  the turn stays pending for its owner. A page's acknowledgements across
+  connections are recorded together. A conversation whose connection has been
+  removed is never owned, and the baseline does not serve its turns.
+- The baseline prepares an account position and a bound for every current
+  connection of the account. Its pages hold every pending turn the reader hears, owned or
   not, each connection's turns in their original order. A baseline row carries
   `rev` equal to the baseline's `rev`. The token is bound to the session, the
   receiving capability and both lists; send the same body with every page.
@@ -2217,18 +2228,30 @@ routes above, and a JSON body:
   does not serve it again.
 - Overlapping declarations each acknowledge what they match.
 - Handoff receipts (`.../entries/{entry_id}/receipt`, `.../receipt`) and
-  `listener-received` are accepted from any connection of the account and are
-  recorded for the conversation's own connection.
+  `listener-received` are accepted from any connection of the account, for a
+  conversation whose connection is still current, and are recorded for that
+  connection.
+- The listening indicator follows the owner. A declared reader shows
+  listening on the conversations it owns, whichever connection it reads
+  through, and sets nothing on conversations it does not own; a reader that
+  owns nothing sets no listening state.
 - A reader without a declaration keeps using the `GET` routes and behaves as
   before: it hears and acknowledges its own connection's conversations.
-- Shared and group conversations are not part of the account feed; read them
-  with the shared capability on the `GET` routes.
+- Shared and group conversations join the account feed by the same rule when
+  the reader sends the shared capability (`Harklight-Features`): the owner is
+  the sender that started the shared message; every declared reader hears
+  them; only an owner acknowledges them. A shared baseline returns
+  `shared_events` and a `continuation` for the declared feed, as on the `GET`
+  routes.
 - A Server without these routes answers `404 not_found`. Agent CLI `read` and
   `listen` declare with repeatable `--owner` and `--filter-owner`.
 - Upgrading a Server keeps every stored Delivered mark, receipt and pending
   turn. Owners are the senders already recorded with each message. The
   account feed starts at the upgrade; a declared reader with no checkpoint
-  starts from the baseline, which covers earlier pending work.
+  starts from the baseline, which covers earlier pending work. If an older
+  Server runs on the store in between (a rollback), the next upgraded start
+  expires every declared checkpoint, so readers take a new baseline instead
+  of missing what the older Server wrote.
 
 #### Receiving capability
 

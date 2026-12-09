@@ -55,16 +55,18 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
 
   def baseline(conn, _ctx), do: Errors.send_error(conn, "forbidden")
 
-  # The account-wide baseline for a reader that declares its owners.
+  # The account-wide baseline for a reader that declares its owners. The page
+  # token travels in the body with the declaration.
   def declared_baseline(conn, %{principal: %{kind: :device}} = ctx) do
     with {:ok, owners, conn} <- Owners.parse(conn),
+         {:ok, page} <- body_page(conn.assigns[:declared_body]),
          conn = fetch_query_params(conn),
-         page = conn.query_params["page"],
+         {:ok, capability} <- SharedCapability.parse(conn),
          {:ok, session} <- Feed.session(conn.query_params["session"]),
          {:ok, ack2} <- Feed.capability(conn),
          {:ok, limit} <- PersonFeed.limit(conn.query_params["limit"]),
-         {:ok, body} <- call(ctx, {:account_baseline, session, ack2, page, limit, owners}) do
-      ctx = %{ctx | params: Map.put(ctx.params, :session, session)}
+         {:ok, body} <- call(ctx, {:account_baseline, session, ack2, page, limit, owners, capability}) do
+      ctx = %{ctx | params: Map.merge(ctx.params, %{session: session, owners: owners})}
       if page, do: FeedActivity.observe(ctx, :batch)
 
       conn
@@ -72,6 +74,9 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
       |> put_resp_header("cache-control", "no-store")
       |> Errors.send_json(200, body)
     else
+      {:error, "invalid_field", field} ->
+        Errors.send_error(conn, "invalid_field", field: field)
+
       {:error, field} when is_binary(field) ->
         Errors.send_error(conn, "invalid_field", field: field)
 
@@ -84,6 +89,11 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
   end
 
   def declared_baseline(conn, _ctx), do: Errors.send_error(conn, "forbidden")
+
+  defp body_page(%{"page" => page}) when is_binary(page), do: {:ok, page}
+  defp body_page(%{"page" => nil}), do: {:ok, nil}
+  defp body_page(%{"page" => _}), do: {:error, "page"}
+  defp body_page(_body), do: {:ok, nil}
 
   def listener_received(conn, %{principal: %{kind: :device}} = ctx) do
     with {:ok, raw, conn} <- read_body(conn, length: 1024),
@@ -160,37 +170,55 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
     end
   end
 
-  # Preparing fixes the account position and each connection's bound.
-  defp apply_request(%{store: store}, {person, _}, _principal,
-         {:account_baseline, session, ack2, nil, _limit, owners}) do
-    with {:ok, rev} <- AgentChangeLog.account_head(store, person) do
+  # Preparing fixes the account position and the bound of each connection
+  # that can still record delivery. A removed connection's turns are nobody's
+  # work and are not served.
+  defp apply_request(%{store: store} = state, {person, _}, principal,
+         {:account_baseline, session, ack2, nil, _limit, owners, capability}) do
+    with :ok <- baseline_capability(state, principal, capability),
+         {:ok, rev} <- AgentChangeLog.account_head(store, person) do
+      engine = store.engine
+
       bounds =
-        for {{^person, origin}, feed} <- Enum.sort(store.engine.origin_feeds),
+        for {{^person, origin}, feed} <- Enum.sort(engine.origin_feeds),
+            FeedStep.recordable?(engine, person, origin),
             do: [origin, Map.get(feed, :high) || 0]
 
       attempt = :crypto.strong_rand_bytes(16) |> Base.url_encode64(padding: false)
-      page = %{attempt: attempt, bounds: bounds, origin: 0, position: 0, rev: rev}
+      page = %{attempt: attempt, bounds: bounds, origin: 0, position: 0, rev: rev, shared_after: nil}
 
       body = %{
         "rev" => rev,
-        "next_page" => encode_account(page, person, session, ack2, owners),
+        "next_page" => encode_account(page, person, session, ack2, owners, capability),
         "answers" => "all"
       }
+
+      body =
+        if match?(%{shared?: true}, capability) do
+          token = SharedContinuation.issue(engine.agent_cursor_key, principal, :agent_account_changes,
+            FeedStep.declared_scope(capability, session, owners), rev, state.clock.())
+          Map.merge(body, %{"shared_events" => true, "continuation" => token})
+        else
+          body
+        end
 
       {:ok, {:ok, body}, store}
     end
   end
 
-  defp apply_request(%{store: store} = state, {person, _}, _principal,
-         {:account_baseline, session, ack2, token, limit, owners}) do
-    with {:ok, page} <- decode_account(token, person, session, ack2, owners),
-         {:ok, found, next} <- account_changes(state, person, session, owners, page, limit, []),
-         {:ok, store} <- commit_account(store, person, found, ack2, page.attempt) do
+  defp apply_request(%{store: store} = state, {person, key}, principal,
+         {:account_baseline, session, ack2, token, limit, owners, capability}) do
+    with :ok <- baseline_capability(state, principal, capability),
+         {:ok, page} <- decode_account(token, person, session, ack2, owners, capability),
+         {:ok, found, next} <- account_changes(state, person, session, owners, capability, page, limit, []),
+         owned = for({_change, origin, target} <- found, target, do: {origin, target}),
+         {:ok, store} <-
+           FeedStep.commit_account_delivery(store, person, key, owned, ack2: ack2, attempt: page.attempt) do
       body = %{"rev" => page.rev, "changes" => Enum.map(found, &elem(&1, 0))}
 
       body =
         if next,
-          do: Map.put(body, "next_page", encode_account(next, person, session, ack2, owners)),
+          do: Map.put(body, "next_page", encode_account(next, person, session, ack2, owners, capability)),
           else: body
 
       {:ok, {:ok, body}, store}
@@ -228,8 +256,11 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
   end
 
   defp account_item_key(state, {person, _}, item_id) do
-    with {:ok, key} <- Resources.item_key(state.store.engine, person, item_id),
-         %{origin: origin} when is_binary(origin) <- state.store.engine.messages[key] do
+    engine = state.store.engine
+
+    with {:ok, key} <- Resources.item_key(engine, person, item_id),
+         %{origin: origin} when is_binary(origin) <- engine.messages[key],
+         true <- FeedStep.recordable?(engine, person, origin) do
       {:ok, key}
     else
       _ -> {:error, :not_found}
@@ -237,13 +268,13 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
   end
 
   # Scans each connection's pending turns in order, `limit` positions per
-  # page as on a connection's own baseline. Every pending turn the reader
-  # hears is served; only an owned turn is recorded.
-  defp account_changes(_state, _person, _session, _owners, %{origin: index, bounds: bounds}, _budget, found)
+  # page as on a connection's own baseline, then shared turns. Every pending
+  # turn the reader hears is served; only an owned turn is recorded.
+  defp account_changes(state, person, session, owners, capability, %{origin: index, bounds: bounds} = page, budget, found)
        when index >= length(bounds),
-       do: {:ok, found, nil}
+       do: shared_changes(state, person, session, owners, capability, page, budget, found)
 
-  defp account_changes(state, person, session, owners, page, budget, found) do
+  defp account_changes(state, person, session, owners, capability, page, budget, found) do
     [origin, bound] = Enum.at(page.bounds, page.origin)
     stop = min(page.position + budget, bound)
 
@@ -252,17 +283,8 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
       budget = budget - (stop - page.position)
 
       cond do
-        stop < bound ->
-          {:ok, found, %{page | position: stop}}
-
-        page.origin + 1 >= length(page.bounds) ->
-          {:ok, found, nil}
-
-        budget <= 0 ->
-          {:ok, found, %{page | origin: page.origin + 1, position: 0}}
-
-        true ->
-          account_changes(state, person, session, owners, %{page | origin: page.origin + 1, position: 0}, budget, found)
+        stop < bound -> {:ok, found, %{page | position: stop}}
+        true -> account_changes(state, person, session, owners, capability, %{page | origin: page.origin + 1, position: 0}, budget, found)
       end
     end
   end
@@ -278,14 +300,7 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
            true <- pending?(engine, scope, entry, page.attempt),
            {:ok, change, target} <- render(state, scope, entry) do
         owned = Owners.owned?(owners, owner)
-        change =
-          Map.merge(change, %{
-            "rev" => page.rev,
-            "data" => FeedStep.account_rev(change["data"], page.rev),
-            "owner" => owner,
-            "owned" => owned
-          })
-        {:cont, {:ok, [{change, origin, owned && target} | found]}}
+        {:cont, {:ok, [{tag(change, page.rev, owner, owned), origin, owned && target} | found]}}
       else
         {:error, :not_found} -> {:cont, {:ok, found}}
         {:error, _} = error -> {:halt, error}
@@ -298,50 +313,115 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
     end
   end
 
-  defp commit_account(store, person, found, ack2, attempt) do
-    found
-    |> Enum.filter(fn {_change, _origin, target} -> target end)
-    |> Enum.group_by(&elem(&1, 1), &elem(&1, 2))
-    |> Enum.reduce_while({:ok, store}, fn {origin, targets}, {:ok, store} ->
-      case Engine.authorized_person(store.engine, origin) do
-        {:ok, ^person} ->
-          case FeedStep.commit_delivery(store, {person, origin}, targets, ack2: ack2, attempt: attempt) do
-            {:ok, store} -> {:cont, {:ok, store}}
-            error -> {:halt, error}
-          end
-
-        _ ->
-          {:cont, {:ok, store}}
-      end
-    end)
+  # A baseline row carries the baseline's account position as its revision.
+  defp tag(change, rev, owner, owned) do
+    Map.merge(change, %{
+      "rev" => rev,
+      "data" => FeedStep.account_rev(change["data"], rev),
+      "owner" => owner,
+      "owned" => owned
+    })
   end
 
-  defp encode_account(page, person, session, ack2, owners) do
-    [4, account_binding(person, session, ack2, owners), page.attempt, page.bounds,
-     page.origin, page.position, page.rev]
+  # Shared and group turns of every connection of the account, as on a
+  # connection's own shared baseline, ordered by account position. Turns from
+  # before the account log have position 0.
+  defp shared_changes(state, person, session, owners, capability, page, budget, found) do
+    cond do
+      not match?(%{shared?: true}, capability) -> {:ok, found, nil}
+      budget <= 0 -> {:ok, found, page}
+      true -> account_shared_page(state, person, session, owners, capability, page, budget, found)
+    end
+  end
+
+  defp account_shared_page(%{store: store}, person, session, owners, capability, page, budget, found) do
+    engine = store.engine
+
+    with {:ok, revs} <- AgentChangeLog.account_shared_revs(store, person) do
+      shared_record = fn id ->
+        with %{sender_person: ^person, sender_key: origin, sender_id: owner} = record <- engine.shared_messages[id],
+             true <- visible?(engine, nil, record, session, capability),
+             true <- Owners.heard?(owners, owner),
+             true <- FeedStep.recordable?(engine, person, origin) do
+          {:ok, record, origin, owner}
+        else
+          _ -> :skip
+        end
+      end
+
+      position = fn resource ->
+        id = AgentChangeLog.shared_resource_id(resource)
+        {Map.get(revs, id, 0), id}
+      end
+
+      replies =
+        for %{shared_id: id, author: {:person, _}, id: entry_id, position: at} = entry <- Map.values(engine.shared_entries),
+            not Map.has_key?(entry, :handoff),
+            {:ok, record, origin, owner} <- [shared_record.(id)],
+            is_nil(Map.get(record, :sender_frozen_entry_high)) or at <= record.sender_frozen_entry_high,
+            do: {position.({:shared_entry, entry_id}), change("entry", SharedMessages.sender_entry(engine, record, entry, page.rev)),
+                 origin, owner, {:shared_entry, entry.id}}
+
+      answers =
+        for %{shared_id: id, id: answer_id} = answer <- Map.values(engine.shared_answers),
+            not Map.has_key?(answer, :handoff),
+            {:ok, _record, origin, owner} <- [shared_record.(id)],
+            do: {position.({:shared_answer, answer_id}),
+                 %{"kind" => "answer", "rev" => page.rev, "data" => SharedAnswers.event(answer)},
+                 origin, owner, {:shared_answer, answer_id}}
+
+      after_key = if page.shared_after, do: List.to_tuple(page.shared_after), else: nil
+
+      {selected, rest} =
+        (replies ++ answers)
+        |> Enum.filter(fn {{rev, _} = at, _, _, _, _} -> rev <= page.rev and (is_nil(after_key) or at > after_key) end)
+        |> Enum.sort_by(&elem(&1, 0))
+        |> Enum.split(budget)
+
+      found =
+        found ++
+          for {_at, change, origin, owner, target} <- selected do
+            owned = Owners.owned?(owners, owner)
+            {tag(change, page.rev, owner, owned), origin, owned && target}
+          end
+
+      next =
+        case {selected, rest} do
+          {_, []} -> nil
+          _ -> %{page | shared_after: selected |> List.last() |> elem(0) |> Tuple.to_list()}
+        end
+
+      {:ok, found, next}
+    end
+  end
+
+  defp encode_account(page, person, session, ack2, owners, capability) do
+    [4, account_binding(person, session, ack2, owners, capability), page.attempt, page.bounds,
+     page.origin, page.position, page.rev, page.shared_after]
     |> JSON.encode!()
     |> Base.url_encode64(padding: false)
   end
 
-  defp decode_account(token, person, session, ack2, owners) when is_binary(token) do
-    binding = account_binding(person, session, ack2, owners)
+  defp decode_account(token, person, session, ack2, owners, capability) when is_binary(token) do
+    binding = account_binding(person, session, ack2, owners, capability)
 
     with {:ok, raw} <- Base.url_decode64(token, padding: false),
-         {:ok, [4, ^binding, attempt, bounds, origin, position, rev]} <- JSON.decode_line(raw <> "\n"),
+         {:ok, [4, ^binding, attempt, bounds, origin, position, rev, shared_after]} <- JSON.decode_line(raw <> "\n"),
          true <- is_binary(attempt) and byte_size(attempt) == 22,
          true <- is_list(bounds) and Enum.all?(bounds, &match?([o, b] when is_binary(o) and is_integer(b) and b >= 0, &1)),
          true <- is_integer(origin) and origin >= 0 and origin <= length(bounds),
          true <- is_integer(position) and position >= 0,
-         true <- is_integer(rev) and rev >= 0 do
-      {:ok, %{attempt: attempt, bounds: bounds, origin: origin, position: position, rev: rev}}
+         true <- is_integer(rev) and rev >= 0,
+         true <- is_nil(shared_after) or match?([r, i] when is_integer(r) and is_binary(i), shared_after) do
+      {:ok, %{attempt: attempt, bounds: bounds, origin: origin, position: position, rev: rev, shared_after: shared_after}}
     else
       _ -> {:error, "page"}
     end
   end
 
-  defp account_binding(person, session, ack2, owners) do
+  defp account_binding(person, session, ack2, owners, capability) do
     :sha256
-    |> :crypto.hash(:erlang.term_to_binary({:account, person, session, ack2, owners.owner, owners.filter_owner}))
+    |> :crypto.hash(:erlang.term_to_binary({:account, person, session, ack2, owners.owner, owners.filter_owner, mode(capability)}))
     |> Base.url_encode64(padding: false)
   end
 

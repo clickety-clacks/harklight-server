@@ -6,6 +6,7 @@ defmodule AttentionServer.Migration.SourceSchema do
   @tables %{
     "agent_account_changes" => ~w(person_id resource_id rev agent_key session at_ms),
     "agent_account_log_meta" => ~w(person_id head floor),
+    "agent_account_log_state" => ~w(id store_version),
     "agent_change_log_meta" => ~w(person_id agent_key head floor seed_rev),
     "agent_change_log_state" => ~w(id store_version),
     "agent_changes" => ~w(person_id agent_key resource_id rev session at_ms),

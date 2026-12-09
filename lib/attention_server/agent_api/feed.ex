@@ -164,14 +164,34 @@ defmodule AttentionServer.AgentAPI.FeedStep do
   end
 
   defp read_declared(principal, session, cursor, limit, owners, opts, %{store: store} = state) do
-    with {:ok, {person, _}, changes, more, position} <-
-           read_account(state, principal, session, cursor, limit, owners),
-         {:ok, store} <- commit_owned(store, person, changes, opts) do
+    capability = opts[:shared_capability]
+
+    with :ok <- validate_declared(state, principal, session, owners, cursor, capability),
+         {:ok, {person, key}, changes, more, position} <-
+           read_account(state, principal, session, cursor, limit, owners, capability),
+         owned = for({change, agent} <- changes, change["owned"], t <- delivery_target(change), do: {agent, t}),
+         {:ok, store} <- commit_account_delivery(store, person, key, owned, opts) do
       {:reply, {:ok, Enum.map(changes, &elem(&1, 0)), more, position}, %{state | store: store}}
     else
       {:error, _} = error -> {:reply, error, state}
     end
   end
+
+  @doc "The continuation scope of a declared reader's shared activity."
+  def declared_scope(capability, session, %Owners{} = owners),
+    do: SharedCapability.scope(capability, %{session: session, owner: owners.owner, filter_owner: owners.filter_owner})
+
+  defp validate_declared(state, principal, session, owners, cursor, %{shared?: true, continuation: token} = capability) do
+    if SharedCapability.readable?(state, principal.person, capability) do
+      SharedContinuation.validate(token, state.store.engine.agent_cursor_key, principal,
+        :agent_account_changes, declared_scope(capability, session, owners), cursor, state.clock.())
+    else
+      {:error, :unsupported}
+    end
+  end
+
+  defp validate_declared(state, principal, session, _owners, cursor, capability),
+    do: validate_capability(state, principal, session, cursor, capability)
 
   defp read_connection(principal, session, cursor, limit, opts, _from, %{store: store} = state) do
     with {:ok, agent, changes, more, position} <-
@@ -242,41 +262,65 @@ defmodule AttentionServer.AgentAPI.FeedStep do
   end
 
   @doc false
-  # Records Delivered for the owned rows, under each conversation's own
-  # connection, so the same owner gets the same result from any connection.
-  def commit_owned(store, person, changes, opts) do
-    changes
-    |> Enum.filter(fn {change, _agent} -> change["owned"] end)
-    |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
-    |> Enum.reduce_while({:ok, store}, fn {agent, owned}, {:ok, store} ->
-      targets = Enum.flat_map(owned, &delivery_target/1)
+  # Records Delivered for owned turns under each conversation's own connection,
+  # so the same owner gets the same result from any connection. Turns from
+  # every connection on the page are recorded in one commit.
+  def commit_account_delivery(store, _person, _actor, [], _opts), do: {:ok, store}
 
-      case Engine.authorized_person(store.engine, agent) do
-        {:ok, ^person} ->
-          case commit_delivery(store, {person, agent}, targets, opts) do
-            {:ok, store} -> {:cont, {:ok, store}}
-            error -> {:halt, error}
-          end
+  def commit_account_delivery(store, person, actor, owned, opts) do
+    {shared, legacy} =
+      Enum.split_with(owned, fn {_agent, {kind, _}} -> kind in [:shared_entry, :shared_answer] end)
 
-        # A removed connection's conversations stay readable; nothing can
-        # be recorded for it.
-        _ ->
-          {:cont, {:ok, store}}
-      end
-    end)
+    delivered =
+      legacy
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.reduce_while({:ok, store.engine}, fn {agent, targets}, {:ok, engine} ->
+        case Engine.agent_feed_delivered(engine, person, agent, resolve_answers(engine, person, targets), opts) do
+          {:ok, next} -> {:cont, {:ok, next}}
+          error -> {:halt, error}
+        end
+      end)
+
+    with {:ok, next} <- delivered,
+         {:ok, store} <- commit_if_changed(store, next, delivery_audit(store.engine, next, person, actor)) do
+      entries = for {_, {:shared_entry, id}} <- shared, do: id
+      answers = for {_, {:shared_answer, id}} <- shared, do: id
+      next = store.engine |> SharedMessages.mark_served(entries) |> SharedAnswers.mark_served(answers)
+      commit_if_changed(store, next, %{person: person, actor: actor, action: "shared_chat_served"})
+    else
+      {:error, reason} -> delivery_failure(reason)
+      error -> error
+    end
   end
 
-  defp read_account(%{store: store} = state, principal, session, cursor, limit, owners) do
+  defp commit_if_changed(%{engine: engine} = store, engine, _audit), do: {:ok, store}
+
+  defp commit_if_changed(store, next, audit) do
+    case Store.commit(store, next, audit) do
+      {:ok, store} -> {:ok, store}
+      {:error, reason, _} -> delivery_failure(reason)
+    end
+  end
+
+  # A conversation whose connection was removed can still be heard, but
+  # nothing can be recorded for it, so it is never anyone's work.
+  @doc false
+  def recordable?(engine, person, agent), do: Engine.authorized_person(engine, agent) == {:ok, person}
+
+  @shared_kinds [:shared_message, :shared_entry, :shared_answer, :shared_seen, :shared_advisory]
+
+  defp read_account(%{store: store} = state, principal, session, cursor, limit, owners, capability) do
     engine = store.engine
+    shared? = match?(%{shared?: true}, capability)
 
     with {:ok, {person, _} = agent} <- authorized(engine, principal),
          keep = fn row ->
-           not is_nil(row.rev) and
+           not is_nil(row.rev) and (shared? or row.kind not in @shared_kinds) and
              Owners.heard?(owners, Owners.of(engine, person, row.resource, row.agent, row.session))
          end,
          {:ok, rows, more, position} <-
            AgentChangeLog.read_account(store, person, cursor, limit, session, keep),
-         {:ok, changes} <- render_account(state, person, owners, rows) do
+         {:ok, changes} <- render_account(Map.put(state, :shared_projection, capability), person, owners, rows) do
       {:ok, agent, changes, more, position}
     else
       {:error, %Projection{}} = error ->
@@ -327,7 +371,7 @@ defmodule AttentionServer.AgentAPI.FeedStep do
             "kind" => Atom.to_string(kind),
             "data" => account_rev(data, row.account_rev),
             "owner" => owner,
-            "owned" => Owners.owned?(owners, owner)
+            "owned" => Owners.owned?(owners, owner) and recordable?(engine, person, row.agent)
           }
 
           {change, row.agent}

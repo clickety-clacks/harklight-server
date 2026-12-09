@@ -58,6 +58,13 @@ defmodule AttentionServer.AgentChangeLog do
     ON agent_item_advisory_changes (at_ms) WHERE at_ms IS NOT NULL;
   -- The account log: every agent row of the person's connections, in one
   -- account-wide order, for readers that declare the owners they answer for.
+  -- The account log's own witness of the store version it has followed. A
+  -- Server without the account log keeps the connection logs current but not
+  -- this one; a mismatch on start invalidates account cursors.
+  CREATE TABLE IF NOT EXISTS agent_account_log_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    store_version INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS agent_account_log_meta (
     person_id TEXT NOT NULL PRIMARY KEY,
     head INTEGER NOT NULL,
@@ -334,7 +341,8 @@ defmodule AttentionServer.AgentChangeLog do
   @doc false
   def enable_in_transaction(db, engine, version) do
     with :ok <- Sqlite3.execute(db, @schema),
-         :ok <- reconcile(db, engine, version) do
+         :ok <- reconcile(db, engine, version),
+         :ok <- reconcile_account(db, version) do
       # An account log starts after the connections' logs it joins. Its first
       # position is 1, so a baseline taken before any new change has a
       # position to stamp on what it serves.
@@ -376,6 +384,29 @@ defmodule AttentionServer.AgentChangeLog do
              :ok <- run(db, "DELETE FROM agent_account_changes", []),
              :ok <- seed(db, engine) do
           run(db, "UPDATE agent_change_log_state SET store_version = ? WHERE id = 1", [version])
+        end
+
+      error ->
+        error
+    end
+  end
+
+  # Commits made by a Server without the account log (a rollback) are missing
+  # from it. Advance every account position past them so declared readers
+  # take a new baseline instead of resuming over the gap.
+  defp reconcile_account(db, version) do
+    case one(db, "SELECT store_version FROM agent_account_log_state WHERE id = 1", []) do
+      {:ok, [^version]} ->
+        :ok
+
+      {:ok, nil} ->
+        run(db, "INSERT INTO agent_account_log_state VALUES (1, ?)", [version])
+
+      {:ok, [_stale]} ->
+        with :ok <-
+               run(db, "UPDATE agent_account_log_meta SET head = head + 1, floor = head + 1", []),
+             :ok <- run(db, "DELETE FROM agent_account_changes", []) do
+          run(db, "UPDATE agent_account_log_state SET store_version = ? WHERE id = 1", [version])
         end
 
       error ->
@@ -448,6 +479,8 @@ defmodule AttentionServer.AgentChangeLog do
     with {:ok, heads} <- result,
          {:ok, heads} <- append_accounts(db, pending, heads, now),
          :ok <-
+           run(db, "UPDATE agent_account_log_state SET store_version = ? WHERE id = 1", [version]),
+         :ok <-
            run(db, "UPDATE agent_change_log_state SET store_version = ? WHERE id = 1", [version]),
          {:ok, 1} <- Sqlite3.changes(db) do
       {:ok, heads}
@@ -497,13 +530,10 @@ defmodule AttentionServer.AgentChangeLog do
     end)
   end
 
-  # Shared messaging keeps its own capability and continuation; the account
-  # log carries the connections' own messages, entries and advisories.
   defp append_accounts(db, pending, heads, now) do
     pending
     |> Enum.flat_map(fn {{person, agent}, rows} ->
       for {_kind, "" <> resource_id, session} <- rows,
-          not String.starts_with?(resource_id, "shared-"),
           do: {person, agent, resource_id, session}
     end)
     |> Enum.group_by(&elem(&1, 0))
@@ -553,6 +583,23 @@ defmodule AttentionServer.AgentChangeLog do
       error -> error
     end
   end
+
+  @doc "Account positions of the person's shared resources, by resource id."
+  def account_shared_revs(%Store{change_log: true, db: db}, person) do
+    with {:ok, rows} <-
+           all(
+             db,
+             "SELECT resource_id, rev FROM agent_account_changes WHERE person_id = ? AND resource_id LIKE 'shared-%'",
+             [person]
+           ) do
+      {:ok, Map.new(rows, fn [id, rev] -> {id, rev} end)}
+    end
+  end
+
+  def account_shared_revs(%Store{}, _person), do: {:error, :disabled}
+
+  @doc false
+  def shared_resource_id(resource), do: resource_id(resource)
 
   @doc "The account-wide position across every connection of the person."
   def account_head(%Store{change_log: true, db: db}, person) do

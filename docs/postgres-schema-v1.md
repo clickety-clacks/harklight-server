@@ -205,7 +205,8 @@ principal, sender grants and native session rows.
 - Preserve `client_rank_keys`, `client_ranks`, and `client_rank_state`.
   The SQL-only `client_change_log_state` and `agent_change_log_state`
   generation witnesses are FORMAT32 preflight checks, not target counters.
-- The account Agent log (`agent_account_changes`, `agent_account_log_meta`)
+- The account Agent log (`agent_account_changes`, `agent_account_log_meta`,
+  `agent_account_log_state`)
   serves owner-declared readers and is not imported. A declared reader
   starts again from its delivery baseline after migration.
 - Map `client_idempotency` and `harklight_app_receipts` to separate
