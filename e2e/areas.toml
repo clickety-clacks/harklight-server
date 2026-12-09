@@ -285,6 +285,8 @@ paths = [
   "lib/attention_server/client_api/sign_in.ex",
 ]
 
+# The PostgreSQL backend widens to the message areas when its request routes
+# are wired.
 [areas.upgrade]
 paths = [
   "lib/attention_server/store.ex",
