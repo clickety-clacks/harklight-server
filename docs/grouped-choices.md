@@ -108,8 +108,8 @@ Rules, applied when the Server admits every send and revision:
   the member.
 - A message with one group is valid. The schema puts no limit on the number
   of groups or choices.
-- Over `/v2`, a typed-message refusal is `400 invalid_field` with
-  `field: "answer_ui"` (today's mapping).
+- Over `/v2`, these refusals are today's typed-message refusals: `400
+  invalid_field`.
 
 **Guarantee.** On a Server with `features.choice_groups`, every grouped
 request it admits has, in each group with a choice, exactly one `text`
@@ -247,8 +247,8 @@ Where it appears:
   `terminal.outcome` (kind `groups`) beside the raw keyed `terminal.answer`
   in the sender's view. Other recipients see each group's note and Other text
   as they see a written reply today.
-- **The legacy origin frame** carries the keyed raw `answer` and
-  `answer_outcome` with kind `groups`.
+- **The legacy origin frame** carries the keyed raw `answer`, as it carries
+  a choice's raw value today.
 
 A written answer to the whole message reads as `reply`, and no comment as
 `no_comment`, exactly as on any item.
