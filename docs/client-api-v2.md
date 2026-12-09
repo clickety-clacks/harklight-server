@@ -93,6 +93,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Every file the item offers: the current revision's files plus any earlier revision's files that the current answer_ui references by name. Answer forms validate against this list alone." },
         "seen": { "type": "boolean", "description": "Mark Seen for the current substantive revision (today's opened)" },
         "progress_dismissed": { "type": "boolean", "description": "The recipient dismissed this Progress item. Missing means false." },
+        "viewed": { "type": "boolean", "description": "The person viewed the current request revision (product name: Seen; docs/progress-seen.md). Present when features.viewed; missing means false. Never on shared items." },
         "created_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Display only: the record's stored acceptance time. Absent when the record has none; every item accepted by 0.2 has it." },
         "arrival": { "type": "integer", "minimum": 1, "description": "Today's per-person free-order arrival counter; orders the new-messages area. Absent on items from before free order, which sit in Rank.group earlier_messages." },
         "thread": { "type": "string", "description": "The item's effective group thread (possibly inherited). Group key is (sender, thread); members are adjacent in Rank.key order." },
@@ -302,7 +303,8 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
             "binding_id": { "$ref": "#/$defs/OpaqueId", "description": "Current push binding ID, as carried in a push. Omitted after removal or endpoint invalidation." },
             "environment": { "enum": ["production", "sandbox"] },
             "last_attempt_at_ms": { "$ref": "#/$defs/TimeMs" },
-            "next_attempt_at_ms": { "$ref": "#/$defs/TimeMs" }
+            "next_attempt_at_ms": { "$ref": "#/$defs/TimeMs" },
+            "badge": { "enum": ["unviewed", "unresolved"], "description": "The binding's badge basis (docs/progress-seen.md \"Badges\"). Present when features.viewed and a binding is registered." }
           }
         }
       }
@@ -596,6 +598,19 @@ Chat, detail and history access intact. A mismatched revision returns
 of a non-Progress item returns `400 unsupported`. Shared frozen history
 retains its usual write refusal.
 
+Seen (viewed) is specified in [progress-seen.md](progress-seen.md).
+Discover it with `features.viewed: true` on the Relay-backed device or
+browser API; the PostgreSQL API does not advertise it. Without it the
+viewed routes answer `404 not_found` as unknown routes do, Items carry no
+`viewed`, and the push `badge` member is refused as `invalid_field`.
+Neither viewed write takes an `Idempotency-Key`. The single write answers
+`WriteResult.item`; a revision other than the current one is
+`409 stale_request` with field `request_revision`; a shared item is
+`400 unsupported`. The bulk write answers one result per row, in order,
+with outcome `viewed`, `already_viewed`, `stale`, `ineligible` or
+`retryable`. Viewed never changes Seen (`Item.seen`), ranking or anything
+an agent reads.
+
 A successful dismiss returns `WriteResult.item` with
 `progress_dismissed: true`. Device and browser snapshots and the person
 feed carry the same field. A shared item's dismissal belongs to that
@@ -614,12 +629,14 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 |---|---|
 | `POST /v2/items/{item_id}/seen` | `{}` |
 | `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
+| `POST /v2/items/{item_id}/viewed` | `{"request_revision": int}` (features.viewed) |
+| `POST /v2/items/viewed` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.viewed); answers `{"results": [...]}` |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
 | `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections) |
 | `PUT /v2/settings/priority-levels` | `{"levels": [PriorityLevel]}` with `If-Match` |
 | `PUT /v2/settings/alerts` | `{"alerts": "important" \| "all"}` with `If-Match` |
-| `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}` |
+| `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int, "badge"?: "unviewed" \| "unresolved"}`; `badge` only with features.viewed (progress-seen.md "Badges") |
 | `DELETE /v2/devices/me/push` | none |
 | `PUT /v2/devices/me/focus` | `{"screen": "inbox" \| "fyi" \| "message" \| "chat" \| "settings" \| "signed_out" \| "not_in_front", "item_id"?: OpaqueId, "visible_entry_id"?: OpaqueId, "device_name"?: string, "ttl_s": int 1..3600}` (§5.1) |
 | `POST /v2/files` | Raw bytes with `Content-Type`, `Content-Length` and `Content-Disposition: attachment; filename*=UTF-8''<percent-encoded name>` |
