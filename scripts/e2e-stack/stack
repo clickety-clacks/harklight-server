@@ -488,13 +488,27 @@ def cmd_owner(a):
     srv = server_of(stack, a.server)
     person = a.person or next(iter(srv["people"]))
     args = list(a.args)
-    if a.command in ("invite", "browser-sign-in") and "--output" not in args and "--handoff" not in args:
+    out = None
+    if a.command == "sign-in-code" and "--output" in args:
+        # The Server only displays the code; the fixture writes it where the caller asked, like a link.
+        i = args.index("--output")
+        out = args[i + 1]
+        del args[i:i + 2]
+    elif a.command in ("invite", "browser-sign-in", "sign-in-code") and "--output" not in args and "--handoff" not in args:
         out = f"{srv['dir']}/people/{person}/{a.command}-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"
         os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
-        args += ["--output", out]
+        if a.command != "sign-in-code":
+            args += ["--output", out]
     p = owner_cmd(stack, srv, person, a.command, args, check=False)
     sys.stdout.write(p.stdout)
     sys.stderr.write(p.stderr)
+    if a.command == "sign-in-code" and p.returncode == 0:
+        code = re.search(r"One-time code: (\S+)", p.stdout)
+        if not code:
+            die("sign-in-code printed no code")
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(code.group(1) + "\n")
     sys.exit(p.returncode)
 
 

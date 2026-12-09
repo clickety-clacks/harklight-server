@@ -44,7 +44,7 @@ stack down --root R
 | `up` | Copies or unpacks the package into the root, bootstraps state with its own CA, creates one person per name in `--people` (default `owner`), picks free ports and starts the Server. Add more Servers to the same root with `--server NAME`. Options: `--listen ADDR` (address every listener binds and clients connect to; default 127.0.0.1), `--cert-name NAME` (DNS name in the Server certificate; default localhost), `--web DIST` (a Web bundle laid over the bundled one), `--chat-window-ms N`, `--feature-flags FILE`, `--push-sink` (see below), and `--env KEY=VALUE` for any other start-up setting. |
 | `enroll person NAME` | Adds a person with its own owner credential. If the Server is running it is stopped and started around this, because only one process may write the store; that cuts every open connection. Tests that run in parallel should create their people with `up --people`. |
 | `enroll device NAME` / `enroll agent NAME` | Real enrolment: the package's `harklight enroll start`, owner approval of that exact request, then `enroll status`. `--person` picks the person (default: the first). `--agent` records the Agent this identity uses. `--label` sets the device label the owner sees (default `e2e NAME`). An `agent` identity is also granted the sender prefix `--sender-grant` (default `app:e2e/`) on Servers that use sender grants. |
-| `owner [--person P] COMMAND ARGS` | Runs the package's `harklight owner COMMAND` with that person's owner credential and the Server's owner endpoint: `approve --code`, `decline --code`, `invite`, `sign-in-code`, `browser-sign-in`, `revoke-device --device` and the rest. Confirmation words are typed for you. `invite` and `browser-sign-in` write to a private file in the root unless you pass `--output`. |
+| `owner [--person P] COMMAND ARGS` | Runs the package's `harklight owner COMMAND` with that person's owner credential and the Server's owner endpoint: `approve --code`, `decline --code`, `invite`, `sign-in-code`, `browser-sign-in`, `revoke-device --device` and the rest. Confirmation words are typed for you. `invite`, `browser-sign-in` and `sign-in-code` write to a private file in the root unless you pass `--output`; for `sign-in-code` the file holds just the one-time code. |
 | `person [--agent BIN] IDENTITY ARGS` | Runs the identity's Agent with ARGS and that identity's client environment: `answer`, `seen`, `person-reply`, `dismiss`, `inbox`, `item-get` and so on. When the Agent has no such command (Agents for protocol 0.1 have no person commands), ARGS go to the package's own `harklight device` client instead (`read`, `respond`). Output and exit status are the client's. |
 | `seed IDENTITY` | Sends a standard set through an agent identity's Agent: an FYI, a Request with the choices Proceed and Defer, and a Request asking for a written reply. Titles are unique per run. Each send's result is recorded under `seeded`. |
 | `stop` / `start` | Stops or starts the Server on the same data and ports. |
@@ -88,6 +88,16 @@ setting, which shortens the Chat window for tests. Servers that predate the
 setting ignore it. `settings_read` in `stack.json` says, for each setting, whether
 the running package's start-up configuration reads it, so a test can tell that a
 short window did not apply and report that instead of waiting.
+
+Browser sign-in. A Server started with `up --env ATTENTION_SERVER_SIGN_IN_S1=1`
+(durable sign-in, Server 0.2.32 and later) refuses one-use browser sign-in
+links. Sign a browser in the Server's own way instead: `stack owner [--person P]
+sign-in-code --output FILE` issues a one-time code (one use, ten minutes) and
+writes it to FILE; the browser opens `/sign-in` on the Server's Web address,
+enters the code in the One-time code field and submits. The session survives
+`stop`/`start` and `upgrade`. On a Server without durable sign-in,
+`sign-in-code` fails and `browser-sign-in` gives the link as before, so a
+caller can try the code first and fall back to the link.
 
 Other test-only start-up settings work the same way through `up --env`, for
 example `ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS`, `ATTENTION_SERVER_TEST_APNS_URL`
