@@ -1,4 +1,8 @@
-# Harklight Server (next release)
+# Harklight Server v0.2.48
+
+Each Server now gives its notifications its own collapse id. On a phone signed
+in to accounts on more than one Server, one Server's notification no longer
+replaces another's, so notifications from every account show.
 
 A Hosted account whose only agent is connected through the Harklight connector
 now counts as having an agent, so the inbox no longer asks it to connect its
@@ -7,6 +11,12 @@ does not bring the prompt back. Accounts connected this way before the update
 are covered too.
 
 The list heading on the **Connections** page now reads **Connections**.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration and no schema change. The collapse id change affects only the APNs
+header; the app does not read it, so every app build keeps working. Bundled
+Web is 0.2.21, as in 0.2.47. Harklight Agent 0.2.3 and later are unchanged.
+Rolling back to 0.2.47 is a plain executable switch.
 
 # Harklight Server v0.2.47
 
