@@ -90,7 +90,7 @@ defmodule AttentionServer.DashboardView do
           |> Enum.with_index(1)
           |> Enum.map_join(fn {device, index} -> device_row(device, index, person_name, open_rename) end)
 
-        ~s(<section class="card" aria-labelledby="list-heading"><div class="card-h"><h2 id="list-heading">Devices and connections</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>)
+        ~s(<section class="card" aria-labelledby="list-heading"><div class="card-h"><h2 id="list-heading">Connections</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>)
       end
 
     empty? = devices == [] and waiting == []

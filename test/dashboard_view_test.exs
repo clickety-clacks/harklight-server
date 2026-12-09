@@ -12,7 +12,7 @@ defmodule AttentionServer.DashboardViewTest do
       )
 
     refute html =~ "Old &lt;phone&gt;"
-    refute html =~ "Devices and connections"
+    refute html =~ ~s(<h2 id="list-heading">)
     assert html =~ "<b>New &lt;phone&gt;</b>"
     assert html =~ "Waiting for your approval"
     assert html =~ ~s(Code on the device <span class="mono">K7PQ3MZ2DW</span>)
