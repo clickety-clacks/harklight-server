@@ -167,23 +167,39 @@ defmodule AttentionServer.ClientAPI.Errors do
   end
 
   @doc false
-  # A stored reply to a repeated write, replayed through `ApiVersions.reply/2`
-  # like any other reply. Bytes that are not a JSON object are sent as stored.
+  # A stored reply to a repeated write. It is replayed byte for byte unless
+  # `ApiVersions.reply/2` (the request's version or the Progress projector)
+  # changes it; bytes that are not a JSON object are sent as stored.
   def send_stored_json(conn, status, encoded) when is_binary(encoded) do
-    case JSON.decode_line(encoded <> "\n") do
-      {:ok, body} when is_map(body) and not is_struct(body) -> send_json(conn, status, body)
-      _ -> send_encoded_json(conn, status, encoded)
+    case replied(conn, encoded) do
+      {:changed, body} -> send_replied_json(conn, status, body)
+      :unchanged -> send_encoded_json(conn, status, encoded)
     end
   end
 
   @doc false
-  # The same for a stored reply kept as large text.
+  # The same for a stored reply kept as large text. It is read as the original
+  # sender reads it, so a fault in the stored text is a projection fault.
   def send_stored_json_ref(conn, status, ref) do
-    encoded = ref |> LargeText.raw_stream() |> Enum.to_list() |> IO.iodata_to_binary()
+    encoded =
+      Projection.run(:response, fn ->
+        ref |> LargeText.raw_stream() |> Enum.to_list() |> IO.iodata_to_binary()
+      end)
 
-    case JSON.decode_line(encoded <> "\n") do
-      {:ok, body} when is_map(body) and not is_struct(body) -> send_streamed_json(conn, status, body)
-      _ -> send_encoded_json_ref(conn, status, ref)
+    case replied(conn, encoded) do
+      {:changed, body} -> send_streamed_json(conn, status, body)
+      :unchanged -> send_encoded_json_ref(conn, status, ref)
+    end
+  end
+
+  # A stored reply is sent as its stored bytes unless the request's version or
+  # the Progress projector changes it.
+  defp replied(conn, encoded) do
+    with {:ok, body} when is_map(body) and not is_struct(body) <- JSON.decode_line(encoded <> "\n"),
+         replied when replied != body <- AttentionServer.ApiVersions.reply(conn, body) do
+      {:changed, replied}
+    else
+      _ -> :unchanged
     end
   end
 
