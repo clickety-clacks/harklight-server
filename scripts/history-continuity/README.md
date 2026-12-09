@@ -9,8 +9,11 @@ The Web runner comes from the source commit in `priv/harklight-web/manifest.json
 and exercises the bundle served by the candidate, with no response replay.
 
 The manual run validates and uploads `accepted-connected-history-proof`, containing
-`history-proof.json` (manifest plus actual Web result). The publishing workflow
-accepts this artifact without changes. PR runs retain the Server inventory check
+`history-proof.json` (manifest plus actual Web result, and `package_sha256` of
+the tested package). It also uploads that tested package as
+`release-candidate-package`. The publishing workflow accepts the proof as before
+and publishes that same package, after confirming its SHA-256 equals
+`package_sha256`, instead of building again at the tag. PR runs retain the Server inventory check
 only. Failure diagnostics contain the phase and synthetic result JSON, retained
 for three days; private keys, state, handoff URLs and browser logs are not uploaded.
 The required accepted proof receipt is retained on successful manual runs.
@@ -87,7 +90,8 @@ synthetic evidence. The accepted artifact is produced only after verification.
 Add `history-proof-run: RUN_ID` on its own line in the annotated release tag,
 alongside the existing rehearsal fields. The publishing workflow validates
 that run and rechecks the artifact against the tag's exact commit and version
-before building or uploading a release. If the candidate commit changes,
+before building or uploading a release. A supplied-results run has no tested CI
+package, so publication from it builds the package at the tag. If the candidate commit changes,
 use connected evidence from that new candidate. The Server-only inventory
 artifact does not satisfy publication.
 
