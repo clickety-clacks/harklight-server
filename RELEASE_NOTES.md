@@ -1,3 +1,22 @@
+# Harklight Server v0.2.50
+
+The Harklight skill now explains the line `harklight-agent listen` prints when
+it skips a kind of live update it doesn't know (Harklight Agent 0.2.20 and
+later): upgrade the Agent to receive those updates.
+
+Groundwork that changes nothing yet: the Server can now store and answer
+requests that ask several questions at once, each with its own choices and
+Other. It doesn't advertise this, so Agents don't send such requests until a
+later release turns it on with the matching app support. A separate Seen
+state for messages is also in, behind the `ATTENTION_SERVER_PROGRESS_SEEN`
+setting, which is off by default; with it off, nothing changes.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. No change for
+Harklight Agent 0.2.3 and later, the app or the web reader. Bundled Web is
+0.2.21, as in 0.2.49. The Seen state's stored records are a new FORMAT32 family
+that PostgreSQL import carries along unread; nothing is written there unless
+the setting is on. Rolling back to 0.2.49 is a plain executable switch.
+
 # Harklight Server v0.2.49
 
 Several systems can now share one Harklight connection without taking each
