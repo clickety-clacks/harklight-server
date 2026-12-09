@@ -1,82 +1,98 @@
 # Seen, Acknowledged and Progress reminders: wire contract
 
-Status: draft, revised as the work lands. Clients wire to this document; the
-Server implements it behind the `ATTENTION_SERVER_PROGRESS_SEEN` flag
-([feature-flags.md](feature-flags.md)) until the flag defaults on. A Server
-advertises each part in `GET /v2/me` `features` only when that part is
-available, so a client never needs to guess.
+Status: revision 3. The Seen/Acknowledged names follow the approved Harklight API
+versioning design (section 5.2): they belong to API version `2026-12-16`
+(working date; the final date is the day the Server change merges, and this
+document is updated then). The Progress parts are additive and
+version-independent. Until the feature flag `ATTENTION_SERVER_PROGRESS_SEEN`
+([feature-flags.md](feature-flags.md)) defaults on, a Server advertises the
+Progress parts in `GET /v2/me` `features` only when they are available.
 
 The product change has two parts:
 
 - **Seen vs Acknowledged.** Today's Seen action (the checkmark) is renamed
   Acknowledged. A new state, Seen, records that the person actually viewed an
   item. Seen syncs across the person's clients and drives badges. Agents are
-  never told about Seen.
+  never told about Seen, in any version.
 - **Progress.** Each Progress bar has a next-update due time. When it passes
   with no update and the bar is below 100%, the Server reminds the sending
   agent. Progress is never bounced. Bars can be cleared (visual only).
 
-## Names on the wire
+## Versions
 
-The wire keeps today's names so that no existing field changes meaning:
+A client declares the version it was built against on every request:
+`Harklight-Api-Version: 2026-12-16` (query `?api_version=` where a header
+cannot be set, such as `EventSource`). Every `/v2` reply carries the version
+applied; `GET /v2/me` carries `api.version`. A reply without the header comes
+from a Server that predates versioning: use today's (baseline) names and
+behavior. Details: the versioning design, sections 3 and 5.
 
-| Product name | Wire name | Notes |
+| | Baseline (no version, or before `2026-12-16`) | `2026-12-16` |
 |---|---|---|
-| Acknowledged (checkmark) | `Item.seen`, `POST /v2/items/{id}/seen`, `POST /v2/items/seen`, answer `choice: "seen"`, `AnswerOutcome.kind: "seen"` | Unchanged. Agents learn of it exactly as today (`SentMessage.seen`, agent terminal outcome `seen`). |
-| Seen (eye) | `Item.viewed`, `POST /v2/items/{id}/viewed`, `POST /v2/items/viewed` | New. Person clients only. |
-| Cleared (Progress) | `Item.progress_dismissed`, `POST /v2/items/{id}/dismiss`, `POST /v2/items/dismiss` | Single dismiss is today's; bulk is new. |
+| **Person API** | | |
+| Acknowledge one item | `POST /v2/items/{id}/seen` `{}` | `POST /v2/items/{id}/acknowledge` `{}` |
+| Acknowledge many | `POST /v2/items/seen` ([bulk-seen.md](bulk-seen.md)) | `POST /v2/items/acknowledge` (same body and results) |
+| Acknowledge an FYI by answering | answer `"choice": "seen"` | The same (`seen` is the action id stored in the message) |
+| Mark one item Seen | not available | `POST /v2/items/{id}/seen` `{"request_revision": int}` |
+| Mark many Seen | not available | `POST /v2/items/seen` `{"items": [...]}` |
+| Item: acknowledged | `"seen": true` | `"acknowledged": true` |
+| Item: Seen (viewed) | absent | `"seen": true` |
+| Answer outcome | `terminal.answer.kind: "seen"` | `terminal.answer.kind: "acknowledged"` |
+| Bulk acknowledge outcome | `already_seen` | `already_acknowledged` |
+| `/v2/me` feature | `bulk_seen` | `bulk_acknowledge` |
+| Push badge | today's count | open, unseen items (below) |
+| `Counts` | `unresolved`, `unseen` | `unresolved`, `unseen` |
+| **Agent API** | | |
+| Sent message: acknowledged | `"seen": true` | `"acknowledged": true` |
+| Answer outcome | `terminal.outcome.kind: "seen"` | `terminal.outcome.kind: "acknowledged"` |
+| Raw answer | `{"acknowledgment":"seen"}` | The same (sender-stored value) |
+| Shared items: change kind | `seen` | `acknowledged` |
+| Seen (viewed) | never sent | never sent |
 
-Clients label `viewed` as Seen and `seen` as Acknowledged. Whether the agent API
-also renames `seen` to an acknowledged name is decided by the Harklight API
-versioning design (see [Agent-facing rename](#agent-facing-rename)); until then
-the agent wire is unchanged and agent tools rename only their own text.
+Product labels: Seen (eye) is `seen` in `2026-12-16`; Acknowledged
+(checkmark) is `acknowledged`. Cleared is `progress_dismissed` in every version.
 
-## Discovery
+A client supports the range from today's baseline up to its pin and speaks
+`min(its pin, the Server's newest)`. Against a Server without `2026-12-16`,
+there is no Seen state: keep today's behavior.
 
-`GET /v2/me` `features`:
+## Discovery of the additive Progress parts
 
-- `viewed: true`: the Seen (viewed) state, its writes, `Item.viewed`, and
-  push binding `badge: "unviewed"`. Device and browser person routes.
+`GET /v2/me` `features` (every version):
+
 - `progress_reminders: true`: `next_update_due_at_ms` on agent sends and
   revisions, on `Item` and `SentMessage`, and the `progress_update_due`
   advisory. Device, browser and agent connection routes.
 - `bulk_progress_dismissal: true`: `POST /v2/items/dismiss`. Device and browser
   person routes. Requires `progress_dismissal`.
 
-Absent or false means an older Server or the flag is off: keep today's behavior
-and send none of the new members or routes. An older Server refuses unknown
-body members and routes.
+Absent or false: send none of the new members or routes. An older Server
+refuses unknown body members and routes.
 
-These features are not sent in the `Harklight-Features` request header; no
-representation depends on them.
-
-## Seen (viewed)
+## Seen (version `2026-12-16`)
 
 ### State
 
 Seen is per person, per item, per request revision. The Server stores the
-newest request revision the person viewed. `Item.viewed` is true when that is
+newest request revision the person viewed. `Item.seen` is true when that is
 the item's current `request_revision`. A new revision of the item (including a
-Progress update) makes it unseen again until viewed. Seen never changes
-Acknowledged, terminal state, ranking, bounce or anything an agent can read.
+Progress update) makes it unseen again until viewed. Acknowledging an item also
+marks it Seen. Seen never changes Acknowledged, terminal state, ranking, bounce
+or anything an agent can read.
 
-```json
-"viewed": { "type": "boolean", "description": "The person viewed the current request revision (product name: Seen). Present when features.viewed; missing means false." }
-```
+`Item.seen` is carried on every Item rendering: inbox pages, item reads, write
+results, the change feed and SSE. A change to it is an item change at a new
+`rev`, so every client of the person converges through the feed.
 
-`Item.viewed` is carried on every Item rendering: inbox pages, item reads,
-write results, the change feed and SSE. A change to it is an item change at a
-new `rev`, so every client of the person converges through the feed.
-
-Shared (`shared_…`) items are outside this version: they render no `viewed`
-and their writes return `ineligible` / `400 unsupported`.
+Shared (`shared_…`) items are outside this version: their Seen writes return
+`ineligible` / `400 unsupported` and they never read as Seen.
 
 ### Writes
 
 | Request | Body | Result |
 |---|---|---|
-| `POST /v2/items/{item_id}/viewed` | `{"request_revision": int}` | `WriteResult.item` |
-| `POST /v2/items/viewed` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` | `{"results": [...]}` |
+| `POST /v2/items/{item_id}/seen` | `{"request_revision": int}` | `WriteResult.item` |
+| `POST /v2/items/seen` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` | `{"results": [...]}` |
 
 Both work for device and browser sessions, with the usual browser write Origin
 check. No `Idempotency-Key`: a repeat converges.
@@ -86,21 +102,20 @@ Single write:
 - `request_revision` must be the item's current one; otherwise
   `409 stale_request` with `field: "request_revision"`. Refetch and write again
   only if the person is still looking at it.
-- Already viewed at that revision: `200` with the current item and no new
-  change.
+- Already Seen at that revision: `200` with the current item and no new change.
 - Any ordinary item the person can read is eligible: requests, FYIs and
   Progress, open or settled.
 
-Bulk write (Mark all seen; the FYI digest's Mark all seen; the Progress page):
-send the displayed snapshot, in one request. A valid request returns 200 with
-one result per row, in order:
+Bulk write (Mark all seen in the message list, the FYI digest and the Progress
+page): send the displayed snapshot in one request. A valid request returns 200
+with one result per row, in order:
 
 ```json
-{"results":[{"item_id":"i123","request_revision":4,"outcome":"viewed"}]}
+{"results":[{"item_id":"i123","request_revision":4,"outcome":"seen"}]}
 ```
 
-- `viewed`: committed.
-- `already_viewed`: that revision was already viewed.
+- `seen`: committed.
+- `already_seen`: that revision was already Seen.
 - `stale`: the item has a different current revision; nothing written.
 - `ineligible`: not an ordinary item this person can read (including shared
   items).
@@ -109,50 +124,36 @@ one result per row, in order:
 A malformed snapshot is `400` before anything is written; an empty one returns
 an empty results array.
 
-When to write: opening a normal message or an FYI's detail marks it Seen;
-swipe right marks Seen; Progress bars become Seen only through the Progress
-page's Mark all seen (opening the page marks nothing). Those are client choices; the Server records what it is
-sent.
+When to write (client rules from the requirements): opening a normal message or
+an FYI's detail marks it Seen; swipe right marks Seen; opening a Progress bar's
+own page marks that bar Seen; the Progress page's Mark all seen marks the
+displayed bars. Opening the Progress page itself marks nothing. Progress bars
+are never acknowledged by new clients.
 
-### Badges
+### Badges and counts
 
-The push badge counts open, unseen items for bindings that ask for it:
+- `Counts.unseen` (every version): the person's open (not terminal, not
+  bounced), unseen, non-Progress items. Shared items count as in `unresolved`.
+- Push badge: a push binding registered (`PUT /v2/devices/me/push`) with version
+  `2026-12-16` gets `Counts.unseen` as its badge; a binding registered without
+  it keeps today's number. The binding keeps the version until the next `PUT`.
+- When a Seen write changes a `2026-12-16` binding's badge, the Server sends
+  that binding a badge-only push with the new number, so the app icon follows
+  Seen on other clients.
 
-```http
-PUT /v2/devices/me/push
-{"token": "...", "environment": "production", "revision": 7, "badge": "unviewed"}
-```
-
-- `badge` is optional: `"unviewed"` or `"unresolved"` (today's, the default).
-  Send it only when `features.viewed` is true. The binding keeps it until the
-  next `PUT`.
-- `unviewed` counts the person's items that are open (not terminal, not
-  bounced), not Progress, and not viewed at their current revision. Today's
-  basis (`unresolved`) counts the same items without the viewed test. Shared
-  items count as today on both bases.
-- When an item's viewed state changes the count of an `unviewed` binding, the
-  Server sends that binding a badge-only push with the new number, so the app
-  icon follows Seen on other clients.
-- `Settings.push.badge` echoes the binding's basis.
-
-In-app badges are drawn by clients from the items they hold (`viewed`,
+In-app badges are drawn by clients from the items they hold (`seen`,
 `message_type`, `progress_dismissed`).
 
 ## Acknowledged
 
-Unchanged on the wire: `POST /v2/items/{id}/seen`, bulk `POST /v2/items/seen`,
-answer `choice: "seen"`, `Item.seen`, `AnswerOutcome.kind: "seen"`. Agents are
-told as today. New clients present it as Acknowledged with a checkmark.
+Acknowledged is today's Seen action with today's semantics, under the names in
+the table above. Agents are told as today; in version `2026-12-16` agents read
+`acknowledged` names, and agents on an earlier version (every Agent CLI and
+Tightbeam release so far) receive today's `seen` names byte-for-byte.
 
-For Progress, new clients offer Clear instead of Acknowledge; the Server keeps
-accepting today's Seen/Acknowledge on Progress so earlier clients keep working.
-
-### Agent-facing rename
-
-Pending the Harklight API versioning design (owned separately, reviewed by the
-product owner before it is built). Until it lands, agents keep `seen` names on
-the wire and agent tools rename "Seen" to "Acknowledged" in their own output,
-help and guidance. This section will state the negotiated names once decided.
+Earlier clients keep using `POST /v2/items/{id}/seen` to acknowledge, and the
+Server keeps accepting Acknowledge on Progress from them. New clients offer
+Clear instead of Acknowledge on Progress.
 
 ## Progress
 
@@ -173,7 +174,8 @@ top-level member:
 - It is not part of `message`, so it does not count as a progress change,
   does not clear a dismissal, and is not stored in the revision history.
 
-Reads, on Progress items when `features.progress_reminders` is true:
+Reads, on Progress items sent or updated while `features.progress_reminders`
+is advertised:
 
 - `Item.next_update_due_at_ms` and `SentMessage.next_update_due_at_ms`: the
   current due time (given or defaulted).
@@ -194,8 +196,9 @@ the item is not terminal or retracted:
 2. Second reminder 24 hours after the first.
 3. No more until the next update, which starts the cycle again.
 
-Cleared (dismissed) bars still get reminders. Seen, Acknowledged and Chat do
-not stop them. A Server that was down sends overdue reminders when it starts,
+Cleared (dismissed) bars still get reminders. Seen, a nonterminal Acknowledge
+(today's Seen flag on a running bar) and Chat do not stop them; an item that
+becomes terminal (answered, retracted, expired, superseded) gets no more. A Server that was down sends overdue reminders when it starts,
 then continues the 24-hour spacing from then.
 
 A reminder reaches the sending agent as an advisory on the message, through the
@@ -215,7 +218,7 @@ clients never see it.
   "updated_at_ms": 1796813600000,
   "evaluated_at_ms": 1796900001234,
   "percent": 40,
-  "text": "Your Progress message “Index rebuild” is at 40% and was due for an update at 2026-12-10T09:33:20Z. Send a progress update, or finish or retract it.",
+  "text": "Your Progress message “Index rebuild” is at 40% and was due for an update at 2026-12-10T10:53:20Z. Send a progress update, or finish or retract it.",
   "delivered": false,
   "moot": false
 }
@@ -252,7 +255,7 @@ One result per row, in order: `dismissed`, `already_dismissed`, `stale`
 this person can read), `retryable`. No `Idempotency-Key`; rows are pinned to
 their revision, so retries converge. Malformed is `400` before any write.
 
-Mark all seen on the Progress page uses `POST /v2/items/viewed` with the
+Mark all seen on the Progress page uses `POST /v2/items/seen` (version `2026-12-16`) with the
 displayed bars.
 
 ### Segments
@@ -274,8 +277,10 @@ the newest widths on a backwards update instead of compressing.
 
 ## Compatibility
 
-- Earlier apps, Web bundles, agent CLIs and Tightbeam releases see no changed
-  field, route or meaning. New members are additive and unadvertised features
-  are never required.
-- Earlier person clients keep the `unresolved` badge basis.
-- The PostgreSQL backend does not advertise these features in this version.
+- Earlier apps, Web bundles, agent CLIs and Tightbeam releases declare no
+  version and receive today's names, routes and meanings byte-for-byte; the
+  translation lives in the Server's `api_versions/seen_acknowledged_split.ex`.
+  Additive members (`Counts.unseen`, Progress fields) are ignored by them.
+- Earlier person clients keep today's badge number.
+- The PostgreSQL backend does not advertise the Progress features in this
+  version.
