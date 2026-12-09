@@ -29,6 +29,16 @@ Their authors reconcile and retarget them without resetting, stashing or
 discarding someone else's work. Do not delete an existing branch until its
 remaining work has an accepted home.
 
+## Docs change with behavior
+
+A pull request to `main` that changes agent-facing behavior (commands, options,
+help text sources, tool definitions or APIs that agents call) must also update
+the docs agents read (the shipped skills under `skills/`, the README, guides or `docs/`) in the same pull request. The
+`docs-rail` check enforces this. Its path lists are in
+`.github/workflows/docs-rail.yml`. If the change needs no docs update, add the
+line `no docs needed: <reason>` to the pull request description; editing the
+description re-runs the check.
+
 ## Large features behind a feature flag
 
 A feature too large for one short-lived PR lands in small reviewed slices with
