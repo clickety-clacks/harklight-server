@@ -69,9 +69,13 @@ ID selection as direct delivery.
 
 | Request | `apns-push-type` | `apns-priority` | `apns-collapse-id` |
 | --- | --- | --- | --- |
-| Alert | `alert` | `10` | `attention-sync` |
-| Background with a badge | `alert` | `10` | `attention-terminal-sync` |
-| Background without a badge | `background` | `5` | `attention-terminal-sync` |
+| Alert | `alert` | `10` | `attention-sync-<server id>` |
+| Background with a badge | `alert` | `10` | `attention-terminal-sync-<server id>` |
+| Background without a badge | `background` | `5` | `attention-terminal-sync-<server id>` |
+
+`<server id>` is the requesting Server's persisted identity, so one Server's
+notification never replaces another's on a phone with accounts on several
+Servers.
 
 Every push contains the [v2 sync hint](client-api-v2.md#62-push-payload)
 with the authenticated Server identity and no locator. For example, the
