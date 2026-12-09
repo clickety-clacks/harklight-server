@@ -1,6 +1,6 @@
 # Seen, Acknowledged and Progress reminders: wire contract
 
-Status: draft, revised as the work lands. Clients wire to this document; the
+Status: implemented on harklight-server main behind the flag; revised as the work lands. Clients wire to this document; the
 Server implements it behind the `ATTENTION_SERVER_PROGRESS_SEEN` flag
 ([feature-flags.md](feature-flags.md)) until the flag defaults on. A Server
 advertises each part in `GET /v2/me` `features` only when that part is
@@ -173,7 +173,8 @@ top-level member:
 - It is not part of `message`, so it does not count as a progress change,
   does not clear a dismissal, and is not stored in the revision history.
 
-Reads, on Progress items when `features.progress_reminders` is true:
+Reads, on Progress items sent or updated while `features.progress_reminders`
+is advertised:
 
 - `Item.next_update_due_at_ms` and `SentMessage.next_update_due_at_ms`: the
   current due time (given or defaulted).
@@ -194,8 +195,9 @@ the item is not terminal or retracted:
 2. Second reminder 24 hours after the first.
 3. No more until the next update, which starts the cycle again.
 
-Cleared (dismissed) bars still get reminders. Seen, Acknowledged and Chat do
-not stop them. A Server that was down sends overdue reminders when it starts,
+Cleared (dismissed) bars still get reminders. Seen, a nonterminal Acknowledge
+(today's Seen flag on a running bar) and Chat do not stop them; an item that
+becomes terminal (answered, retracted, expired, superseded) gets no more. A Server that was down sends overdue reminders when it starts,
 then continues the 24-hour spacing from then.
 
 A reminder reaches the sending agent as an advisory on the message, through the
