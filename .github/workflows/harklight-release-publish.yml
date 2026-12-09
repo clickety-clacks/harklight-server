@@ -179,7 +179,8 @@ jobs:
           exit 1
 
       # The verified package × Harklight Agent {current, previous} × Tightbeam current. A failing
-      # cell stops publication. A rerun on an already-published tag (readback mode) skips it.
+      # cell against the current Agent stops publication; the previous-Agent cell is reported in
+      # the compatibility line only. A rerun on an already-published tag (readback mode) skips it.
       - name: Check Harklight compatibility of the verified package
         id: compat
         if: steps.release.outputs.mode == 'build'
