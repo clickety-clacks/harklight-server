@@ -2236,8 +2236,8 @@ and a JSON body:
 ```
 
 `page` is the baseline's `next_page` token, sent in the body (never the URL)
-on every page after the first. It does not grow with the number of
-connections the account has.
+on every page after the first. It holds one bound for each current
+connection of the account; in the body, its size is never refused.
 
 - `owner` lists the owners this reader answers for. `filter_owner` limits what
   it hears; absent or empty, it hears every owner. Both are optional arrays of
