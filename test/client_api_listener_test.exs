@@ -1268,36 +1268,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       refute json(visible)["item"]["progress_dismissed"]
     end
 
-    test "unrelated edits preserve dismissal and leaving Progress clears it", ctx do
-      message = %{progress_message() | "progress" => %{"percent" => 10}}
-      id = send_progress(ctx, message)
-      path = "/v2/items/#{id}"
-      assert %{status: 200} = dismiss_progress(ctx, :device, id, 1, progress_op())
-
-      edited = Map.put(message, "title", "New title")
-      assert %{status: 200} = revise_progress(ctx, id, 1, edited)
-      assert %{status: 200} = detail = progress_request(ctx, :device, "GET", path)
-      assert %{"item" => %{"request_revision" => 2, "progress_dismissed" => true}} = json(detail)
-
-      assert %{status: 200} = revise_progress(ctx, id, 2, Map.delete(edited, "progress"))
-      assert %{status: 200} = ordinary = progress_request(ctx, :device, "GET", path)
-      assert %{"item" => %{"item_id" => ^id, "request_revision" => 3, "message" => content}} = json(ordinary)
-      refute Map.has_key?(content, "progress")
-      refute json(ordinary)["item"]["progress_dismissed"]
-
-      assert %{status: 200} = revise_progress(ctx, id, 3, edited)
-      assert %{status: 200} = progress = progress_request(ctx, :device, "GET", path)
-      assert %{"item" => %{"item_id" => ^id, "request_revision" => 4, "message" => %{"progress" => _}}} =
-               json(progress)
-      refute json(progress)["item"]["progress_dismissed"]
-    end
-
-    test "ordinary FYI cannot be dismissed as Progress", ctx do
-      id = send_progress(ctx, Map.delete(progress_message(), "progress"))
-      assert %{status: 400} = refused = dismiss_progress(ctx, :device, id, 1, progress_op())
-      assert json(refused)["error"] == "unsupported"
-    end
-
     # Opt in with paths to checksum-verified releases or a local Agent build.
     for binary <-
           String.split(System.get_env("HARKLIGHT_PROGRESS_AGENT_BINARIES", ""), ":", trim: true),

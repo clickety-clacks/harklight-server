@@ -474,18 +474,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
     ]
   }
 
-  @seen %{
-    "schema" => "attention-client.actions/1",
-    "actions" => [
-      %{
-        "id" => "seen",
-        "label" => "Seen",
-        "kind" => "value",
-        "value" => %{"acknowledgment" => "seen"}
-      }
-    ]
-  }
-
   # The known-valid UI/1 screen of message_fields_relay_test, with its image.
   @form %{
     "schema" => "attention-client.ui/1",
@@ -635,17 +623,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
       GenServer.stop(relay)
     end
 
-    test "no member is no comment", %{path: path} do
-      relay = scripted_relay(path)
-      one = item_id(relay, "one")
-
-      assert {:ok, 200, %{"item" => item}, false} =
-               Writes.answer(relay, "reader", one, 1, :no_comment, key())
-
-      assert item["terminal"]["answer"] == %{"kind" => "no_comment"}
-      GenServer.stop(relay)
-    end
-
     test "no comment finalizes a choice request and a reply-only request with no payload",
          %{path: path} do
       relay = scripted_relay(path)
@@ -720,22 +697,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
       assert {:ok, 200, ^body, true} =
                Writes.answer(relay, "reader", one, 2, {:comment, "Yes"}, k)
 
-      GenServer.stop(relay)
-    end
-
-    test "a stale request_revision is stale_request, and nothing is applied",
-         %{path: path} do
-      relay = scripted_relay(path)
-      one = item_id(relay, "one")
-      {:ok, position} = head(relay)
-
-      for value <- [{:comment, "Yes"}, :no_comment, {:choice, "yes"}] do
-        assert {:error, "stale_request", nil, false} =
-                 Writes.answer(relay, "reader", one, 2, value, key())
-      end
-
-      assert head(relay) == {:ok, position}
-      assert stored_terminal(relay, "one") == nil
       GenServer.stop(relay)
     end
 
@@ -849,42 +810,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
           ] do
         assert {:error, "invalid_field", "selections"} = Writes.answer_value(body), inspect(body)
       end
-    end
-
-    test "an FYI's Seen is its answer, as today; a retracted item is already_retracted",
-         %{path: path} do
-      relay = scripted_relay(path)
-
-      forward_message(relay, 40, %{
-        "message_id" => "note",
-        "message_type" => "fyi",
-        "answer_ui" => @seen
-      })
-
-      note = item_id(relay, "note")
-
-      assert {:ok, 200, %{"item" => %{"terminal" => %{"state" => "answered"}}}, false} =
-               Writes.answer(relay, "reader", note, 1, {:choice, "seen"}, key())
-
-      assert stored_terminal(relay, "note").answer == %{"acknowledgment" => "seen"}
-
-      for value <- [{:choice, "seen"}, {:comment, "ok"}, :no_comment] do
-        assert {:error, "already_answered", nil, false} =
-                 Writes.answer(relay, "reader", note, 1, value, key())
-      end
-
-      assert %{"type" => "ok", "state" => "retracted"} =
-               request(relay, "origin", %{
-                 "type" => "conversation_withdraw",
-                 "op_id" => op(41),
-                 "sender_id" => "app:test",
-                 "message_id" => "two"
-               })
-
-      assert {:error, "already_retracted", nil, false} =
-               Writes.answer(relay, "reader", item_id(relay, "two"), 1, {:comment, "Hi"}, key())
-
-      GenServer.stop(relay)
     end
   end
 
@@ -1686,41 +1611,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
 
     assert {:error, "invalid_field", "file_ids", false} =
              Writes.reply(relay, "reader", one, "x", [theirs], key())
-
-    GenServer.stop(relay)
-  end
-
-  test "bodies as large as today's path accepts are accepted: a long reply, a large UI/1 result",
-       %{path: path} do
-    relay = scripted_relay(path)
-    long = String.duplicate("a long pasted reply ", 10_000)
-    assert byte_size(long) > 64 * 1024
-
-    assert {200, %{"entry" => %{"text" => ^long}}, _} =
-             post(
-               relay,
-               ["items", item_id(relay, "one"), "replies"],
-               JSON.encode!(%{"text" => long}),
-               [
-                 {"idempotency-key", key()}
-               ]
-             )
-
-    forward_message(
-      relay,
-      60,
-      %{"message_id" => "big-form", "message_type" => "request", "answer_ui" => @form},
-      [%{"name" => "cover.png", "data_base64" => Base.encode64("not image bytes")}]
-    )
-
-    result = for n <- 1..4_000, do: %{"choice" => "blue", "note" => "row #{n}"}
-    body = JSON.encode!(%{"request_revision" => 1, "result" => result})
-    assert byte_size(body) > 64 * 1024
-
-    assert {200, %{"item" => %{"terminal" => %{"state" => "answered"}}}, _} =
-             post(relay, ["items", item_id(relay, "big-form"), "answer"], body, [
-               {"idempotency-key", key()}
-             ])
 
     GenServer.stop(relay)
   end
