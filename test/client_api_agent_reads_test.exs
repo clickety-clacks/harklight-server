@@ -521,12 +521,12 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert %{"rev" => before, "delivery" => pending} = person_chat(ctx, read, id)
       assert pending == %{"delivered" => true, "acted" => false, "ack2_expected" => false}
 
-      assert request(ctx, "a2", "PUT", confirm, %{}, 3).status == 404
-      assert request(ctx, "a1", "PUT", confirm, %{}, 4).status == 204
+      # Any connection of the account may confirm; it is the same turn.
+      assert request(ctx, "a2", "PUT", confirm, %{}, 3).status == 204
       assert %{"rev" => confirmed, "delivery" => confirmed_delivery} = person_chat(ctx, read, id)
       assert confirmed > before
       assert confirmed_delivery == Map.put(pending, "listener_received", true)
-      assert request(ctx, "a1", "PUT", confirm, %{}, 5).status == 204
+      assert request(ctx, "a1", "PUT", confirm, %{}, 4).status == 204
       assert %{"rev" => ^confirmed} = person_chat(ctx, read, id)
 
       assert %{"features" => %{"handoff_captions" => true}} =
@@ -2006,9 +2006,10 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       entry = person_reply(ctx, id, 2)
       path = "/v2/agent/messages/" <> id <> "/entries/" <> entry <> "/receipt"
       body = %{"outcome" => "not_handed", "reason" => "Fixture declined"}
-      assert_error(request(ctx, "a2", "POST", path, body, 3), 404, "not_found")
 
-      first = request(ctx, "a1", "POST", path, body, 3)
+      # Any connection of the account can report the handoff of a turn it
+      # heard; the receipt is recorded for the conversation's own connection.
+      first = request(ctx, "a2", "POST", path, body, 3)
       assert first.status == 200
 
       assert %{"entry" => %{"delivery" => %{"delivered" => true, "outcome" => "not_handed"}}} =

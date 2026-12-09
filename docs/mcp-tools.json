@@ -302,6 +302,22 @@
             "minimum": 0,
             "maximum": 3600,
             "description": "How long to wait (default 60)."
+          },
+          "owner": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Sender ids you answer for (--owner). An entry ending in * is a prefix. Only your own conversations are marked Delivered; you hear every connection of the account."
+          },
+          "filter_owner": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Hear only these owners (--filter-owner). An entry ending in * is a prefix."
           }
         },
         "required": []
@@ -341,6 +357,22 @@
           "continuation": {
             "type": "string",
             "minLength": 1
+          },
+          "owner": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Sender ids you answer for (--owner). An entry ending in * is a prefix. Only your own conversations are marked Delivered; you hear every connection of the account."
+          },
+          "filter_owner": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Hear only these owners (--filter-owner). An entry ending in * is a prefix."
           }
         },
         "required": []
