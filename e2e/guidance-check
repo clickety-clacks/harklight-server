@@ -55,10 +55,9 @@ with open(os.path.join(root, "e2e", "areas.toml"), "rb") as f:
 
 agent_facing = matching(changed, area["paths"])
 if agent_facing and not matching(changed, area["guidance"]):
-    print(f"Agent-facing code changed since {base[:12]} but the guidance did not. Update the guidance "
-          f"(the guidance paths in [areas.guidance] in e2e/areas.toml) if this change needs it, and at "
-          f"minimum bump the date on the last line of {DATE_FILE}. "
-          f"Agent-facing files changed: {', '.join(agent_facing)}")
+    print(f"Agent-facing code changed without guidance: update the guidance ([areas.guidance] in "
+          f"e2e/areas.toml) if needed, and at minimum bump the date in {DATE_FILE} (last line). "
+          f"Compared with {base[:12]}. Agent-facing files: {', '.join(agent_facing)}")
     sys.exit(1)
 print(f"Guidance check passed for {base[:12]}..HEAD: "
       + ("no agent-facing code changed." if not agent_facing else "the guidance changed with the agent-facing code."))
