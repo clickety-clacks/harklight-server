@@ -379,8 +379,8 @@ paths = [
   "lib/attention_server/client_api/sign_in.ex",
 ]
 
-# The PostgreSQL backend widens to the message areas when its request routes
-# are wired.
+# The PostgreSQL flag row (docs/feature-flags.md) widens to the rest of the
+# message areas (send, answer, chat) as their routes move to PostgreSQL.
 [areas.upgrade]
 paths = [
   "lib/attention_server/store.ex",
