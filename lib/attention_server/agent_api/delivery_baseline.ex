@@ -278,7 +278,13 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
            true <- pending?(engine, scope, entry, page.attempt),
            {:ok, change, target} <- render(state, scope, entry) do
         owned = Owners.owned?(owners, owner)
-        change = Map.merge(change, %{"rev" => page.rev, "owner" => owner, "owned" => owned})
+        change =
+          Map.merge(change, %{
+            "rev" => page.rev,
+            "data" => FeedStep.account_rev(change["data"], page.rev),
+            "owner" => owner,
+            "owned" => owned
+          })
         {:cont, {:ok, [{change, origin, owned && target} | found]}}
       else
         {:error, :not_found} -> {:cont, {:ok, found}}

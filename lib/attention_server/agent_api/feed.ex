@@ -325,7 +325,7 @@ defmodule AttentionServer.AgentAPI.FeedStep do
           change = %{
             "rev" => row.account_rev,
             "kind" => Atom.to_string(kind),
-            "data" => data,
+            "data" => account_rev(data, row.account_rev),
             "owner" => owner,
             "owned" => Owners.owned?(owners, owner)
           }
@@ -336,6 +336,11 @@ defmodule AttentionServer.AgentAPI.FeedStep do
       {:ok, changes}
     end
   end
+
+  # On the account feed a resource's revision is its account position.
+  @doc false
+  def account_rev(%{"rev" => _} = data, rev), do: Map.put(data, "rev", rev)
+  def account_rev(data, _rev), do: data
 
   defp read_rows(%{store: store} = state, principal, session, cursor, limit, capability) do
     with {:ok, agent} <- authorized(store.engine, principal),

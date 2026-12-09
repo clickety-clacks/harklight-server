@@ -333,7 +333,20 @@ defmodule AttentionServer.AgentChangeLog do
 
   @doc false
   def enable_in_transaction(db, engine, version) do
-    with :ok <- Sqlite3.execute(db, @schema), do: reconcile(db, engine, version)
+    with :ok <- Sqlite3.execute(db, @schema),
+         :ok <- reconcile(db, engine, version) do
+      # An account log starts after the connections' logs it joins. Its first
+      # position is 1, so a baseline taken before any new change has a
+      # position to stamp on what it serves.
+      run(
+        db,
+        """
+        INSERT OR IGNORE INTO agent_account_log_meta
+        SELECT DISTINCT person_id, 1, 1 FROM agent_change_log_meta
+        """,
+        []
+      )
+    end
   end
 
   defp reconcile(db, engine, version) do
