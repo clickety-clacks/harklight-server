@@ -29,6 +29,16 @@ Their authors reconcile and retarget them without resetting, stashing or
 discarding someone else's work. Do not delete an existing branch until its
 remaining work has an accepted home.
 
+## Guidance changes with behavior
+
+When a change alters agent-facing Server behavior (the agent API, the CLI and
+Mix commands, the MCP tool definitions), update the skills agents read about it
+under `skills/` in the same change, and at minimum bump the date in
+`guidance-last-updated.txt`. The end-to-end run's `guidance` leg runs
+`e2e/guidance-check`, which fails when agent-facing code changed against `main`
+and no guidance did. Both path lists are in `[areas.guidance]` in
+`e2e/areas.toml`.
+
 ## Large features behind a feature flag
 
 A feature too large for one short-lived PR lands in small reviewed slices with
