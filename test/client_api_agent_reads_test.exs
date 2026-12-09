@@ -2488,15 +2488,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     end
   end
 
-  defp baseline_changes(ctx, path, page) do
-    body = decode_response(get(ctx, "a1", path <> "&page=" <> URI.encode_www_form(page)))
-
-    case body do
-      %{"next_page" => next} -> body["changes"] ++ baseline_changes(ctx, path, next)
-      _ -> body["changes"]
-    end
-  end
-
   defp person_reply(ctx, id, n) do
     path = "/v2/items/" <> id <> "/replies"
     response = request(ctx, "a2", "POST", path, %{"text" => "Person turn"}, n)
