@@ -16,3 +16,5 @@ defmodule AttentionServer.Clock do
   @doc "The configured test offset in milliseconds, 0 when unset."
   def offset_ms, do: Application.get_env(:attention_server, :test_clock_offset_ms, 0)
 end
+
+# docs-rail test
