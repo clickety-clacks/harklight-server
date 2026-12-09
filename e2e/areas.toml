@@ -455,6 +455,15 @@ paths = [
 ]
 major = true
 
+[areas.api-version]
+# The version gate: resolving the declared version, the reply header, the
+# translations and the per-connection record (harklight-e2e mixed-version suite).
+paths = [
+  "lib/attention_server/api_versions.ex",
+  "lib/attention_server/api_versions/**",
+  "lib/attention_server/client_api/router.ex",
+]
+
 [areas.guidance]
 # The guidance check (e2e/guidance-check), run by the harklight-e2e `guidance`
 # leg. Agent-facing Server code and the guidance agents read about it change
