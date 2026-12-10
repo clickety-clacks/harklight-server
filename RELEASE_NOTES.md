@@ -177,6 +177,12 @@ redirects there.
 
 Bundles Harklight Web 0.2.21: Devices is now Connections.
 
+On Hosted, the dashboard header can now say "Signed in as" your email instead of
+an identifier. Hosted supplies it with browser sign-in; it is shown only to you
+and changes no name other people see. Self-hosted is unchanged. After Hosted
+first supplies it, rolling back to an earlier Server needs the backup taken
+before the upgrade.
+
 Bundled Harklight Web moves from 0.2.14 to 0.2.21 (source commit
 `01908404a6ff81d2bddb2f82b1c322ab68ea6f8c`, archive SHA-256
 `7522592b477e578f1ca509fb873401cbe8df121aa9a3af335075cbd5d7902033`). In the web app:

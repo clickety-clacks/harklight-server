@@ -45,6 +45,12 @@ defmodule AttentionServer.DashboardBrowserSession do
             _ -> principal
           end
 
+        principal =
+          case Map.get(session, :signed_in_as) do
+            name when is_binary(name) -> Map.put(principal, :signed_in_as, name)
+            _ -> principal
+          end
+
         {:reply, {:ok, principal}, next}
 
       {:error, reason, next} ->

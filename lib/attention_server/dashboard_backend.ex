@@ -64,7 +64,7 @@ defmodule AttentionServer.DashboardBackend do
          present(
            %{snapshot | devices: devices, waiting: waiting},
            person,
-           Map.get(principal, :display_name)
+           Map.get(principal, :signed_in_as) || Map.get(principal, :display_name)
          )}
 
       error ->
@@ -134,8 +134,9 @@ defmodule AttentionServer.DashboardBackend do
     end
   end
 
-  # A hosted session carries the readable label its account supplied; the
-  # dashboard names the signed-in person by it instead of the person UUID.
+  # A hosted session carries what Hosted calls the signed-in person, or the
+  # readable label its account supplied; the dashboard names that person by it
+  # instead of the person UUID.
   # Authority checks above use the UUID only.
   defp present(snapshot, _person, nil), do: snapshot
 

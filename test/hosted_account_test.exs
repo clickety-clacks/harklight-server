@@ -2,7 +2,11 @@ defmodule AttentionServer.HostedAccountTest do
   use ExUnit.Case, async: false
 
   alias AttentionServer.{
+    BrowserAuth,
     ClientAPI,
+    ClientAPI.PeopleProfiles,
+    DashboardBackend,
+    DashboardBrowserSession,
     DashboardReadHTTP,
     DeviceIdentity,
     Engine,
@@ -772,6 +776,49 @@ defmodule AttentionServer.HostedAccountTest do
       refute Map.has_key?(messages, {alice, "app:test", "still-refused-after-restart"})
       assert Map.has_key?(messages, {bob, "app:test", "other-person-still-active"})
       GenServer.stop(relay)
+    end
+  end
+
+  describe "hosted dashboard header" do
+    test "the Connections header names a Hosted person by the email sent with their sign-in", %{
+      certs: certs,
+      dir: dir
+    } do
+      # Browser session grants need the sign-in schema active.
+      server = start_hosted_listener(%{certs: certs, dir: dir}, sign_in_s1: true)
+      port = Server.hosted_port(server)
+
+      assert {200, %{"person_id" => alice}} =
+               post(port, "/accounts", %{"account_ref" => "acct-alice"})
+
+      relay = Server.relay(server)
+
+      # A grant without the field is accepted and the header is as before.
+      cookie = hosted_browser_cookie(port, relay, alice, %{})
+      assert connections_page(relay, cookie) =~ "<span>Signed in as #{alice}</span>"
+
+      email = %{"signed_in_as" => "alice@example.test"}
+      cookie = hosted_browser_cookie(port, relay, alice, email)
+      assert connections_page(relay, cookie) =~ "<span>Signed in as alice@example.test</span>"
+
+      # Nothing other people see takes the email: the label, which invitations
+      # and the default profile name come from, is untouched.
+      engine = relay_engine(relay)
+      assert Engine.hosted_account(engine, alice).label == nil
+      assert PeopleProfiles.for_person(engine, alice)["display_name"] == "Harklight person"
+
+      # The email comes ahead of a label, and the label stays what it was.
+      assert {200, _} = post(port, "/sign-in-links", %{"person_id" => alice, "label" => "Alice"})
+      cookie = hosted_browser_cookie(port, relay, alice, %{})
+      assert connections_page(relay, cookie) =~ "<span>Signed in as alice@example.test</span>"
+      assert Engine.hosted_account(relay_engine(relay), alice).label == "Alice"
+      assert PeopleProfiles.for_person(relay_engine(relay), alice)["display_name"] == "Alice"
+
+      # It is stored with the account, so it is still there after a restart.
+      Supervisor.stop(server)
+      restarted =
+        %{certs: certs, dir: dir} |> start_hosted_listener(sign_in_s1: true) |> Server.relay()
+      assert connections_page(restarted, cookie) =~ "<span>Signed in as alice@example.test</span>"
     end
   end
 
@@ -1593,19 +1640,58 @@ defmodule AttentionServer.HostedAccountTest do
 
   defp post(port, path, body), do: raw_post(port, path, JSON.encode!(body))
 
-  defp start_hosted_listener(%{certs: certs, dir: dir}) do
+  defp hosted_browser_cookie(port, relay, person, extra) do
+    transaction = BrowserAuth.new_secret()
+
+    request =
+      Map.merge(extra, %{
+        "purpose" => "browser",
+        "person_id" => person,
+        "transaction" => transaction,
+        "method" => "email_code"
+      })
+
+    assert {200, %{"grant" => grant}} = post(port, "/session-grants", request)
+    assert {:ok, %{cookie: cookie}} = Relay.redeem_hosted_browser_grant(relay, grant, transaction)
+    cookie
+  end
+
+  defp connections_page(relay, cookie) do
+    {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+    backend = %DashboardBackend{relay: relay, sessions: sessions, origin: @origin}
+
+    dashboard =
+      DashboardReadHTTP.init(
+        backend: {DashboardBackend, backend},
+        hosted: true,
+        expected_origin: @origin,
+        skill_path: __ENV__.file
+      )
+
+    page =
+      %{Plug.Test.conn(:get, "/connections") | scheme: :https, port: 443}
+      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
+      |> DashboardReadHTTP.call(dashboard)
+
+    assert page.status == 200
+    page.resp_body
+  end
+
+  defp start_hosted_listener(%{certs: certs, dir: dir}, extra \\ []) do
     {:ok, server} =
       Server.start_link(
-        store_path: Path.join(dir, "state.sqlite3"),
-        certfile: Path.join(certs, "server.pem"),
-        keyfile: Path.join(certs, "server.key"),
-        cacertfile: Path.join(certs, "ca.pem"),
-        deployment_mode: :saas,
-        upload_cap: 1_000_000,
-        public_base_url: @origin <> "/",
-        hosted_port: 0,
-        hosted_test_account: @test_account,
-        relay_name: :"hosted_http_#{System.unique_integer([:positive])}"
+        [
+          store_path: Path.join(dir, "state.sqlite3"),
+          certfile: Path.join(certs, "server.pem"),
+          keyfile: Path.join(certs, "server.key"),
+          cacertfile: Path.join(certs, "ca.pem"),
+          deployment_mode: :saas,
+          upload_cap: 1_000_000,
+          public_base_url: @origin <> "/",
+          hosted_port: 0,
+          hosted_test_account: @test_account,
+          relay_name: :"hosted_http_#{System.unique_integer([:positive])}"
+        ] ++ extra
       )
 
     Process.unlink(server)
