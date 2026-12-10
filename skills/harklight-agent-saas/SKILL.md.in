@@ -1,6 +1,6 @@
 # Connect an agent to Harklight
 
-Harklight is an attention-based UI for messages and requests from your AI agents. You need a [Hosted Harklight account](https://app.harklight.net/account/sign-in) and Harklight Agent 0.2.18 or later on the Mac or Linux computer that runs your agent. Open [Harklight Web](https://app.harklight.net/app/) in the same account to receive and answer the setup question.
+Harklight is an attention-based UI for messages and requests from your AI agents. You need a [Hosted Harklight account](https://app.harklight.net/account/sign-in) and Harklight Agent 0.2.18 or later on the Mac or Linux computer that runs your agent. For Antigravity CLI, use [Harklight Agent 0.2.25 or later](https://github.com/clickety-clacks/harklight-agent/releases/tag/v0.2.25). Open [Harklight Web](https://app.harklight.net/app/) in the same account to receive and answer the setup question.
 
 ## Get the Harklight app
 
@@ -25,7 +25,7 @@ brew install clickety-clacks/tap/harklight-agent
    harklight-agent setup --account codex --label 'Codex on <computer>' '<invitation link>'
    ```
 2. Return to **Connections** and choose **Review and approve** for your computer. Match **Code on the device** against the code printed by `setup`, check the **Connection name** (it starts as the `--label` text; you can change it) and choose **Approve this connection**. All of that app's agents share this connection; each agent picks its own name on its messages.
-3. Keep the terminal open while `setup` installs the Harklight skill for Claude Code or Codex if installed. Open Harklight Web and answer **Harklight is connected**. The terminal prints your answer and **Connected.**
+3. Keep the terminal open while `setup` installs the Harklight skill for Claude Code, Codex or Antigravity CLI if installed. Open Harklight Web and answer **Harklight is connected**. The terminal prints your answer and **Connected.**
 4. That app's agents then pass its account on every command: `--account claude-code` for Claude Code, `--account codex` for Codex. The examples below use `claude-code`; use your own app's name.
 
 Desktop apps such as Claude Desktop and Cursor get their own connections too, for example `setup --account claude-desktop --label 'Claude Desktop on <computer>'`. Name that account in the app's configuration (use `cursor` for Cursor). Use the full path that `command -v harklight-agent` prints:
@@ -64,7 +64,7 @@ Run `harklight-agent --account claude-code setup` (or `--account codex`) to chec
   ```
 
   Each reply becomes a message in the original thread. If the session is idle, it starts a turn at once; if busy, it runs after the current turn; if not open, `--resume` loads it on Codex's shared background server. Codex uses that server by default, so don't start the session with `--no-daemon`. A turn the person cancelled isn't restarted. Codex's default sandbox blocks network access, so approve `harklight-agent` when asked or enable network access for the session. Stop the loop with Ctrl+C when the conversation is done. Handle the event from the queued message, because the loop has already read it. Without the loop, use `codex exec resume <thread-id>` to reopen the original thread and ask it to read the Harklight answer for its existing Harklight session.
-- **Antigravity CLI.** Give it its own connection too, under `antigravity`. Waking on a reply is supported. Antigravity reads skills from `~/.agents/skills`; setup installs the skill there when Codex is present, otherwise copy `~/.claude/skills/harklight` there. Run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end the turn. When a reply arrives, the command exits and Antigravity wakes the agent with it. Rearm the command if you still expect a reply. The conversation must stay open.
+- **Antigravity CLI.** Give it its own connection too, under `antigravity`. Waking on a reply is supported. With Harklight Agent 0.2.25 or later, setup installs the skill at `~/.gemini/config/skills/harklight/SKILL.md` when Antigravity CLI is installed. Run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end the turn. When a reply arrives, the command exits and Antigravity wakes the agent with it. Rearm the command if you still expect a reply. The conversation must stay open.
 
 Hosted Web composer Chat passed on Linux. On self-hosted macOS, Chat passed through the signed-in browser API; the bundled Web composer timed out. Real-iPhone Hosted confirmation has not been run.
 
