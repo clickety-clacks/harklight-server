@@ -1783,7 +1783,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                 execute_original.(actor, item, key, replay_at, no_write)
               assert {:ok, %{"item" => %{"terminal" => %{"answer" => %{"kind" => "no_comment"}}}} = current} =
                 RecipientItems.item(:postgres, actor, item)
-              {:ok, {actor, replay_ref, JSON.encode!(put_in(current, path, text))}}
+              {:ok, {actor, replay_ref, JSON.encode!(AttentionServer.ApiVersions.reply(conn, put_in(current, path, text)))}}
             end)
             assert [json_first, json_last] = Enum.to_list(LargeText.raw_stream(replay_ref))
             assert byte_size(json_first) == chunk_size

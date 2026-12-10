@@ -2892,6 +2892,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
         |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
         |> Plug.Conn.put_req_header("harklight-features", "progress_kind")
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
         |> Router.call(opts)
       end
       try do
@@ -2906,6 +2907,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         # the legacy wire kind without changing any other response field.
         legacy = browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
           |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+          |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
           |> Router.call(opts)
         assert group_view(legacy).body == put_in(changed, ["item", "message", "message_type"], "fyi")
         assert Plug.Conn.get_resp_header(legacy, "idempotent-replayed") == ["true"]

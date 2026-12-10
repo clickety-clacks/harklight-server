@@ -1279,6 +1279,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert %{status: 200, resp_body: ^body} =
         Plug.Test.conn(:get, "/v2/items/#{item}")
         |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
         |> Router.call(opts)
       assert {:ok, %{"rev" => current_head, "item" => %{"item_id" => ^item, "request_revision" => 1,
           "terminal" => %{"state" => "answered", "answer" => %{"kind" => "no_comment"}}} = current}} =
