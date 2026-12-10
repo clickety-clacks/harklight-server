@@ -573,6 +573,62 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(sibling.read_bytes(), b"later unrelated bytes")
         self.assertFalse((self.dropins / recovery.HOLD).exists())
 
+    def test_directory_alias_with_external_symlink_leaf_restores_without_siblings(self):
+        keys = self.base / "keys"
+        original = keys / "v1"
+        original.mkdir(parents=True)
+        material = self.base / "material"
+        material.mkdir()
+        selected = material / "key-v1"
+        selected.write_bytes(b"selected external key")
+        sibling = original / "unrelated"
+        sibling.write_bytes(b"unselected directory bytes")
+        material_sibling = material / "unrelated"
+        material_sibling.write_bytes(b"unselected material bytes")
+        leaf = original / "key"
+        leaf.symlink_to(selected)
+        current = keys / "current"
+        current.symlink_to("v1")
+        outer = self.base / "selected-keys"
+        outer.symlink_to(current)
+        configured = outer / "key"
+
+        result = recovery.backup(self.root, self.state, self.unit_dir, self.archive, [str(configured)])
+        manifest = recovery.archive.verify(self.archive, result["archive_sha256"])
+        roots = manifest["resolved_capture_roots"]
+        for link in (outer, current, leaf):
+            index = roots.index(str(link))
+            row = next(r for r in manifest["inventory"] if r["member"] == f"payload/{index}")
+            self.assertEqual(row["kind"], "symlink")
+            self.assertEqual(row["target"], os.readlink(link))
+        index = roots.index(str(selected))
+        row = next(r for r in manifest["inventory"] if r["member"] == f"payload/{index}")
+        self.assertEqual(row["kind"], "file")
+        self.assertEqual(row["sha256"], recovery.archive.file_digest(selected))
+        for unselected in (original, material, sibling, material_sibling):
+            self.assertNotIn(str(unselected), roots)
+        for unselected in (sibling, material_sibling):
+            self.assertFalse(any(r.get("sha256") == recovery.archive.file_digest(unselected)
+                                 for r in manifest["inventory"]))
+
+        other = keys / "v2"
+        other.mkdir()
+        (other / "key").write_bytes(b"different directory key")
+        current.unlink(); current.symlink_to("v2")
+        leaf.unlink(); leaf.symlink_to(material_sibling)
+        selected.write_bytes(b"changed selected bytes")
+        sibling.write_bytes(b"later directory sibling")
+        material_sibling.write_bytes(b"later material sibling")
+        untouched = recovery.archive.inventory([other, sibling, material_sibling])
+        self.assertEqual(self.restore()["phase"], "restored")
+        self.assertEqual(os.readlink(outer), str(current))
+        self.assertEqual(os.readlink(current), "v1")
+        self.assertEqual(os.readlink(leaf), str(selected))
+        self.assertEqual(configured.read_bytes(), b"selected external key")
+        self.assertEqual(recovery.archive.inventory([other, sibling, material_sibling]), untouched)
+        self.assertFalse((self.dropins / recovery.HOLD).exists())
+        self.assertEqual(self.restore()["phase"], "restored")
+
     def test_directory_symlink_replacement_resumes_after_preserving_previous_link(self):
         link, leaf, sibling, configured = self.external_directory_selection()
         other = link.parent / "v2"

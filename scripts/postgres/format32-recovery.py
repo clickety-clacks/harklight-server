@@ -241,7 +241,7 @@ def capture_paths(root, state, package, unit_dir, output, externals):
                 return True
         return False
 
-    selected_leaves = {}
+    selected_paths = {}
     for path in externals:
         require(Path(path).is_file(), "external_file_missing")
         links, real = link_chain(path)
@@ -254,7 +254,7 @@ def capture_paths(root, state, package, unit_dir, output, externals):
             captures.append({"name": "external-path-" + str(len(captures)),
                              "path": physical_root(path), "configured_path": path})
         for link in links:
-            selected_leaves.setdefault(link, set()).add(real)
+            selected_paths.setdefault(link, set()).add((tuple(links), real))
         for dependency in [*links, real]:
             if not covered(dependency):
                 captures.append({"name": "external-target-" + str(len(captures)), "path": str(dependency)})
@@ -273,9 +273,13 @@ def capture_paths(root, state, package, unit_dir, output, externals):
                 links, target = link_chain(path)
                 # A directory alias used to select a configured file requires
                 # its links and that leaf, not unrelated directory siblings.
+                # The leaf may leave this directory through another symlink.
+                # Membership in the recorded traversal proves selection; final
+                # filesystem ancestry does not. Require the entire selected
+                # chain and its bytes to be captured.
                 selected_directory = target.is_dir() and any(
-                    target in leaf.parents and covered(leaf)
-                    for leaf in selected_leaves.get(Path(physical_root(path)), set()))
+                    all(covered(link) for link in chain) and covered(leaf)
+                    for chain, leaf in selected_paths.get(Path(physical_root(path)), set()))
                 require(all(covered(p) for p in links) and (covered(target) or selected_directory),
                         "backup_external_link_target_uncaptured")
     return captures
