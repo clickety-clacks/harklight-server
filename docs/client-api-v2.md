@@ -358,7 +358,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "type": "object",
       "required": ["server", "principal", "account", "features", "limits", "min_ios_app_build"],
       "properties": {
-        "min_ios_app_build": { "type": ["integer", "null"], "minimum": 1, "description": "The minimum supported iOS CFBundleVersion, or null when no minimum is set." },
+        "min_ios_app_build": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }], "description": "The minimum supported iOS CFBundleVersion, or null when no minimum is set." },
         "server": {
           "type": "object",
           "required": ["id"],
