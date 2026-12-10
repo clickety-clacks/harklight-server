@@ -31,3 +31,16 @@ sees on notifications.
 **Antigravity:** After a send, run `harklight-agent listen --next --session <session>` as a background `run_command` (not a daemon task) and end your turn. When a reply arrives the command exits and Antigravity wakes you with its output. Handle the event, then rearm the command if you still expect a reply. The conversation must stay open.
 
 If `listen` prints a line on stderr saying it skipped an unknown live-update kind, the Server is newer than this `harklight-agent`. Other updates still arrive; ask the person to upgrade `harklight-agent`.
+
+## What the person is looking at
+
+Use `harklight-agent focus` when you need to know which Harklight screen or
+message the person's devices last reported. Use `harklight-agent focus --follow`
+to see the current focus and get one JSON line each time it changes.
+
+When the person asks to see a message, run
+`harklight-agent show --item-id <id>`. Add `--chat` to open its Chat.
+Use `--device <name>` or `--device-id <id>` to choose a device. The Harklight
+app opens the requested view when it receives the request.
+
+The MCP tools are `focus` and `show`.
