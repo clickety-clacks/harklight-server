@@ -362,7 +362,7 @@ def backup(root, state, unit_dir, output, externals):
     return {**result, "phase": "backed-up"}
 
 
-def verify_backup(root, state, unit_dir, output, pristine=False):
+def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=False):
     """Read-only admission, including after this migration created PostgreSQL."""
     root, state, unit_dir, output = (Path(p).absolute() for p in (root, state, unit_dir, output))
     work = work_directory(root, output)
@@ -379,18 +379,42 @@ def verify_backup(root, state, unit_dir, output, pristine=False):
     require(source_seal(state) == journal["source_seal"], "backup_source_changed")
     require(os.readlink(root / "current") == journal["current_link"], "original_package_selection_changed")
     captures = manifest["plan"]["captures"]
+    # Loaded manager observations cannot prove what the next boot will read.
+    # Original drop-ins must still match the archive, and the only extra file
+    # permitted here is the digest-pinned local setup dependency.
+    dropins = unit_dir / (UNIT + ".d")
+    expected_dropins = {Path(c["path"]).name for c in captures
+                        if c["name"].startswith("service-dropin-")}
+    observed_dropins = {p.name for p in dropins.iterdir()}
+    setup = None
+    if (root / "postgres-setup.json").exists():
+        setup = read(root / "postgres-setup.json")
+        require(setup.get("root") == str(root) and setup.get("state") == str(state)
+                and setup.get("unit_dir") == str(unit_dir), "setup_identity_mismatch")
+    extra = observed_dropins - expected_dropins
+    if extra:
+        require(extra == {"postgres.conf"} and setup is not None and setup.get("service") == 1,
+                "unexpected_service_dropin")
+        require(not (dropins / "postgres.conf").is_symlink()
+                and archive.file_digest(dropins / "postgres.conf") == setup.get("dropin_sha256"),
+                "setup_service_dropin_changed")
+    require(expected_dropins <= observed_dropins, "original_service_dropin_missing")
     for index, capture in enumerate(captures):
-        if not pristine and capture["name"] not in ("package", "service-unit"):
+        if not (pristine or pre_export) and capture["name"] not in ("package", "service-unit") \
+                and not capture["name"].startswith("service-dropin-"):
             continue
         prefix = "payload/" + str(index)
         rows = [r for r in manifest["inventory"] if r["member"] == prefix or r["member"].startswith(prefix + "/")]
-        require(matches(Path(capture["path"]), rows), "original_package_or_unit_changed")
+        allowed_extra = ()
+        if pre_export and capture["name"] == "state" and setup is not None:
+            allowed_extra = ("payload/0/postgres.env",)
+        require(matches(Path(capture["path"]), rows, allowed_extra), "original_package_or_unit_changed")
     return {"contract_version": 1, "operation_id": journal["operation_id"],
             "archive": str(output), "archive_sha256": journal["archive_sha256"],
             "root": str(root), "state": str(state), "unit_dir": str(unit_dir)}
 
 
-def matches(path, rows):
+def matches(path, rows, allowed_extra=()):
     if not os.path.lexists(path):
         return False
     actual = archive.inventory([path])
@@ -399,6 +423,8 @@ def matches(path, rows):
         row = dict(row)
         row["member"] = "payload/0" + row["member"][len(rows[0]["member"]):]
         expected.append(row)
+    original_members = {r["member"] for r in expected}
+    actual = [r for r in actual if r["member"] not in allowed_extra or r["member"] in original_members]
     return actual == expected
 
 
@@ -591,6 +617,7 @@ def main():
     parser.add_argument("--unit-dir", required=True)
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--pristine", action="store_true")
+    parser.add_argument("--pre-export", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -600,7 +627,7 @@ def main():
                     "external_file_list_invalid")
             result = backup(args.root, args.state, args.unit_dir, args.archive, externals)
         elif args.command == "verify-backup":
-            result = verify_backup(args.root, args.state, args.unit_dir, args.archive, args.pristine)
+            result = verify_backup(args.root, args.state, args.unit_dir, args.archive, args.pristine, args.pre_export)
         else:
             result = restore(args.root, args.state, args.unit_dir, args.archive, args.replace)
         print(json.dumps(result, sort_keys=True))

@@ -53,3 +53,7 @@ timeout --signal=TERM --kill-after=10s 7m runuser -u "$fixture_user" -- \
   env -i HOME="$scratch/home" PATH=/usr/bin:/bin TMPDIR="$scratch/tmp" \
   HARKLIGHT_PG_BIN="$pg_bin" HARKLIGHT_MIGRATE_TEST_SCRATCH="$scratch/work" \
   bash "$scratch/source/scripts/postgres/migrate-test.sh"
+timeout --signal=TERM --kill-after=10s 3m runuser -u "$fixture_user" -- \
+  env -i HOME="$scratch/home" PATH=/usr/bin:/bin TMPDIR="$scratch/tmp" \
+  python3 -I "$scratch/source/scripts/postgres/migration-binding-test.py" \
+    "$scratch/source/scripts/harklight-postgres.sh" "$pg_bin"

@@ -454,22 +454,27 @@ created_pgroot=0
 unit_created=0
 work=""
 verified_setup_operation=""
+migration_setup_operation=""
 
 setup_record() {
-  python3 -I - "$setup_journal" "$1" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" "$verified_setup_operation" <<'PY_SETUP'
+  python3 -I - "$setup_journal" "$1" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" "$verified_setup_operation" "$migration_setup_operation" <<'PY_SETUP'
 import json, os, sys, uuid
-path, phase, root, state, pg_bin, port, service, unit_dir, verified_operation = sys.argv[1:]
+path, phase, root, state, pg_bin, port, service, unit_dir, verified_operation, migration_operation = sys.argv[1:]
 if phase == 'planned':
     expected = dict(version=1, root=root, state=state, pg_bin=os.path.realpath(pg_bin),
                     port=int(port), service=int(service), unit_dir=unit_dir,
                     uid=os.getuid(), gid=os.getgid())
+    previous = {}
     if os.path.exists(path):
         previous = json.load(open(path))
         if (previous.get('phase') != 'recreating' or not verified_operation
                 or previous.get('operation_id') != verified_operation
                 or any(previous.get(key) != value for key, value in expected.items())):
             raise SystemExit('setup journal already exists; use setup --resume')
-    value = dict(expected, operation_id=str(uuid.uuid4()))
+    migration_operation = migration_operation or previous.get('migration_operation_id', '')
+    value = dict(expected, operation_id=migration_operation or str(uuid.uuid4()))
+    if migration_operation:
+        value['migration_operation_id'] = migration_operation
 else:
     with open(path) as f: value = json.load(f)
 value['phase'] = phase
@@ -903,7 +908,7 @@ do_status() {
 json_field() {
   printf '%s' "$1" | python3 -I -c 'import json,sys
 d = json.load(sys.stdin); v = d.get(sys.argv[1])
-print("" if v is None else v)' "$2"
+print(json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else "" if v is None else v)' "$2"
 }
 
 migrate_failed() {
@@ -1118,30 +1123,52 @@ PY
 # Persist only entries created here, including the existing parent receiving the
 # first new directory. Unchanged ancestors need only be traversable, not readable.
 migration_create_work_directory() {
-  python3 -I - "$root/migration" "$1" <<'PY_SYNC'
-import os, sys
+  python3 -I - "$root/migration" "$1" "$2" "$3" "$4" <<'PY_SYNC'
+import json, os, sys, uuid
+from pathlib import Path
 
 def sync(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try: os.fsync(fd)
     finally: os.close(fd)
 
-parent = os.path.abspath(sys.argv[1])
+def save(path, value):
+    with open(str(path) + '.partial', 'w') as f:
+        os.chmod(f.name, 0o600)
+        json.dump(value, f, sort_keys=True); f.write('\n'); f.flush(); os.fsync(f.fileno())
+    os.replace(str(path) + '.partial', path)
+    sync(path.parent)
+
+parent, work = Path(sys.argv[1]), Path(sys.argv[2])
+assert work.parent == parent
+expected = dict(contract_version=2, backup=json.loads(sys.argv[3]),
+                source_fingerprint=sys.argv[4], setup_options=json.loads(sys.argv[5]))
 missing = []
 path = parent
-while not os.path.isdir(path):
-    missing.append(path)
-    path = os.path.dirname(path)
+while not path.is_dir():
+    missing.append(path); path = path.parent
 for path in reversed(missing):
-    os.mkdir(path, 0o700)
-    sync(path)
-    sync(os.path.dirname(path))
-work = os.path.abspath(sys.argv[2])
-assert os.path.dirname(work) == parent
-os.mkdir(work, 0o700)
-sync(work)
-sync(parent)
-print(work)
+    path.mkdir(mode=0o700); sync(path); sync(path.parent)
+intent = work.with_name(work.name + '.intent.json')
+if intent.exists():
+    binding = json.load(open(intent))
+    assert all(binding.get(k) == v for k, v in expected.items()), 'migration binding or setup options differ'
+    uuid.UUID(binding['setup_operation_id'])
+else:
+    assert not work.exists(), 'migration directory has no published intent'
+    binding = dict(expected, setup_operation_id=str(uuid.uuid4()))
+    save(intent, binding)
+if not work.exists():
+    work.mkdir(mode=0o700); sync(work); sync(parent)
+record = work / 'migration.json'
+if record.exists():
+    assert json.load(open(record)) == binding, 'migration journal differs from intent'
+else:
+    assert not work.is_symlink() and work.stat().st_uid == os.getuid()
+    assert not work.stat().st_mode & 0o077
+    assert {p.name for p in work.iterdir()} <= {'migration.json.partial'}, 'unattributed migration contents'
+    save(record, binding)
+print(json.dumps(binding, sort_keys=True))
 PY_SYNC
 }
 
@@ -1152,7 +1179,7 @@ require_stopped() {
   local active pid load
   load="$(systemctl_user show --property=LoadState --value "$SERVER_UNIT" 2>/dev/null)" ||
     fail "cannot read the load state of $SERVER_UNIT; refusing to migrate"
-  [[ "$load" == loaded ]] || fail "$SERVER_UNIT is not a loaded unit (load state: $load), so its stopped state proves nothing; refusing to migrate"
+  [[ "$load" == loaded || "$load" == masked ]] || fail "$SERVER_UNIT is not a loaded unit (load state: $load), so its stopped state proves nothing; refusing to migrate"
   active="$(systemctl_user show --property=ActiveState --value "$SERVER_UNIT" 2>/dev/null)" ||
     fail "cannot read the state of $SERVER_UNIT; refusing to migrate"
   pid="$(systemctl_user show --property=MainPID --value "$SERVER_UNIT" 2>/dev/null)" ||
@@ -1266,14 +1293,18 @@ do_migrate() {
   if [[ -s "$state/relay.sqlite3-wal" || -s "$state/relay.sqlite3-journal" ]]; then
     fail "the stopped store is not checkpointed; start the current release once and stop it cleanly, then retry"
   fi
-  local admission prior setup_out fp
+  local admission prior setup_out fp binding options
   local backup_args=()
   if [[ -n "$resume_dir" ]]; then
     work_dir="$resume_dir"
-    [[ -f "$work_dir/migration.json" ]] || fail "this work directory lacks a backup-before-setup identity; do not adopt an older or unrelated destination"
-    prior="$(cat "$work_dir/migration.json")"
+    local binding_file="$work_dir/migration.json"
+    [[ -f "$binding_file" ]] || binding_file="$work_dir.intent.json"
+    [[ -f "$binding_file" ]] || fail "this work directory lacks a backup-before-setup identity; do not adopt an older or unrelated destination"
+    binding="$(cat "$binding_file")"
+    prior="$(json_field "$binding" backup)"
     [[ -z "$original_backup" || "$original_backup" == "$(json_field "$prior" archive)" ]] || fail "--backup differs from the archive pinned by this migration"
     original_backup="$(json_field "$prior" archive)"
+    [[ -f "$work_dir/done.export" ]] || backup_args+=(--pre-export)
   else
     [[ -n "$original_backup" && "$original_backup" = /* ]] || fail "migrate requires --backup with the absolute path of the original stopped FORMAT32 archive; run backup before setup"
     [[ ! -e "$pgroot" && ! -e "$env_file" && ! -e "$setup_journal" ]] || fail "migration requires an empty, unpublished destination with no existing setup; preserve this destination"
@@ -1281,45 +1312,54 @@ do_migrate() {
   fi
   admission="$(format32_recovery verify-backup "$original_backup" "${backup_args[@]}")" || fail "the original backup, stopped source, package or persistent hold could not be verified"
   find_pg_bin
+  options="$(python3 -I -c 'import json,sys
+print(json.dumps(dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[1:]))))' "$pg_bin" "$port" "$use_service" "$min_free_mb")"
+  fp="$(source_fingerprint)" || fail "cannot fingerprint stopped source"
   if [[ -z "$resume_dir" ]]; then
     work_dir="$root/migration/convert-$(json_field "$admission" operation_id)"
-    [[ ! -e "$work_dir" ]] || fail "this backup already has a migration; use migrate --resume $work_dir"
-    migration_create_work_directory "$work_dir" >/dev/null || fail "could not create durable migration work directory"
-    migration_save "$work_dir/migration.json" "$admission"
-    migration_save "$work_dir/setup-options.json" "$(python3 -I -c 'import json,sys
-print(json.dumps(dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[1:]))))' "$pg_bin" "$port" "$use_service" "$min_free_mb")"
-    fp="$(source_fingerprint)" || fail "cannot fingerprint stopped source"
-    migration_save "$work_dir/source.manifest" "$fp"
   else
-    [[ "$admission" == "$prior" ]] || fail "the original backup identity differs from this migration"
-    python3 -I - "$work_dir/setup-options.json" "$pg_bin" "$port" "$use_service" "$min_free_mb" <<'PY_SETUP_OPTIONS' || fail "setup options differ from this migration; repeat the original options"
-import json,sys
-assert json.load(open(sys.argv[1])) == dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[2:]))
-PY_SETUP_OPTIONS
-    confirm_source >/dev/null
+    [[ "$work_dir" == "$root/migration/convert-$(json_field "$admission" operation_id)" ]] || fail "migration work directory differs from the original backup binding"
   fi
+  binding="$(migration_create_work_directory "$work_dir" "$admission" "$fp" "$options")" || fail "migration binding or setup options differ; preserve the original operation"
+  if [[ ! -f "$work_dir/source.manifest" ]]; then migration_save "$work_dir/source.manifest" "$fp"; fi
+  confirm_source >/dev/null
   note "migration work directory: $work_dir"
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
-  if [[ ! -f "$work_dir/done.setup" ]]; then
-    local setup_args=(setup --root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port")
-    ((use_service)) || setup_args+=(--no-service)
-    [[ -z "$min_free_mb" ]] || setup_args+=(--min-free-mb "$min_free_mb")
-    if [[ -f "$setup_journal" ]]; then setup_args+=(--resume "$setup_journal"); fi
-    "$0" "${setup_args[@]}" >/dev/null || migrate_failed "local setup (original backup remains held)" "$work_dir"
-    setup_out="$(cat "$setup_journal")"
-    migration_save "$work_dir/setup.json" "$setup_out"
-    migration_save "$work_dir/done.setup" setup
+  migration_setup_operation="$(json_field "$binding" setup_operation_id)"
+  if [[ ! -f "$setup_journal" ]]; then
+    [[ ! -e "$pgroot" && ! -e "$env_file" && ! -e "$work_dir/setup.json" && ! -e "$work_dir/done.setup" ]] || fail "migration setup journal missing; preserve this destination"
+    setup_record "planned"
   fi
-  python3 -I - "$work_dir/setup.json" "$setup_journal" "$pgroot/.setup-owner.json" <<'PY_SETUP_ID' || fail "destination setup identity differs from this migration; preserve it"
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$migration_setup_operation" "$pgroot/.setup-owner.json" <<'PY_SETUP_BOUND' || fail "destination setup identity differs from this migration; preserve it"
+import json, os, sys
+receipt, journal, expected, marker = sys.argv[1:]
+current = json.load(open(journal))
+assert current['operation_id'] == expected and current.get('migration_operation_id') == expected
+if os.path.exists(marker):
+    assert json.load(open(marker))['operation_id'] == expected
+if os.path.exists(receipt):
+    assert json.load(open(receipt)) == current, 'existing setup receipt differs'
+PY_SETUP_BOUND
+  # Completed setup performs the same pinned local endpoint checks on every
+  # migration invocation, including when the local done marker already exists.
+  local setup_args=(setup --root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port" --resume "$setup_journal")
+  ((use_service)) || setup_args+=(--no-service)
+  [[ -z "$min_free_mb" ]] || setup_args+=(--min-free-mb "$min_free_mb")
+  "$0" "${setup_args[@]}" >/dev/null || migrate_failed "local setup (original backup remains held)" "$work_dir"
+  setup_out="$(cat "$setup_journal")"
+  if [[ ! -f "$work_dir/setup.json" ]]; then migration_save "$work_dir/setup.json" "$setup_out"; fi
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$pgroot/.setup-owner.json" "$migration_setup_operation" <<'PY_SETUP_ID' || fail "destination setup identity differs from this migration; preserve it"
 import json,sys
-saved,current,marker=[json.load(open(p)) for p in sys.argv[1:]]
+saved,current,marker=[json.load(open(p)) for p in sys.argv[1:4]]
 assert saved == current and current["phase"] == "complete"
-assert marker["operation_id"] == current["operation_id"]
+assert marker["operation_id"] == current["operation_id"] == sys.argv[4]
 PY_SETUP_ID
+  migration_save "$work_dir/done.setup" setup
   migrate_connect
   confirm_source >/dev/null
 
   if [[ ! -f "$work_dir/done.export" ]]; then
+    format32_recovery verify-backup "$original_backup" --pre-export >/dev/null || migrate_failed "backup-bound export inputs" "$work_dir"
     externals="$(external_refs)" || migrate_failed "material map (an external path cannot be captured)" "$work_dir"
     # The applied-score record is Server output, not migration material: it is
     # left untouched and stays covered by the single backup/restore command.

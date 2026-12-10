@@ -897,8 +897,15 @@ during validation) `migrate` stops without advancing, leaves every artifact in
 place and exits 75 with the same `migrate --resume` instruction. If any step
 fails, keep the old Server stopped, fix the cause and run
 `migrate --resume WORKDIR` with the original setup options. The work directory
-pins the original archive and setup identity; a lost setup reply reuses that
-owned setup and never replaces a populated destination. Old work directories
+pins the original archive, setup options and intended setup operation together.
+A durable intent beside the work directory permits retry after interrupted
+initial directory or journal publication. A lost setup reply reuses that owned
+setup; an existing setup receipt is compared before it can be replaced. Every
+resume verifies the recorded local endpoints. Until export is sealed, original
+configuration and external material must still match the backup, allowing only
+recognized setup additions. Original service drop-ins are checked on disk as
+well as through the manager, and a supported persistent mask remains in place.
+Migration never replaces a populated destination. Old work directories
 without this backup-before-setup identity are refused rather than adopted.
 Automated rollback of an owned PostgreSQL destination is still being integrated;
 keep that destination and its archive intact. Rolling back to the old stack is only valid before
