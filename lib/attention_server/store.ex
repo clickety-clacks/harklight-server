@@ -1248,6 +1248,8 @@ defmodule AttentionServer.Store do
 
   defp rank_change_persons(touched, _heads, %{item_refresh: _}), do: touched
   defp rank_change_persons(touched, _heads, %{progress_dismissal: _}), do: touched
+  # Viewed never changes ranking (docs/progress-seen.md).
+  defp rank_change_persons(touched, _heads, %{action: "item_viewed"}), do: touched
 
   defp rank_change_persons(touched, heads, _audit),
     do: MapSet.union(touched, MapSet.new(Map.keys(heads)))
@@ -1262,7 +1264,7 @@ defmodule AttentionServer.Store do
          projected
        ) do
     old = store.engine
-    {next, touched} = AttentionServer.SharedReminders.schedule(old, next, touched, System.system_time(:millisecond))
+    {next, touched} = AttentionServer.SharedReminders.schedule(old, next, touched, AttentionServer.Clock.now_ms())
     {next, touched} = AttentionServer.SharedPush.enqueue(old, next, touched, audit)
     items = for {:row, :messages, key} <- touched, do: key
 
@@ -1666,7 +1668,8 @@ defmodule AttentionServer.Store do
 
   defp local_dependents({:row, :persons, person}), do: [{:row, :conversation_highs, person}]
 
-  defp local_dependents({:row, :messages, key}), do: [{:row, :item_availability, key}]
+  defp local_dependents({:row, :messages, key}),
+    do: [{:row, :item_availability, key}, {:row, :viewed_revisions, key}]
 
   defp local_dependents({:row, :chat_read_positions, key}),
     do: [{:row, :reply_group_history, key}]
@@ -1844,6 +1847,7 @@ defmodule AttentionServer.Store do
     :free_order_highs,
     :conversation_highs,
     :chat_read_positions,
+    :viewed_revisions,
     :reply_group_history
   ]
 
@@ -1968,6 +1972,9 @@ defmodule AttentionServer.Store do
 
   defp valid_keyed_row?(engine, :chat_read_positions, key, position),
     do: valid_chat_position?(engine, key, position)
+
+  defp valid_keyed_row?(engine, :viewed_revisions, key, revision),
+    do: valid_viewed_revision?(engine, key, revision)
 
   defp valid_keyed_row?(engine, :reply_group_history, key, history),
     do: valid_reply_history?(engine, key, history)
@@ -2458,7 +2465,7 @@ defmodule AttentionServer.Store do
            run(
              db,
              "INSERT INTO relay_audit (person_id, actor_id, action, at_ms) VALUES (?, ?, ?, ?)",
-             [audit.person, audit.actor, audit.action, System.system_time(:millisecond)]
+             [audit.person, audit.actor, audit.action, AttentionServer.Clock.now_ms()]
            ),
          {:ok, heads, agent_heads} <- KeyedTransaction.append_change_logs(db, log, version + 1),
          :ok <- KeyedTransaction.write_progress_dismissal_receipt(db, audit),
@@ -2574,7 +2581,7 @@ defmodule AttentionServer.Store do
              run(
                store.db,
                "INSERT INTO relay_audit (person_id, actor_id, action, at_ms) VALUES (?, ?, ?, ?)",
-               [audit.person, audit.actor, audit.action, System.system_time(:millisecond)]
+               [audit.person, audit.actor, audit.action, AttentionServer.Clock.now_ms()]
              ),
            :ok <- Sqlite3.execute(store.db, "COMMIT") do
         {:ok, %{store | engine: next, progress_version: store.progress_version + 1}}
@@ -2967,6 +2974,10 @@ defmodule AttentionServer.Store do
         Enum.all?(engine.chat_read_positions, fn {key, position} ->
           valid_chat_position?(engine, key, position)
         end) and
+        is_map(engine.viewed_revisions) and
+        Enum.all?(engine.viewed_revisions, fn {key, revision} ->
+          valid_viewed_revision?(engine, key, revision)
+        end) and
         is_map(engine.reply_group_history) and
         Enum.all?(engine.reply_group_history, fn {key, history} ->
           valid_reply_history?(engine, key, history)
@@ -3113,6 +3124,16 @@ defmodule AttentionServer.Store do
     Map.has_key?(engine.persons, person) and Map.has_key?(engine.messages, key) and
       is_binary(sender) and is_binary(id) and is_integer(position) and position > 0 and
       origin_reply_at?(engine, key, position)
+  end
+
+  # The newest request revision the person viewed (docs/progress-seen.md).
+  defp valid_viewed_revision?(engine, {person, sender, id} = key, revision) do
+    Map.has_key?(engine.persons, person) and is_binary(sender) and is_binary(id) and
+      is_integer(revision) and revision > 0 and
+      case Map.get(engine.messages, key) do
+        %{} = record -> revision <= Map.get(record, :revision, 1)
+        _ -> false
+      end
   end
 
   defp valid_reply_history?(engine, key, history) do
@@ -3286,7 +3307,10 @@ defmodule AttentionServer.Store do
       (is_nil(next_at) or is_integer(next_at)) and
       is_integer(attempt_count) and attempt_count >= 0 and
       (is_nil(binding.last_attempt_at) or is_integer(binding.last_attempt_at)) and
-      valid_push_claim?(state, claim_id, claim_high, claim_conversation_high, claim_at, Map.get(binding, :claim_shared, false)) and
+      valid_push_claim?(state, claim_id, claim_high, claim_conversation_high, claim_at,
+        Map.get(binding, :claim_shared, false) or Map.get(binding, :claim_badge, false)) and
+      (not Map.has_key?(binding, :pending_badge) or (active and is_binary(binding.pending_badge))) and
+      valid_badge_before?(binding) and
       valid_push_outcome?(Map.get(binding, :last_outcome)) and
       if(active,
         do:
@@ -3320,6 +3344,22 @@ defmodule AttentionServer.Store do
     do:
       is_nil(claim_id) and is_nil(claim_high) and is_nil(claim_conversation_high) and
         is_nil(claim_at)
+
+  # Queued Seen badge work's counts from before the Seen, kept only beside
+  # that work.
+  defp valid_badge_before?(binding) do
+    case Map.fetch(binding, "pending_badge_before") do
+      :error ->
+        true
+
+      {:ok, {unresolved, unseen}} ->
+        Map.has_key?(binding, :pending_badge) and is_integer(unresolved) and unresolved >= 0 and
+          is_integer(unseen) and unseen >= 0
+
+      {:ok, _} ->
+        false
+    end
+  end
 
   defp valid_push_outcome?(nil), do: true
 

@@ -42,8 +42,11 @@ export UPGRADE_HISTORY_REPORT="$fixture/results/web.json"
   exit 1
 }
 phase release-gate
+archive=("$packages"/harklight-server-*-linux-x86_64.tar.gz)
+package_sha256=$(sha256sum "${archive[0]}" | cut -d' ' -f1)
 jq -n --slurpfile manifest "$fixture/results/manifest.json" --slurpfile web "$fixture/results/web.json" \
-  '{manifest:$manifest[0], results:[$web[0]]}' > "$packages/history-proof.json"
+  --arg package_sha256 "$package_sha256" \
+  '{manifest:$manifest[0], results:[$web[0]], package_sha256:$package_sha256}' > "$packages/history-proof.json"
 python3 "$script_dir/verify.py" release-gate "$packages/history-proof.json" \
   "$(jq -r .server_version "$fixture/results/manifest.json")" "$GITHUB_SHA"
 phase passed

@@ -4,6 +4,9 @@ defmodule AttentionServer.Migration.SourceSchema do
   # Reviewed FORMAT32 source columns. New columns need an explicit migration
   # disposition; silently dropping a new durable field is never acceptable.
   @tables %{
+    "agent_account_changes" => ~w(person_id resource_id rev agent_key session at_ms),
+    "agent_account_log_meta" => ~w(person_id head floor),
+    "agent_account_log_state" => ~w(id store_version),
     "agent_change_log_meta" => ~w(person_id agent_key head floor seed_rev),
     "agent_change_log_state" => ~w(id store_version),
     "agent_changes" => ~w(person_id agent_key resource_id rev session at_ms),
@@ -25,6 +28,7 @@ defmodule AttentionServer.Migration.SourceSchema do
     "client_staged_files" => ~w(file_id person_id name content_type size sha256 at_ms),
     "harklight_app_receipts" =>
       ~w(person_id idempotency_key digest status body at_ms original_response),
+    "harklight_api_connections" => ~w(person_id kind connection_id api_version used_at_ms),
     "harklight_app_reply_intents" => ~w(person_id idempotency_key request_digest intent_digest),
     "harklight_auth_schema" => ~w(id minimum_generation device_certificates_disabled),
     "harklight_browser_grants" =>
@@ -78,7 +82,7 @@ defmodule AttentionServer.Migration.SourceSchema do
   @rows ~w(persons people_profiles owners pending_enrollments pending_history join_invitations browser_sign_ins
     maintainer_grants devices agents sender_grants messages groups hosted_group_refs shared_messages
     shared_recipients shared_entries shared_seen shared_answers events free_order_highs conversation_highs
-    conversation_events chat_read_positions reply_group_history conversation_cursors receipts origin_sessions
+    conversation_events chat_read_positions viewed_revisions reply_group_history conversation_cursors receipts origin_sessions
     item_availability origin_receipts origin_actions uploads source_report_grants enrollment_read_grants
     subscriptions cursors hosted_accounts hosted_organizations local_organizations delivery_states
     algorithm_choices alert_choices push_bindings bounce_levels bounce_revisions bounce_waiting_routes)a

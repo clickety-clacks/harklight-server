@@ -1,7 +1,7 @@
 defmodule AttentionServer.SharedAnswers do
   @moduledoc false
 
-  alias AttentionServer.{Engine, Message}
+  alias AttentionServer.{ChoiceGroups, Engine, Message}
   alias AttentionServer.ClientAPI.PeopleProfiles
 
   def answer(engine, record, recipient, person, revision, value, at) do
@@ -163,7 +163,7 @@ defmodule AttentionServer.SharedAnswers do
   def person_terminal(answer, viewer) do
     %{
       "state" => "answered", "at_ms" => answer.at_ms, "answer_id" => answer.id,
-      "speaker" => answer.speaker, "answer" => answer.outcome,
+      "speaker" => answer.speaker, "answer" => wire_outcome(answer.outcome),
       "by_this_person" => answer.speaker["kind"] == "person" and answer.person == viewer
     }
     |> with_selections(answer)
@@ -185,7 +185,7 @@ defmodule AttentionServer.SharedAnswers do
     delivery = Map.merge(%{"delivered" => Map.get(answer, :served, false)}, Map.get(answer, :handoff, %{}))
     result = %{
       "state" => "answered", "at_ms" => answer.at_ms, "answer_id" => answer.id,
-      "speaker" => answer.speaker, "outcome" => answer.outcome, "delivery" => delivery
+      "speaker" => answer.speaker, "outcome" => wire_outcome(answer.outcome), "delivery" => delivery
     }
     |> with_selections(answer)
 
@@ -194,6 +194,11 @@ defmodule AttentionServer.SharedAnswers do
       {:stored, value} -> Map.put(result, "answer", value)
     end
   end
+
+  # The Seen action's outcome is stored as kind "seen", as Servers before the
+  # rename stored it, and is sent as "acknowledged".
+  defp wire_outcome(%{"kind" => "seen"} = outcome), do: %{outcome | "kind" => "acknowledged"}
+  defp wire_outcome(outcome), do: outcome
 
   def event(answer) do
     %{
@@ -278,6 +283,11 @@ defmodule AttentionServer.SharedAnswers do
         do: {:ok, raw, Map.put(outcome, "note", note)},
         else: {:error, :invalid_field, "comment"}
     end
+  end
+
+  defp format_answer(message, {:groups, _} = value) do
+    with {:ok, raw, outcomes} <- ChoiceGroups.answer(message, value),
+         do: {:ok, {:stored, raw}, ChoiceGroups.outcome(outcomes)}
   end
 
   defp format_answer(_message, {:choice, _}), do: {:error, :invalid_field, "choice"}

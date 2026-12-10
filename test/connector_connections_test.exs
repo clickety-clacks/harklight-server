@@ -117,6 +117,26 @@ defmodule AttentionServer.ConnectorConnectionsTest do
     assert {410, %{"error" => "grant_revoked"}} = request(port, "POST", "/connector-grants", binding)
   end
 
+  test "a connector-only account reads agent-connected true, still after revocation", ctx do
+    %{port: port, person: person} = ctx
+    path = "/persons/#{person}/agent-connected"
+    assert {200, %{"agent_connected" => false}} = request(port, "GET", path, nil)
+
+    binding = %{"account_ref" => "connector-account", "grant_id" => @grant, "label" => "Claude"}
+    assert {200, _} = request(port, "POST", "/connector-grants", binding)
+    assert {200, %{"agent_connected" => true}} = request(port, "GET", path, nil)
+
+    assert {200, %{"person_id" => other}} =
+             request(port, "POST", "/accounts", %{"account_ref" => "empty-account"})
+
+    assert {200, %{"agent_connected" => false}} =
+             request(port, "GET", "/persons/#{other}/agent-connected", nil)
+
+    # Like an agent enrollment, a revoked connector keeps the account connected.
+    assert {204, _} = request(port, "DELETE", "/connector-grants/#{@grant}", nil)
+    assert {200, %{"agent_connected" => true}} = request(port, "GET", path, nil)
+  end
+
   test "removing the connection on Devices revokes the grant", ctx do
     %{port: port, relay: relay} = ctx
     binding = %{"account_ref" => "connector-account", "grant_id" => @grant, "label" => "Claude"}

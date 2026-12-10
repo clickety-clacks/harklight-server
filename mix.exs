@@ -5,8 +5,9 @@ defmodule AttentionServer.MixProject do
     [
       app: :attention_server,
       description: "Harklight Server",
-      version: "0.2.46",
+      version: "0.2.53",
       elixir: "~> 1.19",
+      elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       releases: [attention_server: [include_erts: true, include_executables_for: [:unix]]]
@@ -20,6 +21,10 @@ defmodule AttentionServer.MixProject do
       mod: {AttentionServer.Application, []}
     ]
   end
+
+  # The test build compiles a test-only API version change into the registry.
+  defp elixirc_paths(:test), do: ["lib", "support/compiled"]
+  defp elixirc_paths(_env), do: ["lib"]
 
   # Run "mix help deps" to learn about dependencies.
   defp deps do

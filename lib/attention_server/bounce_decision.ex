@@ -350,9 +350,10 @@ defmodule AttentionServer.BounceDecision do
     end)
   end
 
+  # Progress reminders name a raw request revision and are not bounce notices.
   defp item_notice_for_revision?(record, sub) do
     Enum.any?(Map.get(record, "item_advisories", %{}), fn {_id, notice} ->
-      notice["request_revision"] == sub
+      notice["request_revision"] == sub and notice["advisory_type"] != "progress_update_due"
     end)
   end
 

@@ -249,7 +249,7 @@ defmodule AttentionServer.ClientAPIResourcesTest do
       for item <- Map.values(reader), do: refute(Map.has_key?(item, "_viewer"))
 
       chat = reader[key("chat")]
-      assert chat["seen"]
+      assert chat["acknowledged"]
       assert chat["chat"]["available"]
       assert chat["chat"]["started"]
       assert chat["chat"]["last_origin_reply"] == chat["chat"]["read_position"]
@@ -263,7 +263,7 @@ defmodule AttentionServer.ClientAPIResourcesTest do
       assert %{"state" => "answered", "by_this_person" => true} =
                reader[key("answered")]["terminal"]
 
-      assert reader[key("answered")]["terminal"]["answer"] == %{"kind" => "seen"}
+      assert reader[key("answered")]["terminal"]["answer"] == %{"kind" => "acknowledged"}
 
       assert %{"state" => "answered", "answer" => %{"kind" => "no_comment"}} =
                reader[key("silent")]["terminal"]
@@ -617,39 +617,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
   end
 
   describe "answer outcomes" do
-    test "an FYI answered with its Seen action shows answer kind seen", %{path: path} do
-      relay = scripted_relay(path)
-
-      forward(relay, "fyi", 70, %{
-        "message_type" => "fyi",
-        "answer_ui" => %{
-          "schema" => "attention-client.actions/1",
-          "actions" => [
-            %{
-              "id" => "seen",
-              "label" => "Seen",
-              "kind" => "value",
-              "value" => %{"acknowledgment" => "seen"}
-            }
-          ]
-        }
-      })
-
-      assert %{"type" => "ok"} =
-               request(relay, "reader", %{
-                 "type" => "answer",
-                 "op_id" => op(71),
-                 "sender_id" => "app:test",
-                 "message_id" => "fyi",
-                 "answer" => %{"acknowledgment" => "seen"}
-               })
-
-      {engine, view} = snapshot(relay)
-      item = rendered_items(engine, view, "reader")[key("fyi")]
-      assert %{"state" => "answered", "answer" => %{"kind" => "seen"}} = item["terminal"]
-      GenServer.stop(relay)
-    end
-
     test "an answer through another value action shows answer kind choice with its id and label",
          %{path: path} do
       relay = scripted_relay(path)
@@ -749,7 +716,7 @@ defmodule AttentionServer.ClientAPIResourcesTest do
       assert outcome.("on my way", "comment") == %{"kind" => "reply", "text" => "on my way"}
 
       # Before 0.2 there is no path: today's outcome, exactly (option C).
-      assert outcome.(nil, nil) == %{"kind" => "seen"}
+      assert outcome.(nil, nil) == %{"kind" => "acknowledged"}
       assert outcome.("typed", nil) == %{"kind" => "reply", "text" => "typed"}
       for value <- [%{"x" => 1}, [1, 2], 3, true], do: assert(outcome.(value, nil) == nil)
       GenServer.stop(relay)

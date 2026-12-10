@@ -1,0 +1,5 @@
+# The date the agent guidance (the skills under skills/) was last updated for a
+# change in agent-facing Server behavior. The e2e guidance check
+# (e2e/guidance-check) counts a change to this date as a guidance change. Bump
+# it when you have checked the guidance.
+2026-12-09

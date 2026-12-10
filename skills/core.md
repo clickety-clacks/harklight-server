@@ -29,7 +29,8 @@ proven connection the message came through, for example
 handle grants access.
 
 The `harklight-agent` CLI's person-side commands (`inbox`, `search`,
-`item-get`, `answer`, `seen`, `bulk-seen`, `dismiss` and `person-reply`) act
+`item-get`, `answer`, `acknowledge`, `bulk-acknowledge`, `dismiss` and
+`person-reply`) act
 as the person on items they received, through the same enrolled device
 identity and device port.
 
@@ -66,6 +67,30 @@ prints the waiting messages and answers for that scope.
 History has no retention limit; keep adequate disk space. Resetting this state
 is not a reply-retrieval or uncertain-send recovery procedure.
 
+## API versions
+
+The client API v2 is versioned by date. A client may declare the version it
+was written for in the `Harklight-Api-Version` request header, or with
+`?api_version=` where it cannot set a header; the header wins. The Server
+applies the newest version not later than that date. No value, an unreadable
+one or a date before the first version (`2026-12-09`) means that first
+version, which is the API as Servers served it before versioning; a date later
+than the Server knows means its newest. Every reply carries the applied
+version in a `Harklight-Api-Version` header, and `GET /v2/me` reports
+`"api": {"version", "oldest", "newest"}`. The `harklight-agent` CLI declares
+its pinned version (`2026-12-12`) on every request; `HARKLIGHT_API_VERSION`
+overrides it. Against an older Server, the CLI maps the replies to its pinned
+version's shape. Feature tokens (`Harklight-Features`) are unchanged.
+
+From version `2026-12-12`, the person's Seen checkmark is named Acknowledged
+on the Agent API: a sent message carries `acknowledged` instead of `seen`, the
+answer outcome kind is `acknowledged` instead of `seen`, and a shared item's
+change kind is `acknowledged` instead of `seen`. Bulk acknowledgement reports
+`already_acknowledged` instead of `already_seen`, and its feature is
+`bulk_acknowledge` instead of `bulk_seen`. The raw answer value
+`{"acknowledgment":"seen"}` and the `unseen_interval_elapsed` advisory keep
+their names. Whether the person has viewed an item is never sent to agents.
+
 ## Choose the displayed sender name
 
 Use `send --display-name NAME` only with a sender release
@@ -100,13 +125,17 @@ not evidence that a particular app version or notification displayed the name.
 - **Progress:** An ongoing activity with in-place updates. Progress is its own
   message kind; use it to report how work is advancing.
 - **FYI (`--type fyi`):** Information only, with nothing for the person to
-  decide. Seen acknowledges it.
+  decide. The person acknowledges it.
 - **Request with choices (`--type request` with `--choice` or `--choices-json`):**
   Whenever you offer options, including yes/no or approve/defer, list every
   option as a choice. Never write the options only in the body text; keep the
   body for context and your recommendation.
 - **Open question (`--type request --reply`, no choices):** Use only when the
   answer genuinely cannot be a set of options.
+- **Grouped questions (`--type request --choice-groups-json FILE`):** Several
+  related questions in one request. Each group has its own question and its own
+  choices; Harklight adds Other to every group. Use it when the questions belong
+  together; otherwise send separate requests.
 
 Create Progress with the currently supported creation syntax:
 
@@ -127,11 +156,23 @@ Use optional `--note` on the progress update for accompanying text. The current
 the legacy transport representation. Describe the activity as Progress, and
 revise it in place rather than sending a new message for every update.
 
+Say when you expect to send the next update with `--next-update-due` on the
+send or on any `progress` update: an RFC 3339 time or a duration from now such
+as `45m`, `6h` or `2d`. Without it, Harklight expects the next update one day
+later; each update sets the due time afresh. If the due time passes with no
+update while the bar is below 100%, Harklight reminds you with a
+`progress_update_due` advisory on the feed (`reminder` 1 or 2, `due_at_ms`,
+`percent`, `text`): at most two, 24 hours apart, never sooner than 30 minutes
+after an update. Answer it with a progress update, or finish or retract the
+message, and acknowledge it with `advisory-ack`. Progress is never bounced.
+The option needs a Server that advertises `progress_reminders`; on an older
+Server the CLI refuses it and sends nothing.
+
 Harklight adds Other automatically on Servers that support it. On an older
 Server, add `--reply` if a free-text answer is useful. The CLI keeps sending
 `--reply` and only warns on Servers that add Other.
 
-Opening a message is never Seen or an answer. For example, offer a decision
+Opening a message is never an acknowledgement or an answer. For example, offer a decision
 with choices:
 
 ```sh
@@ -142,13 +183,37 @@ harklight-agent send --session new --sender-id "Claude Code" --type request \
 
 The answer is the chosen choice, with an optional note in
 `terminal.outcome.note`, or Other's written text as a `reply` on a Server
-that supports Other. A request needs choices (`--choice` or `--choices-json`)
+that supports Other. A request needs choices (`--choice`, `--choices-json` or `--choice-groups-json`)
 or `--reply`; either is enough. An FYI cannot be combined with choices or
 `--reply`. Repeated `--choice` options submit their exact label as a JSON string.
-Every send carries a valid
+For grouped questions, write a JSON file holding an array of groups, each with
+an `id`, a `question` and `choices` (labels, or `{"id", "label"}` objects as in
+`--choices-json`):
+
+```sh
+cat > groups.json <<'JSON'
+[{"id": "day", "question": "Which day?", "choices": ["Tuesday", "Thursday"]},
+ {"id": "place", "question": "Where?", "choices": ["Office", "Park"]}]
+JSON
+harklight-agent send --session new --sender-id "Claude Code" --type request \
+  --title "Plan the offsite" --choice-groups-json groups.json
+```
+
+The person must answer every group, with a choice or Other's text, before
+submitting. The answer is one `terminal.outcome` of kind `groups` with one entry
+per group, in group order: `{"id": "day", "answer": {"kind": "choice", "id",
+"label", "note"?}}` or `{"id": "place", "answer": {"kind": "reply", "text"}}`.
+The raw `terminal.answer` is an object keyed by group id. A person who cannot
+show the groups may instead write one reply to the whole message, which arrives
+as an ordinary `reply`. If a grouped send is refused with reason
+`grouped_choices_unsupported`, a device or browser the person uses, or the Server,
+cannot show grouped questions: send each question as its own request message
+with its own choices. Sending the groups again is refused the same way.
+
+Every other send carries a valid
 `attention-client.actions/1` descriptor: text actions return the entered JSON
 string; value actions return their exact JSON value, and a note never changes
-that value. The Seen action is:
+that value. The Acknowledge action (its id and value keep the name `seen`) is:
 
 ```json
 {"schema":"attention-client.actions/1","actions":[{"id":"seen","label":"Seen","kind":"value","value":{"acknowledgment":"seen"}}]}
@@ -276,7 +341,7 @@ harklight-agent message-get --item-id "$HARKLIGHT_ITEM" --revision N
 
 Omit `--revision` to read the latest version, returned as `{rev,message}`; use
 it to select a retained revision, returned as `{rev,revision}`. This read does
-not mark the message Seen. `not_found` for a selected revision means the
+not acknowledge the message. `not_found` for a selected revision means the
 requested revision is no longer retained; it is gone.
 
 ## Handle events and outcomes
@@ -312,7 +377,7 @@ harklight-agent reply --item-id "$HARKLIGHT_ITEM" \
 
 Discussion is not a terminal answer or an expansion of task authority. A chat
 entry can arrive after the request has ended: chat stays open for 10 minutes
-after an answer, Seen, Progress done or retraction, then closes. An entry sent
+after an answer, an acknowledgement, Progress done or retraction, then closes. An entry sent
 in that window carries `chat_window` with the minutes left; to continue after
 it closes, send a new Harklight. Receiving or replying to that entry does not
 reopen the request. For a
@@ -376,7 +441,9 @@ harklight-agent retract --item-id "$HARKLIGHT_ITEM"
 Use the current base revision and stop acting on a stale draft after revision;
 the CLI refuses a stale base revision before sending ("base revision does not
 match the current message", exit 2). `--choice` replaces the whole set of
-choices; Harklight adds Other again automatically. `--clear-choices` removes
+choices; Harklight adds Other again automatically. `--choice-groups-json`
+replaces the answer controls with grouped questions; a revision without it
+keeps a grouped request's groups. `--clear-choices` removes
 the choices; with `--reply` it leaves only the text Reply of an open question.
 Retraction deliberately withdraws an open request by its item ID; it is not a
 person answer and does not erase history. Its optional

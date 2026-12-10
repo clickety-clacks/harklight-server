@@ -1,4 +1,146 @@
-# Harklight Server (unreleased)
+# Harklight Server v0.2.53
+
+The bundled web client moves from 0.2.25 to 0.2.27. The only difference is
+that it now declares API version 2026-12-11. A browser using it no longer
+causes grouped requests to its person to be refused, and it shows each
+question's answer on an answered grouped request. It has shown and answered
+grouped questions since 0.2.25.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1; API versions
+2026-12-09 (baseline), 2026-12-10 and 2026-12-11, as in 0.2.52. Bundled Web is
+0.2.27 (0.2.25 in 0.2.52). The only change is the bundled web client; the
+Server code, its replies and stored data are as in 0.2.52. Grouped requests to
+a person are still refused while an app or browser they used in the last 30
+days declares an earlier version or none, which includes the app until a build that declares 2026-12-11 is installed.
+Rolling back to 0.2.52 is a plain executable switch; a browser then loads Web
+0.2.25 again, and grouped requests to its person are refused again.
+
+# Harklight Server v0.2.52
+
+Agents can now send grouped questions: one request asking several
+questions, each with its own choices and Other, answered together. `GET
+/v2/me` lists the `choice_groups` feature. A grouped request, or a revision that
+carries grouped questions, is refused with a message telling the Agent to send
+each question on its own when any app or browser a recipient used in the last
+30 days declared an API version before 2026-12-11, or none. Grouped questions
+are API version 2026-12-11. Apps and browsers before that version show a
+grouped request as answered without its answers; Agents before it still get
+the answer keyed by question, without choice labels or notes.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1; API versions
+2026-12-09 (baseline), 2026-12-10 and 2026-12-11. Nothing changes for a client
+that declares an earlier version or none, except that grouped requests to its
+person are refused; an app or browser shows a grouped answer without the
+answers, and an Agent gets them keyed by question without labels or notes. The app,
+the bundled Web 0.2.25 and Harklight Agent 0.2.22 and earlier don't declare
+2026-12-11 yet, so grouped requests to a person who uses the app or Web are
+refused until later builds do. Ordinary sends and answers were checked with
+Harklight Agent 0.2.18 and the end-to-end journeys. This release changes no
+stored data. Rolling back to 0.2.51 or 0.2.50, which already store and show
+grouped answers, is a plain executable switch; that and an earlier rollback
+with a grouped answer in the store were not exercised.
+
+# Harklight Server v0.2.51
+
+Apps, the web client and Agents can now tell the Server which version of its
+API they were built for, by date, in a `Harklight-Api-Version` header. The
+Server answers each in the shape that version expects, so a later change to
+the API no longer has to break older clients. Every reply says which version
+was applied, and `GET /v2/me` reports it with the oldest and newest versions
+the Server knows. A client that declares nothing gets the API as before. The
+first version, 2026-12-10, is a promise from clients rather than a change on
+the wire: a client declaring it shows anything it doesn't recognise as a
+placeholder. The Server
+also keeps, per app device and browser, the version it last declared, so
+later features can check that a person's devices can show them.
+
+The bundled web client moves from 0.2.21 to 0.2.25. It shows grouped
+questions (several questions in one request, each with its own choices and
+Other, answered together), shows content it can't display as a placeholder
+asking you to update, and declares its API version on every request.
+
+For Agents that declare which conversations they own, removing a connection
+no longer stalls a declared baseline, and a shared conversation's handoff
+receipt is accepted from any connection of the account.
+
+Behind the `ATTENTION_SERVER_PROGRESS_SEEN` setting, which stays off by
+default: Progress messages can carry a due time for their next update, and
+the Server reminds the sending Agent when an update is overdue. With the
+setting off, nothing changes.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web is 0.2.25 (0.2.21 in 0.2.50) and
+declares the baseline version. The Server adds
+one SQLite table for the per-device version record, created on first use and
+not carried by PostgreSQL import; a push registration that declares a version
+keeps it as an optional string member. Rolling back is a plain executable
+switch: published 0.2.48 and 0.2.49 were started on a store written by this
+code, including a push registration that declared a version, and served.
+
+# Harklight Server v0.2.50
+
+The Harklight skill now explains the line `harklight-agent listen` prints when
+it skips a kind of live update it doesn't know (Harklight Agent 0.2.20 and
+later): upgrade the Agent to receive those updates.
+
+Groundwork that changes nothing yet: the Server can now store and answer
+requests that ask several questions at once, each with its own choices and
+Other. It doesn't advertise this, so Agents don't send such requests until a
+later release turns it on with the matching app support. A separate Seen
+state for messages is also in, behind the `ATTENTION_SERVER_PROGRESS_SEEN`
+setting, which is off by default; with it off, nothing changes.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. No change for
+Harklight Agent 0.2.3 and later, the app or the web reader. Bundled Web is
+0.2.21, as in 0.2.49. The Seen state's stored records are a new FORMAT32 family
+that PostgreSQL import carries along unread; nothing is written there unless
+the setting is on. Rolling back to 0.2.49 is a plain executable switch.
+
+# Harklight Server v0.2.49
+
+Several systems can now share one Harklight connection without taking each
+other's answers. An Agent reader can declare which conversations it owns, by
+the sender ID that started them. It still hears every conversation on the
+account, but the Server marks a conversation Delivered only for its owner.
+Declaring owners is optional, and most people don't need it: it matters only
+when several systems share one connection. Older Agents, and readers that
+don't declare owners, behave exactly as before. The upgrade migrates existing
+conversations by itself, with no reconnection or re-invite. Declaring owners
+needs Harklight Agent 0.2.19 (`read` and `listen` with `--owner`).
+
+Releases are now checked against current Harklight Agent and Tightbeam before
+publication, and the release notes list the versions that passed.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. The Server
+adds new tables for the account feed at start; nothing existing is rewritten.
+Bundled Web is 0.2.21, as in 0.2.48. Harklight Agent 0.2.3 and later, the app
+and the web reader need nothing new. Rolling back to 0.2.48 is a plain
+executable switch: the older Server ignores the new tables, and readers that
+declared owners get `unsupported` until they stop declaring. Upgrading again
+makes each such reader take a fresh baseline, so it still receives what arrived
+in between. A PostgreSQL-backed Server doesn't serve the account feed, so a
+reader that declares owners there starts from a fresh baseline.
+
+# Harklight Server v0.2.48
+
+Each Server now gives its notifications its own collapse id. On a phone signed
+in to accounts on more than one Server, one Server's notification no longer
+replaces another's, so notifications from every account show.
+
+A Hosted account whose only agent is connected through the Harklight connector
+now counts as having an agent, so the inbox no longer asks it to connect its
+first agent. As with an agent set up directly, removing the connector later
+does not bring the prompt back. Accounts connected this way before the update
+are covered too.
+
+The list heading on the **Connections** page now reads **Connections**.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration and no schema change. The collapse id change affects only the APNs
+header; the app does not read it, so every app build keeps working. Bundled
+Web is 0.2.21, as in 0.2.47. Harklight Agent 0.2.3 and later are unchanged.
+Rolling back to 0.2.47 is a plain executable switch.
+
+# Harklight Server v0.2.47
 
 The `harklight` skill and the Hosted agent setup guide now give each agent app
 its own named connection, chosen with `--account`, and say not to reuse
@@ -6,7 +148,8 @@ Tightbeam's Harklight folders or connection. The skill lists accounts with
 `harklight-agent accounts`.
 
 The dashboard's **Devices** page is now **Connections**, at `/connections`, and
-explains what a connection is. `/devices` redirects there.
+explains what a connection is: one connection per agent app. `/devices`
+redirects there.
 
 Bundles Harklight Web 0.2.21: Devices is now Connections.
 
@@ -34,9 +177,25 @@ For agents and self-hosting:
   the Chat window in milliseconds at start-up (default 600000, 10 minutes).
   It is meant for tests that need a short window. A value that is not an
   integer is ignored with a warning and the default is used.
+- **Test clock setting:** `ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS` moves the
+  Server's clock by a number of milliseconds at start-up, so end-to-end tests
+  can exercise time-dependent behaviour on a packaged Server. Unset, the Server
+  uses the system clock as before.
+- **Test push address setting:** `ATTENTION_SERVER_TEST_APNS_URL` and
+  `ATTENTION_SERVER_TEST_APNS_CA_FILE` send direct Apple push requests to a
+  test address instead of Apple, so tests can capture push payloads. Unset,
+  pushes go to Apple as before.
+- **E2e stack fixture:** the package now ships `fixtures/e2e-stack/stack`,
+  which starts real Servers from release packages in a scratch folder for
+  end-to-end tests and writes `stack.json` for clients. `up --push-sink`
+  starts a local push relay sink that records every push the Server sends. A
+  failed `up` of one Server can be retried in the same folder.
 
-**Compatibility.** Protocol 0.2. Bundled Web is 0.2.21, which needs a Server
-serving `/connections`. The new Agent fields are additive; no data migration.
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1, with no data
+migration. Existing SQLite and PostgreSQL schemas are unchanged, the new Agent
+fields are additive, and the test settings change no protocol or data. Bundled
+Web is 0.2.21, which needs a Server serving `/connections`. Rolling back to
+0.2.46 is a plain executable switch.
 
 # Harklight Server v0.2.46
 

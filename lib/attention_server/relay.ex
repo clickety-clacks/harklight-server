@@ -42,6 +42,7 @@ defmodule AttentionServer.Relay do
     LocalPasskeys,
     LocalSignIn,
     Placement,
+    ProgressReminders,
     RouteBIndex,
     Store
   }
@@ -106,7 +107,7 @@ defmodule AttentionServer.Relay do
 
   def save_dashboard_levels(:postgres, person, owner_key, levels) do
     actor = %{kind: :owner, person: person, key: owner_key}
-    Command.execute(:postgres, actor, {:dashboard_levels, levels}, nil, System.system_time(:millisecond))
+    Command.execute(:postgres, actor, {:dashboard_levels, levels}, nil, AttentionServer.Clock.now_ms())
   end
 
   def save_dashboard_levels(server, person, owner_key, levels),
@@ -586,7 +587,7 @@ defmodule AttentionServer.Relay do
   def init(opts) do
     case startup_store_with_cutoff(opts) do
       {:ok, store, cutoff} ->
-        clock = Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end)
+        clock = Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0)
 
         initialized =
           with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
@@ -601,6 +602,7 @@ defmodule AttentionServer.Relay do
               feature_flags_path: Keyword.get(opts, :feature_flags_path),
               shared_messages: Keyword.get(opts, :shared_messages, false) == true,
               groups: Keyword.get(opts, :groups, false) == true,
+              progress_seen: Keyword.get(opts, :progress_seen, false) == true,
               feature_flags_warned: false,
               clock: clock,
               default_index: Engine.default_index(store.engine),
@@ -840,7 +842,7 @@ defmodule AttentionServer.Relay do
   defp issue_browser_sign_in(state, engine, person, owner, actor) do
     token = "hbs1_" <> Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
     {:ok, hash} = AttentionServer.BrowserSignIn.token_hash(token)
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     case AttentionServer.BrowserSignIn.issue(engine, person, owner, hash, now) do
       {:ok, next, record} ->
@@ -1002,7 +1004,7 @@ defmodule AttentionServer.Relay do
     do: {:error, :join_unavailable}
 
   defp hosted_test_stage(engine, person, owner, target, state) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
     token = :crypto.strong_rand_bytes(32)
     hash = :crypto.hash(:sha256, token)
     %{cert: certificate} = hosted_test_device()
@@ -2212,7 +2214,7 @@ defmodule AttentionServer.Relay do
          _from,
          state
        ) do
-    now_ms = System.system_time(:millisecond)
+    now_ms = AttentionServer.Clock.now_ms()
 
     result =
       with :ok <- authorize_enrollment_account(state, person, code),
@@ -2385,7 +2387,7 @@ defmodule AttentionServer.Relay do
              grant_id,
              grantee,
              scopes,
-             System.system_time(:millisecond)
+             AttentionServer.Clock.now_ms()
            ),
            person,
            key,
@@ -2401,7 +2403,7 @@ defmodule AttentionServer.Relay do
           person,
           key,
           grant_id,
-          System.system_time(:millisecond)
+          AttentionServer.Clock.now_ms()
         ),
         person,
         key,
@@ -2724,7 +2726,7 @@ defmodule AttentionServer.Relay do
         name: attrs["name"],
         size: size,
         sha256: hash,
-        last_activity_ms: System.system_time(:millisecond)
+        last_activity_ms: AttentionServer.Clock.now_ms()
       }
 
       # Client API v2 (POST /v2/files) keeps the sent Content-Type. Only that
@@ -2811,7 +2813,7 @@ defmodule AttentionServer.Relay do
             end
 
           nil ->
-            upload = %{upload | last_activity_ms: System.system_time(:millisecond)}
+            upload = %{upload | last_activity_ms: AttentionServer.Clock.now_ms()}
 
             case Store.put_published_upload(state.store, upload) do
               {:ok, store} ->
@@ -3049,10 +3051,14 @@ defmodule AttentionServer.Relay do
     now_ms = state.clock.()
 
     case sweep_shared_reminders(state, now_ms) do
-      {:ok, state} -> sweep_individual_bounces(state, now_ms)
+      {:ok, state} ->
+        case sweep_progress_reminders(state, now_ms) do
+          {:ok, state} -> sweep_individual_bounces(state, now_ms)
+          {:error, reason} -> bounce_sweep_failed(state, reason)
+        end
+
       {:error, reason} ->
-        Diagnostics.failure(:bounce_schedule, :decision_commit, reason, :unavailable)
-        {:noreply, schedule_bounce_retry(state)}
+        bounce_sweep_failed(state, reason)
     end
   end
 
@@ -3370,7 +3376,7 @@ defmodule AttentionServer.Relay do
   defp client_command_enabled(_state, _command), do: :ok
 
   @doc false
-  def apply_bulk_seen_command(state, key, %{"type" => type} = command)
+  def apply_bulk_acknowledge_command(state, key, %{"type" => type} = command)
       when type in ["message_open", "answer"],
       do: perform_command(state, key, command, %{})
 
@@ -3378,6 +3384,7 @@ defmodule AttentionServer.Relay do
     {next_engine, reply} =
       Command.execute(state.store, key, command, staged_sources, state.clock.())
 
+    next_engine = acknowledged_seen(state, key, command, next_engine)
     next_engine = with_coverage_availability(state, key, next_engine)
     next_engine = initial_delivery_availability(state, key, next_engine, command)
     operation_id = Diagnostics.operation_id(command)
@@ -3395,6 +3402,41 @@ defmodule AttentionServer.Relay do
       app_receipt_capture(state, durable, reply)
     )
   end
+
+  # Acknowledging an item (the flag, or an answer with the Seen action) also
+  # marks it Seen at its current request revision, in the same commit
+  # (docs/progress-seen.md "State").
+  defp acknowledged_seen(state, key, %{"type" => type, "sender_id" => sender, "message_id" => id}, next)
+       when type in ["message_open", "answer"] do
+    old = state.store.engine
+
+    with true <- AttentionServer.ClientAPI.Reads.viewed_available?(state),
+         {:ok, person} <- Engine.authorized_person(next, key),
+         item = {person, sender, id},
+         %{} = record <- Map.get(next.messages, item),
+         false <- acknowledged?(old, item, Map.get(old.messages, item)),
+         true <- acknowledged?(next, item, record),
+         false <- Engine.viewed?(next, item, record) do
+      Engine.put_viewed(next, item, Map.get(record, :revision, 1), state.clock.())
+    else
+      _ -> next
+    end
+  end
+
+  defp acknowledged_seen(_state, _key, _command, next), do: next
+
+  defp acknowledged?(engine, item, %{} = record) do
+    AttentionServer.ClientAPI.Resources.acknowledged?(engine, item, record) or
+      case record do
+        %{terminal: %{state: "answered"} = terminal} ->
+          match?(%{"kind" => "acknowledged"}, AttentionServer.ClientAPI.Resources.answer_outcome(record, terminal))
+
+        _ ->
+          false
+      end
+  end
+
+  defp acknowledged?(_engine, _item, _record), do: false
 
   defp refresh_new_agent_session(
          before,
@@ -4648,7 +4690,7 @@ defmodule AttentionServer.Relay do
       activity = AttentionServer.AgentAPI.FeedActivity.activity(state)
 
       listening =
-        AttentionServer.AgentAPI.FeedActivity.listening?(engine, activity, {person, key, handle})
+        AttentionServer.AgentAPI.FeedActivity.listening?(engine, activity, {person, key, handle}, message["sender_id"])
 
       Engine.agent_feed_delivery_availability(engine, person, seq, listening)
     else
@@ -4760,6 +4802,32 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  # Progress update reminders (docs/progress-seen.md), only with the flag on.
+  defp sweep_progress_reminders(%{progress_seen: true} = state, now_ms) do
+    {next, changed} = ProgressReminders.sweep(state.store.engine, now_ms)
+
+    if changed == [] do
+      {:ok, state}
+    else
+      audit = %{person: "system", actor: "progress_reminders", action: "progress_reminder_due"}
+
+      with {:ok, next} <- AttentionServer.AgentAPI.Advisories.stamp_decisions(state.store, next, changed),
+           {:ok, store} <- commit(state.store, next, audit) do
+        {:ok, %{state | store: store}}
+      else
+        {:error, reason, _} -> {:error, reason}
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defp sweep_progress_reminders(state, _now_ms), do: {:ok, state}
+
+  defp bounce_sweep_failed(state, reason) do
+    Diagnostics.failure(:bounce_schedule, :decision_commit, reason, :unavailable)
+    {:noreply, schedule_bounce_retry(state)}
+  end
+
   defp stamp_shared_reminders(store, engine, notices) do
     Enum.reduce_while(notices, {:ok, engine}, fn {id, advisory}, {:ok, current} ->
       record = current.shared_messages[id]
@@ -4813,8 +4881,9 @@ defmodule AttentionServer.Relay do
     engine = state.store.engine
     legacy = BounceDecision.next_deadline(engine)
     shared = if state.shared_messages, do: AttentionServer.SharedReminders.next_deadline(engine, state.groups)
+    progress = if Map.get(state, :progress_seen) == true, do: ProgressReminders.next_deadline(engine)
 
-    case Enum.min(Enum.reject([legacy, shared], &is_nil/1), fn -> nil end) do
+    case Enum.min(Enum.reject([legacy, shared, progress], &is_nil/1), fn -> nil end) do
       due_at when is_integer(due_at) ->
         delay = min(max(due_at - state.clock.(), 0), @max_timer_delay_ms)
         timer = Process.send_after(self(), {:bounce_due, generation}, delay)
@@ -4836,7 +4905,8 @@ defmodule AttentionServer.Relay do
   end
 
   defp put_push_revision(_store, nil), do: {:ok, nil}
-  defp put_push_revision(_store, %{locator: nil, stream: :shared} = claim), do: {:ok, claim}
+  defp put_push_revision(_store, %{locator: nil, stream: stream} = claim) when stream in [:shared, :badge],
+    do: {:ok, claim}
 
   defp put_push_revision(store, %{person: person, locator: locator} = claim)
        when is_map(locator) do
@@ -4948,7 +5018,8 @@ defmodule AttentionServer.Relay do
     end
 
     if match?({:ok, _}, result) and
-         BounceDecision.next_deadline(store.engine) != BounceDecision.next_deadline(next) do
+         (BounceDecision.next_deadline(store.engine) != BounceDecision.next_deadline(next) or
+            ProgressReminders.next_deadline(store.engine) != ProgressReminders.next_deadline(next)) do
       send(self(), :refresh_bounce_sweep)
     end
 

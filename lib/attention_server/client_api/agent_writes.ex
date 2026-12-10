@@ -5,7 +5,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   import Plug.Conn, only: [get_req_header: 2, put_resp_header: 3, read_body: 1]
 
-  alias AttentionServer.{AgentChangeLog, ConversationFiles, Engine, Groups, JSON, Message, Relay, SharedMessages}
+  alias AttentionServer.{AgentChangeLog, ApiVersions, ChoiceGroups, ConversationFiles, Engine, Groups, JSON, Message, Relay, SharedMessages}
+  alias AttentionServer.ApiVersions.Connections
 
   alias AttentionServer.AgentAPI.{Advisories, RecipientReach}
   alias AttentionServer.Repository.AgentItems
@@ -96,7 +97,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
              :ok <- Settings.check_active(principal.person),
              scope = {principal.person, principal.key},
              {:ok, {status, receipt}} <-
-               Operations.lookup_agent(Tuple.append(scope, key), digest, System.system_time(:millisecond)),
+               Operations.lookup_agent(Tuple.append(scope, key), digest, AttentionServer.Clock.now_ms()),
              {:ok, response} <- postgres_replay_response(operation, scope, params, receipt, mode) do
           {:ok, {status, response}}
         else
@@ -234,7 +235,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     do: Errors.send_error(conn, "not_found")
 
   defp dispatch_write(conn, ctx, operation, key, body) do
-    with :ok <- Writes.only_members(body, Map.fetch!(@members, operation)) do
+    with :ok <- Writes.only_members(body, members(ctx, operation, body)) do
       precondition = get_req_header(conn, "if-match")
       digest = write_digest(conn, precondition, body)
       op_id = key || ConversationFiles.new_upload_id()
@@ -251,6 +252,17 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
     end
   end
+
+  # The Progress due time is a member only while the progress_seen flag is on;
+  # otherwise it is refused as any unknown member is.
+  defp members(ctx, operation, body)
+       when operation in [:send, :revise] and is_map_key(body, "next_update_due_at_ms") do
+    if call(ctx, :progress_seen?),
+      do: ["next_update_due_at_ms" | Map.fetch!(@members, operation)],
+      else: Map.fetch!(@members, operation)
+  end
+
+  defp members(_ctx, operation, _body), do: Map.fetch!(@members, operation)
 
   defp mutate_with_files(ctx, {:shared_mutation, _, _, _, _, :revise, _, %{"file_ids" => [_ | _]}, _capability} = request) do
     case call(ctx, {:prepare_shared_revision, request}) do
@@ -345,8 +357,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         raw = if raw == "", do: "{}", else: raw
 
         case JSON.decode_line_for_ui1_admission(raw <> "\n") do
-          {:ok, body} when is_map(body) and not is_struct(body) -> {:ok, body, conn}
-          _ -> {:error, "invalid_field", nil, conn}
+          {:ok, body} when is_map(body) and not is_struct(body) ->
+            {:ok, AttentionServer.ApiVersions.request(conn, body), conn}
+
+          _ ->
+            {:error, "invalid_field", nil, conn}
         end
 
       {:more, chunk, conn} ->
@@ -358,6 +373,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   @doc false
+  def handle_call(:progress_seen?, _from, state),
+    do: {:reply, Map.get(state, :progress_seen, false) == true, state}
+
   def handle_call({:prepare_shared_files, %{person: person, key: origin}, key, digest, body, capability}, _from, state) do
     scope = {person, origin}
     engine = state.store.engine
@@ -446,8 +464,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         _from,
         state
       ) do
-    scope = {person, agent}
-    receipt_scope = receipt_scope(scope)
+    receipt_scope = receipt_scope({person, agent})
+    scope = delivery_scope(state, {person, agent}, operation, item_id)
 
     case authorize(state, scope, operation) do
       :ok ->
@@ -527,7 +545,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         _from,
         state
       ) do
-    scope = {person, agent}
+    scope = delivery_scope(state, {person, agent}, request_operation, item)
 
     operation = if receipt["account_retract"], do: :retract, else: :other
 
@@ -602,6 +620,29 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp put_resource(body, field, resource), do: Map.put(body, field, resource)
 
   defp receipt_scope({person, agent}), do: Idempotency.agent_scope(person, agent)
+
+  # A reader that declares owners can hear and acknowledge conversations from
+  # any connection of the account. Its handoff receipts are recorded as the
+  # conversation's own connection would record them. Idempotency stays with
+  # the caller.
+  defp delivery_scope(state, scope, operation, %{item_id: item_id}),
+    do: delivery_scope(state, scope, operation, item_id)
+
+  defp delivery_scope(state, {person, agent} = scope, operation, item_id)
+       when operation in [:chat_receipt, :answer_receipt] and is_binary(item_id) do
+    engine = state.store.engine
+
+    with {:ok, ^person} <- Engine.authorized_person(engine, agent),
+         {:ok, key} <- Resources.item_key(engine, person, item_id),
+         %{origin: origin} when is_binary(origin) and origin != agent <- engine.messages[key],
+         {:ok, ^person} <- Engine.authorized_person(engine, origin) do
+      {person, origin}
+    else
+      _ -> scope
+    end
+  end
+
+  defp delivery_scope(_state, scope, _operation, _item_id), do: scope
 
   defp select_files(state, scope, :revise, key, body) do
     record = state.store.engine.messages[key]
@@ -699,6 +740,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
     with {:ok, people, org, group} <- shared_recipients(state, person, body["recipients"]),
          {:ok, message} <- content(body),
+         :ok <- grouped_choices_shown(state, people, message, :shared),
          :ok <- session(body),
          {:ok, policy} <- shared_answer_policy(message, body),
          id <- shared_id(scope, key),
@@ -798,6 +840,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          :ok <- files(body),
          :ok <- if_match(match, record.revision),
          {:ok, message} <- content(body),
+         :ok <- grouped_choices_shown(state, shared_people(state, record), message, :shared),
          true <- (is_nil(record.answer_policy) == (message["message_type"] in ["fyi", "progress"])) ||
                    {:error, "invalid_field", "message_type"},
          message <- Map.merge(message, %{"sender_id" => record.sender_id, "message_id" => record.id}),
@@ -1055,6 +1098,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          {:ok, message} <- content(body),
          :ok <- session(body),
          :ok <- files(body),
+         {:ok, due} <- progress_due(state, body),
+         :ok <- grouped_choices_shown(state, [person], message, :person),
          {:ok, targets, warnings} <- supersedes(state, scope, sender, body) do
       id =
         :crypto.hash(:sha256, :erlang.term_to_binary({agent, op_id}))
@@ -1067,7 +1112,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       frame =
         if body["session"], do: Map.put(frame, "session_handle", body["session"]), else: frame
 
-      {:ok, {person, sender, id}, frame, warnings}
+      {:ok, {person, sender, id}, put_progress_due(frame, due), warnings}
     else
       false -> {:error, "invalid_field", "sender"}
       error -> error
@@ -1102,11 +1147,13 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp authorize_correlation(_scope, _record, _operation, _body), do: :ok
 
-  defp item_frame(state, {_, sender, id} = key, record, :revise, match, body) do
+  defp item_frame(state, {person, sender, id} = key, record, :revise, match, body) do
     with :ok <- open_revision(record),
          :ok <- if_match(match, record.revision),
          {:ok, message} <- content(body),
+         :ok <- grouped_choices_shown(state, [person], message, :person),
          :ok <- files(body),
+         {:ok, due} <- progress_due(state, body),
          {:ok, correlation, position} <- correlation(state, key, record, body) do
       frame = %{
         "type" => "conversation_revise",
@@ -1114,7 +1161,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         "base_revision" => record.revision
       }
 
-      {:ok, Map.merge(frame, correlation), position}
+      {:ok, frame |> Map.merge(correlation) |> put_progress_due(due), position}
     end
   end
 
@@ -1289,6 +1336,21 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp correlation(_state, _key, _record, _body), do: {:ok, %{}, nil}
 
+  # With the progress_seen flag on, every agent send and revision sets the
+  # Progress due time afresh: given, or defaulted by the engine. It travels as
+  # an atom-keyed frame extra, outside the wire frame and its receipts.
+  defp progress_due(%{progress_seen: true}, %{"next_update_due_at_ms" => due}) do
+    if is_integer(due) and due >= 0,
+      do: {:ok, due},
+      else: {:error, "invalid_field", "next_update_due_at_ms"}
+  end
+
+  defp progress_due(%{progress_seen: true}, _body), do: {:ok, :default}
+  defp progress_due(_state, _body), do: {:ok, nil}
+
+  defp put_progress_due(frame, nil), do: frame
+  defp put_progress_due(frame, due), do: Map.put(frame, :progress_due, due)
+
   defp content(%{"message" => message}) when is_map(message) and not is_struct(message) do
     case Enum.find(~w(sender_id message_id supersedes), &Map.has_key?(message, &1)) do
       nil when not is_map_key(message, "alarm") -> {:ok, message}
@@ -1452,6 +1514,29 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp save(state, scope, key, digest, receipt),
     do: Idempotency.save(state.store, scope, key, digest, 200, receipt)
+
+  # Grouped choices (docs/grouped-choices.md section 4): a grouped request is
+  # refused when a device or browser a recipient used recently cannot show it.
+  defp grouped_choices_shown(state, people, message, audience) do
+    if ChoiceGroups.grouped?(message) and
+         not Enum.all?(people, &Connections.recent_support?(state.store.db, &1, ApiVersions.ChoiceGroups, state.clock.())) do
+      {:error,
+       {"unsupported", %{"reason" => "grouped_choices_unsupported", "message" => grouped_choices_message(audience)}},
+       "answer_ui"}
+    else
+      :ok
+    end
+  end
+
+  defp grouped_choices_message(:person),
+    do: "A device or browser this person has used recently cannot show grouped questions. Send each question as its own request message instead."
+
+  defp grouped_choices_message(:shared),
+    do: "A device or browser that someone this message goes to has used recently cannot show grouped questions. Send each question as its own request message instead."
+
+  # A revision reaches only the people who still receive the message.
+  defp shared_people(state, record),
+    do: SharedMessages.live_recipients(state.store.engine, record.id)
 
   # A UI/1 answer screen that cannot be shown is refused with its exact problem.
   defp answer_ui_invalid(detail, field),

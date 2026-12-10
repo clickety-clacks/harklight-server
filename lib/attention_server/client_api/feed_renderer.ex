@@ -65,7 +65,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
       Projection.run({:item, item_id}, fn ->
         {:ok,
          context.engine
-         |> Resources.item(key, rank)
+         |> Resources.item(key, rank, Map.get(context, :viewed?, false))
          |> Resources.stamp(rev)
          |> then(&Resources.render(:item, &1, principal))}
       end)
@@ -125,15 +125,19 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
     end
   end
 
-  defp render_row(:counts, :group_counts, %{capability: %{groups?: true} = capability, engine: engine}, principal, _rev),
-    do: {:ok, SharedMessages.counts(engine, principal.person, capability)}
+  defp render_row(:counts, :group_counts, %{capability: %{groups?: true} = capability, engine: engine} = context,
+         principal, _rev),
+       do: {:ok, SharedMessages.counts(engine, principal.person, capability, Map.get(context, :viewed?, false))}
 
   defp render_row(:counts, resource, %{shared?: true, engine: engine} = context, principal, _rev)
        when resource in [:counts, :shared_counts],
-       do: {:ok, SharedMessages.counts(engine, principal.person, Map.get(context, :capability))}
+       do:
+         {:ok,
+          SharedMessages.counts(engine, principal.person, Map.get(context, :capability),
+            Map.get(context, :viewed?, false))}
 
   defp render_row(:counts, :counts, context, principal, _rev),
-    do: {:ok, Resources.counts(context.engine, principal.person)}
+    do: {:ok, Resources.counts(context.engine, principal.person, Map.get(context, :viewed?, false))}
 
   defp render_row(:settings, :settings, context, principal, rev) do
     {:ok,

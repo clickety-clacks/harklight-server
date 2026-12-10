@@ -32,7 +32,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
         case row.kind do
           :shared_message -> %{row | kind: :message}
           :shared_entry -> %{row | kind: :entry}
-          :shared_seen -> %{row | kind: :seen}
+          :shared_seen -> %{row | kind: :acknowledged}
           :shared_answer -> %{row | kind: :answer}
           :shared_advisory -> %{row | kind: :advisory}
           _ -> row

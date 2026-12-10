@@ -112,7 +112,7 @@ defmodule AttentionServer.ClientAPI.Feed do
   defp postgres_capability(_capability), do: :ok
 
   def send_batch(conn, changes, more, position) do
-    changes = AttentionServer.ClientAPI.ProgressKind.render(conn, changes)
+    changes = AttentionServer.ApiVersions.reply(conn, changes)
     encoded =
       Enum.map_intersperse(changes, ",", fn %{"data" => data} = change ->
         Projection.run(Projection.change_key(data), fn -> JSON.encode!(change) end)
@@ -253,7 +253,8 @@ defmodule AttentionServer.ClientAPI.FeedStep do
         shared?: shared?(principal),
         capability: Map.get(principal, :shared_capability),
         compact_entries?: mode == :catch_up,
-        view: Map.get(Map.get(state, :priority_views, %{}), person)
+        view: Map.get(Map.get(state, :priority_views, %{}), person),
+        viewed?: Reads.viewed_available?(state)
       }
 
       with {:ok, changes} <- Projection.capture(fn -> render_rows(context, principal, rows) end),

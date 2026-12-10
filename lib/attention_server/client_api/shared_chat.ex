@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.SharedChat do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Relay, SharedAnswers, SharedMessages, SharedReminders}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, Engine, Relay, SharedAnswers, SharedMessages, SharedReminders}
   alias AttentionServer.ClientAPI.{Errors, Idempotency, PeopleProfiles, Reads, SharedAttachments, SharedCapability, Writes}
 
   def respond(conn, ctx, direction, operation, body, key) do
@@ -39,7 +39,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp call(relay, request), do: GenServer.call(relay, {:client_api, __MODULE__, request}, :infinity)
 
   @doc false
-  def bulk_seen(state, %{person: person, engine_key: actor}, item, revision, capability) do
+  def bulk_acknowledge(state, %{person: person, engine_key: actor}, item, revision, capability) do
     engine = state.store.engine
 
     with true <- capability.shared? and SharedCapability.readable?(state, person, capability),
@@ -49,7 +49,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
          false <- SharedReminders.bounced?(recipient),
          :eligible <- AttentionServer.ClientAPI.BulkSeen.eligible(record, revision) do
       if recipient.seen_revision == revision do
-        {:reply, :already_seen, state}
+        {:reply, :already_acknowledged, state}
       else
         mark_bulk_seen(state, record, recipient, person, actor, revision)
       end
@@ -86,7 +86,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     with {:ok, principal} <- Reads.client_principal(engine, who),
          true <- SharedCapability.readable?(state, principal.person, capability) || {:error, :unsupported},
-         {:ok, record, recipient} <- locate(engine, principal, direction, params.item_id),
+         {:ok, record, recipient} <- locate(engine, principal, direction, operation, params.item_id),
          true <- SharedCapability.visible?(record, capability) || {:error, :not_found},
          {:ok, actor} <- write_actor(principal, who),
          scope = wire_scope(principal, direction),
@@ -112,19 +112,26 @@ defmodule AttentionServer.ClientAPI.SharedChat do
     end
   end
 
-  defp locate(engine, %{kind: kind, person: person}, :person, item)
+  defp locate(engine, %{kind: kind, person: person}, :person, _operation, item)
        when kind in [:device, :browser],
        do: SharedMessages.recipient_message(engine, person, item)
 
-  defp locate(engine, %{kind: :device, person: person, key: actor}, :sender, item) do
-    with %{sender_person: ^person, sender_key: ^actor} = record <- engine.shared_messages[item] do
+  # A handoff receipt is accepted from any connection of the account, as for
+  # an ordinary conversation, while the sending connection is still current.
+  # Other sender writes go through the sending connection.
+  defp locate(engine, %{kind: :device, person: person, key: actor}, :sender, operation, item) do
+    with %{sender_person: ^person, sender_key: origin} = record <- engine.shared_messages[item],
+         true <-
+           origin == actor or
+             (operation in [:chat_receipt, :shared_answer_receipt] and
+                Engine.authorized_person(engine, origin) == {:ok, person}) do
       {:ok, record, nil}
     else
       _ -> {:error, :not_found}
     end
   end
 
-  defp locate(_engine, _principal, _direction, _item), do: {:error, :not_found}
+  defp locate(_engine, _principal, _direction, _operation, _item), do: {:error, :not_found}
 
   defp write_actor(%{kind: :browser, person: person}, %{session_id: session})
        when is_binary(session) and byte_size(session) > 0,

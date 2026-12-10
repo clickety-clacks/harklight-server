@@ -341,10 +341,12 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   end
 
   defp send_changes(conn, []), do: {:ok, conn}
-  defp send_changes(conn, changes), do: chunk_safely(conn, Enum.map(AttentionServer.ClientAPI.ProgressKind.render(conn, changes), &event/1))
+  defp send_changes(conn, changes), do: chunk_safely(conn, Enum.map(AttentionServer.ApiVersions.reply(conn, changes), &event/1))
 
   defp write_ephemeral(conn, event, data, key) do
     Projection.capture(fn ->
+      {event, data} = AttentionServer.ApiVersions.reply_event(conn, event, data)
+
       json =
         Projection.run(key, fn ->
           Projection.probe({:feed_event, event})
@@ -356,6 +358,15 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   end
 
   @doc false
+  # On the declared Agent feed the SSE event's data also carries whose
+  # conversation the change belongs to.
+  def event(%{"owner" => owner, "owned" => owned, "data" => data} = change) when is_map(data),
+    do:
+      change
+      |> Map.drop(["owner", "owned"])
+      |> Map.put("data", Map.merge(data, %{"owner" => owner, "owned" => owned}))
+      |> event()
+
   def event(%{"rev" => rev, "kind" => kind, "data" => data}),
     do: [
       "id: ",
@@ -389,9 +400,13 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   end
 
   defp send_closing(conn, reason) do
+    {event, data} = AttentionServer.ApiVersions.reply_event(conn, "closing", %{"reason" => reason})
+
     case chunk_safely(conn, [
-           "event: closing\ndata: ",
-           JSON.encode!(%{"reason" => reason}),
+           "event: ",
+           event,
+           "\ndata: ",
+           JSON.encode!(data),
            "\n\n"
          ]) do
       {:ok, conn} -> conn

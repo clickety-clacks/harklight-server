@@ -304,7 +304,7 @@ defmodule AttentionServer.ClientAPI.Reads do
           response =
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
-            |> me_postgres_bulk_seen(principal)
+            |> me_postgres_bulk_acknowledge(principal)
             # PostgreSQL recipient writes use the persistent item change stream.
             |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
@@ -454,14 +454,14 @@ defmodule AttentionServer.ClientAPI.Reads do
   def respond(conn, result, etag_of \\ &etag/1)
 
   def respond(conn, {:ok, body}, etag_of) do
-    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
+    body = AttentionServer.ApiVersions.reply(conn, body)
     tag = Projection.run(Projection.response_key(body), fn -> etag_of.(body) end)
 
     conn = read_headers(conn, tag)
 
     if not_modified?(conn, tag),
       do: send_resp(conn, 304, ""),
-      else: Errors.send_json(conn, 200, body)
+      else: Errors.send_replied_json(conn, 200, body)
   end
 
   def respond(conn, {:error, %Projection{} = fault}, _etag_of),
@@ -642,7 +642,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       body = %{
         "rev" => position,
         "items" => items,
-        "counts" => SharedMessages.counts(engine, person, capability),
+        "counts" => SharedMessages.counts(engine, person, capability, viewed_available?(state)),
         "continuation" =>
           SharedContinuation.issue(engine.agent_cursor_key, who, :person_changes, SharedCapability.scope(capability, %{}), position, state.clock.())
       }
@@ -679,11 +679,12 @@ defmodule AttentionServer.ClientAPI.Reads do
         {:ok, revisions} ->
           items =
             Enum.map(rows, fn {key, rank, id} ->
-              render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id))
+              render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id),
+                viewed_available?(state))
             end)
 
           next_key = if more?, do: elem(List.last(shown), 1)["key"]
-          {:ok, inbox_body(position, items, Resources.counts(engine, person), next_key)}
+          {:ok, inbox_body(position, items, Resources.counts(engine, person, viewed_available?(state)), next_key)}
 
         _ ->
           {:error, :storage_unavailable}
@@ -808,8 +809,10 @@ defmodule AttentionServer.ClientAPI.Reads do
       response =
         principal
         |> me_base(engine.relay_instance_id, Engine.delivery_stopped?(engine, person), flags, state.upload_cap)
-        |> me_bulk_seen(principal)
+        |> me_bulk_acknowledge(principal)
         |> me_progress_dismissal(principal, state.store)
+        |> me_seen(principal, state)
+        |> me_progress_seen(state)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
         |> with_sender_names(engine, principal)
@@ -938,6 +941,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)
         |> Map.put("choice_notes", true)
+        |> Map.put("choice_groups", true)
         |> Map.put("ui1_selections", true)
         |> Map.put("progress_kind", true),
       "limits" => %{
@@ -949,22 +953,50 @@ defmodule AttentionServer.ClientAPI.Reads do
     }
   end
 
-  defp me_bulk_seen(response, %{kind: :device}),
-    do: put_in(response, ["features", "bulk_seen"], true)
+  defp me_bulk_acknowledge(response, %{kind: :device}),
+    do: put_in(response, ["features", "bulk_acknowledge"], true)
 
-  defp me_bulk_seen(response, _principal), do: response
+  defp me_bulk_acknowledge(response, _principal), do: response
 
-  defp me_postgres_bulk_seen(response, %{kind: :device, person: person} = principal) do
-    if PrepareBulkSeen.available?(person), do: me_bulk_seen(response, principal), else: response
+  defp me_postgres_bulk_acknowledge(response, %{kind: :device, person: person} = principal) do
+    if PrepareBulkSeen.available?(person), do: me_bulk_acknowledge(response, principal), else: response
   end
 
-  defp me_postgres_bulk_seen(response, _principal), do: response
+  defp me_postgres_bulk_acknowledge(response, _principal), do: response
 
   defp me_progress_dismissal(response, %{kind: kind}, %{change_log: true})
        when kind in [:device, :browser],
        do: put_in(response, ["features", "progress_dismissal"], true)
 
   defp me_progress_dismissal(response, _principal, _store), do: response
+
+  # Seen: its writes, `Item.seen`, `Counts.unseen` and the unseen push badge
+  # (docs/progress-seen.md). The PostgreSQL path does not advertise it.
+  defp me_seen(response, %{kind: kind}, state) when kind in [:device, :browser] do
+    if viewed_available?(state),
+      do: put_in(response, ["features", "seen"], true),
+      else: response
+  end
+
+  defp me_seen(response, _principal, _state), do: response
+
+  @doc """
+  Whether this Relay serves Seen: the `progress_seen` flag is on and the store
+  keeps the change log its item changes travel through.
+  """
+  def viewed_available?(state),
+    do: Map.get(state, :progress_seen, false) == true and match?(%{change_log: true}, Map.get(state, :store))
+  # Temporary progress_seen flag (docs/progress-seen.md, "Discovery"). The
+  # PostgreSQL routes do not advertise these.
+  defp me_progress_seen(response, %{progress_seen: true}) do
+    response = put_in(response, ["features", "progress_reminders"], true)
+
+    if response["features"]["progress_dismissal"] == true,
+      do: put_in(response, ["features", "bulk_progress_dismissal"], true),
+      else: response
+  end
+
+  defp me_progress_seen(response, _state), do: response
 
   defp me_organization_features(response, [], _groups?), do: response
 
@@ -1052,12 +1084,12 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp render_item(state, principal, item_key, rank) do
     revision = rev(state, principal.person, ChangeLog.item_resource(item_key))
-    render_item_at_revision(state.store.engine, principal, item_key, rank, revision)
+    render_item_at_revision(state.store.engine, principal, item_key, rank, revision, viewed_available?(state))
   end
 
-  defp render_item_at_revision(engine, principal, item_key, rank, revision) do
+  defp render_item_at_revision(engine, principal, item_key, rank, revision, viewed?) do
     engine
-    |> Resources.item(item_key, rank)
+    |> Resources.item(item_key, rank, viewed?)
     |> Resources.stamp(revision)
     |> then(&Resources.render(:item, &1, principal))
   end

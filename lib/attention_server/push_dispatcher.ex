@@ -238,7 +238,7 @@ defmodule AttentionServer.PushDispatcher.Worker do
 
   @impl true
   def handle_info(:dispatch, state) do
-    now_ms = System.system_time(:millisecond)
+    now_ms = AttentionServer.Clock.now_ms()
 
     case relay_call(state.operation, :push_claim, nil, fn ->
            Relay.claim_push(state.relay, now_ms)
@@ -250,7 +250,7 @@ defmodule AttentionServer.PushDispatcher.Worker do
         {outcome, cached_token} = deliver_claim(state, claim)
 
         case relay_call(state.operation, :push_finish, claim.claim_id, fn ->
-               Relay.finish_push(state.relay, claim, outcome, System.system_time(:millisecond))
+               Relay.finish_push(state.relay, claim, outcome, AttentionServer.Clock.now_ms())
              end) do
           :ok ->
             :ok
@@ -303,10 +303,38 @@ defmodule AttentionServer.PushDispatcher.Worker do
   defp deliver_claim(state, claim), do: send_attempt(state, claim)
 
   defp send_attempt(state, claim) do
+    case shape(claim) do
+      {:send, push} -> send_push(state, claim, push)
+      :unchanged -> {%{state: "suppressed"}, state.cached_token}
+    end
+  end
+
+  @doc """
+  Shapes a claim for the API version its binding declared. A badge-only claim
+  whose badge, so shaped, is the one from before the Seen that queued it is
+  `:unchanged`: it is not sent, and finishing it as suppressed settles its
+  work.
+  """
+  def shape(claim) do
+    version = Map.get(claim, :api_version)
+    push = AttentionServer.ApiVersions.push(version, claim)
+
+    case Map.get(claim, :badge_before) do
+      nil ->
+        {:send, push}
+
+      before ->
+        if AttentionServer.ApiVersions.push(version, Map.merge(claim, before)).badge == push.badge,
+          do: :unchanged,
+          else: {:send, push}
+    end
+  end
+
+  defp send_push(state, claim, push) do
     # The linked task owns the passive Mint connection. Stop it before handing
     # the serial dispatch lane to the next claim.
     started_at = System.monotonic_time(:millisecond)
-    task = Task.async(fn -> state.apns_send.(state.apns, claim, state.cached_token) end)
+    task = Task.async(fn -> state.apns_send.(state.apns, push, state.cached_token) end)
 
     {result, outcome} =
       case Task.yield(task, state.attempt_timeout_ms) do

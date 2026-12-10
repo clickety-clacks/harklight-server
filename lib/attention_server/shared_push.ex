@@ -139,7 +139,7 @@ defmodule AttentionServer.SharedPush do
 
   defp update_bindings(engine, changes) do
     by_person = Enum.group_by(changes, fn {{person, _}, _} -> person end)
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
     stamp = ConversationFiles.new_upload_id()
 
     Enum.reduce(engine.push_bindings, engine, fn

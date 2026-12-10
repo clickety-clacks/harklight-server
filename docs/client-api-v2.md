@@ -52,6 +52,37 @@ It is the only client protocol in Server 0.2.x.
 | `If-Match` | request | Required on `PUT /v2/settings/priority-levels` and `PUT /v2/settings/alerts`. A mismatch answers `412 precondition_failed`. |
 | `Retry-After` | response | Seconds. On every `503`. |
 | `Last-Event-ID` | request | On the feed. Takes precedence over `?after`. |
+| `Harklight-Api-Version` | request | Optional. The dated API version this client build speaks, `YYYY-MM-DD` (§2.1). Where a header cannot be set, `?api_version=` carries the same value; the header wins. |
+| `Harklight-Api-Version` | response | Every response. The version applied to the request (§2.1). |
+
+## 2.1 Versions
+
+The API has dated versions (docs/api-versions.md has the rules, the naming
+rule and the changelog).
+
+- A client build sends one version, fixed when the build is made, on every
+  request: `Harklight-Api-Version: 2026-12-10`, or `?api_version=2026-12-10` on
+  an `EventSource` URL. A stream keeps the version of the request that opened
+  it.
+- The Server applies the newest version it has that is not later than the
+  date sent. No value, an unreadable value or a date before the baseline
+  `2026-12-09` means the baseline; a date later than every version means the
+  newest. A version is never refused.
+- Every response carries `Harklight-Api-Version` with the version applied, and
+  `GET /v2/me` carries `api` (§3 `Me`). A response without the header came
+  from a Server that predates versioning: read it as the baseline.
+- Replies, feed batches and events, and pushes are shaped for the version
+  applied. A push is shaped for the version declared on the request that
+  registered the device (`PUT /v2/devices/me/push`).
+- This document describes the newest version. Where a member, path or token
+  differs in an earlier version, the change that introduced it says so.
+- `Harklight-Features` tokens keep working in every version.
+
+| Version | Change |
+|---|---|
+| `2026-12-09` | Baseline. |
+| `2026-12-10` | Unknown content is shown as a placeholder. Clients at or after it show a message type, answer format or entry kind they do not recognise as "Can't show this message. Please update Harklight." Nothing on the wire changes. |
+| `2026-12-12` | Seen is split ([progress-seen.md](progress-seen.md), "Versions"). The checkmark is Acknowledged: `Item.acknowledged` and `SentMessage.acknowledged` (earlier: `seen`), answer outcome kind `acknowledged` (earlier: `seen`), the shared items' Agent change kind `acknowledged` (earlier: `seen`), `POST /v2/items/{item_id}/acknowledge` and `POST /v2/items/acknowledge` (earlier: `POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`), bulk outcome `already_acknowledged` (earlier: `already_seen`) and `features.bulk_acknowledge` (earlier: `bulk_seen`). Seen now means the person viewed the item: `Item.seen`, `POST /v2/items/{item_id}/seen`, `POST /v2/items/seen` and `features.seen`, none of which exist earlier, and the push badge counts unseen items (earlier: open items). `Counts.unseen` is in every version. |
 
 ## 3. Resources
 
@@ -82,7 +113,9 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
     "Item": {
       "type": "object",
       "required": ["item_id", "rev", "sender", "request_revision", "message", "files",
-                   "seen", "chat", "rank"],
+                   "chat", "rank"],
+      "if": { "required": ["acknowledged"] },
+      "else": { "required": ["seen"] },
       "properties": {
         "item_id": { "$ref": "#/$defs/OpaqueId" },
         "rev": { "$ref": "#/$defs/Rev" },
@@ -91,8 +124,11 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "request_revision": { "type": "integer", "minimum": 1 },
         "message": { "type": "object", "description": "Current message content, passed through unchanged" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Every file the item offers: the current revision's files plus any earlier revision's files that the current answer_ui references by name. Answer forms validate against this list alone." },
-        "seen": { "type": "boolean", "description": "Mark Seen for the current substantive revision (today's opened)" },
+        "acknowledged": { "type": "boolean", "description": "Acknowledged for the current substantive revision (today's opened). Always present from 2026-12-12; earlier versions carry it as seen." },
+        "seen": { "type": "boolean", "description": "From 2026-12-12: the person has seen (viewed) the current request revision (docs/progress-seen.md). Present when features.seen; missing means false. Never on shared items. Before 2026-12-12: always present, meaning what acknowledged means." },
         "progress_dismissed": { "type": "boolean", "description": "The recipient dismissed this Progress item. Missing means false." },
+        "next_update_due_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the sender expects its next update, given or defaulted. See progress-seen.md" },
+        "progress_updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the Server accepted the latest update (the send or latest revision)" },
         "created_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Display only: the record's stored acceptance time. Absent when the record has none; every item accepted by 0.2 has it." },
         "arrival": { "type": "integer", "minimum": 1, "description": "Today's per-person free-order arrival counter; orders the new-messages area. Absent on items from before free order, which sit in Rank.group earlier_messages." },
         "thread": { "type": "string", "description": "The item's effective group thread (possibly inherited). Group key is (sender, thread); members are adjacent in Rank.key order." },
@@ -194,12 +230,13 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "description": "Today's person-facing answer_outcome, unchanged in shape. Never the origin-only raw answer. Seen by every principal that can see the item.",
       "required": ["kind"],
       "properties": {
-        "kind": { "enum": ["seen", "choice", "reply", "result", "default", "no_comment"] },
+        "kind": { "enum": ["acknowledged", "seen", "choice", "reply", "result", "default", "no_comment", "groups"], "description": "acknowledged: answered with the Seen action (the stored value is unchanged). Before 2026-12-12 that kind is seen, and acknowledged does not occur." },
         "id": { "type": "string", "description": "kind choice: the matched answer_ui action's id" },
         "label": { "type": "string", "description": "kind choice: that action's label" },
         "note": { "type": "string", "minLength": 1, "description": "kind choice: the person's optional note on that choice (features.choice_notes)" },
         "text": { "type": "string", "description": "kind reply: the plain-text answer" },
-        "value": { "description": "kind result: the structured answer, any JSON value including null; kind default: the default answer's value" }
+        "value": { "description": "kind result: the structured answer, any JSON value including null; kind default: the default answer's value" },
+        "groups": { "type": "array", "items": { "type": "object" }, "description": "kind groups: one {id, answer} per group of a grouped request, answer being that group's choice or reply outcome (features.choice_groups, grouped-choices.md)" }
       }
     },
 
@@ -311,7 +348,10 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
     "Counts": {
       "type": "object",
       "required": ["unresolved"],
-      "properties": { "unresolved": { "type": "integer", "minimum": 0 } }
+      "properties": {
+        "unresolved": { "type": "integer", "minimum": 0 },
+        "unseen": { "type": "integer", "minimum": 0, "description": "Open (not settled, not bounced) items that are not Progress and whose current request revision the person has not seen; shared items count as in unresolved. Present when features.seen, in every version (docs/progress-seen.md \"Badges and counts\")" }
+      }
     },
 
     "Me": {
@@ -332,6 +372,16 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
             "person_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled person's ID carried in a push." },
             "device_id": { "$ref": "#/$defs/OpaqueId", "description": "The enrolled device's ID carried in a push. Present only for device principals." },
             "connection_name": { "type": "string", "description": "The connection's own name: its current Connections label, which is also the via.label on what it sends. Present only for an enrolled device or agent connection that has a label. A client may use it as its default sender label." }
+          }
+        },
+        "api": {
+          "type": "object",
+          "description": "The client API versions (§2.1). Absent from Servers that predate versioning.",
+          "required": ["version", "oldest", "newest"],
+          "properties": {
+            "version": { "type": "string", "description": "The version applied to this request, YYYY-MM-DD" },
+            "oldest": { "type": "string", "description": "The oldest version this Server serves" },
+            "newest": { "type": "string", "description": "The newest version this Server serves" }
           }
         },
         "sender_names": { "type": "array", "items": { "type": "string" }, "description": "Retired, kept only for Agent CLI setup up to 0.2.14: an agent connection's stored grants, otherwise [\"app:agent/\"]; empty for other connections. The Server attaches no meaning to it; new clients do not read it." },
@@ -562,6 +612,14 @@ show the label alone. Push payloads carry the sender label only.
   any listed choice. A client offers the note field only when it is true;
   against a Server without it, `choice` plus `comment` is refused.
 
+- **`GET /v2/me` features: `choice_groups`.** `choice_groups: true`
+  advertises grouped choices ([grouped-choices.md](grouped-choices.md)): the
+  Server admits `attention-client.choice-groups/1` requests, adds Other to
+  each group, accepts a `groups` answer, serves the `groups` outcome and
+  refuses a grouped send when a recently used device of the person cannot
+  show it. It is true only once that check is live. Agent tools send grouped
+  choices only when it is true.
+
 - **`GET /v2/me` features: `ui1_selections`.** `ui1_selections: true`
   means the Server accepts `selections` with a UI/1 `result` answer and
   serves it on the terminal. A client sends `selections` only when it is
@@ -577,15 +635,37 @@ show the label alone. Push payloads carry the sender label only.
   in item reads, the change feed and SSE, and the Agent feed. It is absent
   when the client sent none, including answers stored before this.
 
+- **`GET /v2/me` features: `progress_reminders`, `bulk_progress_dismissal`.**
+  Behind the temporary `progress_seen` flag on the Relay-backed API
+  ([progress-seen.md](progress-seen.md), "Discovery"). `progress_reminders:
+  true` (device, browser and agent connections) advertises
+  `next_update_due_at_ms` on agent sends and revisions, the Item and
+  SentMessage due and update times, and the `progress_update_due` advisory.
+  `bulk_progress_dismissal: true` (with `progress_dismissal`) advertises
+  `POST /v2/items/dismiss`. Absent or false: send none of them. The
+  PostgreSQL API does not advertise them.
+
 ## 5. Writes
 
-The opt-in device [bulk Seen operation](bulk-seen.md) marks an explicit
-snapshot of displayed FYIs. Discover support through `features.bulk_seen`.
+The opt-in device [bulk acknowledge operation](bulk-seen.md) acknowledges an
+explicit snapshot of displayed FYIs. Discover support through
+`features.bulk_acknowledge` (before `2026-12-12`: `features.bulk_seen`, at
+`POST /v2/items/seen`).
 
 Discover Progress dismissal with `GET /v2/me` and
 `features.progress_dismissal: true` on the Relay-backed device or browser
 API. Older servers and the native PostgreSQL read-only API omit this
 capability. Clients offer dismissal only when it is advertised.
+
+With `features.bulk_progress_dismissal: true` (requires
+`progress_dismissal`; behind the temporary `progress_seen` flag), Clear
+completed dismisses a displayed snapshot in one request:
+`POST /v2/items/dismiss` with `{"items": [{"item_id", "request_revision"}]}`
+and no `Idempotency-Key`. It answers `200 {"results": [...]}`, one row per
+input row in order, each with `outcome` `dismissed`, `already_dismissed`,
+`stale`, `ineligible` or `retryable`. A malformed snapshot is `400` before
+any write; an empty one returns empty results. Without the feature the route
+is unknown (`404`). See [progress-seen.md](progress-seen.md).
 
 Dismiss takes the displayed Progress item's positive `request_revision`
 and a required `Idempotency-Key`. Use the usual browser write Origin and
@@ -595,6 +675,28 @@ Chat, detail and history access intact. A mismatched revision returns
 `409 stale_request` with field `request_revision`. An eligible revision
 of a non-Progress item returns `400 unsupported`. Shared frozen history
 retains its usual write refusal.
+
+Seen (the person viewed the item; version `2026-12-12`) is specified in
+[progress-seen.md](progress-seen.md). Discover it with `features.seen: true`
+on the Relay-backed device or browser API; the PostgreSQL API does not
+advertise it. Without it `POST /v2/items/{item_id}/seen` and
+`POST /v2/items/seen` answer `404 not_found` as unknown routes do, and Items
+carry no `seen` and Counts no `unseen`. Clients before `2026-12-12` never see
+it: those paths acknowledge for them (below). Neither Seen write takes an
+`Idempotency-Key`. The single write answers `WriteResult.item`; a revision
+other than the current one is `409 stale_request` with field
+`request_revision`; a shared item is `400 unsupported`. The bulk write
+answers one result per row, in order, with outcome `seen`, `already_seen`,
+`stale`, `ineligible` or `retryable`. Seen never changes Acknowledged,
+ranking or anything an agent reads. Acknowledging an item (the write below,
+bulk acknowledge, or answering with the Seen action) also marks it Seen at
+its current request revision.
+
+Acknowledge (`POST /v2/items/{item_id}/acknowledge`, and bulk
+`POST /v2/items/acknowledge`) is today's Seen checkmark under its
+`2026-12-12` names. Clients before `2026-12-12` send it as
+`POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`, and read it as
+`Item.seen`.
 
 A successful dismiss returns `WriteResult.item` with
 `progress_dismissed: true`. Device and browser snapshots and the person
@@ -612,14 +714,18 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 
 | Request | Body |
 |---|---|
-| `POST /v2/items/{item_id}/seen` | `{}` |
+| `POST /v2/items/{item_id}/acknowledge` | `{}` (`2026-12-12`; earlier versions: `POST /v2/items/{item_id}/seen`) |
+| `POST /v2/items/acknowledge` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_acknowledge, bulk-seen.md; `2026-12-12`; earlier versions: `POST /v2/items/seen`); answers `{"results": [...]}` |
 | `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
+| `POST /v2/items/{item_id}/seen` | `{"request_revision": int}` (`2026-12-12`, features.seen) |
+| `POST /v2/items/seen` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (`2026-12-12`, features.seen); answers `{"results": [...]}` |
+| `POST /v2/items/dismiss` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_progress_dismissal; answers `{"results": [...]}`) |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
-| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections) |
+| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections). On a grouped request, `"groups"` alone (features.choice_groups) |
 | `PUT /v2/settings/priority-levels` | `{"levels": [PriorityLevel]}` with `If-Match` |
 | `PUT /v2/settings/alerts` | `{"alerts": "important" \| "all"}` with `If-Match` |
-| `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}` |
+| `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}`. Pushes to the device are shaped for the version this request declared: from `2026-12-12` the badge counts unseen items (progress-seen.md "Badges and counts") |
 | `DELETE /v2/devices/me/push` | none |
 | `PUT /v2/devices/me/focus` | `{"screen": "inbox" \| "fyi" \| "message" \| "chat" \| "settings" \| "signed_out" \| "not_in_front", "item_id"?: OpaqueId, "visible_entry_id"?: OpaqueId, "device_name"?: string, "ttl_s": int 1..3600}` (§5.1) |
 | `POST /v2/files` | Raw bytes with `Content-Type`, `Content-Length` and `Content-Disposition: attachment; filename*=UTF-8''<percent-encoded name>` |
@@ -657,13 +763,17 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
         "choice": { "type": "string", "minLength": 1 },
         "comment": { "type": "string", "description": "Alone: the plain-text answer. With choice: that choice's optional note (features.choice_notes)" },
         "result": { "description": "Any JSON value, null included; presence selects a structured answer" },
-        "selections": { "type": "array", "items": { "type": "object" }, "description": "Only with result on a UI/1 item: what the person chose (UI1Selections), stored unchanged and served on the terminal (features.ui1_selections)" }
+        "selections": { "type": "array", "items": { "type": "object" }, "description": "Only with result on a UI/1 item: what the person chose (UI1Selections), stored unchanged and served on the terminal (features.ui1_selections)" },
+        "groups": { "type": "array", "items": { "type": "object" }, "description": "Only on a grouped request, alone: one {id, choice?, comment?} per group (features.choice_groups, grouped-choices.md)" }
       },
       "additionalProperties": false,
       "not": { "anyOf": [
         { "required": ["choice", "result"] },
         { "required": ["comment", "result"] },
-        { "required": ["selections"], "not": { "required": ["result"] } }
+        { "required": ["selections"], "not": { "required": ["result"] } },
+        { "required": ["groups", "choice"] },
+        { "required": ["groups", "comment"] },
+        { "required": ["groups", "result"] }
       ] }
     },
     "FileCreated": {
@@ -711,8 +821,9 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   - The answer outcome then reads as `Terminal.answer`: `choice` with the
     action's `id`, `label` and any `note`, `reply` with `text` for a plain-text answer
     (including on a UI/1 item), `result` with `value` for a structured
-    answer, `seen`, `default` or `no_comment`. An FYI answered with
-    `choice: "seen"` yields `{"kind":"seen"}`. An answer with no matching
+    answer, `acknowledged`, `default` or `no_comment`. An FYI answered with
+    `choice: "seen"` yields `{"kind":"acknowledged"}` (before `2026-12-12`:
+    `{"kind":"seen"}`). An answer with no matching
     outcome leaves `Terminal.answer` absent. Answers stored before 0.2 on
     UI/1 items keep today's shape-based outcomes.
 - **Choices and Other** (`features.choice_notes`). A request
@@ -769,6 +880,16 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   `comment`). Clients show the text action as the last choice, labelled
   Other, rather than as a separate Reply. On a shared item each person's
   answer carries its own note, and the sender reads each in `answers[]`.
+- **Grouped choices** (`features.choice_groups`). A request can ask several
+  questions, each a group with its own question, choices and Other, under the
+  `attention-client.choice-groups/1` schema. Each group follows the Choices
+  and Other rules above. The person answers every group with one `groups`
+  answer; the outcome is kind `groups`, one choice or reply outcome per
+  group. The Server refuses a grouped send (`400 unsupported`,
+  `field: "answer_ui"`, `reason: "grouped_choices_unsupported"`) when a device
+  or browser the person used in the last 30 days cannot show grouped
+  choices, and the message tells the agent to send each question as its own
+  request. The full contract is [grouped-choices.md](grouped-choices.md).
 - **Upload handle.** `POST /v2/files` returns `FileCreated.file_id`. Use this
   handle only in a write's `file_ids` (replies, agent sends and revisions) or
   in `DELETE /v2/files/{id}` to discard an unattached upload (204, no body).
@@ -847,7 +968,10 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 - **`PUT /v2/devices/me/push`** is supported when the Server has Apple push
   keys or a [push relay URL](push-relay.md) configured. Both transports use
   the same registration request and response. Without either configuration,
-  registration answers `400 unsupported`.
+  registration answers `400 unsupported`. The binding keeps the
+  `Harklight-Api-Version` declared on the registering request, and pushes to
+  the device are shaped for it (§2.1). A build whose version changes registers
+  again at the next `revision`.
 - **`DELETE /v2/devices/me/push`** answers `200` with `WriteResult` carrying
   `settings`.
 - A keyed push PUT or DELETE replays its original response for that device,
@@ -1158,7 +1282,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `cursor_expired` | 410 | false | `after` is older than retention |
 | `grant_revoked` | 410 | false | Hosted loopback only: the `Harklight-Connector-Grant` named a revoked connector grant |
 | `payload_too_large` | 413 | false | Body or file over the limit (`too_large`, `upload_cap_exceeded`) |
-| `unsupported` | 400 | false | The server does not serve this here: push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a non-person answer (such as a default or historical agent answer) |
+| `unsupported` | 400 | false | The server does not serve this here: a grouped request when a recipient's recently used device or browser cannot show grouped choices (`reason: "grouped_choices_unsupported"`), push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a non-person answer (such as a default or historical agent answer) |
 | `internal_error` | 500 | false | An unexpected server fault during request handling, projection, or rendering. Includes `Request-Id` and has no `Retry-After`. |
 | `retry_later` | 503 | true | Load shedding, with `Retry-After` |
 | `storage_unavailable` | 503 | true | The store could not commit, with `Retry-After` |
@@ -1272,7 +1396,9 @@ agents with existing data. Clients apply newer versions of each resource.
     },
     "SentMessage": {
       "type": "object",
-      "required": ["item_id", "rev", "sender", "revision", "message", "files", "seen"],
+      "required": ["item_id", "rev", "sender", "revision", "message", "files"],
+      "if": { "required": ["acknowledged"] },
+      "else": { "required": ["seen"] },
       "properties": {
         "item_id": { "$ref": "#/$defs/OpaqueId" },
         "rev": { "$ref": "#/$defs/Rev" },
@@ -1285,10 +1411,13 @@ agents with existing data. Clients apply newer versions of each resource.
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" } },
         "created_at_ms": { "$ref": "#/$defs/TimeMs" },
         "terminal": { "$ref": "#/$defs/AgentTerminal" },
-        "seen": { "type": "boolean", "description": "Mark Seen recorded for the current substantive revision" },
+        "acknowledged": { "type": "boolean", "description": "Acknowledged recorded for the current substantive revision. Always present from 2026-12-12; earlier versions carry it as seen" },
+        "seen": { "type": "boolean", "description": "Before 2026-12-12: what acknowledged means. The person's viewed state is never sent to agents" },
         "result": { "$ref": "#/$defs/OriginResult" },
         "availability": { "$ref": "#/$defs/Availability" },
         "advisories": { "type": "array", "items": { "$ref": "#/$defs/AgentAdvisory" } },
+        "next_update_due_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: the current due time, given or defaulted" },
+        "progress_updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the Server accepted the latest update" },
         "recipient_reach": { "enum": ["reachable", "none"] },
         "chat": {
           "type": "object",
@@ -1524,7 +1653,8 @@ send replay. It leaves the acceptance of the write and the Agent reply
         "session": { "$ref": "#/$defs/AgentSession" },
         "supersedes": { "type": "array", "items": { "$ref": "#/$defs/OpaqueId" } },
         "message": { "$ref": "#/$defs/AgentMessageContent" },
-        "file_ids": { "$ref": "#/$defs/AgentFileIds" }
+        "file_ids": { "$ref": "#/$defs/AgentFileIds" },
+        "next_update_due_at_ms": { "type": "integer", "minimum": 0, "description": "Only when features.progress_reminders. Progress only: when the sender expects its next update. Omitted: one day after acceptance" }
       }
     },
     "RetractMessageBody": {
@@ -1539,7 +1669,8 @@ send replay. It leaves the acceptance of the write and the Agent reply
       "properties": {
         "message": { "$ref": "#/$defs/AgentMessageContent" },
         "file_ids": { "$ref": "#/$defs/AgentFileIds" },
-        "in_reply_to": { "$ref": "#/$defs/OpaqueId" }
+        "in_reply_to": { "$ref": "#/$defs/OpaqueId" },
+        "next_update_due_at_ms": { "type": "integer", "minimum": 0, "description": "Only when features.progress_reminders. Progress only: when the sender expects its next update. Omitted: one day after this revision is accepted" }
       }
     },
     "AgentLifecycleBody": {
@@ -1728,7 +1859,13 @@ send replay. It leaves the acceptance of the write and the Agent reply
   again. In a UI/1 screen, `illustrations` is optional and defaults to `[]`:
   a screen without it is stored and delivered with `"illustrations": []`.
   An `answer_ui` with a schema this Server does not know is stored and
-  delivered unchanged. The sender label never causes a refusal. Revise requires `If-Match` with the current
+  delivered unchanged. A grouped request
+  (`attention-client.choice-groups/1`) is refused on send and revise, with
+  nothing stored, when a device or browser of a recipient used in the last 30
+  days cannot show grouped choices: `400 unsupported`, `field: "answer_ui"`,
+  `reason: "grouped_choices_unsupported"`, and a `message` telling the agent to
+  send each question as its own request message
+  ([grouped-choices.md](grouped-choices.md) §4). The sender label never causes a refusal. Revise requires `If-Match` with the current
   integer `revision`; a missing or mismatched precondition answers
   `412 precondition_failed`. A retracted message refuses revision with
   `409 already_retracted`. Progress updates are revisions of a Progress message using
@@ -1738,6 +1875,17 @@ send replay. It leaves the acceptance of the write and the Agent reply
   recipient Chat route. An explicitly declared process sender has no writable
   Chat. A changed Progress payload can make a dismissed recipient item
   reappear with the same ID. Dismissal has no Agent write or feed event.
+- **Progress due time.** With `features.progress_reminders: true` (temporary
+  `progress_seen` flag), send and revise accept an optional top-level
+  `next_update_due_at_ms`. It applies to Progress messages; other kinds
+  ignore it. Each send or revision sets it afresh: omitted, it is one day
+  after acceptance. It is not part of `message`, so it is not a progress
+  change, does not clear a dismissal and is not in the revision history.
+  `SentMessage` and `Item` then carry `next_update_due_at_ms` and
+  `progress_updated_at_ms`. When the due time passes with the bar below 100%
+  and the item open, the sender gets `progress_update_due` advisories (§9.3).
+  Without the feature the member is refused as unknown. See
+  [progress-seen.md](progress-seen.md).
   On send, `supersedes` closes earlier messages of
   the same agent and sender under today's transition rules. Duplicates
   are considered once in input order. Invalid, missing or inaccessible,
@@ -1921,7 +2069,7 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
       "properties": {
         "advisory_id": { "$ref": "#/$defs/OpaqueId" },
         "author": { "const": "server" },
-        "advisory_type": { "enum": ["unseen_interval_elapsed", "soft_bounce", "possible_contradictions"] },
+        "advisory_type": { "enum": ["unseen_interval_elapsed", "soft_bounce", "possible_contradictions", "progress_update_due"] },
         "delivered": { "type": "boolean" },
         "moot": { "type": "boolean" },
         "request_revision": { "type": "integer", "minimum": 1 },
@@ -1931,6 +2079,9 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
         "evaluated_at_ms": { "$ref": "#/$defs/TimeMs" },
         "level_name": { "type": "string" },
         "bounce_after_days": { "type": "number", "exclusiveMinimum": 0 },
+        "reminder": { "enum": [1, 2], "description": "progress_update_due: the reminder's place in the current update cycle" },
+        "updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "progress_update_due: when the revision whose due time passed was accepted" },
+        "percent": { "type": "number", "description": "progress_update_due: message.progress.percent of that revision, when it has one" },
         "decided_at_rev": { "$ref": "#/$defs/Position" },
         "status": { "enum": ["checked", "incomplete"] },
         "reason": { "enum": ["timeout", "unavailable"] },
@@ -1952,7 +2103,11 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
       },
       "if": { "properties": { "advisory_type": { "enum": ["unseen_interval_elapsed", "soft_bounce"] } } },
       "then": { "required": ["text", "accepted_at_ms", "due_at_ms", "evaluated_at_ms", "level_name", "bounce_after_days", "decided_at_rev"] },
-      "else": { "required": ["status"] }
+      "else": {
+        "if": { "properties": { "advisory_type": { "const": "progress_update_due" } } },
+        "then": { "required": ["text", "reminder", "due_at_ms", "updated_at_ms", "evaluated_at_ms", "decided_at_rev"] },
+        "else": { "required": ["status"] }
+      }
     },
     "AgentChangeBatch": {
       "type": "object",
@@ -1977,6 +2132,7 @@ Agent listen --follow and the Tightbeam Harklight background follower retry feed
 | `message` | Full SentMessage |
 | `entry` | Full AgentEntry |
 | `advisory` / `unseen_interval_elapsed` or `soft_bounce` | Item and advisory ID, substantive request revision, accepted/due/evaluated times, priority level and interval, text, delivered state, optional moot status and `decided_at_rev` |
+| `advisory` / `progress_update_due` | Item and advisory ID, the request revision whose due time passed, `reminder` (1 or 2), due, update-accepted and evaluated times, `percent` when the bar has one, text, delivered and moot state (`moot` once a newer revision is accepted or the item is terminal). Behind the temporary `progress_seen` flag; see [progress-seen.md](progress-seen.md) |
 | `advisory` / `possible_contradictions` | Item and advisory ID, request revision, check status, reason and unchecked count when incomplete, and warning and matched sender/message identifiers and titles when present (`Contradictions.result`) |
 | SSE `focus`, `heartbeat`, `closing` | Ephemeral, without an SSE ID |
 
@@ -2169,6 +2325,90 @@ above R is not guaranteed. Restoring the caller's database to before
 T was stored loses replay access for entries served under T. An
 unserved turn remains pending.
 
+#### Owner-declared readers
+
+Several systems can share one connection, and one system can send through
+several connections. A conversation belongs to its **owner**: the sender name
+(`sender`) of the message that started it. The owner never changes. A reader
+declares the owners it answers for and hears the whole account.
+
+`POST /v2/agent/changes?after=<rev>&session=<session>&limit=<n>&focus=1`
+
+`POST /v2/agent/delivery-baseline?session=<session>&limit=<n>`
+
+Both take the same query parameters, headers (`Harklight-Ack2`,
+`Harklight-Features`, `Harklight-Continuation`, `Last-Event-ID`,
+`Accept: text/event-stream`) and response shapes as the `GET` routes above,
+and a JSON body:
+
+```json
+{ "owner": ["Tightbeam", "Claude Code", "app:example/*"], "filter_owner": [], "page": "<token>" }
+```
+
+`page` is the baseline's `next_page` token, sent in the body (never the URL)
+on every page after the first. It holds one bound for each current
+connection of the account; in the body, its size is never refused.
+
+- `owner` lists the owners this reader answers for. `filter_owner` limits what
+  it hears; absent or empty, it hears every owner. Both are optional arrays of
+  non-empty strings. An entry ending in `*` matches owners that start with the
+  rest; any other entry matches exactly. Names may contain commas or any other
+  character, so each name is its own array element. Lists of any length are
+  accepted; the body carries what a header or URL would not.
+- The reader hears changes from every connection of the account, in one
+  account-wide order. `rev`, the SSE `id`, the baseline `rev` and each row's
+  `data.rev` are account positions, not the connection positions of the `GET`
+  routes. Every baseline row carries the baseline's `rev`, in `rev` and in
+  `data.rev`. Item and receipt responses, and the person's own reads, carry the
+  conversation's connection revision instead; do not order or deduplicate
+  account rows against them. Keep a separate checkpoint for each declaration
+  and never mix the two.
+- Each change carries `owner`, the conversation's owner, and `owned`: true
+  when it matches an `owner` entry. JSON batches and baseline pages carry them
+  beside `kind`, `rev` and `data`; an SSE event carries them in its `data`.
+- Only an owned change is acknowledged: Delivered, the receiving-capability
+  snapshot, first-serve provenance and the baseline attempt are recorded for
+  it, under the conversation's own connection, exactly as that connection's
+  own reader would record them. The same owner gets the same result from any
+  connection. Every other change is an observation: nothing is recorded, and
+  the turn stays pending for its owner. A page's acknowledgements across
+  connections are recorded together. A conversation whose connection has been
+  removed is never owned, and the baseline does not serve its turns.
+- The baseline prepares an account position and a bound for every current
+  connection of the account. Its pages hold every pending turn the reader hears, owned or
+  not, each connection's turns in their original order. A baseline row carries
+  `rev` equal to the baseline's `rev`. The token is bound to the session, the
+  receiving capability and both lists; send the same body with every page.
+- A turn that was only observed, or filtered out, stays pending. A later
+  baseline whose declaration owns it serves and acknowledges it. The live feed
+  does not serve it again.
+- Overlapping declarations each acknowledge what they match.
+- Handoff receipts (`.../entries/{entry_id}/receipt`, `.../receipt`) and
+  `listener-received` are accepted from any connection of the account, for a
+  conversation whose connection is still current, and are recorded for that
+  connection.
+- The listening indicator follows the owner. A declared reader shows
+  listening on the conversations it owns, whichever connection it reads
+  through, and sets nothing on conversations it does not own; a reader that
+  owns nothing sets no listening state.
+- A reader without a declaration keeps using the `GET` routes and behaves as
+  before: it hears and acknowledges its own connection's conversations.
+- Shared and group conversations join the account feed by the same rule when
+  the reader sends the shared capability (`Harklight-Features`): the owner is
+  the sender that started the shared message; every declared reader hears
+  them; only an owner acknowledges them. A shared baseline returns
+  `shared_events` and a `continuation` for the declared feed, as on the `GET`
+  routes.
+- A Server without these routes answers `404 not_found`. Agent CLI `read` and
+  `listen` declare with repeatable `--owner` and `--filter-owner`.
+- Upgrading a Server keeps every stored Delivered mark, receipt and pending
+  turn. Owners are the senders already recorded with each message. The
+  account feed starts at the upgrade; a declared reader with no checkpoint
+  starts from the baseline, which covers earlier pending work. If an older
+  Server runs on the store in between (a rollback), the next upgraded start
+  expires every declared checkpoint, so readers take a new baseline instead
+  of missing what the older Server wrote.
+
 #### Receiving capability
 
 An Agent may send `Harklight-Ack2: true` or `Harklight-Ack2: false` on the
@@ -2210,7 +2450,7 @@ below identifies a structured result.
     "revision": 1,
     "message": { "title": "Choose a value", "created_at": 1720000000000 },
     "files": [],
-    "seen": false,
+    "acknowledged": false,
     "terminal": {
       "state": "answered",
       "at_ms": 1720000001000,

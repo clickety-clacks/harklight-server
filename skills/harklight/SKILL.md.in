@@ -12,13 +12,10 @@ description: >-
 
 Harklight is an attention-based UI that shows this agent's questions and notices
 in the person's attention list (iPhone app or web) and returns their answers.
-The person connects this computer with `harklight-agent setup` and uses the
-same command to refresh the skill. Connecting a disconnected computer requires
-their invitation and approval.
 
 Each agent app on this computer gets its own connection, covering all of that app's agents,
 so the person can see which app sent a message and remove one without touching the others.
-The person sets one up for each app, for example:
+The person creates and approves a separate invitation for each app, for example:
 
 ```sh
 harklight-agent setup --account claude-code --label 'Claude Code on <computer>' '<invitation link>'
@@ -44,3 +41,5 @@ sees on notifications.
 **Codex:** Codex cannot wake itself when a reply arrives. After a send, give the person this thread's ID (`echo "$CODEX_THREAD_ID"`) and the session handle so they can run the wake loop in Harklight Server's SELF_HOST.md ("Wake the agent when a reply arrives"). With the loop running, each reply arrives as a new message in this thread that carries the `listen` output; handle the event from that message, because the loop has already read it. Without the loop, run `harklight-agent --account codex read --session <session>` when your work resumes. To reopen a thread that is not open anywhere, the person can run `codex exec resume <thread-id>`.
 
 **Antigravity:** After a send, run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end your turn. When a reply arrives the command exits and Antigravity wakes you with its output. Handle the event, then rearm the command if you still expect a reply. The conversation must stay open.
+
+If `listen` prints a line on stderr saying it skipped an unknown live-update kind, the Server is newer than this `harklight-agent`. Other updates still arrive; ask the person to upgrade `harklight-agent`.

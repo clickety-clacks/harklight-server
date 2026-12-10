@@ -42,7 +42,7 @@ defmodule AttentionServer.DashboardView do
 
   @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
 
-  @connections_intro "You set up one connection for each way your agents reach Harklight: one for Tightbeam (covering all its agents), one for agents you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 2 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
+  @connections_intro "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
 
   @kinds %{
     "device" => {"Device", "phone"},
@@ -90,7 +90,7 @@ defmodule AttentionServer.DashboardView do
           |> Enum.with_index(1)
           |> Enum.map_join(fn {device, index} -> device_row(device, index, person_name, open_rename) end)
 
-        ~s(<section class="card" aria-labelledby="list-heading"><div class="card-h"><h2 id="list-heading">Devices and connections</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>)
+        ~s(<section class="card" aria-labelledby="list-heading"><div class="card-h"><h2 id="list-heading">Connections</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>)
       end
 
     empty? = devices == [] and waiting == []
@@ -292,7 +292,7 @@ defmodule AttentionServer.DashboardView do
   # "Added today", "Added yesterday", "Added Dec 2" or "Added Dec 2, 2025", in UTC.
   defp added(ms) when is_integer(ms) and ms > 0 do
     day = ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
-    today = Date.utc_today()
+    today = AttentionServer.Clock.now_ms() |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
 
     text =
       cond do

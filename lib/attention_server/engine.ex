@@ -23,6 +23,7 @@ defmodule AttentionServer.Engine do
     JSON,
     LargeData,
     Message,
+    ProgressReminders,
     RouteBIndex,
     SenderNames,
     SharedMessages,
@@ -36,6 +37,10 @@ defmodule AttentionServer.Engine do
   @pending_types ~w(resync ack push_register push_remove push_status)
   @push_claim_timeout_ms 30_000
   @push_window_ms 300_000
+  # Queued Seen badge work's counts from before the Seen, as
+  # `{unresolved, unseen}`. A string key, so the stored binding holds no atom
+  # an older Server lacks.
+  @badge_before "pending_badge_before"
   @maintainer_scopes MapSet.new(~w(devices senders view_items configure))
 
   defstruct touched_keys: nil,
@@ -69,6 +74,7 @@ defmodule AttentionServer.Engine do
             conversation_highs: %{},
             conversation_events: %{},
             chat_read_positions: %{},
+            viewed_revisions: %{},
             reply_group_history: %{},
             conversation_cursors: %{},
             conversation_opened: MapSet.new(),
@@ -150,7 +156,8 @@ defmodule AttentionServer.Engine do
           cond do
             binding.pending_high > 0 -> :request
             binding.pending_conversation_high > 0 -> :conversation
-            true -> :shared
+            SharedPush.pending?(binding) -> :shared
+            true -> :badge
           end
 
         gathered =
@@ -186,6 +193,7 @@ defmodule AttentionServer.Engine do
               get_in(next.conversation_events, [{person, conversation_high}, :key])
 
             {_, _, :shared} -> nil
+            {_, _, :badge} -> nil
           end
 
         claim = %{
@@ -204,13 +212,37 @@ defmodule AttentionServer.Engine do
               :request -> binding.pending_conversation_high > 0 or SharedPush.pending?(binding)
               :conversation -> SharedPush.pending?(binding)
               :shared -> false
+              :badge -> false
             end,
           presentation: presentation,
           locator: push_locator(next, item_key, person, device, binding.binding_id, chat),
-          badge: binding_badge(next, person, binding),
+          # The Seen badge work this claim carries: every claim carries the
+          # current badge, so an accepted one settles it.
+          badge_work: Map.get(binding, :pending_badge),
           registered_at: binding.registered_at,
           claim_id: claim_id
         }
+
+        claim = put_badge(claim, badge_counts(next, person, binding))
+
+        # A badge-only claim also carries the badge from before the Seen that
+        # queued it, so the dispatcher can drop it when the badge the binding
+        # is sent would not change.
+        claim =
+          case {stream, Map.get(binding, @badge_before)} do
+            {:badge, {unresolved, unseen}} ->
+              Map.put(claim, :badge_before, put_badge(%{}, %{unresolved: unresolved, unseen: unseen}))
+
+            _ ->
+              claim
+          end
+
+        # Pushes are shaped for the API version the registering build declared.
+        claim =
+          case Map.get(binding, "api_version") do
+            nil -> claim
+            api_version -> Map.put(claim, :api_version, api_version)
+          end
 
         claim =
           if gathered != [] and
@@ -284,13 +316,19 @@ defmodule AttentionServer.Engine do
             next_at: nil
         }
 
-        claimed = if stream == :shared, do: Map.put(claimed, :claim_shared, true), else: claimed
+        claimed =
+          case stream do
+            :shared -> Map.put(claimed, :claim_shared, true)
+            :badge -> Map.put(claimed, :claim_badge, true)
+            _ -> claimed
+          end
         {:ok, put_row(next, :push_bindings, key, claimed), claim}
     end
   end
 
   def push_pending?(binding) do
-    binding.pending_high > 0 or binding.pending_conversation_high > 0 or SharedPush.pending?(binding)
+    binding.pending_high > 0 or binding.pending_conversation_high > 0 or SharedPush.pending?(binding) or
+      Map.has_key?(binding, :pending_badge)
   end
 
   def refresh_push_claim(engine, claim, shared?, groups?) do
@@ -312,7 +350,7 @@ defmodule AttentionServer.Engine do
             if work == %{}, do: :skip, else: {:ok, shared_push_claim(engine, binding, %{claim | shared_work: work})}
 
           true ->
-            {:ok, %{claim | badge: binding_badge(engine, claim.person, binding)}}
+            {:ok, put_badge(claim, badge_counts(engine, claim.person, binding))}
         end
 
       _ ->
@@ -324,7 +362,8 @@ defmodule AttentionServer.Engine do
     base =
       claim
       |> Map.drop([:alert, :expanded, :preserve_alert_title])
-      |> Map.merge(%{presentation: :background, locator: nil, badge: binding_badge(engine, claim.person, binding)})
+      |> Map.merge(%{presentation: :background, locator: nil})
+      |> put_badge(badge_counts(engine, claim.person, binding))
 
     case SharedPush.target(engine, claim.person, binding, claim.shared_work) do
       nil ->
@@ -383,6 +422,11 @@ defmodule AttentionServer.Engine do
           true -> semantic
         end
 
+      semantic =
+        if is_binary(frame[:api_version]),
+          do: Map.put(semantic, "api_version", frame[:api_version]),
+          else: semantic
+
       case receipt(engine, person, device, frame["op_id"], semantic) do
         {:duplicate, reply} ->
           {:ok, engine, Map.put(reply, "profile_id", frame["profile_id"])}
@@ -408,7 +452,7 @@ defmodule AttentionServer.Engine do
         failure("stale_push_binding")
 
       true ->
-        now_ms = System.system_time(:millisecond)
+        now_ms = AttentionServer.Clock.now_ms()
         high = Map.fetch!(engine.persons, person)
         acknowledged = Map.get(engine.cursors, key, 0)
         pending_high = if high > acknowledged, do: high, else: 0
@@ -490,6 +534,19 @@ defmodule AttentionServer.Engine do
             |> Map.delete(:groups)
             |> SharedPush.retain_named(engine)
           end
+
+        # A registering app sets its own badge, so queued Seen badge work is
+        # dropped.
+        binding = drop_badge_work(binding)
+
+        # The API version the registering build declared, kept so its pushes
+        # are shaped for it. Absent means none was declared. A string key, so
+        # the stored binding holds no atom an older Server lacks and earlier
+        # Servers can still open the store.
+        binding =
+          if is_binary(frame[:api_version]),
+            do: Map.put(binding, "api_version", frame[:api_version]),
+            else: Map.delete(binding, "api_version")
 
         reply = %{
           "revision" => revision,
@@ -653,11 +710,12 @@ defmodule AttentionServer.Engine do
 
   defp clear_push_claim(binding) do
     binding = %{binding | claim_id: nil, claim_high: nil, claim_conversation_high: nil, claim_at: nil}
-    Map.delete(binding, :claim_shared)
+    Map.drop(binding, [:claim_shared, :claim_badge])
   end
 
-  defp finish_push_binding(binding, %{stream: :shared} = claim, %{state: "suppressed"}, now_ms),
-    do: complete_push(binding, claim, now_ms)
+  defp finish_push_binding(binding, %{stream: stream} = claim, %{state: "suppressed"}, now_ms)
+       when stream in [:shared, :badge],
+       do: complete_push(binding, claim, now_ms)
 
   defp finish_push_binding(binding, _claim, %{state: "suppressed"}, now_ms),
     do: clear_push_claim(%{binding | state: "waiting_retry", next_at: now_ms})
@@ -685,7 +743,7 @@ defmodule AttentionServer.Engine do
         invalidated_at = Map.get(outcome, :invalidated_at_ms)
 
         if is_integer(invalidated_at) and invalidated_at >= binding.registered_at do
-          base = Map.delete(base, :pending_shared)
+          base = base |> Map.delete(:pending_shared) |> drop_badge_work()
           clear_push_claim(%{
             base
             | active: false,
@@ -701,7 +759,7 @@ defmodule AttentionServer.Engine do
         end
 
       "expired" ->
-        base = Map.delete(base, :pending_shared)
+        base = base |> Map.delete(:pending_shared) |> drop_badge_work()
         clear_push_claim(%{
           base
           | state: "expired",
@@ -731,6 +789,13 @@ defmodule AttentionServer.Engine do
                       pending_conversation_high:
                         if(binding.pending_conversation_high <= claim.conversation_high,
                            do: 0, else: binding.pending_conversation_high)}
+        :badge -> binding
+      end
+
+    binding =
+      case Map.get(claim, :badge_work) do
+        nil -> binding
+        work -> if Map.get(binding, :pending_badge) == work, do: drop_badge_work(binding), else: binding
       end
 
     if push_pending?(binding) do
@@ -952,11 +1017,23 @@ defmodule AttentionServer.Engine do
     end)
   end
 
+  # A connector grant is an agent connection too. Like an agent enrollment it
+  # stays counted after revocation. It is read here rather than stored, so
+  # accounts connected before this change need no backfill.
   def hosted_agent_connected(%__MODULE__{} = engine, person) do
     case hosted_account(engine, person) do
-      account when is_map(account) -> {:ok, Map.get(account, :agent_connected)}
-      nil -> {:error, :unknown_person}
+      account when is_map(account) ->
+        if connector_granted?(engine, person),
+          do: {:ok, true},
+          else: {:ok, Map.get(account, :agent_connected)}
+
+      nil ->
+        {:error, :unknown_person}
     end
+  end
+
+  defp connector_granted?(engine, person) do
+    Enum.any?(engine.connector_grants, fn {_id, grant} -> match?(%{person: ^person}, grant) end)
   end
 
   defp record_agent_enrollment(engine, _person, "device"), do: engine
@@ -1235,7 +1312,7 @@ defmodule AttentionServer.Engine do
       respond_grants: respond,
       revoked: revoked,
       action: action,
-      at_ms: System.system_time(:millisecond)
+      at_ms: AttentionServer.Clock.now_ms()
     }
   end
 
@@ -2081,7 +2158,7 @@ defmodule AttentionServer.Engine do
     Inactive/unknown keys are refused before parsing, as TLS admission would do.
     """
     def request_line(%__MODULE__{} = engine, key, raw) do
-      request_line(engine, key, raw, System.system_time(:millisecond))
+      request_line(engine, key, raw, AttentionServer.Clock.now_ms())
     end
 
     def request_line(%__MODULE__{} = engine, key, raw, request_at) when is_integer(request_at) do
@@ -2676,7 +2753,7 @@ defmodule AttentionServer.Engine do
     |> Map.merge(%{
       "kind" => "delivery_ack",
       "stage" => stage,
-      "at_ms" => System.system_time(:millisecond),
+      "at_ms" => AttentionServer.Clock.now_ms(),
       "acknowledger" => acknowledger
     })
   end
@@ -3192,7 +3269,7 @@ defmodule AttentionServer.Engine do
                   "target" => target,
                   "state" => Atom.to_string(state),
                   "enrollment_revision" => revision,
-                  "observed_at" => DateTime.utc_now() |> DateTime.to_iso8601()
+                  "observed_at" => DateTime.utc_now() |> DateTime.add(AttentionServer.Clock.offset_ms(), :millisecond) |> DateTime.to_iso8601()
                 }
 
                 {:ok, engine, %{"proof" => proof}}
@@ -3634,7 +3711,7 @@ defmodule AttentionServer.Engine do
              do: :ok,
              else: {:error, "files"}
            ) do
-      accepted_at = Map.get(principal, :request_at, System.system_time(:millisecond))
+      accepted_at = Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
       {message, field_warnings} = Message.normalize_optional_fields(original_message, accepted_at)
 
       semantic =
@@ -3757,6 +3834,8 @@ defmodule AttentionServer.Engine do
           if frame[:agent_api_v2] == true,
             do: Map.put(record, :agent_api_v2, true),
             else: record
+
+        record = ProgressReminders.put_update(record, frame[:progress_due], accepted_at)
 
         fields =
           if record.session_handle,
@@ -3997,7 +4076,7 @@ defmodule AttentionServer.Engine do
                 semantic,
                 frame,
                 answer?,
-                Map.get(principal, :request_at, System.system_time(:millisecond))
+                Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
               )
 
             {:error, current} ->
@@ -4130,6 +4209,7 @@ defmodule AttentionServer.Engine do
           _, acc -> acc
         end)
       |> put_selections(frame["answer_selections"])
+      |> put_answer_groups(frame["answer_groups"])
     else
       terminal
     end
@@ -4141,6 +4221,13 @@ defmodule AttentionServer.Engine do
     do: Map.put(terminal, "selections", selections)
 
   defp put_selections(terminal, _selections), do: terminal
+
+  # A grouped answer's per-group outcomes (docs/grouped-choices.md), also under
+  # a string key.
+  defp put_answer_groups(terminal, groups) when is_list(groups),
+    do: Map.put(terminal, "answer_groups", groups)
+
+  defp put_answer_groups(terminal, _groups), do: terminal
 
   defp answer_no_comment(engine, principal, request_id, request_revision),
     do: answer_no_comment(engine, principal, request_id, request_revision, nil)
@@ -4169,7 +4256,7 @@ defmodule AttentionServer.Engine do
                 key,
                 record,
                 op_id,
-                Map.get(principal, :request_at, System.system_time(:millisecond))
+                Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
               )
 
             {:duplicate, reply} -> {:ok, engine, reply}
@@ -4775,7 +4862,7 @@ defmodule AttentionServer.Engine do
             semantic,
             files,
             uploaded,
-            Map.get(principal, :request_at, System.system_time(:millisecond))
+            Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
           )
       end
     else
@@ -4860,6 +4947,8 @@ defmodule AttentionServer.Engine do
                           BounceDecision.progress_changed?(record.message, message)),
                     do: Map.delete(updated, :progress_dismissed_revision),
                     else: updated
+
+                updated = ProgressReminders.put_update(updated, frame[:progress_due], accepted_at)
 
                 entry =
                   %{
@@ -5086,7 +5175,7 @@ defmodule AttentionServer.Engine do
             principal,
             frame,
             semantic,
-            Map.get(principal, :request_at, System.system_time(:millisecond))
+            Map.get(principal, :request_at, AttentionServer.Clock.now_ms())
           )
       end
     else
@@ -5400,7 +5489,7 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  @answer_paths ~w(result comment choice)
+  @answer_paths ~w(result comment choice groups)
 
   defp valid_terminal_fields(frame, true) do
     cond do
@@ -5414,6 +5503,10 @@ defmodule AttentionServer.Engine do
       Map.has_key?(frame, "answer_selections") and
           not (is_list(frame["answer_selections"]) and frame["answer_path"] == "result") ->
         {:error, "answer_selections"}
+
+      Map.has_key?(frame, "answer_groups") != (frame["answer_path"] == "groups") or
+          (Map.has_key?(frame, "answer_groups") and not is_list(frame["answer_groups"])) ->
+        {:error, "answer_groups"}
 
       true -> :ok
     end
@@ -5443,7 +5536,7 @@ defmodule AttentionServer.Engine do
       "message_id" => frame["message_id"],
       "answer" => frame["answer"]
     }
-    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note answer_selections)))
+    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note answer_selections answer_groups)))
   end
 
   def terminal_semantic(frame, false) do
@@ -5566,7 +5659,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp queue_push_hint(engine, person, high, delivery \\ nil) do
-    now_ms = if delivery, do: delivery.accepted_at, else: System.system_time(:millisecond)
+    now_ms = if delivery, do: delivery.accepted_at, else: AttentionServer.Clock.now_ms()
 
     immediate? =
       not is_nil(delivery) and alerts?(engine, person, delivery) and
@@ -5619,7 +5712,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp queue_conversation_hint(engine, person, high) do
-    now_ms = System.system_time(:millisecond)
+    now_ms = AttentionServer.Clock.now_ms()
 
     bindings =
       Map.new(engine.push_bindings, fn
@@ -5725,23 +5818,120 @@ defmodule AttentionServer.Engine do
     end)
   end
 
-  defp binding_badge(engine, person, binding) do
-    individual = inbox_badge(engine, person)
+  # Both badge numbers for one of the person's push bindings: `unresolved`,
+  # the open (not settled, not fully bounced) items that are not Progress, and
+  # `unseen`, those of them whose current request revision the person has not
+  # seen. A binding that receives shared messages adds their badge count to
+  # both.
+  defp badge_counts(engine, person, binding) do
+    {open, unseen} = inbox_badges(engine, person)
 
-    if Map.get(binding, :shared_messages, false),
-      do: individual + SharedMessages.badge_count(engine, person, %{groups?: Map.get(binding, :groups, false)}),
-      else: individual
+    shared =
+      if Map.get(binding, :shared_messages, false),
+        do: SharedMessages.badge_count(engine, person, %{groups?: Map.get(binding, :groups, false)}),
+        else: 0
+
+    %{unresolved: open + shared, unseen: unseen + shared}
   end
 
-  # The recipient's active Inbox count excludes settled and full-bounced items.
-  defp inbox_badge(engine, person) do
-    Enum.count(engine.messages, fn
-      {{^person, _sender, _id}, %{message: message} = record} ->
-        BounceDecision.inbox_open?(record) and not Message.progress_message?(message)
+  # A push carries the unseen count as its badge, and both counts so that the
+  # push dispatcher can shape it for its binding.
+  defp put_badge(claim, counts), do: Map.merge(claim, %{badge: counts.unseen, badge_counts: counts})
 
-      _ ->
-        false
+  # Drops queued Seen badge work with its counts from before the Seen.
+  defp drop_badge_work(binding), do: Map.drop(binding, [:pending_badge, @badge_before])
+
+  defp inbox_badges(engine, person) do
+    engine
+    |> open_items(person)
+    |> Enum.reduce({0, 0}, fn {key, record}, {open, unseen} ->
+      cond do
+        not badge_counted?(record) -> {open, unseen}
+        viewed?(engine, key, record) -> {open + 1, unseen}
+        true -> {open + 1, unseen + 1}
+      end
     end)
+  end
+
+  # The person's open items, from the open-item index where the store keeps
+  # it.
+  defp open_items(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
+       when is_map(ids) do
+    for {_order, key} <- RouteBIndex.pending_messages(index, person),
+        %{} = record <- [Map.get(engine.messages, key)],
+        do: {key, record}
+  end
+
+  defp open_items(engine, person) do
+    for {{^person, _sender, _id} = key, record} <- engine.messages,
+        BounceDecision.inbox_open?(record),
+        do: {key, record}
+  end
+
+  defp badge_counted?(%{message: message} = record),
+    do: BounceDecision.inbox_open?(record) and not Message.progress_message?(message)
+
+  defp badge_counted?(_record), do: false
+
+  @doc """
+  Whether the item counts as unseen (`Counts.unseen`, docs/progress-seen.md
+  "Badges and counts"): open, not Progress, and its current request revision
+  not seen.
+  """
+  def unseen?(%__MODULE__{} = engine, key, record),
+    do: badge_counted?(record) and not viewed?(engine, key, record)
+
+  @doc "The person's own items that count as unseen (`Counts.unseen` without shared items)."
+  def unseen_count(%__MODULE__{} = engine, person),
+    do: engine |> inbox_badges(person) |> elem(1)
+
+  @doc """
+  Whether the person has seen (viewed) the item's current request revision
+  (docs/progress-seen.md "Seen").
+  """
+  def viewed?(%__MODULE__{} = engine, key, record),
+    do: Map.get(engine.viewed_revisions, key) == Map.get(record, :revision, 1)
+
+  @doc """
+  Records that the person has seen the item's current request revision. When
+  this lowers the person's unseen count, each of their active push bindings is
+  queued a badge-only push carrying the counts from before it; the push
+  dispatcher drops one whose badge number would not change.
+  """
+  def put_viewed(%__MODULE__{} = engine, {person, _sender, _id} = key, revision, now_ms) do
+    record = Map.fetch!(engine.messages, key)
+    lowered? = badge_counted?(record) and not viewed?(engine, key, record)
+    next = put_row(engine, :viewed_revisions, key, revision)
+
+    if lowered? and viewed?(next, key, record),
+      do: queue_viewed_badges(engine, next, person, now_ms),
+      else: next
+  end
+
+  defp queue_viewed_badges(before, engine, person, now_ms) do
+    work = uuid_v4()
+
+    Enum.reduce(engine.push_bindings, engine, fn
+      {{^person, _device} = key, %{active: true} = binding}, next ->
+        %{unresolved: unresolved, unseen: unseen} = badge_counts(before, person, binding)
+        put_row(next, :push_bindings, key, queue_badge(binding, work, {unresolved, unseen}, now_ms))
+
+      _, next ->
+        next
+    end)
+  end
+
+  # As SharedPush queues shared badge work: a binding mid-send keeps its
+  # claim and sends again as soon as it completes; a blocked one stays blocked.
+  defp queue_badge(binding, work, before, now_ms) do
+    binding = binding |> Map.put(:pending_badge, work) |> Map.put(@badge_before, before)
+
+    case binding.state do
+      "sending" -> %{binding | next_at: binding.next_at || now_ms}
+      "blocked_configuration" -> binding
+      _ -> %{binding | state: "queued", next_at: binding.next_at || now_ms,
+                       deadline_at: binding.deadline_at || now_ms}
+    end
   end
 
   defp grouped_push_alert(gathered) do

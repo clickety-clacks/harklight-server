@@ -75,7 +75,7 @@ defmodule AttentionServer.JevClient do
 
   def valid_model?(_), do: false
 
-  def compose(items, endpoint, model, now \\ System.system_time(:millisecond))
+  def compose(items, endpoint, model, now \\ AttentionServer.Clock.now_ms())
 
   def compose(items, endpoint, model, now)
       when is_list(items) and is_binary(endpoint) and is_binary(model) do

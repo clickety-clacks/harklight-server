@@ -1231,8 +1231,8 @@ defmodule AttentionServer.HostedAccountTest do
       assert {200, %{"item_id" => ^id, "created" => false}} = post(port, path, linked_notice)
       assert relay_engine(restarted).persons[alice] == 1
 
-      assert {:ok, 200, %{"item" => %{"seen" => true}}, false} =
-               ClientAPI.Writes.seen(restarted, "alice-reader", id, relay_op(303))
+      assert {:ok, 200, %{"item" => %{"acknowledged" => true}}, false} =
+               ClientAPI.Writes.acknowledge(restarted, "alice-reader", id, relay_op(303))
 
       assert {200, %{"item_id" => ^id, "created" => false}} = post(port, path, linked_notice)
       assert {200, %{"created" => true}} = post(port, "/persons/#{bob}/notices", notice)
