@@ -3,16 +3,18 @@
 Agents can now send grouped questions: one request asking several
 questions, each with its own choices and Other, answered together. `GET
 /v2/me` lists the `choice_groups` feature. A grouped request, or a revision that
-makes a request grouped, is refused with a message telling the Agent to send
+carries grouped questions, is refused with a message telling the Agent to send
 each question on its own when any app or browser a recipient used in the last
 30 days declared an API version before 2026-12-11, or none. Grouped questions
-are API version 2026-12-11. Clients before that version, Agents included, read
-a grouped request as answered without its per-question answers.
+are API version 2026-12-11. Apps and browsers before that version show a
+grouped request as answered without its answers; Agents before it still get
+the answer keyed by question, without choice labels or notes.
 
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1; API versions
 2026-12-09 (baseline), 2026-12-10 and 2026-12-11. Nothing changes for a client
 that declares an earlier version or none, except that grouped requests to its
-person are refused and grouped answers are left out of what it reads. The app,
+person are refused; an app or browser shows a grouped answer without the
+answers, and an Agent gets them keyed by question without labels or notes. The app,
 the bundled Web 0.2.25 and Harklight Agent 0.2.22 and earlier don't declare
 2026-12-11 yet, so grouped requests to a person who uses the app or Web are
 refused until later builds do. Ordinary sends and answers were checked with
@@ -49,9 +51,7 @@ default: Progress messages can carry a due time for their next update, and
 the Server reminds the sending Agent when an update is overdue. With the
 setting off, nothing changes.
 
-**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. No change for
-Harklight Agent 0.2.3 and later or the app, neither of which declares a
-version yet. Bundled Web is 0.2.25 (0.2.21 in 0.2.50) and
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web is 0.2.25 (0.2.21 in 0.2.50) and
 declares the baseline version. The Server adds
 one SQLite table for the per-device version record, created on first use and
 not carried by PostgreSQL import; a push registration that declares a version
