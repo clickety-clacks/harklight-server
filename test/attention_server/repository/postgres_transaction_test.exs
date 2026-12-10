@@ -4,6 +4,29 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
     alias AttentionServer.Repository.Postgres.{Attributes, Jobs, Operations, Pool, Repo, Transaction}
 
+    defp assert_auth_log(cause, fun) do
+      ref = make_ref()
+      log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {ref, fun.()}) end)
+      assert_receive {^ref, result}
+      lines =
+        log
+        |> String.split("\n")
+        |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+
+      if cause do
+        assert [line] = lines
+        assert line =~ "cause=#{cause} outcome=unauthorized"
+        if match?(%Plug.Conn{}, result) do
+          assert line =~ "request_id=#{result.assigns.client_api_request_id}"
+        end
+      else
+        assert lines == []
+      end
+      refute log =~ "Bearer "
+      refute log =~ "fixture-cookie"
+      result
+    end
+
     defmodule LargeTextTransportFixture do
       alias AttentionServer.ClientAPI.{Auth, Errors, Projection}
       alias AttentionServer.Repository.RecipientItems
@@ -3956,7 +3979,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       path = Path.join(dir, "certificates.sqlite3")
       flags_path = Path.join(dir, "feature-flags.json")
       File.write!(flags_path, ~s({"priority_level_editing":true}))
-      opts = [store_path: path, agent_fixture_mode: true, feature_flags_path: flags_path, upload_cap: 2048]
+      opts = [store_path: path, agent_fixture_mode: true, feature_flags_path: flags_path, upload_cap: 2048,
+        dashboard_origin: "https://example.test"]
       relay = start_supervised!({Relay, opts})
       assert :ok = Relay.setup_person(relay, person)
       assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
@@ -4009,9 +4033,29 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
           assert Auth.device(conn, {:postgres, mode}) == actual
 
-          old = Router.call(conn, current)
-          new = Router.call(conn, postgres)
+          cause = if name == "unknown", do: :not_enrolled_or_revoked, else: :certificate_disabled_by_migration
+          old = assert_auth_log(if(kind == :denied, do: cause), fn -> Router.call(conn, current) end)
+          log = ExUnit.CaptureLog.capture_log(fn ->
+            new = Router.call(conn, postgres)
+            send(self(), {:certificate_response, new})
+          end)
+          assert_receive {:certificate_response, new}
           assert old.status == new.status
+
+          lines =
+            log
+            |> String.split("\n")
+            |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+
+          if kind == :denied do
+            assert [line] = lines
+            assert line =~ "cause=#{cause} outcome=unauthorized"
+            assert line =~ "device_key_fingerprint=#{String.slice(key, 0, 12)}"
+            assert line =~ "request_id=#{new.assigns.client_api_request_id}"
+            refute line =~ key
+          else
+            assert lines == []
+          end
 
           if new.status == 200 do
             assert {:ok, expected} = JSON.decode_line(old.resp_body <> "\n")
@@ -4045,6 +4089,13 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok = Sqlite3.close(db)
       relay = start_supervised!({Relay, opts})
       check.(relay, :self_hosted, [{"b1", :denied}])
+      {_, legacy_conn} = credentials["a1"]
+      grant_request = %{legacy_conn | method: "POST", path_info: ["v2", "auth", "migration-grants"],
+        request_path: "/v2/auth/migration-grants"}
+      assert %{status: 200} = assert_auth_log(nil, fn ->
+        Router.call(grant_request, Router.init(relay: relay, auth: :device))
+      end)
+
       assert :ok = Relay.setup_sender(relay, sender, sender_pattern)
       assert {:ok, _} =
                Transaction.query("INSERT INTO harklight.sender_grants VALUES ($1, $2)", [
@@ -5207,13 +5258,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         assert %{status: 200} = Router.call(conn, router)
 
         settings = Plug.Test.conn(:get, "/v2/settings") |> Plug.Conn.put_req_header("authorization", header)
-        assert %{status: 200, resp_body: body} = response = Router.call(settings, router)
-        assert %{status: 200, resp_body: ^body} = pg_response = Router.call(settings, postgres)
+        assert %{status: 200, resp_body: body} = response =
+          assert_auth_log(nil, fn -> Router.call(settings, router) end)
+        assert %{status: 200, resp_body: ^body} = pg_response =
+          assert_auth_log(nil, fn -> Router.call(settings, postgres) end)
         assert Plug.Conn.get_resp_header(response, "etag") == Plug.Conn.get_resp_header(pg_response, "etag")
 
         both = Plug.Test.put_req_cookie(conn, "__Host-harklight", "fixture-cookie")
-        assert {:error, :unauthorized} = Auth.web(both, nil, relay)
-        assert {:error, :unauthorized} = Auth.web(both, nil, :postgres)
+        assert {:error, :unauthorized} = assert_auth_log(:native_session_invalid, fn -> Auth.web(both, nil, relay) end)
+        assert {:error, :unauthorized} = assert_auth_log(:native_session_invalid, fn -> Auth.web(both, nil, :postgres) end)
+        both_settings = Plug.Test.put_req_cookie(settings, "__Host-harklight", "fixture-cookie")
+        for opts <- [router, postgres] do
+          assert %{status: 401} = assert_auth_log(:native_session_invalid, fn -> Router.call(both_settings, opts) end)
+        end
       end
 
       {pending_header, _, _} = Map.fetch!(requests, pending)
@@ -5223,6 +5280,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert %{status: 403, assigns: %{client_api_error: "forbidden"}} = Router.call(pending_write, router)
 
       {active_header, old_hash, _} = Map.fetch!(requests, active)
+      grant_request = Plug.Test.conn(:post, "/v2/auth/migration-grants")
+        |> Plug.Conn.put_req_header("authorization", active_header)
+      assert %{status: 401} = assert_auth_log(:certificate_required, fn -> Router.call(grant_request, router) end)
+
       old = Plug.Test.conn(:get, "/v2/me") |> Plug.Conn.put_req_header("authorization", active_header)
       assert {:ok, principal} = Auth.web(old, nil, relay)
       assert {:ok, 200, _, false} =
@@ -5260,7 +5321,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                Transaction.query("UPDATE harklight.principals SET revoked = true WHERE key = $1", [active])
       assert {:error, :unauthorized} = Auth.web(old, nil, relay)
       assert {:error, :unauthorized} = Auth.web(old, nil, :postgres)
-      assert %{status: 401} = Router.call(settings, postgres)
+      for opts <- [router, postgres] do
+        assert %{status: 401} = assert_auth_log(:native_session_invalid, fn -> Router.call(settings, opts) end)
+      end
 
       assert {:ok, _} =
                Transaction.query(

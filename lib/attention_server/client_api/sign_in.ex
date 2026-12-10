@@ -4,7 +4,7 @@ defmodule AttentionServer.ClientAPI.SignIn do
   import Plug.Conn
 
   alias AttentionServer.{JSON, Relay}
-  alias AttentionServer.ClientAPI.Errors
+  alias AttentionServer.ClientAPI.{Auth, Errors}
   @behaviour AttentionServer.ClientAPI.Routes
 
   @request_limit 4 * 1024
@@ -22,6 +22,10 @@ defmodule AttentionServer.ClientAPI.SignIn do
 
     case Relay.migration_grant(ctx.relay, ctx.principal) do
       {:ok, grant} -> Errors.send_json(conn, 200, grant)
+      {:error, :unauthorized} ->
+        cause = if ctx.principal.session_id, do: :certificate_required, else: :migration_grant_unauthorized
+        Auth.refused(conn, cause)
+        Errors.send_error(conn, "unauthorized")
       error -> send_failure(conn, error)
     end
   end
@@ -31,6 +35,9 @@ defmodule AttentionServer.ClientAPI.SignIn do
       conn, %{"signature" => signature} when is_binary(signature) ->
         case Relay.finish_migration(ctx.relay, ctx.principal, signature) do
           :ok -> send_resp(conn, 204, "")
+          {:error, :unauthorized} ->
+            Auth.refused(conn, :migration_activation_unauthorized, ctx.principal.key)
+            Errors.send_error(conn, "unauthorized")
           error -> send_failure(conn, error)
         end
 

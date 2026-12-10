@@ -421,6 +421,73 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert stranger.status == 401
   end
 
+  test "device auth refusals log exactly once with a cause and request ID", ctx do
+    opts = Router.init(relay: ctx.relay)
+    unknown = TLSFixtures.certificate_der!(ctx.certs, "unknown")
+    {:ok, key} = AttentionServer.DeviceIdentity.from_certificate(unknown)
+
+    for {certificate, cause} <- [
+          {nil, "no_certificate"},
+          {"not a certificate", "not_device_identity"},
+          {unknown, "not_enrolled_or_revoked"}
+        ] do
+      log = ExUnit.CaptureLog.capture_log(fn ->
+        response =
+          conn(:get, "/v2/inbox")
+          |> put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+          |> Router.call(opts)
+
+        assert response.status == 401
+        [request_id] = get_resp_header(response, "request-id")
+        send(self(), {:request_id, request_id})
+      end)
+
+      assert_receive {:request_id, request_id}
+      lines =
+        log
+        |> String.split("\n")
+        |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+      assert [line] = lines
+      assert line =~ "phase=device_auth cause=#{cause} outcome=unauthorized"
+      assert line =~ "request_id=#{request_id}"
+
+      if certificate == unknown do
+        assert line =~ "device_key_fingerprint=#{String.slice(key, 0, 12)}"
+        refute line =~ key
+      else
+        refute line =~ "device_key_fingerprint="
+      end
+
+      refute log =~ "not a certificate"
+    end
+
+    log = ExUnit.CaptureLog.capture_log(fn ->
+      assert %{status: 200} = file_request(ctx.relay, ctx.der, conn(:get, "/v2/inbox"))
+    end)
+    refute log =~ "operation=client_api_auth"
+  end
+
+  test "invalid native sessions log once without exposing the bearer", ctx do
+    secret = "synthetic-invalid-native-session"
+    opts = Router.init(relay: ctx.relay, auth: {:browser, nil, nil})
+    log = ExUnit.CaptureLog.capture_log(fn ->
+      response =
+        conn(:get, "/v2/inbox")
+        |> put_req_header("authorization", "Bearer " <> secret)
+        |> Router.call(opts)
+      assert response.status == 401
+    end)
+
+    lines =
+      log
+      |> String.split("\n")
+      |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+
+    assert [_] = lines
+    assert log =~ "cause=native_session_invalid outcome=unauthorized"
+    refute log =~ secret
+  end
+
   test "me reports the account, the operator's client features and the published limits", ctx do
     me = Reads.get_me(get("/v2/me"), ctx(ctx))
     assert me.status == 200

@@ -279,6 +279,9 @@ defmodule AttentionServer.Relay do
   def certificate_device_person(server, key),
     do: GenServer.call(server, {:certificate_device_person, key}, :infinity)
 
+  def certificate_device_auth(server, key),
+    do: GenServer.call(server, {:certificate_device_person, key, true}, :infinity)
+
   def migration_grant(server, principal),
     do: GenServer.call(server, {:migration_grant, principal}, :infinity)
 
@@ -1742,7 +1745,10 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp dispatch_call({:certificate_device_person, key}, _from, state) do
+  defp dispatch_call({:certificate_device_person, key}, from, state),
+    do: dispatch_call({:certificate_device_person, key, false}, from, state)
+
+  defp dispatch_call({:certificate_device_person, key, diagnostic?}, _from, state) do
     result =
       case state.store do
         %{auth_schema: nil, engine: engine} ->
@@ -1753,6 +1759,7 @@ defmodule AttentionServer.Relay do
                true <- certificate_device_allowed?(state.deployment_mode, schema, db, engine, person, key) do
             {:ok, person}
           else
+            false when diagnostic? -> {:error, :certificate_disabled_by_migration}
             _ -> {:error, :unauthorized}
           end
       end
