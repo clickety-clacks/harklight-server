@@ -1,9 +1,31 @@
-# Unreleased
+# Harklight Server v0.2.54
 
-The `harklight` skill and the Hosted agent setup guide now give each agent app
-its own named connection, chosen with `--account`, and say not to reuse
-Tightbeam's Harklight folders or connection. The skill lists accounts with
-`harklight-agent accounts`.
+- Self-hosters can set `ATTENTION_SERVER_MIN_IOS_APP_BUILD` to require a
+  minimum iOS build. An app that declares a lower build receives HTTP 426 on
+  client API requests and can still read the minimum from `GET /v2/me`.
+  The setting is unset by default. Push delivery is unchanged.
+- Agent reads of answered requests include `terminal.answer_author`, with
+  `person`, `agent`, or `unknown`. It describes who entered the answer and
+  does not change permissions or approval.
+- The Agent skill documents how to follow focus and open a message or its
+  Chat. Device authentication refusals now log a reason, a short fingerprint
+  and the request ID.
+- Chat entries show the agent's file transfer and use reports. New reports
+  update the entry on connected devices.
+- The Harklight skill and Hosted setup guide explain how each agent app
+  can use its own named connection with `--account`.
+- API version 2026-12-12 introduces separate Seen and Acknowledged semantics.
+  Packaged FORMAT32 Servers enable synced Seen and Progress by default.
+  Set `ATTENTION_SERVER_PROGRESS_SEEN=0` to opt out.
+
+- The package adds offline backup and early restore support for the
+  FORMAT32-to-PostgreSQL migration tooling. PostgreSQL migration stays disabled.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. The Server
+continues to serve API versions 2026-12-09, 2026-12-10 and 2026-12-11, and adds
+2026-12-12. Bundled Web remains 0.2.27. Requests without a valid iOS build
+header are unaffected by the minimum setting. Rolling back to 0.2.53 removes
+the minimum-build and answer-author responses.
 
 # Harklight Server v0.2.53
 
