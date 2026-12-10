@@ -3309,7 +3309,6 @@ defmodule AttentionServer.Store do
       (is_nil(binding.last_attempt_at) or is_integer(binding.last_attempt_at)) and
       valid_push_claim?(state, claim_id, claim_high, claim_conversation_high, claim_at,
         Map.get(binding, :claim_shared, false) or Map.get(binding, :claim_badge, false)) and
-      Map.get(binding, :badge) in [nil, "unviewed"] and
       (not Map.has_key?(binding, :pending_badge) or (active and is_binary(binding.pending_badge))) and
       valid_push_outcome?(Map.get(binding, :last_outcome)) and
       if(active,

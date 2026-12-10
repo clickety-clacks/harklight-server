@@ -3376,7 +3376,7 @@ defmodule AttentionServer.Relay do
   defp client_command_enabled(_state, _command), do: :ok
 
   @doc false
-  def apply_bulk_seen_command(state, key, %{"type" => type} = command)
+  def apply_bulk_acknowledge_command(state, key, %{"type" => type} = command)
       when type in ["message_open", "answer"],
       do: perform_command(state, key, command, %{})
 
@@ -3384,6 +3384,7 @@ defmodule AttentionServer.Relay do
     {next_engine, reply} =
       Command.execute(state.store, key, command, staged_sources, state.clock.())
 
+    next_engine = acknowledged_seen(state, key, command, next_engine)
     next_engine = with_coverage_availability(state, key, next_engine)
     next_engine = initial_delivery_availability(state, key, next_engine, command)
     operation_id = Diagnostics.operation_id(command)
@@ -3401,6 +3402,41 @@ defmodule AttentionServer.Relay do
       app_receipt_capture(state, durable, reply)
     )
   end
+
+  # Acknowledging an item (the flag, or an answer with the Seen action) also
+  # marks it Seen at its current request revision, in the same commit
+  # (docs/progress-seen.md "State").
+  defp acknowledged_seen(state, key, %{"type" => type, "sender_id" => sender, "message_id" => id}, next)
+       when type in ["message_open", "answer"] do
+    old = state.store.engine
+
+    with true <- AttentionServer.ClientAPI.Reads.viewed_available?(state),
+         {:ok, person} <- Engine.authorized_person(next, key),
+         item = {person, sender, id},
+         %{} = record <- Map.get(next.messages, item),
+         false <- acknowledged?(old, item, Map.get(old.messages, item)),
+         true <- acknowledged?(next, item, record),
+         false <- Engine.viewed?(next, item, record) do
+      Engine.put_viewed(next, item, Map.get(record, :revision, 1), state.clock.())
+    else
+      _ -> next
+    end
+  end
+
+  defp acknowledged_seen(_state, _key, _command, next), do: next
+
+  defp acknowledged?(engine, item, %{} = record) do
+    AttentionServer.ClientAPI.Resources.acknowledged?(engine, item, record) or
+      case record do
+        %{terminal: %{state: "answered"} = terminal} ->
+          match?(%{"kind" => "acknowledged"}, AttentionServer.ClientAPI.Resources.answer_outcome(record, terminal))
+
+        _ ->
+          false
+      end
+  end
+
+  defp acknowledged?(_engine, _item, _record), do: false
 
   defp refresh_new_agent_session(
          before,

@@ -1970,7 +1970,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         state = Map.get(store.engine.bounce_revisions, key, %{})
         substantive = Map.get(Map.get(state, :raw_to_substantive, %{}), raw,
           Map.get(state, :current_substantive_revision, raw))
-        seen = AttentionServer.ClientAPI.Resources.seen?(store.engine, key, record)
+        seen = AttentionServer.ClientAPI.Resources.acknowledged?(store.engine, key, record)
         {ImportMessages.id(key, record), person, if(seen, do: substantive),
           %{visible: AttentionServer.BounceDecision.person_visible?(record),
             substantive_revision: substantive, origin_result: Map.get(record, :origin_result)}}

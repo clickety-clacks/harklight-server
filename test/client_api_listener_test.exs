@@ -1819,7 +1819,9 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp schema_defs,
     do: ClientAPISchema.contract_defs(Path.expand("../docs/client-api-v2.md", __DIR__))
 
-  describe "Seen (viewed)" do
+  @split "2026-12-11"
+
+  describe "Seen and Acknowledged (API version 2026-12-11)" do
     @describetag :viewed
 
     setup ctx do
@@ -1865,106 +1867,141 @@ defmodule AttentionServer.ClientAPIListenerTest do
     end
 
     @tag flag: false
-    test "without the flag nothing changes: no field, no feature, routes not found", ctx do
+    test "without the flag the new version renames Acknowledged and nothing else changes", ctx do
       id = send_progress(ctx, viewed_request())
 
       for surface <- [:device, :browser] do
-        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
-        refute Map.has_key?(json(me)["features"], "viewed")
+        assert %{status: 200} = me = split_request(ctx, surface, "GET", "/v2/me")
+        features = json(me)["features"]
+        refute Map.has_key?(features, "seen")
+        refute Map.has_key?(features, "viewed")
+        refute Map.has_key?(features, "bulk_seen")
+        assert Map.get(features, "bulk_acknowledge") == if(surface == :device, do: true)
 
-        assert %{status: 200} = item = progress_request(ctx, surface, "GET", "/v2/items/#{id}")
-        refute Map.has_key?(json(item)["item"], "viewed")
+        assert %{status: 200} = baseline_me = progress_request(ctx, surface, "GET", "/v2/me")
+        assert json(baseline_me)["features"] == baseline_features(features)
 
-        assert %{status: 200} = inbox = progress_request(ctx, surface, "GET", "/v2/inbox")
+        assert %{status: 200} = item = split_request(ctx, surface, "GET", "/v2/items/#{id}")
+        assert %{"acknowledged" => false} = new_item = json(item)["item"]
+        refute Map.has_key?(new_item, "seen")
+
+        assert %{status: 200} = baseline = progress_request(ctx, surface, "GET", "/v2/items/#{id}")
+        assert baseline.body == JSON.encode!(%{json(item) | "item" => baseline_item(new_item)})
+
+        assert %{status: 200} = inbox = split_request(ctx, surface, "GET", "/v2/inbox")
         assert [listed] = json(inbox)["items"]
-        refute Map.has_key?(listed, "viewed")
+        refute Map.has_key?(listed, "seen")
+        assert json(inbox)["counts"] == %{"unresolved" => 1}
 
         assert %{status: 404} = unknown =
-                 viewed_write(ctx, surface, "/v2/items/#{id}/unknown", %{"request_revision" => 1})
+                 seen_write(ctx, surface, "/v2/items/#{id}/unknown", %{"request_revision" => 1})
 
-        for path <- ["/v2/items/#{id}/viewed", "/v2/items/viewed"] do
+        for path <- ["/v2/items/#{id}/seen", "/v2/items/seen", "/v2/items/#{id}/viewed", "/v2/items/viewed"] do
           # Even a malformed body: the route is unknown, as it is today.
-          assert %{status: 404} = refused = viewed_write(ctx, surface, path, %{"x" => 1})
+          assert %{status: 404} = refused = seen_write(ctx, surface, path, %{"x" => 1})
           assert Map.delete(json(refused), "request_id") == Map.delete(json(unknown), "request_id")
         end
       end
 
-      # The badge member is refused as any unknown member is.
+      # The interim badge member is refused as any unknown member is.
       assert %{status: 400} = push =
-               progress_request(ctx, :device, "PUT", "/v2/devices/me/push",
+               split_request(ctx, :device, "PUT", "/v2/devices/me/push",
                  [{"content-type", "application/json"}],
                  JSON.encode!(%{"token" => String.duplicate("ab", 32), "environment" => "sandbox",
                                 "revision" => 1, "badge" => "unviewed"}))
       assert %{"error" => "invalid_field", "field" => "badge"} = json(push)
+
+      # Acknowledge works at both versions, under each version's path.
+      assert %{status: 200} = acknowledged = acknowledge(ctx, :device, id, [{"harklight-api-version", @split}])
+      assert %{"item" => %{"acknowledged" => true} = item} = json(acknowledged)
+      refute Map.has_key?(item, "seen")
+      other = send_progress(ctx, viewed_request())
+      assert %{status: 200} = flagged = acknowledge_baseline(ctx, :device, other)
+      assert %{"item" => %{"seen" => true} = item} = json(flagged)
+      refute Map.has_key?(item, "acknowledged")
     end
 
     for surface <- [:device, :browser] do
       @tag surface: surface
-      test "#{surface} views an item at its revision and the other client converges", ctx do
+      test "#{surface} marks an item Seen at its revision and the other client converges", ctx do
         surface = ctx.surface
         other = if surface == :device, do: :browser, else: :device
-        id = send_progress(ctx, viewed_request())
+        id = send_progress(ctx, seen_request())
         path = "/v2/items/#{id}"
 
         for client <- [:device, :browser] do
-          assert %{status: 200} = me = progress_request(ctx, client, "GET", "/v2/me")
-          assert json(me)["features"]["viewed"] == true
+          assert %{status: 200} = me = split_request(ctx, client, "GET", "/v2/me")
+          assert json(me)["features"]["seen"] == true
+          refute Map.has_key?(json(me)["features"], "viewed")
+          assert %{status: 200} = baseline_me = progress_request(ctx, client, "GET", "/v2/me")
+          assert json(baseline_me)["features"] == baseline_features(json(me)["features"])
         end
 
-        assert %{status: 200} = detail = progress_request(ctx, other, "GET", path)
-        assert %{"item" => %{"request_revision" => 1, "viewed" => false, "seen" => false}} = json(detail)
+        assert %{status: 200} = detail = split_request(ctx, other, "GET", path)
+        assert %{"item" => %{"request_revision" => 1, "seen" => false, "acknowledged" => false}} = json(detail)
+        assert %{status: 200} = inbox = split_request(ctx, other, "GET", "/v2/inbox")
+        assert json(inbox)["counts"] == %{"unresolved" => 1, "unseen" => 1}
 
-        assert %{status: 200} = sent_before =
-                 progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
-        assert %{status: 200} = agent_head = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=0")
-        agent_changes = "/v2/agent/changes?after=#{json(agent_head)["rev"]}"
+        sent_before = agent_reads(ctx, id)
+        agent_changes = agent_feed_after(ctx)
 
         changes = "/v2/changes?after=#{json(detail)["rev"]}"
-        {conn, feed} = open_progress_feed(ctx, other, changes)
+        {conn, feed} = open_progress_feed(ctx, other, changes, [{"harklight-api-version", @split}])
 
-        assert %{status: 200} = viewed = view_item(ctx, surface, id, 1)
-        assert %{"item" => %{"item_id" => ^id, "viewed" => true, "seen" => false} = item} = json(viewed)
+        assert %{status: 200} = seen = mark_seen(ctx, surface, id, 1)
+        assert %{"item" => %{"item_id" => ^id, "seen" => true, "acknowledged" => false} = item} = json(seen)
 
-        # The other client of the same person receives the change.
+        # The other client of the same person receives the change, and the
+        # unseen count moves.
         rev = item["rev"]
         {conn, event} = progress_change_at(conn, feed, rev)
         assert %{event: "item", id: ^rev, data: ^item} = event
         Mint.HTTP.close(conn)
+
         for client <- [other, :second_device] do
-          assert %{status: 200} = batch = progress_request(ctx, client, "GET", changes)
-          assert %{"changes" => [%{"kind" => "item", "data" => ^item}]} = json(batch)
+          assert %{status: 200} = batch = split_request(ctx, client, "GET", changes)
+          assert [%{"kind" => "item", "data" => ^item}, %{"kind" => "counts", "data" => counts}] =
+                   json(batch)["changes"]
+          assert counts == %{"unresolved" => 1, "unseen" => 0}
+
+          # A baseline client gets the same changes, without Seen.
+          assert %{status: 200} = baseline = progress_request(ctx, client, "GET", changes)
+          [item_change, counts_change] = json(batch)["changes"]
+          expected = %{json(batch) | "changes" => [%{item_change | "data" => baseline_item(item)}, counts_change]}
+          assert baseline.body == JSON.encode!(expected)
         end
 
-        # Already viewed: the current item, and no new change.
-        assert %{status: 200} = repeat = view_item(ctx, other, id, 1)
+        # Already seen: the current item, and no new change.
+        assert %{status: 200} = repeat = mark_seen(ctx, other, id, 1)
         assert json(repeat)["item"] == item
         assert %{status: 200} = after_repeat =
-                 progress_request(ctx, other, "GET", "/v2/changes?after=#{rev}")
+                 split_request(ctx, other, "GET", "/v2/changes?after=#{json(seen)["rev"]}")
         assert json(after_repeat)["changes"] == []
 
-        # Agents never observe it, and Acknowledged is unchanged.
-        assert %{status: 200} = sent_after =
-                 progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
-        assert json(sent_after) == json(sent_before)
-        assert json(sent_after)["message"]["seen"] == false
-        refute json(sent_after) |> JSON.encode!() |> String.contains?("viewed")
-        assert %{status: 200} = agent_feed = progress_request(ctx, :agent, "GET", agent_changes)
-        assert json(agent_feed)["changes"] == []
+        # Agents never observe it, on any version, and Acknowledged is unchanged.
+        assert agent_reads(ctx, id) == sent_before
+        assert agent_feed_after(ctx, agent_changes) == []
 
-        assert %{status: 200} = listed = progress_request(ctx, other, "GET", "/v2/inbox")
-        assert [%{"item_id" => ^id, "viewed" => true}] = json(listed)["items"]
+        assert %{status: 200} = listed = split_request(ctx, other, "GET", "/v2/inbox")
+        assert [%{"item_id" => ^id, "seen" => true}] = json(listed)["items"]
+        assert json(listed)["counts"] == %{"unresolved" => 1, "unseen" => 0}
 
-        # Only the current revision can be viewed; a new revision is unviewed.
-        assert %{status: 409} = stale = view_item(ctx, surface, id, 2)
+        # A baseline client's inbox has no Seen, and keeps the added count.
+        assert %{status: 200} = baseline_inbox = progress_request(ctx, other, "GET", "/v2/inbox")
+        assert baseline_inbox.body ==
+                 JSON.encode!(Map.update!(json(listed), "items", &Enum.map(&1, fn i -> baseline_item(i) end)))
+
+        # Only the current revision can be marked; a new revision is unseen.
+        assert %{status: 409} = stale = mark_seen(ctx, surface, id, 2)
         assert %{"error" => "stale_request", "field" => "request_revision"} = json(stale)
 
         assert %{status: 200} =
-                 revise_progress(ctx, id, 1, Map.put(viewed_request(), "title", "Revised"))
-        assert %{status: 200} = revised = progress_request(ctx, other, "GET", path)
-        assert %{"item" => %{"request_revision" => 2, "viewed" => false}} = json(revised)
-        assert %{status: 409} = view_item(ctx, other, id, 1)
-        assert %{status: 200} = again = view_item(ctx, other, id, 2)
-        assert %{"item" => %{"request_revision" => 2, "viewed" => true}} = json(again)
+                 revise_progress(ctx, id, 1, Map.put(seen_request(), "title", "Revised"))
+        assert %{status: 200} = revised = split_request(ctx, other, "GET", path)
+        assert %{"item" => %{"request_revision" => 2, "seen" => false}} = json(revised)
+        assert %{status: 409} = mark_seen(ctx, other, id, 1)
+        assert %{status: 200} = again = mark_seen(ctx, other, id, 2)
+        assert %{"item" => %{"request_revision" => 2, "seen" => true}} = json(again)
 
         for {body, field} <- [
               {%{}, "request_revision"},
@@ -1972,22 +2009,25 @@ defmodule AttentionServer.ClientAPIListenerTest do
               {%{"request_revision" => 0}, "request_revision"},
               {%{"request_revision" => 2, "extra" => true}, "extra"}
             ] do
-          assert %{status: 400} = invalid = viewed_write(ctx, surface, path <> "/viewed", body)
+          assert %{status: 400} = invalid = seen_write(ctx, surface, path <> "/seen", body)
           assert %{"error" => "invalid_field", "field" => ^field} = json(invalid)
         end
 
-        assert %{status: 404} = missing = view_item(ctx, surface, "i999", 1)
+        assert %{status: 404} = missing = mark_seen(ctx, surface, "i999", 1)
         assert json(missing)["error"] == "not_found"
-        assert %{status: 400} = shared = view_item(ctx, surface, "shared_abc", 1)
+        assert %{status: 400} = shared = mark_seen(ctx, surface, "shared_abc", 1)
         assert json(shared)["error"] == "unsupported"
+
+        # The interim paths are gone.
+        assert %{status: 404} = seen_write(ctx, surface, path <> "/viewed", %{"request_revision" => 2})
       end
     end
 
-    test "bulk viewed reports one outcome per row in order", ctx do
-      request = send_progress(ctx, viewed_request())
+    test "bulk Seen reports one outcome per row in order", ctx do
+      request = send_progress(ctx, seen_request())
       fyi = send_progress(ctx, progress_message())
       bar = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 40}})
-      settled = send_progress(ctx, viewed_request())
+      settled = send_progress(ctx, seen_request())
       stale = send_progress(ctx, progress_message())
 
       assert %{status: 200} =
@@ -1995,14 +2035,14 @@ defmodule AttentionServer.ClientAPIListenerTest do
                  [{"content-type", "application/json"}, {"idempotency-key", progress_op()}],
                  ~s({"request_revision":1,"choice":"later"}))
 
-      assert %{status: 200} = view_item(ctx, :browser, request, 1)
+      assert %{status: 200} = mark_seen(ctx, :browser, request, 1)
       assert %{status: 200} = revise_progress(ctx, stale, 1, Map.put(progress_message(), "title", "New"))
 
       rows = [
-        {fyi, 1, "viewed"},
-        {request, 1, "already_viewed"},
-        {bar, 1, "viewed"},
-        {settled, 1, "viewed"},
+        {fyi, 1, "seen"},
+        {request, 1, "already_seen"},
+        {bar, 1, "seen"},
+        {settled, 1, "seen"},
         {stale, 1, "stale"},
         {"shared_0000", 1, "ineligible"},
         {"i999", 1, "ineligible"}
@@ -2011,37 +2051,37 @@ defmodule AttentionServer.ClientAPIListenerTest do
       snapshot = for {item, revision, _} <- rows, do: %{"item_id" => item, "request_revision" => revision}
 
       assert %{status: 200} = bulk =
-               viewed_write(ctx, :device, "/v2/items/viewed", %{"items" => snapshot})
+               seen_write(ctx, :device, "/v2/items/seen", %{"items" => snapshot})
 
       assert json(bulk)["results"] ==
                for({item, revision, outcome} <- rows,
                    do: %{"item_id" => item, "request_revision" => revision, "outcome" => outcome})
 
-      assert %{status: 200} = inbox = progress_request(ctx, :browser, "GET", "/v2/inbox")
-      viewed = Map.new(json(inbox)["items"], &{&1["item_id"], &1["viewed"]})
-      assert %{^fyi => true, ^request => true, ^bar => true, ^stale => false} = viewed
+      assert %{status: 200} = inbox = split_request(ctx, :browser, "GET", "/v2/inbox")
+      seen = Map.new(json(inbox)["items"], &{&1["item_id"], &1["seen"]})
+      assert %{^fyi => true, ^request => true, ^bar => true, ^stale => false} = seen
 
       assert %{status: 200} = repeat =
-               viewed_write(ctx, :browser, "/v2/items/viewed", %{"items" => Enum.take(snapshot, 1)})
-      assert [%{"outcome" => "already_viewed"}] = json(repeat)["results"]
+               seen_write(ctx, :browser, "/v2/items/seen", %{"items" => Enum.take(snapshot, 1)})
+      assert [%{"outcome" => "already_seen"}] = json(repeat)["results"]
 
-      assert %{status: 200} = empty = viewed_write(ctx, :device, "/v2/items/viewed", %{"items" => []})
+      assert %{status: 200} = empty = seen_write(ctx, :device, "/v2/items/seen", %{"items" => []})
       assert json(empty) == %{"results" => []}
 
       for body <- [%{}, %{"items" => [%{"item_id" => stale}]}, %{"items" => snapshot, "x" => 1},
                    %{"items" => [%{"item_id" => stale, "request_revision" => 2}, %{"item_id" => ""}]}] do
-        assert %{status: 400} = invalid = viewed_write(ctx, :device, "/v2/items/viewed", body)
+        assert %{status: 400} = invalid = seen_write(ctx, :device, "/v2/items/seen", body)
         assert %{"error" => "invalid_field", "field" => "items"} = json(invalid)
       end
 
       # The malformed snapshot wrote nothing.
-      assert %{status: 200} = still = progress_request(ctx, :device, "GET", "/v2/items/#{stale}")
-      assert json(still)["item"]["viewed"] == false
+      assert %{status: 200} = still = split_request(ctx, :device, "GET", "/v2/items/#{stale}")
+      assert json(still)["item"]["seen"] == false
     end
 
-    test "viewed survives a store restart", ctx do
-      id = send_progress(ctx, viewed_request())
-      assert %{status: 200} = view_item(ctx, :device, id, 1)
+    test "Seen survives a store restart", ctx do
+      id = send_progress(ctx, seen_request())
+      assert %{status: 200} = mark_seen(ctx, :device, id, 1)
 
       stop_supervised!(:web_origin)
       stop_supervised!(:web_relay)
@@ -2055,8 +2095,112 @@ defmodule AttentionServer.ClientAPIListenerTest do
           id: :restarted_relay
         )
 
-      assert {:ok, %{"item" => %{"item_id" => ^id, "viewed" => true}}} =
+      assert {:ok, %{"item" => %{"item_id" => ^id, "seen" => true, "acknowledged" => false}}} =
                ClientAPI.Reads.item(relay, ctx.device, id)
+    end
+
+    test "an old app's Seen acknowledges and also marks Seen; each version reads its own names",
+         ctx do
+      id = send_progress(ctx, seen_request())
+      sent_before = agent_reads(ctx, id)
+      agent_changes = agent_feed_after(ctx)
+      split_changes = "/v2/changes?after=#{json(split_request(ctx, :second_device, "GET", "/v2/inbox"))["rev"]}"
+
+      # The old app (no version) taps its Seen checkmark: today's path and
+      # today's reply.
+      key = progress_op()
+      assert %{status: 200} = flagged = acknowledge_baseline(ctx, :device, id, key)
+      assert %{"item" => %{"seen" => true} = old_item} = json(flagged)
+      refute Map.has_key?(old_item, "acknowledged")
+
+      # A new client of the same person reads both states.
+      assert %{status: 200} = read = split_request(ctx, :second_device, "GET", "/v2/items/#{id}")
+      assert %{"item" => %{"acknowledged" => true, "seen" => true} = new_item} = json(read)
+      assert baseline_item(new_item) == old_item
+      assert %{status: 200} = batch = split_request(ctx, :second_device, "GET", split_changes)
+      assert [%{"kind" => "item", "data" => ^new_item}, %{"kind" => "counts", "data" => counts}] =
+               json(batch)["changes"]
+      assert counts == %{"unresolved" => 1, "unseen" => 0}
+
+      # The stored reply replays byte for byte to the old app, and in the
+      # new shape to a new client repeating the same write.
+      assert %{status: 200} = replay = acknowledge_baseline(ctx, :device, id, key)
+      assert replay.body == flagged.body
+      assert header(replay, "idempotent-replayed") == ["true"]
+      assert %{status: 200} = new_replay = acknowledge(ctx, :second_device, id, [{"harklight-api-version", @split}], key)
+      assert header(new_replay, "idempotent-replayed") == ["true"]
+      assert json(new_replay) == %{json(flagged) | "item" => new_item}
+
+      # Agents: today's names before the version, the new ones at it, and
+      # never the viewed state.
+      {baseline_sent, split_sent} = agent_reads(ctx, id)
+      assert baseline_sent["message"]["seen"] == true
+      refute Map.has_key?(baseline_sent["message"], "acknowledged")
+      assert split_sent["message"]["acknowledged"] == true
+      refute Map.has_key?(split_sent["message"], "seen")
+      assert baseline_sent == Map.update!(split_sent, "message", &agent_baseline/1)
+      assert elem(sent_before, 0)["message"]["seen"] == false
+
+      [{baseline_feed, baseline_body}, {split_feed, _split_body}] = agent_feed_after(ctx, agent_changes, :bodies)
+      assert [%{"kind" => "message", "data" => %{"seen" => true}}] = baseline_feed["changes"]
+      assert [%{"kind" => "message", "data" => %{"acknowledged" => true} = data} = row] = split_feed["changes"]
+      refute Map.has_key?(data, "seen")
+      assert baseline_body == JSON.encode!(%{split_feed | "changes" => [%{row | "data" => agent_baseline(data)}]})
+    end
+
+    test "answering with the Seen action acknowledges and marks Seen; outcome kinds follow the version",
+         ctx do
+      id = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      agent_changes = agent_feed_after(ctx)
+
+      # The old app answers its FYI with the stored Seen action.
+      assert %{status: 200} = answered =
+               progress_request(ctx, :device, "POST", "/v2/items/#{id}/answer",
+                 [{"content-type", "application/json"}, {"idempotency-key", progress_op()}],
+                 ~s({"request_revision":1,"choice":"seen"}))
+
+      assert %{"item" => %{"terminal" => %{"answer" => %{"kind" => "seen"}}} = old_item} = json(answered)
+      refute Map.has_key?(old_item, "acknowledged")
+
+      assert %{status: 200} = read = split_request(ctx, :browser, "GET", "/v2/items/#{id}")
+      assert %{"item" => %{"seen" => true, "terminal" => %{"answer" => %{"kind" => "acknowledged"}}} = new_item} =
+               json(read)
+      assert baseline_item(new_item) == old_item
+
+      {baseline_sent, split_sent} = agent_reads(ctx, id)
+      assert %{"outcome" => %{"kind" => "seen"}, "answer" => %{"acknowledgment" => "seen"}} =
+               baseline_sent["message"]["terminal"]
+      assert %{"outcome" => %{"kind" => "acknowledged"}, "answer" => %{"acknowledgment" => "seen"}} =
+               split_sent["message"]["terminal"]
+      assert baseline_sent == Map.update!(split_sent, "message", &agent_baseline/1)
+
+      [{baseline_feed, _}, {split_feed, _}] = agent_feed_after(ctx, agent_changes, :bodies)
+      assert Enum.any?(baseline_feed["changes"], &match?(%{"data" => %{"terminal" => %{"outcome" => %{"kind" => "seen"}}}}, &1))
+      assert Enum.any?(split_feed["changes"], &match?(%{"data" => %{"terminal" => %{"outcome" => %{"kind" => "acknowledged"}}}}, &1))
+      refute agent_feed_after(ctx, agent_changes) |> JSON.encode!() |> String.contains?("viewed")
+    end
+
+    test "bulk acknowledge keeps today's path and outcomes before the version and renames them at it",
+         ctx do
+      first = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      second = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      snapshot = fn id -> JSON.encode!(%{"items" => [%{"item_id" => id, "request_revision" => 1}]}) end
+      headers = [{"content-type", "application/json"}, {"idempotency-key", progress_op()}]
+
+      assert %{status: 200} = old = progress_request(ctx, :device, "POST", "/v2/items/seen", headers, snapshot.(first))
+      assert [%{"outcome" => "marked"}] = json(old)["results"]
+      assert %{status: 200} = old = progress_request(ctx, :device, "POST", "/v2/items/seen", headers, snapshot.(first))
+      assert [%{"outcome" => "already_seen"}] = json(old)["results"]
+
+      split = [{"harklight-api-version", @split} | headers]
+      assert %{status: 200} = new = progress_request(ctx, :device, "POST", "/v2/items/acknowledge", split, snapshot.(second))
+      assert [%{"outcome" => "marked"}] = json(new)["results"]
+      assert %{status: 200} = new = progress_request(ctx, :device, "POST", "/v2/items/acknowledge", split, snapshot.(first))
+      assert [%{"outcome" => "already_acknowledged"}] = json(new)["results"]
+
+      # Both acknowledged items are Seen too.
+      assert %{status: 200} = inbox = split_request(ctx, :device, "GET", "/v2/inbox")
+      assert Enum.all?(json(inbox)["items"], &(&1["seen"] and &1["terminal"]["answer"]["kind"] == "acknowledged"))
     end
   end
 
@@ -2276,8 +2420,9 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp progress_connection(ctx, :agent),
     do: {ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a2"), []}
 
-  defp open_progress_feed(ctx, surface, path) do
+  defp open_progress_feed(ctx, surface, path, extra \\ []) do
     {conn, headers} = progress_connection(ctx, surface)
+    headers = extra ++ headers
 
     assert {:ok, conn, ref} =
              Mint.HTTP.request(
@@ -2324,14 +2469,88 @@ defmodule AttentionServer.ClientAPIListenerTest do
     }
   end
 
-  defp view_item(ctx, surface, id, revision),
-    do: viewed_write(ctx, surface, "/v2/items/#{id}/viewed", %{"request_revision" => revision})
+  defp seen_request, do: viewed_request()
 
-  defp viewed_write(ctx, surface, path, body) do
+  defp split_request(ctx, surface, method, path, headers \\ [], body \\ nil),
+    do: progress_request(ctx, surface, method, path, [{"harklight-api-version", @split} | headers], body)
+
+  defp mark_seen(ctx, surface, id, revision),
+    do: seen_write(ctx, surface, "/v2/items/#{id}/seen", %{"request_revision" => revision})
+
+  defp seen_write(ctx, surface, path, body) do
     headers = [{"content-type", "application/json"}, {"origin", ctx.origin}]
-    progress_request(ctx, surface, "POST", path, headers, JSON.encode!(body))
+    split_request(ctx, surface, "POST", path, headers, JSON.encode!(body))
   end
 
+  defp acknowledge(ctx, surface, id, version, key \\ progress_op()) do
+    headers = [{"content-type", "application/json"}, {"idempotency-key", key}, {"origin", ctx.origin}]
+    progress_request(ctx, surface, "POST", "/v2/items/#{id}/acknowledge", version ++ headers, "{}")
+  end
+
+  defp acknowledge_baseline(ctx, surface, id, key \\ progress_op()) do
+    headers = [{"content-type", "application/json"}, {"idempotency-key", key}, {"origin", ctx.origin}]
+    progress_request(ctx, surface, "POST", "/v2/items/#{id}/seen", headers, "{}")
+  end
+
+  # The baseline shape of a 2026-12-11 Item, written out independently of the
+  # Server's translation: `acknowledged` was `seen`, Seen did not exist, and
+  # the Seen action's answer kind was `seen`.
+  defp baseline_item(item) do
+    item
+    |> Map.delete("seen")
+    |> Map.delete("acknowledged")
+    |> Map.put("seen", item["acknowledged"])
+    |> then(fn
+      %{"terminal" => %{"answer" => %{"kind" => "acknowledged"}}} = i -> put_in(i, ["terminal", "answer", "kind"], "seen")
+      i -> i
+    end)
+  end
+
+  defp agent_baseline(message) do
+    message
+    |> Map.delete("acknowledged")
+    |> Map.put("seen", message["acknowledged"])
+    |> then(fn
+      %{"terminal" => %{"outcome" => %{"kind" => "acknowledged"}}} = m -> put_in(m, ["terminal", "outcome", "kind"], "seen")
+      m -> m
+    end)
+  end
+
+  defp baseline_features(features) do
+    features
+    |> Map.delete("seen")
+    |> then(fn f ->
+      case Map.pop(f, "bulk_acknowledge") do
+        {nil, f} -> f
+        {value, f} -> Map.put(f, "bulk_seen", value)
+      end
+    end)
+  end
+
+  # The Agent's reads of a sent message, before and at 2026-12-11.
+  defp agent_reads(ctx, id) do
+    path = "/v2/agent/messages/#{id}"
+    assert %{status: 200} = baseline = progress_request(ctx, :agent, "GET", path)
+    assert %{status: 200} = split = split_request(ctx, :agent, "GET", path)
+    refute split.body |> String.contains?("viewed")
+    {json(baseline), json(split)}
+  end
+
+  defp agent_feed_after(ctx) do
+    assert %{status: 200} = head = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=0")
+    json(head)["rev"]
+  end
+
+  defp agent_feed_after(ctx, rev, form \\ :changes) do
+    path = "/v2/agent/changes?after=#{rev}"
+    assert %{status: 200} = baseline = progress_request(ctx, :agent, "GET", path)
+    assert %{status: 200} = split = split_request(ctx, :agent, "GET", path)
+
+    case form do
+      :changes -> json(baseline)["changes"] ++ json(split)["changes"]
+      :bodies -> [{json(baseline), baseline.body}, {json(split), split.body}]
+    end
+  end
 
   # -- web origin fixture ---------------------------------------------------
 

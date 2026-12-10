@@ -133,6 +133,7 @@ defmodule AttentionServer.ApiVersionsTest do
         &(&1["message"]["title"] == "plain title")
       )
 
+    # Before 2026-12-11 this path acknowledges.
     path = "/v2/items/#{item["item_id"]}/seen"
 
     seen =
@@ -143,13 +144,13 @@ defmodule AttentionServer.ApiVersionsTest do
 
     assert seen.status == 200, seen.body
 
-    assert [{:request, {AttentionServer.ClientAPI.Writes, :post_seen}, %{}}] =
+    assert [{:request, {AttentionServer.ClientAPI.Writes, :post_acknowledge}, %{}}] =
              :ets.lookup(TestChange, :request)
 
     :ets.delete_all_objects(TestChange)
 
     seen =
-      request(ctx, "a2", "POST", path, "", [
+      request(ctx, "a2", "POST", "/v2/items/#{item["item_id"]}/acknowledge", "", [
         {"harklight-api-version", @newest},
         {"idempotency-key", op(11)}
       ])

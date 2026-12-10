@@ -999,7 +999,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             &BaselineRanks.refresh_verified/4)
         end
         assert {:ok, :marked} = answer.()
-        assert {:ok, :already_seen} = answer.()
+        assert {:ok, :already_acknowledged} = answer.()
         assert {:ok, %{rows: [[encoded_terminal]]}} = Transaction.query("""
           SELECT terminal FROM harklight.messages
           WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
@@ -1245,7 +1245,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, :marked} = mark.(1)
           retained = expected.retained
           assert {:ok, %{revision: 2, entries: ^retained}} = SelectedRankView.read(person)
-          assert {:ok, :already_seen} = mark.(2)
+          assert {:ok, :already_acknowledged} = mark.(2)
           assert {:ok, %{keys: actual_keys, ranks: ranks}} =
             BaselineRanks.verify_selected(query, person, retained)
           assert JSON.encode!(ranks) == JSON.encode!(expected.ranks)

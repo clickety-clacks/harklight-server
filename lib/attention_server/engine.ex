@@ -212,13 +212,14 @@ defmodule AttentionServer.Engine do
             end,
           presentation: presentation,
           locator: push_locator(next, item_key, person, device, binding.binding_id, chat),
-          badge: binding_badge(next, person, binding),
-          # The viewed badge work this claim carries: every claim carries the
+          # The Seen badge work this claim carries: every claim carries the
           # current badge, so an accepted one settles it.
           badge_work: Map.get(binding, :pending_badge),
           registered_at: binding.registered_at,
           claim_id: claim_id
         }
+
+        claim = put_badge(claim, badge_counts(next, person, binding))
 
         # Pushes are shaped for the API version the registering build declared.
         claim =
@@ -333,7 +334,7 @@ defmodule AttentionServer.Engine do
             if work == %{}, do: :skip, else: {:ok, shared_push_claim(engine, binding, %{claim | shared_work: work})}
 
           true ->
-            {:ok, %{claim | badge: binding_badge(engine, claim.person, binding)}}
+            {:ok, put_badge(claim, badge_counts(engine, claim.person, binding))}
         end
 
       _ ->
@@ -345,7 +346,8 @@ defmodule AttentionServer.Engine do
     base =
       claim
       |> Map.drop([:alert, :expanded, :preserve_alert_title])
-      |> Map.merge(%{presentation: :background, locator: nil, badge: binding_badge(engine, claim.person, binding)})
+      |> Map.merge(%{presentation: :background, locator: nil})
+      |> put_badge(badge_counts(engine, claim.person, binding))
 
     case SharedPush.target(engine, claim.person, binding, claim.shared_work) do
       nil ->
@@ -403,8 +405,6 @@ defmodule AttentionServer.Engine do
           frame[:shared_messages] == true -> Map.put(semantic, "features", ["shared_messages"])
           true -> semantic
         end
-
-      semantic = if frame[:badge] == "unviewed", do: Map.put(semantic, "badge", "unviewed"), else: semantic
 
       semantic =
         if is_binary(frame[:api_version]),
@@ -519,13 +519,9 @@ defmodule AttentionServer.Engine do
             |> SharedPush.retain_named(engine)
           end
 
-        # The badge basis (docs/progress-seen.md "Badges") is kept until the
-        # next registration. A registering app sets its own badge, so queued
-        # viewed badge work is dropped.
-        binding =
-          if frame[:badge] == "unviewed",
-            do: binding |> Map.put(:badge, "unviewed") |> Map.delete(:pending_badge),
-            else: Map.drop(binding, [:badge, :pending_badge])
+        # A registering app sets its own badge, so queued Seen badge work is
+        # dropped.
+        binding = Map.delete(binding, :pending_badge)
 
         # The API version the registering build declared, kept so its pushes
         # are shaped for it. Absent means none was declared. A string key, so
@@ -5806,24 +5802,55 @@ defmodule AttentionServer.Engine do
     end)
   end
 
-  defp binding_badge(engine, person, binding) do
-    individual = inbox_badge(engine, person, Map.get(binding, :badge) == "unviewed")
+  # Both badge numbers for one of the person's push bindings: `unresolved`,
+  # the open (not settled, not fully bounced) items that are not Progress, and
+  # `unseen`, those of them whose current request revision the person has not
+  # seen. A binding that receives shared messages adds their badge count to
+  # both.
+  defp badge_counts(engine, person, binding) do
+    {open, unseen} = inbox_badges(engine, person)
 
-    if Map.get(binding, :shared_messages, false),
-      do: individual + SharedMessages.badge_count(engine, person, %{groups?: Map.get(binding, :groups, false)}),
-      else: individual
+    shared =
+      if Map.get(binding, :shared_messages, false),
+        do: SharedMessages.badge_count(engine, person, %{groups?: Map.get(binding, :groups, false)}),
+        else: 0
+
+    %{unresolved: open + shared, unseen: unseen + shared}
   end
 
-  # The recipient's active Inbox count excludes settled and full-bounced items.
-  # The unviewed basis also excludes items viewed at their current revision.
-  defp inbox_badge(engine, person, unviewed?) do
-    Enum.count(engine.messages, fn
-      {{^person, _sender, _id} = key, record} ->
-        badge_counted?(record) and not (unviewed? and viewed?(engine, key, record))
+  # A push carries the unseen count as its badge, and both counts so that
+  # `AttentionServer.ApiVersions.push/2` can shape it for its binding.
+  defp put_badge(claim, counts), do: Map.merge(claim, %{badge: counts.unseen, badge_counts: counts})
 
-      _ ->
-        false
+  # The badge number this binding is sent for these counts.
+  defp sent_badge(binding, counts),
+    do: AttentionServer.ApiVersions.push(Map.get(binding, "api_version"), put_badge(%{}, counts)).badge
+
+  defp inbox_badges(engine, person) do
+    engine
+    |> open_items(person)
+    |> Enum.reduce({0, 0}, fn {key, record}, {open, unseen} ->
+      cond do
+        not badge_counted?(record) -> {open, unseen}
+        viewed?(engine, key, record) -> {open + 1, unseen}
+        true -> {open + 1, unseen + 1}
+      end
     end)
+  end
+
+  # The person's open items, from the open-item index where the store keeps
+  # it.
+  defp open_items(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
+       when is_map(ids) do
+    for {_order, key} <- RouteBIndex.pending_messages(index, person),
+        %{} = record <- [Map.get(engine.messages, key)],
+        do: {key, record}
+  end
+
+  defp open_items(engine, person) do
+    for {{^person, _sender, _id} = key, record} <- engine.messages,
+        BounceDecision.inbox_open?(record),
+        do: {key, record}
   end
 
   defp badge_counted?(%{message: message} = record),
@@ -5832,16 +5859,28 @@ defmodule AttentionServer.Engine do
   defp badge_counted?(_record), do: false
 
   @doc """
-  Whether the person viewed the item's current request revision
-  (docs/progress-seen.md "Seen (viewed)").
+  Whether the item counts as unseen (`Counts.unseen`, docs/progress-seen.md
+  "Badges and counts"): open, not Progress, and its current request revision
+  not seen.
+  """
+  def unseen?(%__MODULE__{} = engine, key, record),
+    do: badge_counted?(record) and not viewed?(engine, key, record)
+
+  @doc "The person's own items that count as unseen (`Counts.unseen` without shared items)."
+  def unseen_count(%__MODULE__{} = engine, person),
+    do: engine |> inbox_badges(person) |> elem(1)
+
+  @doc """
+  Whether the person has seen (viewed) the item's current request revision
+  (docs/progress-seen.md "Seen").
   """
   def viewed?(%__MODULE__{} = engine, key, record),
     do: Map.get(engine.viewed_revisions, key) == Map.get(record, :revision, 1)
 
   @doc """
-  Records that the person viewed the item's current request revision. When
-  that lowers an unviewed badge, each of the person's active bindings that
-  counts unviewed items is queued a badge-only push.
+  Records that the person has seen the item's current request revision. Each
+  of the person's active push bindings whose badge number this changes is
+  queued a badge-only push.
   """
   def put_viewed(%__MODULE__{} = engine, {person, _sender, _id} = key, revision, now_ms) do
     record = Map.fetch!(engine.messages, key)
@@ -5849,16 +5888,19 @@ defmodule AttentionServer.Engine do
     next = put_row(engine, :viewed_revisions, key, revision)
 
     if lowered? and viewed?(next, key, record),
-      do: queue_viewed_badges(next, person, now_ms),
+      do: queue_viewed_badges(engine, next, person, now_ms),
       else: next
   end
 
-  defp queue_viewed_badges(engine, person, now_ms) do
+  defp queue_viewed_badges(before, engine, person, now_ms) do
     work = uuid_v4()
 
     Enum.reduce(engine.push_bindings, engine, fn
-      {{^person, _device} = key, %{active: true, badge: "unviewed"} = binding}, next ->
-        put_row(next, :push_bindings, key, queue_badge(binding, work, now_ms))
+      {{^person, _device} = key, %{active: true} = binding}, next ->
+        if sent_badge(binding, badge_counts(before, person, binding)) ==
+             sent_badge(binding, badge_counts(engine, person, binding)),
+           do: next,
+           else: put_row(next, :push_bindings, key, queue_badge(binding, work, now_ms))
 
       _, next ->
         next

@@ -39,7 +39,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp call(relay, request), do: GenServer.call(relay, {:client_api, __MODULE__, request}, :infinity)
 
   @doc false
-  def bulk_seen(state, %{person: person, engine_key: actor}, item, revision, capability) do
+  def bulk_acknowledge(state, %{person: person, engine_key: actor}, item, revision, capability) do
     engine = state.store.engine
 
     with true <- capability.shared? and SharedCapability.readable?(state, person, capability),
@@ -49,7 +49,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
          false <- SharedReminders.bounced?(recipient),
          :eligible <- AttentionServer.ClientAPI.BulkSeen.eligible(record, revision) do
       if recipient.seen_revision == revision do
-        {:reply, :already_seen, state}
+        {:reply, :already_acknowledged, state}
       else
         mark_bulk_seen(state, record, recipient, person, actor, revision)
       end

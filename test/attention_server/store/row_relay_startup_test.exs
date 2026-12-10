@@ -358,6 +358,10 @@ defmodule AttentionServer.Store.RowRelayStartupTest do
         Plug.Test.conn(:post, "/v2/agent/messages", JSON.encode!(request))
         |> Plug.Conn.put_req_header("idempotency-key", op)
         |> Plug.Conn.put_req_header("harklight-features", "shared_messages")
+        # The receipt is stored in the core's shape; at its version the
+        # replay is those exact bytes.
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.SeenAcknowledgedSplit.version())
+        |> AttentionServer.ApiVersions.resolve()
 
       principal = %Principal{person: sender, key: "origin", kind: :device}
       AgentWrites.send_message(conn, %Context{relay: server, principal: principal, request_id: op})

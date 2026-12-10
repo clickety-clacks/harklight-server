@@ -149,7 +149,7 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
     else
       {:error, :not_found} -> {:ok, :ineligible}
       {:error, _} = error -> error
-      outcome when outcome in [:already_seen, :stale, :ineligible] -> {:ok, outcome}
+      outcome when outcome in [:already_acknowledged, :stale, :ineligible] -> {:ok, outcome}
     end
   end
 
@@ -239,7 +239,7 @@ defmodule AttentionServer.Repository.Postgres.OrdinarySeen do
   defp terminal(nil), do: {:ok, nil}
   defp terminal(body), do: Attributes.decode(body)
 
-  defp unseen(%{seen: sub, sub: sub}), do: :already_seen
+  defp unseen(%{seen: sub, sub: sub}), do: :already_acknowledged
   defp unseen(_row), do: :ok
 
   defp marker_operation(record) do

@@ -231,7 +231,8 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   @doc """
   The person-level Item for one engine key, without `rev`. `rank` is the item's
-  Rank from `ranks/4`. `viewed?` adds `Item.viewed` (features.viewed).
+  Rank from `ranks/4`. `viewed?` adds `Item.seen`, whether the person has
+  seen the current request revision (features.seen).
   """
   def item(%Engine{} = engine, key, %{"key" => _} = rank, viewed? \\ false) do
     Projection.run(item_projection_key(engine, key), fn ->
@@ -245,7 +246,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
     facts = %{
       files: item_file_refs(record, engine.uploads),
-      seen: seen?(engine, key, record),
+      acknowledged: acknowledged?(engine, key, record),
       chat: chat(engine, key, record, summary, rank["_reply"]),
       availability: AttentionServer.AgentAPI.FeedActivity.item_availability(engine, key),
       via: AttentionServer.Via.origin(engine, record.origin)
@@ -268,7 +269,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "request_revision" => Map.get(record, :revision, 1),
       "message" => Message.normalize_kind(record.message),
       "files" => facts.files,
-      "seen" => facts.seen,
+      "acknowledged" => facts.acknowledged,
       "chat" => chat_window(facts.chat, record),
       "terminal" => terminal(person, record),
       "rank" => rank,
@@ -288,7 +289,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_viewed(facts)
   end
 
-  defp put_viewed(item, %{viewed: viewed}) when is_boolean(viewed), do: Map.put(item, "viewed", viewed)
+  defp put_viewed(item, %{viewed: viewed}) when is_boolean(viewed), do: Map.put(item, "seen", viewed)
   defp put_viewed(item, _facts), do: item
 
   # Chat stays open 10 minutes after the item closes (AttentionServer.ChatWindow).
@@ -334,12 +335,17 @@ defmodule AttentionServer.ClientAPI.Resources do
     typed_files(%{uploads: uploads}, file_refs(files, "fi#{accepted_seq}.#{revision}."))
   end
 
-  @doc "The person's Counts."
-  def counts(%Engine{} = engine, person),
-    do: %{"unresolved" => Map.get(engine.route_b_index.unresolved_count_by_person, person, 0)}
+  @doc """
+  The person's Counts. `unseen?` adds `unseen` (features.seen,
+  docs/progress-seen.md "Badges and counts").
+  """
+  def counts(%Engine{} = engine, person, unseen? \\ false) do
+    counts = %{"unresolved" => Map.get(engine.route_b_index.unresolved_count_by_person, person, 0)}
+    if unseen?, do: Map.put(counts, "unseen", Engine.unseen_count(engine, person)), else: counts
+  end
 
-  # Today's `opened`: Seen for the current substantive revision.
-  def seen?(engine, {person, sender, id} = key, record) do
+  # Acknowledged (today's `opened`): for the current substantive revision.
+  def acknowledged?(engine, {person, sender, id} = key, record) do
     revision = Map.get(record, :revision, 1)
 
     substantive =
@@ -530,7 +536,7 @@ defmodule AttentionServer.ClientAPI.Resources do
         %{"kind" => "reply", "text" => text}
 
       {nil, nil} ->
-        %{"kind" => "seen"}
+        %{"kind" => "acknowledged"}
 
       {nil, text} when is_binary(text) or is_struct(text, LargeData.Ref) or is_struct(text, LargeText.Ref) ->
         %{"kind" => "reply", "text" => text}
@@ -546,15 +552,15 @@ defmodule AttentionServer.ClientAPI.Resources do
   defp action_outcome(record, answer) do
     case answer do
       nil ->
-        %{"kind" => "seen"}
+        %{"kind" => "acknowledged"}
 
       answer ->
         # An answer through one of the item's value actions stores that
-        # action's value. The Seen action is seen; any other is the choice,
+        # action's value. The Seen action is acknowledged; any other is the choice,
         # named by the action (contract round 15). Otherwise text is a reply.
         case value_action(record.message, answer) do
           %{"id" => "seen"} ->
-            %{"kind" => "seen"}
+            %{"kind" => "acknowledged"}
 
           %{"id" => id} = action when is_binary(id) ->
             put_present(%{"kind" => "choice", "id" => id}, "label", text_or_nil(action["label"]))
@@ -1438,17 +1444,17 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   @doc """
   The person-level Settings, without `rev`. Push binding status is per device
-  and is chosen by `render/3`. `badge?` adds `push.badge` (features.viewed).
+  and is chosen by `render/3`.
   """
-  def settings(%Engine{} = engine, person, badge? \\ false) do
-    Projection.run(:settings, fn -> project_settings(engine, person, badge?) end)
+  def settings(%Engine{} = engine, person) do
+    Projection.run(:settings, fn -> project_settings(engine, person) end)
   end
 
-  defp project_settings(engine, person, badge?) do
+  defp project_settings(engine, person) do
     push =
       for {{^person, device}, binding} <- engine.push_bindings,
           into: %{},
-          do: {device, push_status(binding, badge?)}
+          do: {device, push_status(binding)}
 
     settings_payload(BounceDecision.levels(engine, person), Engine.alert_choice(engine, person), push)
   end
@@ -1458,9 +1464,8 @@ defmodule AttentionServer.ClientAPI.Resources do
     do: %{"priority_levels" => levels, "alerts" => alerts, @viewer => %{"push" => push}}
 
   @doc false
-  def push_status(binding, badge? \\ false) do
+  def push_status(binding) do
     %{"state" => binding.state, "revision" => binding.revision}
-    |> put_present("badge", if(badge? and binding.active, do: Map.get(binding, :badge, "unresolved")))
     |> put_present("binding_id", if(binding.active, do: Map.get(binding, :binding_id)))
     |> put_present("environment", if(binding.active, do: environment(binding.profile_id)))
     |> put_present("last_attempt_at_ms", time_ms(Map.get(binding, :last_attempt_at)))

@@ -26,7 +26,10 @@ defmodule AttentionServer.ApiVersions.Change do
     shape before it. `kind` is one of `:item`, `:sent_message`, `:entry`,
     `:change`, `:counts`, `:bulk_result`, `:me`, `:error`, `:answer_result`,
     `:event` or `:push`
-    (see `AttentionServer.ApiVersions.Walker`).
+    (see `AttentionServer.ApiVersions.Walker`). A `:push` claim carries
+    `badge`, the newest shape's number, and `badge_counts`, each number a
+    badge has counted (`unresolved`, `unseen`), so a change can restore an
+    earlier badge.
 
   `older/2` must return a resource it does not touch unchanged, so it needs a
   catch-all clause. It must also leave a resource that is already in the

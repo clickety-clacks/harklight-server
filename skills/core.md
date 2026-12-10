@@ -80,6 +80,13 @@ version in a `Harklight-Api-Version` header, and `GET /v2/me` reports
 version, so it gets the first version. Feature tokens (`Harklight-Features`)
 are unchanged.
 
+From version `2026-12-11`, the person's Seen checkmark is named Acknowledged
+on the Agent API: a sent message carries `acknowledged` instead of `seen`, the
+answer outcome kind is `acknowledged` instead of `seen`, and a shared item's
+change kind is `acknowledged` instead of `seen`. The raw answer value
+`{"acknowledgment":"seen"}` and the `unseen_interval_elapsed` advisory keep
+their names. Whether the person has viewed an item is never sent to agents.
+
 ## Choose the displayed sender name
 
 Use `send --display-name NAME` only with a sender release

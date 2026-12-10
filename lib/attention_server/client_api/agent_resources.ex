@@ -17,14 +17,14 @@ defmodule AttentionServer.ClientAPI.AgentResources do
          request_revision = Map.get(record, :revision, 1),
          {:ok, current} <- revision(state, key, request_revision) do
       Projection.run({:item, Resources.item_id(record)}, fn ->
-        message = project_message(engine, scope, key, record, rev, current, Resources.seen?(engine, key, record))
+        message = project_message(engine, scope, key, record, rev, current, Resources.acknowledged?(engine, key, record))
         {:ok, AttentionServer.ProgressReminders.put_fields(message, record)}
       end)
     end
   end
 
   @doc false
-  def project_message(engine, {person, agent} = scope, {person, sender, id} = key, record, rev, current, seen) do
+  def project_message(engine, {person, agent} = scope, {person, sender, id} = key, record, rev, current, acknowledged) do
     %{
       "item_id" => Resources.item_id(record),
       "rev" => rev,
@@ -32,7 +32,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       "revision" => Map.get(record, :revision, 1),
       "message" => current["message"],
       "files" => current["files"],
-      "seen" => seen,
+      "acknowledged" => acknowledged,
       "chat" => ChatWindow.sent_chat(ChatWindow.record_closes_at(record), false, ChatWindow.now())
     }
     |> put("session", Map.get(record, :session_handle))

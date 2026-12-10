@@ -1522,10 +1522,13 @@ defmodule AttentionServer.APNSPushTest do
     assert :ok = Relay.finish_push(relay, claim, outcome, send_at + 1)
   end
 
-  # docs/progress-seen.md "Badges".
-  test "an unviewed binding drops viewed items from its badge and viewed sends a badge-only push",
+  # docs/progress-seen.md "Badges and counts": a binding registered by a build
+  # at 2026-12-11 or later counts unseen items, and Seen on any client sends it
+  # a badge-only push; a binding registered by an earlier build keeps today's
+  # badge and is never sent one.
+  test "a 2026-12-11 binding's badge counts unseen items and follows Seen; an earlier binding's does not",
        ctx do
-    store_path = Path.join(ctx.dir, "unviewed-badge.sqlite3")
+    store_path = Path.join(ctx.dir, "unseen-badge.sqlite3")
 
     server =
       start_test_server(
@@ -1535,20 +1538,30 @@ defmodule AttentionServer.APNSPushTest do
     assert :ok = Supervisor.terminate_child(server, :push_dispatcher)
     relay = Server.relay(server)
     {sender, app} = setup_test_devices(relay, ctx.certs)
+    split = [{"harklight-api-version", "2026-12-11"}]
 
-    assert json(v2(server, ctx.certs, "a2", "GET", "/v2/me"))["features"]["viewed"] == true
+    assert json(v2(server, ctx.certs, "a2", "GET", "/v2/me", nil, split))["features"]["seen"] == true
+    refute Map.has_key?(json(v2(server, ctx.certs, "a2", "GET", "/v2/me"))["features"], "seen")
 
-    register = fn revision, extra, operation ->
-      body = Map.merge(%{"token" => @device_token, "environment" => "sandbox", "revision" => revision}, extra)
-      response = v2(server, ctx.certs, "a2", "PUT", "/v2/devices/me/push", body, [{"idempotency-key", op(operation)}])
+    register = fn revision, headers, operation ->
+      body = %{"token" => @device_token, "environment" => "sandbox", "revision" => revision}
+      response = v2(server, ctx.certs, "a2", "PUT", "/v2/devices/me/push", body, [{"idempotency-key", op(operation)} | headers])
       assert response.status == 200
-      json(response)["settings"]["push"]
+      refute Map.has_key?(json(response)["settings"]["push"], "badge")
     end
 
-    assert %{"badge" => "unviewed"} = register.(1, %{"badge" => "unviewed"}, 4_200)
-    assert push_settings(server, ctx.certs, "a2")["badge"] == "unviewed"
+    # The interim badge member is gone: refused as any unknown member is.
+    refused =
+      v2(server, ctx.certs, "a2", "PUT", "/v2/devices/me/push",
+        %{"token" => @device_token, "environment" => "sandbox", "revision" => 1, "badge" => "unviewed"},
+        [{"idempotency-key", op(4_199)} | split])
 
-    for {id, operation} <- [{"first", 4_201}, {"second", 4_202}] do
+    assert refused.status == 400
+    assert %{"error" => "invalid_field", "field" => "badge"} = json(refused)
+
+    register.(1, split, 4_200)
+
+    forward = fn id, operation ->
       assert %{"type" => "ok"} =
                request_frame(relay, sender, %{
                  "type" => "forward",
@@ -1557,27 +1570,32 @@ defmodule AttentionServer.APNSPushTest do
                })
     end
 
+    forward.("first", 4_201)
+    forward.("second", 4_202)
+
     send_at = System.system_time(:millisecond) + 300_001
     accepted = %{state: "provider_accepted", http_status: 200}
     assert {:ok, alert} = Relay.claim_push(relay, send_at)
-    assert alert.badge == 2
+    assert alert.badge_counts == %{unresolved: 2, unseen: 2}
+    assert sent(alert).badge == 2
     assert :ok = Relay.finish_push(relay, alert, accepted, send_at + 1)
     assert {:ok, nil} = Relay.claim_push(relay, send_at + 2)
 
-    inbox = json(v2(server, ctx.certs, "a2", "GET", "/v2/inbox"))["items"]
+    inbox = json(v2(server, ctx.certs, "a2", "GET", "/v2/inbox", nil, split))["items"]
     [first, second] = Enum.map(inbox, &(&1["item_id"]))
 
-    view = fn item ->
-      v2(server, ctx.certs, "a2", "POST", "/v2/items/#{item}/viewed", %{"request_revision" => 1})
+    see = fn item ->
+      v2(server, ctx.certs, "a2", "POST", "/v2/items/#{item}/seen", %{"request_revision" => 1}, split)
     end
 
-    assert view.(first).status == 200
+    assert see.(first).status == 200
     assert %{state: "queued", pending_badge: _} = stored_binding(relay, app)
 
     assert {:ok, badge} = Relay.claim_push(relay, send_at + 3)
-    assert %{stream: :badge, presentation: :background, locator: nil, badge: 1} = badge
+    assert %{stream: :badge, presentation: :background, locator: nil} = badge
+    assert badge.badge_counts == %{unresolved: 2, unseen: 1}
 
-    {outcome, _cached_token} = APNS.send(APNS.prepare!(apns_options(ctx)), badge, nil)
+    {outcome, _cached_token} = APNS.send(APNS.prepare!(apns_options(ctx)), sent(badge), nil)
     assert outcome.state == "provider_accepted"
     assert_receive {:apns_request, "POST", _path, _headers, body}, 12_000
     assert {:ok, payload} = JSON.decode_line(body <> "\n")
@@ -1587,38 +1605,36 @@ defmodule AttentionServer.APNSPushTest do
     refute Map.has_key?(stored_binding(relay, app), :pending_badge)
     assert {:ok, nil} = Relay.claim_push(relay, send_at + 5)
 
-    # Viewing it again changes no count and queues nothing.
-    assert view.(first).status == 200
+    # Seeing it again changes no count and queues nothing.
+    assert see.(first).status == 200
     assert {:ok, nil} = Relay.claim_push(relay, send_at + 6)
 
-    # Today's basis ignores viewed: no badge push, and every open item counts.
-    assert %{"badge" => "unresolved"} = register.(2, %{}, 4_203)
-    assert view.(second).status == 200
+    # A binding registered without a version keeps today's badge: Seen queues
+    # nothing for it, and every open item counts.
+    register.(2, [], 4_203)
+    assert see.(second).status == 200
     assert {:ok, nil} = Relay.claim_push(relay, send_at + 7)
+    refute Map.has_key?(stored_binding(relay, app), :pending_badge)
 
-    assert %{"type" => "ok"} =
-             request_frame(relay, sender, %{
-               "type" => "forward",
-               "op_id" => op(4_204),
-               "message" => %{"sender_id" => "app:test", "message_id" => "third", "created_at" => 1, "title" => "third"}
-             })
+    forward.("third", 4_204)
+    assert {:ok, today} = Relay.claim_push(relay, send_at + 600_000)
+    assert today.badge_counts == %{unresolved: 3, unseen: 1}
+    assert sent(today).badge == 3
 
-    assert {:ok, unresolved} = Relay.claim_push(relay, send_at + 600_000)
-    assert unresolved.badge == 3
-    assert :ok = Relay.finish_push(relay, unresolved, accepted, send_at + 600_001)
+    {outcome, _cached_token} = APNS.send(APNS.prepare!(apns_options(ctx)), sent(today), nil)
+    assert_receive {:apns_request, "POST", _path, _headers, body}, 12_000
+    assert {:ok, payload} = JSON.decode_line(body <> "\n")
+    assert payload["aps"]["badge"] == 3
+    assert :ok = Relay.finish_push(relay, today, outcome, send_at + 600_001)
 
-    assert %{"badge" => "unviewed"} = register.(3, %{"badge" => "unviewed"}, 4_205)
-
-    assert %{"type" => "ok"} =
-             request_frame(relay, sender, %{
-               "type" => "forward",
-               "op_id" => op(4_206),
-               "message" => %{"sender_id" => "app:test", "message_id" => "fourth", "created_at" => 1, "title" => "fourth"}
-             })
-
-    assert {:ok, unviewed} = Relay.claim_push(relay, send_at + 1_200_000)
-    assert unviewed.badge == 2
+    register.(3, split, 4_205)
+    forward.("fourth", 4_206)
+    assert {:ok, unseen} = Relay.claim_push(relay, send_at + 1_200_000)
+    assert sent(unseen).badge == 2
   end
+
+  # Shapes a claim for its binding, as the dispatcher does before sending.
+  defp sent(claim), do: AttentionServer.ApiVersions.push(Map.get(claim, :api_version), claim)
 
   test "BadDeviceToken clears the durable binding, stops retrying, and releases its address",
        ctx do

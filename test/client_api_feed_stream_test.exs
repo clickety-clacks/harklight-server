@@ -183,6 +183,11 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
   defp newer?(nil, _rev), do: true
   defp newer?(%{"rev" => held}, rev), do: rev > held
 
+  # A feed compared with snapshot/1 is read at the version whose shape the
+  # snapshot's direct reads have.
+  defp current_version,
+    do: {"harklight-api-version", AttentionServer.ApiVersions.SeenAcknowledgedSplit.version()}
+
   defp snapshot(ctx) do
     assert {:ok, inbox} = Reads.inbox(ctx.relay, principal(ctx), %{"limit" => "200"})
 
@@ -287,7 +292,7 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
   test "Last-Event-ID resumes with no gap under concurrent writes", ctx do
     forward(ctx.relay, "m0", 0)
     conn = connect(ctx)
-    {conn, feed} = open_feed(conn, "?after=0")
+    {conn, feed} = open_feed(conn, "?after=0", [current_version()])
     {conn, feed} = await_open(conn, feed)
 
     # Writes keep landing while the client reads, drops and resumes.
@@ -305,7 +310,8 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
 
     conn = connect(ctx)
     # after=0 is ignored: Last-Event-ID takes precedence.
-    {conn, feed} = open_feed(conn, "?after=0", [{"last-event-id", Integer.to_string(last_id)}])
+    {conn, feed} =
+      open_feed(conn, "?after=0", [current_version(), {"last-event-id", Integer.to_string(last_id)}])
     Task.await(writer, 30_000)
     final = head(ctx)
     {_conn, _feed, resumed} = changes_through(conn, feed, final)
@@ -329,7 +335,7 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
   test "replaying the feed reaches the snapshot's rank keys", ctx do
     for n <- 1..40, do: forward(ctx.relay, "m#{n}", n)
     conn = connect(ctx)
-    {conn, feed} = open_feed(conn, "?after=0")
+    {conn, feed} = open_feed(conn, "?after=0", [current_version()])
     {_conn, _feed, events} = changes_through(conn, feed, head(ctx))
     replayed = apply_events(%{items: %{}, entries: %{}, counts: nil}, events)
     assert replayed.items == snapshot(ctx).items

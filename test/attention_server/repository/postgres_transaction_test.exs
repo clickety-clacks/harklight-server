@@ -273,7 +273,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:ok, :ineligible} = Transaction.run([], fn _ -> SharedSeen.mark(sender, item, revision, support, flags, at) end)
       assert {:ok, :stale} = Transaction.run([], fn _ -> SharedSeen.mark(person, item, 1, support, flags, at) end)
       assert {:ok, :marked} = Transaction.run([], fn _ -> SharedSeen.mark(person, item, revision, support, flags, at) end)
-      assert {:ok, :already_seen} = Transaction.run([], fn _ -> SharedSeen.mark(person, item, revision, support, flags, at + 1) end)
+      assert {:ok, :already_acknowledged} = Transaction.run([], fn _ -> SharedSeen.mark(person, item, revision, support, flags, at + 1) end)
 
       assert {:ok, %{rows: [[^revision, actual]]}} = Transaction.query(
         "SELECT seen_revision, attributes FROM harklight.message_recipients WHERE message_id=$1 AND person_id=$2",
@@ -412,7 +412,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:ok, [], false, 0} = Streams.agent_page({person, origin}, 0, 20, nil, true)
 
       assert {:ok, :marked} = run.(2, at)
-      assert {:ok, :already_seen} = run.(2, at + 1)
+      assert {:ok, :already_acknowledged} = run.(2, at + 1)
 
       assert {:ok, %{rows: [[nil, attrs, 1]]}} = Transaction.query("""
         SELECT message.terminal, message.attributes, recipient.seen_revision
@@ -976,7 +976,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           assert {:ok, %{"message" => %{"advisories" => [%{"moot" => false, "decided_at_rev" => 12}]}}} = agent_read
         end
 
-        expected_retry = if earlier_open?, do: :already_seen, else: :ineligible
+        expected_retry = if earlier_open?, do: :already_acknowledged, else: :ineligible
         assert {:ok, ^expected_retry} = run.()
         if not earlier_open?, do: assert({:error, :not_found} = Items.recipient_revision(person, item, 2))
       end
@@ -1247,7 +1247,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         [person, Attributes.encode(%{algorithm_choices: "baseline"})])
 
       assert {:ok, :marked} = answer.()
-      assert {:ok, :already_seen} = answer.()
+      assert {:ok, :already_acknowledged} = answer.()
       assert {:ok, %{rows: [[encoded_terminal]]}} = Transaction.query(
         "SELECT terminal FROM harklight.messages WHERE id = $1", [id])
       assert {:ok, terminal} = Attributes.decode(encoded_terminal)
@@ -4355,10 +4355,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       }
       assert {:ok, reply} = Relay.request_line(relay, origin, JSON.encode!(agent_reply) <> "\n")
       assert {:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
-      assert {:ok, 200, _, false} = Writes.seen(relay, principal, "i1", "00000000-0000-4000-8000-000000000054")
+      assert {:ok, 200, _, false} = Writes.acknowledge(relay, principal, "i1", "00000000-0000-4000-8000-000000000054")
 
       assert {:ok, %{"rev" => head, "item" => item}} = Reads.item(relay, principal, "i1")
-      assert %{"seen" => true, "chat" => %{"started" => true, "unread_replies" => 1}} = item
+      assert %{"acknowledged" => true, "chat" => %{"started" => true, "unread_replies" => 1}} = item
       state = :sys.get_state(relay)
       assert {:ok, [[rank_key, rank_json]]} =
                RecordTable.select(state.store.db, "SELECT rank_key, rank_json FROM client_ranks WHERE person_id = ? AND item_id = 'i1'", [person])

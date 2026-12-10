@@ -230,7 +230,7 @@ AgentAnswerTerminal = AgentTerminal + {answer_id: OpaqueId, speaker: Speaker}
 PersonAnswer = {person_id: OpaqueId, terminal: PersonAnswerTerminal}
 AgentAnswer = {person_id: OpaqueId, terminal: AgentAnswerTerminal}
 SharedAnswerConflict = Error + {terminal: PersonAnswerTerminal}
-SharedSeenChange = {rev: Rev, kind: "seen", data: {item_id: OpaqueId,
+SharedSeenChange = {rev: Rev, kind: "acknowledged" (before API version 2026-12-11: "seen"), data: {item_id: OpaqueId,
                     event_id: OpaqueId, request_revision: positive integer,
                     at_ms: TimeMs, speaker: Speaker}}
 SharedAnswerChange = {rev: Rev, kind: "answer", data: {item_id: OpaqueId,
@@ -363,9 +363,12 @@ message, entry and advisory changes. Add two shared-only kinds for logical
 events without a unique legacy resource:
 
 ```json
-{"rev":79,"kind":"seen","data":{"item_id":"shared_a","event_id":"seen_s2",
+{"rev":79,"kind":"acknowledged","data":{"item_id":"shared_a","event_id":"seen_s2",
  "request_revision":2,"at_ms":295,"speaker":{"kind":"person","id":"person_s","display_name":"Sam","handle":"sam"}}}
 ```
+
+Clients before API version `2026-12-11` (docs/api-versions.md) receive this
+kind as `seen`.
 
 ```json
 {"rev":81,"kind":"answer","data":{"item_id":"shared_a","answer_id":"answer_a","request_revision":2,"person_id":"person_d",
