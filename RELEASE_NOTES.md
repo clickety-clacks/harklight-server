@@ -1,3 +1,19 @@
+# Harklight Server v0.2.53
+
+The bundled web client moves from 0.2.25 to 0.2.27. It now declares API
+version 2026-12-11, so it shows grouped questions and answers them, and a
+browser using it no longer causes grouped requests to its person to be
+refused.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1; API versions
+2026-12-09 (baseline), 2026-12-10 and 2026-12-11, as in 0.2.52. Bundled Web is
+0.2.27 (0.2.25 in 0.2.52). The only change is the bundled web client; the
+Server code, its replies and stored data are as in 0.2.52. Grouped requests to
+a person are still refused while an app or browser they used in the last 30
+days declares an earlier version or none, which includes current app builds.
+Rolling back to 0.2.52 is a plain executable switch; a browser then loads Web
+0.2.25 again.
+
 # Harklight Server v0.2.52
 
 Agents can now send grouped questions: one request asking several
