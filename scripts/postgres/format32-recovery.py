@@ -147,6 +147,13 @@ def hold(unit_dir):
         archive.sync_dir(unit_dir)
     systemctl("daemon-reload")
     observed = stopped()
+    verify_hold(unit_dir, observed)
+
+
+def verify_hold(unit_dir, observed):
+    """Check the persistent hold without installing or reloading anything."""
+    directory = unit_dir / (UNIT + ".d")
+    require((directory / HOLD).read_bytes() == HOLD_BYTES, "service_hold_missing")
     service_identity(observed, unit_dir)
     if observed["UnitFileState"] != "masked":
         # Check the loaded command, including failure handling, not just our
@@ -367,8 +374,8 @@ def verify_backup(root, state, unit_dir, output, pristine=False):
     require(manifest["plan"] == read(work / "plan.json")
             and manifest["plan"]["operation_id"] == journal["operation_id"], "backup_identity_mismatch")
     observed = stopped()
-    require(observed["FragmentPath"] == journal["service"]["FragmentPath"], "server_unit_changed")
-    require((unit_dir / (UNIT + ".d") / HOLD).read_bytes() == HOLD_BYTES, "service_hold_missing")
+    original_service(observed, journal["service"], unit_dir)
+    verify_hold(unit_dir, observed)
     require(source_seal(state) == journal["source_seal"], "backup_source_changed")
     require(os.readlink(root / "current") == journal["current_link"], "original_package_selection_changed")
     captures = manifest["plan"]["captures"]

@@ -117,6 +117,21 @@ class RecoveryTest(unittest.TestCase):
             self.assertEqual(recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive), admission)
         self.assertEqual(self.archive.read_bytes(), before)
 
+    def test_backup_admission_rechecks_effective_hold_without_repair(self):
+        self.backup()
+        archive_bytes = self.archive.read_bytes()
+        for status, enablement, error in (("1", "enabled", "service_hold_ineffective"),
+                                           ("", "disabled", "original_service_state_changed")):
+            self.success_exit_status, self.enablement = status, enablement
+            self.calls.clear()
+            with self.assertRaisesRegex(recovery.archive.Refusal, error):
+                recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+            self.assertNotIn(("daemon-reload",), self.calls)
+            self.assertEqual(self.archive.read_bytes(), archive_bytes)
+            self.assertFalse((self.root / "postgres").exists())
+        self.success_exit_status, self.enablement = "TERM RTMIN+3", "enabled"
+        recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+
     def test_backup_and_restore_original_paths_without_postgres(self):
         result = self.backup()
         self.assertEqual(result["phase"], "backed-up")

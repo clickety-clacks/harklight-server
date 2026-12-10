@@ -3,9 +3,10 @@
 # test double, a private loopback PostgreSQL and the real schema files.
 # Synthetic data only. Usage: migrate-test.sh [PATH/TO/harklight-postgres]
 set -euo pipefail
+umask 077
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 tool="${1:-$here/../harklight-postgres.sh}"
-scratch="$(mktemp -d)"; chmod 700 "$scratch"
+scratch="${HARKLIGHT_MIGRATE_TEST_SCRATCH:-$(mktemp -d)}"; chmod 700 "$scratch"
 ancestor="$scratch/traverse-only"
 root="$ancestor/root"; state="$root/state"
 pass=0
@@ -20,10 +21,14 @@ cleanup() {
     echo "FAIL - private PostgreSQL remains running; scratch retained" >&2
     exit 1
   fi
-  sudo -n chown "$(id -u):$(id -g)" "$ancestor"
-  chmod 700 "$ancestor"
-  rm -rf -- "$scratch"
-  echo "cleanup verified: private PostgreSQL stopped and scratch removed"
+  if [[ -z "${HARKLIGHT_MIGRATE_TEST_SCRATCH:-}" ]]; then
+    sudo -n chown "$(id -u):$(id -g)" "$ancestor"
+    chmod 700 "$ancestor"
+    rm -rf -- "$scratch"
+    echo "cleanup verified: private PostgreSQL stopped and scratch removed"
+  else
+    echo "private PostgreSQL stopped; outer fixture owns scratch cleanup"
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -36,7 +41,9 @@ port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); p
 
 mkdir -p "$state/tls" "$state/owner" "$scratch/ext"; chmod 700 "$root" "$state"
 # Model a service-owned install below an administrator-owned 0711 directory.
-sudo -n chown 0:0 "$ancestor"; sudo -n chmod 711 "$ancestor"
+if [[ -z "${HARKLIGHT_MIGRATE_TEST_SCRATCH:-}" ]]; then
+  sudo -n chown 0:0 "$ancestor"; sudo -n chmod 711 "$ancestor"
+fi
 python3 - "$ancestor" <<'PY_ACCESS' || bad "ancestor does not exercise EACCES"
 import os, sys
 try:
@@ -77,7 +84,15 @@ cat > "$scratch/shim/systemctl" <<'SH'
 read state pid < "$UNIT_STATE"
 case "$*" in
   *LoadState,ActiveState,MainPID,FragmentPath,UnitFileState*)
-    printf 'LoadState=%s\nActiveState=%s\nMainPID=%s\nFragmentPath=%s/systemd/user/harklight-server.service\nUnitFileState=enabled\n' "${LOAD_STATE:-loaded}" "$state" "$pid" "$XDG_CONFIG_HOME" ;;
+    printf 'LoadState=%s\nActiveState=%s\nMainPID=%s\nFragmentPath=%s/systemd/user/harklight-server.service\nUnitFileState=enabled\nTransient=no\nSuccessExitStatus=\n' "${LOAD_STATE:-loaded}" "$state" "$pid" "$XDG_CONFIG_HOME"
+    directory="$XDG_CONFIG_HOME/systemd/user/harklight-server.service.d"
+    printf 'ExecCondition='
+    if [ -f "$directory/99-harklight-migration-hold.conf" ]; then
+      printf '{ path=/usr/bin/false ; argv[]=/usr/bin/false ; ignore_errors=no ; }'
+    fi
+    printf '\nDropInPaths='
+    for file in "$directory"/*.conf; do [ ! -f "$file" ] || printf '%s ' "$file"; done
+    printf '\n' ;;
   *is-active*) [ "$state" = active ] ;;
   *LoadState*) echo "${LOAD_STATE:-loaded}" ;;
   *ActiveState*) echo "$state" ;;
