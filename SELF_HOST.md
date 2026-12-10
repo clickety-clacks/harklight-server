@@ -74,6 +74,13 @@ in server.env and arrange routing and firewall access. Use the DNS hostname
 embedded in the certificate.
 No service, boot autostart, DNS or firewall change is performed by the package.
 
+To require a minimum iOS app build, set the positive integer
+`ATTENTION_SERVER_MIN_IOS_APP_BUILD` in `state/server.env` (for example,
+`ATTENTION_SERVER_MIN_IOS_APP_BUILD=600`) and restart the Server. Use the
+iOS build number (`CFBundleVersion`). An unset or empty value disables the
+minimum. An invalid value also disables it and logs a warning at startup.
+Clients that omit the build header continue to work.
+
 State is external to the package; SQLite, certificates, owner identity and person
 persist across restart. Run one active server per database. Enrollment and owner
 commands use authenticated endpoints. Local operator bootstrap/recover must run

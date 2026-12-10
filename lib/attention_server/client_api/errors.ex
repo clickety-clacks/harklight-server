@@ -45,6 +45,7 @@ defmodule AttentionServer.ClientAPI.Errors do
     "grant_revoked" => {410, false},
     "precondition_failed" => {412, false},
     "payload_too_large" => {413, false},
+    "app_update_required" => {426, false},
     "no_recipients" => {422, false},
     "decider_unreachable" => {422, false},
     "internal_error" => {500, false},
@@ -129,7 +130,7 @@ defmodule AttentionServer.ClientAPI.Errors do
       |> Map.merge(
         Map.take(
           Keyword.get(opts, :details, %{}),
-          ~w(organization_ids recipients terminal reason message sender_id granted_senders)
+          ~w(organization_ids recipients terminal reason message sender_id granted_senders min_ios_app_build)
         )
       )
 

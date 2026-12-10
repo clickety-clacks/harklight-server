@@ -935,6 +935,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       "server" => %{"id" => instance},
       "principal" => enrollment_ids(principal),
       "account" => %{"state" => if(paused?, do: "paused", else: "active")},
+      "min_ios_app_build" => Application.get_env(:attention_server, :min_ios_app_build),
       "features" =>
         @client_features
         |> Map.new(&{&1, Map.get(flags, &1) == true})
