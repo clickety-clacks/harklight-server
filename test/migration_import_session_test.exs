@@ -1564,6 +1564,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
       |> Plug.Conn.put_req_header("content-type", "application/json")
       |> Plug.Conn.put_req_header("idempotency-key", key)
+      # Stored replies keep the newest shape; asking for it keeps the sent
+      # bytes identical to the retained bytes.
+      |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
     end
 
     defp original_answer_rows(person, key) do

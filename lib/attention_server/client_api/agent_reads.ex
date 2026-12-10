@@ -51,10 +51,11 @@ defmodule AttentionServer.ClientAPI.AgentReads do
     end)
 
     case result do
-      {:ok, %{"message" => message} = body} ->
+      {:ok, %{"message" => _} = body} ->
         Errors.send_streamed_json(conn, 200, body, fn conn, _body_digest ->
-          # The Agent ETag covers the message resource without the stream head.
-          digest = message |> then(&AttentionServer.ApiVersions.reply(conn, &1)) |> JSON.encode_stream()
+          # The Agent ETag covers the message resource, as the client reads it,
+          # without the stream head.
+          digest = AttentionServer.ApiVersions.reply(conn, body)["message"] |> JSON.encode_stream()
             |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
             |> :crypto.hash_final()
           Reads.streamed_read_headers(conn, digest)

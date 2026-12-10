@@ -1716,7 +1716,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                   assert digest == :crypto.hash(:sha256, raw)
                   assert stored.sha256 == Base.encode16(digest, case: :lower)
                   assert stored.size == byte_size(raw)
-                  assert raw == JSON.encode!(put_in(current, path, text))
+                  assert raw == JSON.encode!(AttentionServer.ApiVersions.reply(conn, put_in(current, path, text)))
                   {:ok, stored, file}
                 end
               end)
@@ -4405,7 +4405,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       read = fn p -> Transaction.snapshot(fn -> RecipientItems.summary_facts(:postgres, p, "i1") end) end
       assert {:error, :transaction_required} = RecipientItems.summary_facts(:postgres, person, "i1")
       assert {:error, :not_found} = read.("other-person")
-      assert {:ok, %{rank: ^rank, head: ^head, chat: :unprojected, availability: :unprojected, seen: true}} = read.(person)
+      assert {:ok, %{rank: ^rank, head: ^head, chat: :unprojected, availability: :unprojected, acknowledged: true}} = read.(person)
 
       summary = state.store.engine.route_b_index.conversation_summary_by_item[key]
       chat_attrs = Attributes.encode(%{
@@ -4423,12 +4423,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert actual.availability == item["availability"]
 
       assert {:ok, _} = Transaction.query("UPDATE harklight.messages SET revision = 2 WHERE id = 'summary-item'", [])
-      assert {:ok, %{request_revision: 2, seen: true}} = read.(person)
+      assert {:ok, %{request_revision: 2, acknowledged: true}} = read.(person)
       assert {:ok, _} =
                Transaction.query("UPDATE harklight.message_recipients SET attributes = $1 WHERE message_id = 'summary-item'", [
                  Attributes.encode(%{visible: true, substantive_revision: 2})
                ])
-      assert {:ok, %{request_revision: 2, seen: false}} = read.(person)
+      assert {:ok, %{request_revision: 2, acknowledged: false}} = read.(person)
 
       assert {:ok, _} =
                Transaction.query("DELETE FROM harklight.compatibility_facts WHERE family = 'client_rank_state' AND address = $1", [
