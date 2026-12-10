@@ -391,7 +391,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp assert_streamed_answer_response({status, body, replayed?}, expected_json, replay_header) do
+      # Sent without the Router: apply the newest version as the Router would,
+      # so the bytes keep the stored shape.
       conn = Plug.Test.conn(:post, "/fixture/answer")
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
+        |> AttentionServer.ApiVersions.resolve()
       conn = if replayed?, do: Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true"), else: conn
       response = AttentionServer.ClientAPI.Errors.send_streamed_json(conn, status, body)
 

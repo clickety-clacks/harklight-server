@@ -1566,8 +1566,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       |> Plug.Conn.put_req_header("content-type", "application/json")
       |> Plug.Conn.put_req_header("idempotency-key", key)
       # Stored replies keep the newest shape; asking for it keeps the sent
-      # bytes identical to the retained bytes.
+      # bytes identical to the retained bytes. Some replays are called without
+      # the Router, so the version is applied here as the Router would.
       |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
+      |> AttentionServer.ApiVersions.resolve()
     end
 
     defp original_answer_rows(person, key) do
