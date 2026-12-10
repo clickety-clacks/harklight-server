@@ -1,3 +1,8 @@
+# Unreleased
+
+- The Hosted agent setup guide now shows the Antigravity CLI skill path and
+  requires Harklight Agent 0.2.25 or later for Antigravity setup.
+
 # Harklight Server v0.2.54
 
 - Self-hosters can set `ATTENTION_SERVER_MIN_IOS_APP_BUILD` to require a
