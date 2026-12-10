@@ -12,6 +12,11 @@ declaring it shows anything it doesn't recognise as a placeholder. The Server
 also keeps, per app device and browser, the version it last declared, so
 later features can check that a person's devices can show them.
 
+The bundled web client moves from 0.2.21 to 0.2.25. It shows grouped
+questions (several questions in one request, each with its own choices and
+Other, answered together), shows content it can't display as a placeholder
+asking you to update, and declares its API version on every request.
+
 For Agents that declare which conversations they own, removing a connection
 no longer stalls a declared baseline, and a shared conversation's handoff
 receipt is accepted from any connection of the account.
@@ -22,8 +27,8 @@ the Server reminds the sending Agent when an update is overdue. With the
 setting off, nothing changes.
 
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. No change for
-Harklight Agent 0.2.3 and later, the app or the web reader, none of which
-declares a version yet. Bundled Web is 0.2.21, as in 0.2.50. The Server adds
+Harklight Agent 0.2.3 and later or the app, neither of which declares a
+version yet. Bundled Web is 0.2.25 (0.2.21 in 0.2.50). The Server adds
 one SQLite table for the per-device version record, created on first use and
 not carried by PostgreSQL import; a push registration that declares a version
 keeps it as an optional string member. Rolling back is a plain executable
