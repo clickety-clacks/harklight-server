@@ -1,10 +1,37 @@
 # Stopped FORMAT32 backup archive implementation
 
 The packaged `libexec/format32-backup.py` is an internal installer component.
-It is not a migration or live restore command. This slice does not change the
-operator's `harklight-postgres backup` or `restore` commands, start a service,
-or make the PostgreSQL migration ready. Those commands will use this component
-once the stopped-source hold and journaled recovery sequence are integrated.
+It is not a migration or live restore command. `format32-recovery.py` calls it
+from `harklight-postgres backup` and `restore` for pre-PostgreSQL installations.
+That wrapper observes the stopped service and source, holds service startup
+persistently, records the original installation, and journals restored paths.
+It never starts a service or makes the PostgreSQL migration ready. Recovery of
+an existing PostgreSQL destination and the full migration driver remain separate.
+
+The pre-PostgreSQL wrapper checks the effective persistent service inhibition
+after reloading the user manager. A later override that clears or ignores the
+hold, runtime-only configuration, an unobservable service, or changed original
+enablement refuses recovery. An original persistent mask is preserved. Restore
+does not silently enable or disable a service to resolve a mismatch: restore its
+recorded service state while keeping it stopped, then retry the same command.
+Unknown service configuration and retargeted destination parents are checked
+before replacing any captured destination. Recovery-owned previous drop-in
+copies remain preserved and are not active `.conf` files.
+
+Source-open observation covers the service owner's processes, including the
+installer process, by device and inode identity. The store and sidecars must be
+private regular files owned by that user. An inaccessible process status or
+descriptor in that observation scope refuses the backup/restore; stop the other
+opener or resolve observation access and retry. Administrative tools must also
+be stopped by the operator. This is a user-service recovery path, not a claim
+that an unprivileged installer can observe privileged administrative activity.
+
+The operation's intent is synced before its work directory is created. A failed
+first journal write can resume from that intent at the same archive path; an
+unattributed directory or unrelated contents are preserved and refused. A
+configured file under an otherwise excluded backup or release directory is
+captured explicitly. Each configured symbolic-link name is preserved even when
+multiple links share bytes already covered by the state capture.
 
 The caller must first establish the durable Server hold and prove the source
 is stopped. The helper accepts an explicit private JSON plan, with
@@ -53,3 +80,22 @@ primitive does not authorize rollback after the possibly-served cutoff.
 bytes, including state outside the root, external output, executable modes,
 links, missing files, corruption, source changes and write failure/retry. It
 does not prove installer recovery, service isolation or client compatibility.
+
+The canonical Linux recovery component suite is
+`sudo bash scripts/postgres/format32-recovery-test.sh` on a disposable test runner.
+It creates a temporary service user and private copied test source, bounds the
+suite with a hard timeout, and verifies process/user/scratch teardown. This keeps
+unrelated runner processes out of the service-owner observation scope without
+disabling source-open checks. It includes a real same-owner non-dumpable opener
+that must refuse observation, as well as the controlled service observations.
+
+The persistent hold verifies the effective `SuccessExitStatus` as well as the
+loaded condition: a unit that accepts the condition's exit code 1 is refused.
+Configured external aliases retain their intermediate links, not only the first
+name and final bytes. A directory alias selecting a configured file captures
+the link and that file without copying unrelated siblings. The selected leaf
+has a pinned physical destination so the directory alias can itself be repaired;
+the configured spelling is also retained in the plan. Other link dependencies
+outside the captured set still refuse backup. Restore can recreate a missing
+drop-in directory and verify its hold
+before copying captured data; an unreadable directory is not treated as empty.
