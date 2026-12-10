@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Migration journal boundary cases with real private PostgreSQL and service observations."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -26,6 +27,7 @@ class MigrationBindingTest(unittest.TestCase):
         old_mask = os.umask(0o077)
         self.addCleanup(os.umask, old_mask)
         fixture.SetupRecoveryTest.setUp(self)
+        self.service = False
         self.state = self.root / "state"
         (self.state / "relay.sqlite3").write_bytes(b"synthetic stopped source")
         self.key = self.base / "external.key"
@@ -44,16 +46,23 @@ class MigrationBindingTest(unittest.TestCase):
         binary.mkdir()
         manager = binary / "systemctl"
         manager.write_text('''#!/usr/bin/env python3
-import os,sys
+import json,os,sys,subprocess
 from pathlib import Path
 args=sys.argv[1:]
-if 'daemon-reload' in args: sys.exit(0)
 u=Path(os.environ['XDG_CONFIG_HOME'])/'systemd/user/harklight-server.service'
 d=Path(str(u)+'.d')
 masked=u.is_symlink() and os.readlink(u)=='/dev/null'
+cache=Path(os.environ['TEST_CACHE'])
+paths=' '.join(str(p) for p in sorted(d.glob('*.conf')))
+if 'daemon-reload' in args:
+ cache.write_text(json.dumps(paths)); sys.exit(0)
+if 'enable' in args:
+ sys.exit(subprocess.call([os.environ['TEST_PG']+'/pg_ctl','-D',os.environ['TEST_ROOT']+'/postgres/data','-l',os.environ['TEST_ROOT']+'/postgres/test.log','-w','start'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+if 'stop' in args:
+ subprocess.call([os.environ['TEST_PG']+'/pg_ctl','-D',os.environ['TEST_ROOT']+'/postgres/data','-m','fast','-w','stop'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); sys.exit(0)
 v=dict(LoadState='masked' if masked else 'loaded',ActiveState='inactive',MainPID='0',
        FragmentPath='/dev/null' if masked else str(u),UnitFileState='masked' if masked else 'enabled',
-       Transient='no',SuccessExitStatus='',DropInPaths=' '.join(str(p) for p in sorted(d.glob('*.conf'))),
+       Transient='no',SuccessExitStatus='',DropInPaths=json.loads(cache.read_text()) if cache.exists() else paths,
        ExecCondition='{ path=/usr/bin/false ; argv[]=/usr/bin/false ; ignore_errors=no ; }' if (d/'99-harklight-migration-hold.conf').exists() else '')
 # These are deliberately cached observations: changing the original file does
 # not simulate a reload. Admission must inspect the on-disk bytes independently.
@@ -69,7 +78,8 @@ sys.exit(0)
         self.fake_dir.mkdir()
         self.fake = TOOL.parent / "postgres/fake-migration.sh"
         self.env.update(PATH=str(binary) + ":" + os.environ["PATH"],
-                        FAKE_DIR=str(self.fake_dir), FAKE_PSQL=str(PG / "psql"), FAKE_FAIL_AT="export")
+                        FAKE_DIR=str(self.fake_dir), FAKE_PSQL=str(PG / "psql"), FAKE_FAIL_AT="export",
+                        TEST_ROOT=str(self.root), TEST_PG=str(PG), TEST_CACHE=str(self.base / "loaded.json"))
         self.archive = self.base / "original.tar"
 
     def backup(self):
@@ -94,8 +104,9 @@ sys.exit(0)
         return Path(str(records[0]).removesuffix(".intent.json"))
 
     def migrate(self, tool=TOOL, resume=False):
-        args = [str(tool), "migrate", *self.args, "--no-service", "--backup", str(self.archive),
+        args = [str(tool), "migrate", *self.args, "--backup", str(self.archive),
                 "--migration-bin", str(self.fake)]
+        if not self.service: args += ["--no-service"]
         if resume: args += ["--resume", str(self.work())]
         result = subprocess.run(args, env=self.env, text=True, capture_output=True, timeout=60)
         self.assertNotEqual(result.returncode, 0, "export fault should prevent completion")
@@ -201,6 +212,103 @@ sys.exit(0)
         self.assertIn('original_package_or_unit_changed',result.stderr)
         self.assertNotIn('export',(self.fake_dir/'calls.log').read_text())
         self.assertEqual(changed.read_text(),'[Service]\nExecCondition=\n')
+
+
+    def test_newly_present_selected_key_refuses_before_first_export(self):
+        self.key.unlink()
+        self.backup()
+        self.key.write_text("key absent from rollback")
+        result = self.migrate()
+        self.assertIn("selected_material_not_in_backup", result.stderr)
+        self.assertNotIn("export", (self.fake_dir / "calls.log").read_text())
+        self.assertEqual(self.key.read_text(), "key absent from rollback")
+        # Restoring the original absence permits the original selection again.
+        self.key.unlink()
+        self.reaches_export(resume=True)
+
+    def test_pending_environment_publication_resumes(self):
+        self.backup()
+        anchor = '  mv -- "$env_file.tmp" "$env_file"'
+        tool = self.fault_tool(anchor, '  exit 99 # after environment temporary write\n' + anchor)
+        self.migrate(tool)
+        temporary = self.state / "postgres.env.tmp"
+        before = temporary.read_bytes()
+        self.assertEqual(json.loads(self.journal.read_text())["phase"], "env-intent")
+        self.reaches_export(resume=True)
+        self.assertFalse(temporary.exists())
+        preserved = list(self.root.glob("postgres.previous-*/previous-postgres.env.tmp"))
+        self.assertEqual(len(preserved), 1)
+        self.assertEqual(preserved[0].read_bytes(), before)
+        self.reaches_export(resume=True)
+
+    def pending_dependency(self, before_rename):
+        self.service = True
+        self.backup()
+        anchor = "    os.replace(pending, dest)"
+        if before_rename:
+            replacement = "    if dest.name == 'postgres.conf': raise SystemExit('dependency pending')\n" + anchor
+        else:
+            replacement = anchor + "\n    if dest.name == 'postgres.conf': raise SystemExit('dependency published before reload')"
+        tool = self.fault_tool(anchor, replacement)
+        self.migrate(tool)
+        path = self.dropins / ("postgres.conf.partial" if before_rename else "postgres.conf")
+        self.assertTrue(path.exists())
+        self.assertNotIn(str(self.dropins / "postgres.conf"), json.loads((self.base / "loaded.json").read_text()))
+        original = path.read_bytes()
+        # Unknown pending bytes cannot be used as an excuse to trust cached state.
+        path.write_text("[Service]\nExecCondition=\n")
+        refused = self.migrate(resume=True)
+        self.assertIn("setup_service_dropin_changed", refused.stderr)
+        self.assertEqual(path.read_text(), "[Service]\nExecCondition=\n")
+        path.write_bytes(original)
+        self.reaches_export(resume=True)
+        self.assertFalse((self.dropins / "postgres.conf.partial").exists())
+        self.reaches_export(resume=True)
+
+    def test_pending_dependency_file_resumes_with_cached_manager(self):
+        self.pending_dependency(True)
+
+    def test_published_dependency_resumes_before_manager_reload(self):
+        self.pending_dependency(False)
+
+    def test_repeated_owned_recreation_preserves_both_attempts(self):
+        self.backup()
+        anchor = '  cat > "$data_dir/pg_hba.conf" <<EOF'
+        tool = self.fault_tool(anchor, '  exit 99 # after initdb before config\n' + anchor)
+        self.migrate(tool)
+        first = json.loads(self.journal.read_text())
+        def cluster_identity(directory):
+            result = subprocess.check_output([str(PG / "pg_controldata"), str(directory / "data")], text=True)
+            return next(line.split(":", 1)[1].strip() for line in result.splitlines()
+                        if line.startswith("Database system identifier:"))
+        first_id = cluster_identity(self.root / "postgres")
+        (self.root / "postgres/attempt-evidence").write_text("first attempt")
+        self.assertTrue((self.root / "postgres/data/PG_VERSION").exists())
+        self.migrate(tool, resume=True)
+        second = json.loads(self.journal.read_text())
+        self.assertEqual(first["operation_id"], second["operation_id"])
+        self.assertNotEqual(first["attempt_id"], second["attempt_id"])
+        second_id = cluster_identity(self.root / "postgres")
+        (self.root / "postgres/attempt-evidence").write_text("second attempt")
+        previous = self.root / ("postgres.previous-" + first["attempt_id"])
+        self.assertEqual(cluster_identity(previous), first_id)
+        self.assertEqual((previous / "attempt-evidence").read_text(), "first attempt")
+        def inventory(directory):
+            return {str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in directory.rglob("*") if p.is_file()}
+        first_bytes = inventory(previous)
+        self.assertTrue(first_bytes)
+        self.reaches_export(resume=True)
+        self.assertEqual(inventory(previous), first_bytes)
+        other = self.root / ("postgres.previous-" + second["attempt_id"])
+        self.assertTrue((other / "data/PG_VERSION").exists())
+        self.assertEqual(cluster_identity(other), second_id)
+        self.assertEqual((other / "attempt-evidence").read_text(), "second attempt")
+        self.assertEqual(json.loads((other / ".setup-owner.json").read_text())["attempt_id"], second["attempt_id"])
+        self.assertEqual(len(list(self.root.glob("postgres.previous-*"))), 2)
+        both = {str(p): inventory(p) for p in (previous, other)}
+        self.reaches_export(resume=True)
+        self.assertEqual({str(p): inventory(p) for p in (previous, other)}, both)
 
 
 if __name__ == '__main__':

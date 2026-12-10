@@ -150,7 +150,7 @@ def hold(unit_dir):
     verify_hold(unit_dir, observed)
 
 
-def verify_hold(unit_dir, observed):
+def verify_hold(unit_dir, observed, pending_dependency=False):
     """Check the persistent hold without installing or reloading anything."""
     directory = unit_dir / (UNIT + ".d")
     require((directory / HOLD).read_bytes() == HOLD_BYTES, "service_hold_missing")
@@ -173,8 +173,9 @@ def verify_hold(unit_dir, observed):
         # No runtime drop-in may be the reason this persistent hold appears to
         # work now but disappears at reboot. Unusual escaped paths refuse.
         expected = {str(p) for p in directory.glob("*.conf")}
-        require(set(observed.get("DropInPaths", "").split()) == expected,
-                "persistent_service_configuration_unproved")
+        loaded = set(observed.get("DropInPaths", "").split())
+        allowed = {str(directory / "postgres.conf")} if pending_dependency else set()
+        require((loaded ^ expected) <= allowed, "persistent_service_configuration_unproved")
 
 
 def physical_root(path):
@@ -362,7 +363,7 @@ def backup(root, state, unit_dir, output, externals):
     return {**result, "phase": "backed-up"}
 
 
-def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=False):
+def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=False, material_map=None):
     """Read-only admission, including after this migration created PostgreSQL."""
     root, state, unit_dir, output = (Path(p).absolute() for p in (root, state, unit_dir, output))
     work = work_directory(root, output)
@@ -375,7 +376,6 @@ def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=Fals
             and manifest["plan"]["operation_id"] == journal["operation_id"], "backup_identity_mismatch")
     observed = stopped()
     original_service(observed, journal["service"], unit_dir)
-    verify_hold(unit_dir, observed)
     require(source_seal(state) == journal["source_seal"], "backup_source_changed")
     require(os.readlink(root / "current") == journal["current_link"], "original_package_selection_changed")
     captures = manifest["plan"]["captures"]
@@ -391,13 +391,42 @@ def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=Fals
         setup = read(root / "postgres-setup.json")
         require(setup.get("root") == str(root) and setup.get("state") == str(state)
                 and setup.get("unit_dir") == str(unit_dir), "setup_identity_mismatch")
+    # Pending publication is attributable only to the migration's durable
+    # intent and its owned setup attempt, never merely to a familiar filename.
+    bound = False
+    if setup is not None and setup.get("migration_operation_id"):
+        intent = read(root / "migration" / ("convert-" + journal["operation_id"] + ".intent.json"))
+        bound = (intent["backup"]["archive_sha256"] == journal["archive_sha256"]
+                 and intent["setup_operation_id"] == setup["operation_id"] == setup["migration_operation_id"]
+                 and intent["setup_options"]["port"] == str(setup["port"])
+                 and intent["setup_options"]["service"] == str(setup["service"]))
+        require(bound, "setup_identity_mismatch")
+        marker = root / "postgres/.setup-owner.json"
+        if setup["phase"] != "complete" and marker.exists():
+            owner = read(marker)
+            require(owner["operation_id"] == setup["operation_id"]
+                    and owner.get("attempt_id") == setup.get("attempt_id"), "setup_identity_mismatch")
+    pending = bound and setup["phase"] != "complete"
+    pending_dependency = False
+    if pending and setup.get("dropin_sha256"):
+        intended = root / "postgres/intended-dropin"
+        if intended.exists():
+            require(archive.file_digest(intended) == setup["dropin_sha256"], "setup_service_dropin_changed")
+            # Only the setup dependency directives can explain a cached path
+            # difference. They cannot reset the original service hold.
+            require(intended.read_text() == "[Unit]\nWants=harklight-postgres.service\nAfter=harklight-postgres.service\n",
+                    "setup_service_dropin_changed")
+            pending_dependency = True
     extra = observed_dropins - expected_dropins
-    if extra:
-        require(extra == {"postgres.conf"} and setup is not None and setup.get("service") == 1,
-                "unexpected_service_dropin")
-        require(not (dropins / "postgres.conf").is_symlink()
-                and archive.file_digest(dropins / "postgres.conf") == setup.get("dropin_sha256"),
+    allowed = {"postgres.conf"} if setup is not None and setup.get("service") == 1 else set()
+    if pending_dependency:
+        allowed.add("postgres.conf.partial")
+    require(extra <= allowed, "unexpected_service_dropin")
+    for name in extra:
+        path = dropins / name
+        require(not path.is_symlink() and archive.file_digest(path) == setup.get("dropin_sha256"),
                 "setup_service_dropin_changed")
+    verify_hold(unit_dir, observed, pending_dependency)
     require(expected_dropins <= observed_dropins, "original_service_dropin_missing")
     for index, capture in enumerate(captures):
         if not (pristine or pre_export) and capture["name"] not in ("package", "service-unit") \
@@ -408,7 +437,29 @@ def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=Fals
         allowed_extra = ()
         if pre_export and capture["name"] == "state" and setup is not None:
             allowed_extra = ("payload/0/postgres.env",)
+            temporary = state / "postgres.env.tmp"
+            if pending and setup["phase"] in ("env-intent", "recreating") and temporary.exists():
+                st = temporary.lstat()
+                require(stat.S_ISREG(st.st_mode) and st.st_uid == setup["uid"]
+                        and not stat.S_IMODE(st.st_mode) & 0o077, "setup_environment_partial_unowned")
+                allowed_extra += ("payload/0/postgres.env.tmp",)
         require(matches(Path(capture["path"]), rows, allowed_extra), "original_package_or_unit_changed")
+    if material_map is not None:
+        require(pre_export, "material_check_requires_pre_export")
+        selected = read(material_map)
+        require(isinstance(selected, dict), "material_map_invalid")
+        archived_files = {}
+        for row in manifest["inventory"]:
+            if row["kind"] != "file":
+                continue
+            _, index, *suffix = row["member"].split("/")
+            location = Path(manifest["resolved_capture_roots"][int(index)]).joinpath(*suffix)
+            archived_files[str(location)] = row
+        for path in selected.values():
+            require(isinstance(path, str) and os.path.isabs(path), "material_map_invalid")
+            original = archived_files.get(os.path.realpath(path))
+            require(original is not None and os.path.getsize(path) == original["size"]
+                    and archive.file_digest(path) == original["sha256"], "selected_material_not_in_backup")
     return {"contract_version": 1, "operation_id": journal["operation_id"],
             "archive": str(output), "archive_sha256": journal["archive_sha256"],
             "root": str(root), "state": str(state), "unit_dir": str(unit_dir)}
@@ -618,6 +669,7 @@ def main():
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--pristine", action="store_true")
     parser.add_argument("--pre-export", action="store_true")
+    parser.add_argument("--material-map")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -627,7 +679,7 @@ def main():
                     "external_file_list_invalid")
             result = backup(args.root, args.state, args.unit_dir, args.archive, externals)
         elif args.command == "verify-backup":
-            result = verify_backup(args.root, args.state, args.unit_dir, args.archive, args.pristine, args.pre_export)
+            result = verify_backup(args.root, args.state, args.unit_dir, args.archive, args.pristine, args.pre_export, args.material_map)
         else:
             result = restore(args.root, args.state, args.unit_dir, args.archive, args.replace)
         print(json.dumps(result, sort_keys=True))

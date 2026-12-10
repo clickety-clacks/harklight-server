@@ -902,8 +902,12 @@ A durable intent beside the work directory permits retry after interrupted
 initial directory or journal publication. A lost setup reply reuses that owned
 setup; an existing setup receipt is compared before it can be replaced. Every
 resume verifies the recorded local endpoints. Until export is sealed, original
-configuration and external material must still match the backup, allowing only
-recognized setup additions. Original service drop-ins are checked on disk as
+configuration and every selected material file must still match bytes present
+in the backup, allowing only recognized setup additions. A configured key that
+was absent from the backup cannot enter the first export. Interrupted setup
+publication can resume from its owned temporary environment or dependency file;
+each recreated attempt has a separate preservation location under the same
+migration binding. Original service drop-ins are checked on disk as
 well as through the manager, and a supported persistent mask remains in place.
 Migration never replaces a populated destination. Old work directories
 without this backup-before-setup identity are refused rather than adopted.

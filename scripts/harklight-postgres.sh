@@ -472,7 +472,8 @@ if phase == 'planned':
                 or any(previous.get(key) != value for key, value in expected.items())):
             raise SystemExit('setup journal already exists; use setup --resume')
     migration_operation = migration_operation or previous.get('migration_operation_id', '')
-    value = dict(expected, operation_id=migration_operation or str(uuid.uuid4()))
+    value = dict(expected, operation_id=migration_operation or str(uuid.uuid4()),
+                 attempt_id=str(uuid.uuid4()))
     if migration_operation:
         value['migration_operation_id'] = migration_operation
 else:
@@ -545,7 +546,8 @@ try:
         marker = pgroot + '/.setup-owner.json'
         if os.path.exists(marker):
             owner = json.load(open(marker))
-            if owner.get('operation_id') != v['operation_id']: raise ValueError()
+            if (owner.get('operation_id') != v['operation_id']
+                    or owner.get('attempt_id') != v.get('attempt_id')): raise ValueError()
         elif v['phase'] not in ('planned', 'owned') or os.listdir(pgroot):
             raise ValueError()
         for parent, dirs, files in os.walk(pgroot):
@@ -561,6 +563,11 @@ try:
                     raise ValueError()
             elif v['phase'] == 'complete':
                 raise ValueError()
+            partial = filename + '.partial'
+            if os.path.lexists(partial):
+                if (v['phase'] == 'complete' or os.path.islink(partial)
+                        or hashlib.sha256(open(partial, 'rb').read()).hexdigest() != v.get(field)):
+                    raise ValueError()
     print(v['phase'], v['operation_id'])
 except (OSError, ValueError, KeyError, TypeError):
     raise SystemExit('local setup ownership or pinned options cannot be established; preserve it')
@@ -650,7 +657,7 @@ SQL_OBJECTS
   do_preflight resume
   setup_record recreating
   # Preserve the stopped cluster, even after the empty-catalog check.
-  local preserved="$root/postgres.previous-$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["operation_id"])' "$setup_journal")"
+  local preserved="$root/postgres.previous-$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("attempt_id", v["operation_id"]))' "$setup_journal")"
   if ((unit_created)); then
     systemctl_user disable "$UNIT" >/dev/null
   fi
@@ -659,6 +666,7 @@ SQL_OBJECTS
     # interrupted unlink of the unit must not strand the owned drop-in.
     rm -f -- "$unit_dir/$UNIT"
     rm -f -- "$unit_dir/$SERVER_UNIT.d/postgres.conf"
+    rm -f -- "$unit_dir/$UNIT.partial" "$unit_dir/$SERVER_UNIT.d/postgres.conf.partial"
     systemctl_user daemon-reload
   fi
   if [[ -e "$pgroot" ]]; then
@@ -666,6 +674,7 @@ SQL_OBJECTS
     mv -- "$pgroot" "$preserved"
   fi
   if [[ -e "$env_file" ]]; then mv -- "$env_file" "$preserved/previous-postgres.env"; fi
+  if [[ -e "$env_file.tmp" ]]; then mv -- "$env_file.tmp" "$preserved/previous-postgres.env.tmp"; fi
   trap - EXIT
   created_pgroot=0 unit_created=0
   resume_dir=""
@@ -770,6 +779,7 @@ CREATE DATABASE $DBNAME OWNER $MIGRATOR ENCODING 'UTF8' TEMPLATE template0;
 REVOKE ALL ON DATABASE $DBNAME FROM PUBLIC;
 GRANT CONNECT ON DATABASE $DBNAME TO $ROLE;
 EOF
+  setup_record env-intent
   write_env_file "postgres://$ROLE@127.0.0.1:$port/$DBNAME?sslmode=disable" "$local_password_file"
   write_migrator_env "postgres://$MIGRATOR@127.0.0.1:$port/$DBNAME?sslmode=disable" "$migrator_password"
   load_config
@@ -1336,7 +1346,8 @@ receipt, journal, expected, marker = sys.argv[1:]
 current = json.load(open(journal))
 assert current['operation_id'] == expected and current.get('migration_operation_id') == expected
 if os.path.exists(marker):
-    assert json.load(open(marker))['operation_id'] == expected
+    owner = json.load(open(marker))
+    assert owner['operation_id'] == expected and owner.get('attempt_id') == current.get('attempt_id')
 if os.path.exists(receipt):
     assert json.load(open(receipt)) == current, 'existing setup receipt differs'
 PY_SETUP_BOUND
@@ -1391,6 +1402,7 @@ with open(out, "w") as fh:
     json.dump(m, fh, indent=1, sort_keys=True)
 os.chmod(out, 0o600)
 PY
+    format32_recovery verify-backup "$original_backup" --pre-export --material-map "$work_dir/material-map.json" >/dev/null || migrate_failed "backup-bound selected material" "$work_dir"
     rm -rf -- "$bundle"
     migration_step export export --source "$state/relay.sqlite3" --output "$bundle" --unit "$SERVER_UNIT" --material-map "$work_dir/material-map.json" >/dev/null
     migration_step verify verify "$bundle" >/dev/null
