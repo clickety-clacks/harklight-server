@@ -21,7 +21,6 @@ defmodule AttentionServer.ClientAPI.Reads do
   import Plug.Conn
 
   alias AttentionServer.{
-    AgentAccess,
     ChangeLog,
     ConversationFiles,
     Engine,
@@ -51,14 +50,14 @@ defmodule AttentionServer.ClientAPI.Reads do
   @impl true
   def routes do
     [
-      {"GET", ["inbox"], :get_inbox, granted_agent: true},
-      {"GET", ["search"], :get_search, granted_agent: true},
-      {"GET", ["items", :item_id], :get_item, granted_agent: true},
-      {"GET", ["items", :item_id, "entries"], :get_entries, granted_agent: true},
-      {"GET", ["items", :item_id, "revisions", :n], :get_revision, granted_agent: true},
+      {"GET", ["inbox"], :get_inbox},
+      {"GET", ["search"], :get_search},
+      {"GET", ["items", :item_id], :get_item},
+      {"GET", ["items", :item_id, "entries"], :get_entries},
+      {"GET", ["items", :item_id, "revisions", :n], :get_revision},
       {"GET", ["settings"], :get_settings},
       {"GET", ["me"], :get_me},
-      {"GET", ["files", :file_id], :get_file, granted_agent: true}
+      {"GET", ["files", :file_id], :get_file}
     ]
   end
 
@@ -130,8 +129,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   def get_search(conn, %Context{}), do: Errors.send_error(conn, "not_found")
 
   defp search(relay, who, params) do
-    with :ok <- visible_search_sender(who, params),
-         {:ok, filters, limit} <- Search.query(params),
+    with {:ok, filters, limit} <- Search.query(params),
          {:ok, principal, current_high, position} <- call(relay, {:search_snapshot, who}),
          binding = Search.binding(principal, filters),
          {:ok, high, before} <- Search.position(params["page"], current_high, binding),
@@ -142,12 +140,6 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, items} <- call(relay, {:search_items, who, position, matches}) do
       Search.response(position, items, filters, %{limit: limit, high: high, binding: binding})
     end
-  end
-
-  defp visible_search_sender(who, params) do
-    if AgentAccess.visible_sender?(who, params["sender"]),
-      do: :ok,
-      else: {:error, :invalid_field, "sender"}
   end
 
   @doc false
@@ -312,12 +304,15 @@ defmodule AttentionServer.ClientAPI.Reads do
           response =
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
-            |> me_postgres_bulk_seen(principal)
+            |> me_postgres_bulk_acknowledge(principal)
             # PostgreSQL recipient writes use the persistent item change stream.
             |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
 
-          response = if kind == :device, do: Map.put(response, "sender_names", view.sender_names), else: response
+          response =
+            if kind == :device,
+              do: response |> Map.put("sender_names", view.sender_names) |> with_connection_name(view.connection_name),
+              else: response
           response =
             if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),
@@ -459,14 +454,14 @@ defmodule AttentionServer.ClientAPI.Reads do
   def respond(conn, result, etag_of \\ &etag/1)
 
   def respond(conn, {:ok, body}, etag_of) do
-    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
+    body = AttentionServer.ApiVersions.reply(conn, body)
     tag = Projection.run(Projection.response_key(body), fn -> etag_of.(body) end)
 
     conn = read_headers(conn, tag)
 
     if not_modified?(conn, tag),
       do: send_resp(conn, 304, ""),
-      else: Errors.send_json(conn, 200, body)
+      else: Errors.send_replied_json(conn, 200, body)
   end
 
   def respond(conn, {:error, %Projection{} = fault}, _etag_of),
@@ -555,9 +550,6 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp fetch_upload(relay, %{kind: :device, key: key}, upload_id),
     do: Relay.fetch_file(relay, key, upload_id)
-
-  defp fetch_upload(relay, %{kind: :agent, key: key}, upload_id),
-    do: Relay.fetch_granted_agent_file(relay, key, upload_id)
 
   defp fetch_upload(relay, key, upload_id), do: Relay.fetch_file(relay, key, upload_id)
 
@@ -650,7 +642,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       body = %{
         "rev" => position,
         "items" => items,
-        "counts" => SharedMessages.counts(engine, person, capability),
+        "counts" => SharedMessages.counts(engine, person, capability, viewed_available?(state)),
         "continuation" =>
           SharedContinuation.issue(engine.agent_cursor_key, who, :person_changes, SharedCapability.scope(capability, %{}), position, state.clock.())
       }
@@ -687,11 +679,12 @@ defmodule AttentionServer.ClientAPI.Reads do
         {:ok, revisions} ->
           items =
             Enum.map(rows, fn {key, rank, id} ->
-              render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id))
+              render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id),
+                viewed_available?(state))
             end)
 
           next_key = if more?, do: elem(List.last(shown), 1)["key"]
-          {:ok, inbox_body(position, items, Resources.counts(engine, person), next_key)}
+          {:ok, inbox_body(position, items, Resources.counts(engine, person, viewed_available?(state)), next_key)}
 
         _ ->
           {:error, :storage_unavailable}
@@ -816,11 +809,14 @@ defmodule AttentionServer.ClientAPI.Reads do
       response =
         principal
         |> me_base(engine.relay_instance_id, Engine.delivery_stopped?(engine, person), flags, state.upload_cap)
-        |> me_bulk_seen(principal)
+        |> me_bulk_acknowledge(principal)
         |> me_progress_dismissal(principal, state.store)
+        |> me_seen(principal, state)
+        |> me_progress_seen(state)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
         |> with_sender_names(engine, principal)
+        |> with_connection_name(connection_label(engine, principal))
 
       {:ok, response}
     end
@@ -921,10 +917,8 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp visible_item_key(engine, principal, item_id) do
-    with {:ok, {_, sender, _} = key} <- Resources.person_item_key(engine, principal.person, item_id),
-         true <- AgentAccess.visible_sender?(principal, sender) do
-      {:ok, key}
-    else
+    case Resources.person_item_key(engine, principal.person, item_id) do
+      {:ok, key} -> {:ok, key}
       _ -> {:error, :not_found}
     end
   end
@@ -947,6 +941,8 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)
         |> Map.put("choice_notes", true)
+        |> Map.put("choice_groups", true)
+        |> Map.put("ui1_selections", true)
         |> Map.put("progress_kind", true),
       "limits" => %{
         "upload_cap_bytes_per_file" => if(upload_cap == :none, do: "none", else: upload_cap),
@@ -957,22 +953,50 @@ defmodule AttentionServer.ClientAPI.Reads do
     }
   end
 
-  defp me_bulk_seen(response, %{kind: :device}),
-    do: put_in(response, ["features", "bulk_seen"], true)
+  defp me_bulk_acknowledge(response, %{kind: :device}),
+    do: put_in(response, ["features", "bulk_acknowledge"], true)
 
-  defp me_bulk_seen(response, _principal), do: response
+  defp me_bulk_acknowledge(response, _principal), do: response
 
-  defp me_postgres_bulk_seen(response, %{kind: :device, person: person} = principal) do
-    if PrepareBulkSeen.available?(person), do: me_bulk_seen(response, principal), else: response
+  defp me_postgres_bulk_acknowledge(response, %{kind: :device, person: person} = principal) do
+    if PrepareBulkSeen.available?(person), do: me_bulk_acknowledge(response, principal), else: response
   end
 
-  defp me_postgres_bulk_seen(response, _principal), do: response
+  defp me_postgres_bulk_acknowledge(response, _principal), do: response
 
   defp me_progress_dismissal(response, %{kind: kind}, %{change_log: true})
        when kind in [:device, :browser],
        do: put_in(response, ["features", "progress_dismissal"], true)
 
   defp me_progress_dismissal(response, _principal, _store), do: response
+
+  # Seen: its writes, `Item.seen`, `Counts.unseen` and the unseen push badge
+  # (docs/progress-seen.md). The PostgreSQL path does not advertise it.
+  defp me_seen(response, %{kind: kind}, state) when kind in [:device, :browser] do
+    if viewed_available?(state),
+      do: put_in(response, ["features", "seen"], true),
+      else: response
+  end
+
+  defp me_seen(response, _principal, _state), do: response
+
+  @doc """
+  Whether this Relay serves Seen: the `progress_seen` flag is on and the store
+  keeps the change log its item changes travel through.
+  """
+  def viewed_available?(state),
+    do: Map.get(state, :progress_seen, false) == true and match?(%{change_log: true}, Map.get(state, :store))
+  # Temporary progress_seen flag (docs/progress-seen.md, "Discovery"). The
+  # PostgreSQL routes do not advertise these.
+  defp me_progress_seen(response, %{progress_seen: true}) do
+    response = put_in(response, ["features", "progress_reminders"], true)
+
+    if response["features"]["progress_dismissal"] == true,
+      do: put_in(response, ["features", "bulk_progress_dismissal"], true),
+      else: response
+  end
+
+  defp me_progress_seen(response, _state), do: response
 
   defp me_organization_features(response, [], _groups?), do: response
 
@@ -1005,12 +1029,32 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp enrollment_ids(%{person: person}), do: %{"person_id" => person}
 
+  # Retired: sender names are free labels and mean nothing to the Server. The
+  # member stays only because Agent CLI setup up to 0.2.14 stops when it is
+  # empty and picks its connection-test sender from it.
   defp with_sender_names(response, engine, %{kind: :device, person: person, key: key}) do
-    names = engine.sender_grants |> Map.get({person, key}, []) |> Enum.sort()
+    names =
+      Engine.legacy_sender_names(
+        Engine.agent_connection?(engine, person, key),
+        Map.get(engine.sender_grants, {person, key}, [])
+      )
+
     Map.put(response, "sender_names", names)
   end
 
   defp with_sender_names(response, _engine, _principal), do: response
+
+  # A connection's own name: its current Devices label, which is also its
+  # `via.label`. Omitted when it has none.
+  defp connection_label(engine, %{kind: :device, key: key}),
+    do: engine.devices |> Map.get(key, %{}) |> Map.get(:label)
+
+  defp connection_label(_engine, _principal), do: nil
+
+  defp with_connection_name(response, label) when is_binary(label) and label != "",
+    do: put_in(response, ["principal", "connection_name"], label)
+
+  defp with_connection_name(response, _label), do: response
 
   # The bytes are decoded and checked by the caller, outside the relay: large
   # inline data lives in a file, and reading it must neither block the relay
@@ -1040,12 +1084,12 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp render_item(state, principal, item_key, rank) do
     revision = rev(state, principal.person, ChangeLog.item_resource(item_key))
-    render_item_at_revision(state.store.engine, principal, item_key, rank, revision)
+    render_item_at_revision(state.store.engine, principal, item_key, rank, revision, viewed_available?(state))
   end
 
-  defp render_item_at_revision(engine, principal, item_key, rank, revision) do
+  defp render_item_at_revision(engine, principal, item_key, rank, revision, viewed?) do
     engine
-    |> Resources.item(item_key, rank)
+    |> Resources.item(item_key, rank, viewed?)
     |> Resources.stamp(revision)
     |> then(&Resources.render(:item, &1, principal))
   end
@@ -1063,16 +1107,6 @@ defmodule AttentionServer.ClientAPI.Reads do
     case Engine.owner_revision(engine, person, owner_key) do
       {:ok, ^pinned} ->
         {:ok, browser_render_principal(who)}
-
-      _ ->
-        {:error, :unauthorized}
-    end
-  end
-
-  defp principal(engine, %{kind: :agent, person: person, key: key}) do
-    case Engine.agent_identity(engine, key) do
-      {:ok, ^person, id, _revision} ->
-        {:ok, %{person: person, key: key, id: id, kind: :agent, senders: MapSet.new()}}
 
       _ ->
         {:error, :unauthorized}

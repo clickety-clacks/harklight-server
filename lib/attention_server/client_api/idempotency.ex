@@ -245,7 +245,7 @@ defmodule AttentionServer.ClientAPI.Idempotency do
     end
   end
 
-  defp now, do: System.system_time(:millisecond)
+  defp now, do: AttentionServer.Clock.now_ms()
 
   defp ensure(db) do
     Enum.reduce_while(@schema, :ok, fn sql, :ok ->

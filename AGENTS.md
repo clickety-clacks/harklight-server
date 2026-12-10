@@ -29,6 +29,16 @@ Their authors reconcile and retarget them without resetting, stashing or
 discarding someone else's work. Do not delete an existing branch until its
 remaining work has an accepted home.
 
+## Guidance changes with behavior
+
+When a change alters agent-facing Server behavior (the agent API, the CLI and
+Mix commands, the MCP tool definitions), update the skills agents read about it
+under `skills/` in the same change, and at minimum bump the date in
+`guidance-last-updated.txt`. The end-to-end run's `guidance` leg runs
+`e2e/guidance-check`, which fails when agent-facing code changed against `main`
+and no guidance did. Both path lists are in `[areas.guidance]` in
+`e2e/areas.toml`.
+
 ## Large features behind a feature flag
 
 A feature too large for one short-lived PR lands in small reviewed slices with
@@ -95,10 +105,14 @@ End every release's notes with a **Compatibility** paragraph. Name the protocol
 version and list the verified compatible versions of Harklight Server, the
 app, the web client, and Harklight Agent.
 
-The intended process is CI publishing releases, but this repository currently
-has no automatic release-building or publishing workflow. Implementing that
-automation is separate work. Source CI does not publish, and publishing does
-not install.
+CI publishes releases. Pushing an annotated `vMAJOR.MINOR.PATCH` tag on `main`
+runs [harklight-release-publish.yml](.github/workflows/harklight-release-publish.yml).
+It requires a successful
+[harklight-history-verification.yml](.github/workflows/harklight-history-verification.yml)
+run on the exact tagged commit, named in the tag message. It builds the package
+with the Server CI toolchain pins, verifies it, compares it with the tag's
+rehearsal record, and then publishes the release and reads it back. Source CI
+does not publish, and publishing does not install.
 
 Installation is separately authorized and manually dispatched through
 [harklight-release-install.yml](.github/workflows/harklight-release-install.yml)

@@ -49,7 +49,7 @@ defmodule AttentionServer.PendingEnrollmentTest do
              engine_approve(engine, @person_a, owner_a_key, @code_a, ["app:test"], 2)
 
     assert approved.devices[device_key].person == @person_a
-    assert MapSet.member?(approved.sender_grants[{@person_a, device_key}], "app:test")
+    assert approved.sender_grants == %{}
 
     assert {:ok, %{"state" => "approved", "person_id" => @person_a, "device_id" => ^device_key}} =
              Engine.pending_status(approved, secret)
@@ -70,6 +70,31 @@ defmodule AttentionServer.PendingEnrollmentTest do
 
     assert {:error, :key_in_use} = Engine.operator_recover(approved, @person_b, device_key)
     assert {:error, :key_in_use} = Engine.operator_recover(approved, @person_a, owner_b_key)
+  end
+
+  test "approval marks agent connections and leaves person devices unmarked", %{certs: certs} do
+    owner = TLSFixtures.certificate_der!(certs, "a1")
+    agent = TLSFixtures.certificate_der!(certs, "a2")
+    phone = TLSFixtures.certificate_der!(certs, "b1")
+    untyped = TLSFixtures.certificate_der!(certs, "unknown")
+    {:ok, owner_key} = DeviceIdentity.from_certificate(owner)
+    {:ok, agent_key} = DeviceIdentity.from_certificate(agent)
+    {:ok, phone_key} = DeviceIdentity.from_certificate(phone)
+    {:ok, untyped_key} = DeviceIdentity.from_certificate(untyped)
+
+    {:ok, engine} = Engine.operator_bootstrap(Engine.new(), @person_a, owner_key)
+    {:ok, engine} = Engine.pending_enroll(engine, agent, "agent", @code_a, :crypto.hash(:sha256, "A"), "agent")
+    {:ok, engine} = Engine.pending_enroll(engine, phone, "phone", @code_b, :crypto.hash(:sha256, "B"), "device")
+    {:ok, engine} = Engine.pending_enroll(engine, untyped, "tool", "WXYZ234567", :crypto.hash(:sha256, "C"))
+
+    {:ok, engine, ^agent_key} = engine_approve(engine, @person_a, owner_key, @code_a, [], 1)
+    {:ok, engine, ^phone_key} = engine_approve(engine, @person_a, owner_key, @code_b, [], 2)
+    {:ok, engine, ^untyped_key} = engine_approve(engine, @person_a, owner_key, "WXYZ234567", [], 3)
+
+    assert Engine.agent_connection?(engine, @person_a, agent_key)
+    refute Engine.agent_connection?(engine, @person_a, phone_key)
+    assert Engine.agent_connection?(engine, @person_a, untyped_key)
+    refute Engine.agent_connection?(engine, @person_b, agent_key)
   end
 
   test "a waiting request never expires and approves with no deadline binding", %{certs: certs} do

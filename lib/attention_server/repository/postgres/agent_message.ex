@@ -12,6 +12,7 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
     LegacyAdvisories,
     Transaction
   }
+  alias AttentionServer.Repository.Postgres.Via, as: PostgresVia
   alias AttentionServer.Store.AuthSchema
 
   @max_position 9_223_372_036_854_775_807
@@ -21,9 +22,16 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
          {:ok, head, revision, seen} <- position(scope, item, key),
          {:ok, files} <- Items.file_metadata("ordinary_revision_files", person, item, record.revision),
          {:ok, engine} <- facts(scope, key, record),
-         {:ok, reach} <- reach(person, origin, mode) do
+         {:ok, reach} <- reach(person, origin, mode),
+         {:ok, via} <- PostgresVia.origin(record.origin) do
       current = %{"message" => Map.drop(record.message, ["sender_id", "message_id"]), "files" => files}
-      message = AgentResources.project_message(engine, scope, key, record, revision, current, seen)
+
+      # The facts engine has no devices, so via comes from the principal row.
+      message =
+        engine
+        |> AgentResources.project_message(scope, key, record, revision, current, seen)
+        |> AttentionServer.Via.put(via)
+
       message = if reach, do: Map.put(message, "recipient_reach", reach), else: message
       {:ok, %{"rev" => head, "message" => message}}
     else
@@ -41,7 +49,7 @@ defmodule AttentionServer.Repository.Postgres.AgentMessage do
          events = Map.put(Map.get(facts, :conversation_events, %{}), {person, position}, event),
          engine = struct!(Engine, Map.put(facts, :conversation_events, events)),
          %{} = raw <- Resources.agent_entry(engine, key, record, position) do
-      {:ok, %{"rev" => head, "entry" => AgentResources.project_entry(raw, engine, scope, rev, at)}}
+      {:ok, %{"rev" => head, "entry" => AgentResources.project_entry(raw, engine, scope, rev, at, record)}}
     else
       {:error, :not_found} = error -> error
       _ -> {:error, :storage_unavailable}

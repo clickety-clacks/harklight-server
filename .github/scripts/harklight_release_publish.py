@@ -242,6 +242,10 @@ def list_release_assets(release_id: int, token: str | None = None) -> list[dict]
     fail("release asset listing exceeds the supported page limit")
 
 
+# Releases published since the Harklight compatibility check also carry compatibility.json.
+COMPATIBILITY_ASSET = "compatibility.json"
+
+
 def required_asset_names(version: str) -> tuple[str, str, str]:
     return (f"harklight-server-{version}-linux-x86_64.tar.gz", "SHA256SUMS", "SELF_HOST.md")
 
@@ -252,16 +256,16 @@ def selected_assets(release_id: int, version: str, token: str | None = None) -> 
     selected: dict[str, dict] = {}
     for asset in assets:
         name = asset.get("name")
-        if name in expected_names:
+        if name in expected_names or name == COMPATIBILITY_ASSET:
             if name in selected:
                 fail(f"release contains duplicate required asset: {name}")
             if asset.get("state") != "uploaded" or not isinstance(asset.get("size"), int) or asset["size"] <= 0:
                 fail(f"required release asset is not complete: {name}")
             selected[name] = asset
-    if set(selected) != set(expected_names):
+    if not set(expected_names) <= set(selected):
         fail("release is missing a required Harklight package asset")
-    if len(assets) != len(expected_names):
-        fail("release does not contain exactly the three required package assets")
+    if len(assets) != len(selected):
+        fail("release contains an asset other than the package assets and compatibility.json")
     return selected
 
 
@@ -519,6 +523,9 @@ def verify_package_files(dist_dir: Path, tag: str, commit: str, version: str, gu
         "SHA256SUMS": digest_file(sums),
         "SELF_HOST.md": digest_file(guide),
     }
+    compatibility = dist_dir / COMPATIBILITY_ASSET
+    if compatibility.is_file():
+        hashes[COMPATIBILITY_ASSET] = digest_file(compatibility)
     print(f"Tarball SHA-256: {archive_digest}")
     print("Packaged BUILD_INFO:")
     sys.stdout.write(build_info.decode("utf-8"))
@@ -544,7 +551,7 @@ def cmd_verify_existing(args) -> None:
     assets = selected_assets(args.release_id, args.version)
     dist_dir = Path(args.dist_dir)
     dist_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in (f"harklight-server-{args.version}-linux-x86_64.tar.gz", "SHA256SUMS", "SELF_HOST.md"):
+    for name in (*required_asset_names(args.version), *([COMPATIBILITY_ASSET] if COMPATIBILITY_ASSET in assets else [])):
         asset = assets.get(name)
         if not asset:
             fail(f"published release is missing required asset: {name}")
@@ -620,10 +627,15 @@ def cmd_assert_draft(args) -> None:
         "SHA256SUMS": (Path(args.dist_dir) / "SHA256SUMS").stat().st_size,
         "SELF_HOST.md": (Path(args.dist_dir) / "SELF_HOST.md").stat().st_size,
     }
+    compatibility = Path(args.dist_dir) / COMPATIBILITY_ASSET
+    if compatibility.is_file():
+        expected_sizes[COMPATIBILITY_ASSET] = compatibility.stat().st_size
+    if set(assets) != set(expected_sizes):
+        fail("uploaded draft assets differ from the verified files")
     for name, expected_size in expected_sizes.items():
         if assets[name]["size"] != expected_size:
             fail(f"uploaded draft asset size differs from the verified file: {name}")
-    print("All three verified files are uploaded to the draft before publication")
+    print(f"All {len(expected_sizes)} verified files are uploaded to the draft before publication")
 
 
 def tag_commit_from_public_api(tag: str) -> str:
@@ -668,7 +680,9 @@ def cmd_public_readback(args) -> None:
     runner_temp = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()))
     readback_dir = Path(tempfile.mkdtemp(prefix="harklight-public-readback-", dir=runner_temp))
     try:
-        names = (f"harklight-server-{args.version}-linux-x86_64.tar.gz", "SHA256SUMS", "SELF_HOST.md")
+        names = (*required_asset_names(args.version), *([COMPATIBILITY_ASSET] if COMPATIBILITY_ASSET in expected_hashes else []))
+        if set(assets) != set(names):
+            fail("public release assets differ from the verified files")
         for name in names:
             asset = assets.get(name)
             if not asset:

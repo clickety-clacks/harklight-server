@@ -4,10 +4,10 @@ defmodule AttentionServer.CLI.Owner do
 
       mix attention.owner approve --connect 127.0.0.1 --name relay.test --port 8444 --ca ca.pem --cert owner.pem --key owner.key --person UUID --code CODE
 
-  The command displays the stored label with unsafe bytes visibly escaped and the device-key fingerprint and
-  requires typing `APPROVE` before a one-use approval. Optional `--senders`
-  accepts comma-separated sender grants: a grant ending in `/` matches sender IDs
-  with that literal prefix; every other grant matches exactly. Absent means no sender grant.
+  The command displays the connection name the request sent, with unsafe bytes visibly escaped, and the
+  device-key fingerprint, and requires typing `APPROVE` before a one-use approval. Agents pick
+  their own sender names on each message, so approval names no senders. An older `--senders`
+  option is accepted and ignored.
   With the same `--connect`, `--name`, `--port`, `--ca`, `--cert`, `--key` and
   `--person` options, additional commands are:
 
@@ -16,21 +16,15 @@ defmodule AttentionServer.CLI.Owner do
   * `sign-in-code` (displays a one-use code valid for ten minutes)
   * `browser-sign-in --output /private/directory/sign-in-link.txt` (pre-S1 only)
   * `decline --code CODE` (requires typing `DECLINE` for the stored exact request)
-  * `grant-sender --device SPKI --sender ID`
-  * `revoke-sender --device SPKI --sender ID`
   * `grant-read --connector SPKI --grant UUID --source ID --target-kind device|agent --target-id ID --target-key SPKI`
   * `revoke-read --grant UUID`
   * `grant-maintainer --grant UUID --grantee PERSON --scopes devices,senders`
   * `revoke-maintainer --grant UUID`
-  * `agent-register --agent-id UUID --agent-cert ./agent/identity.pem`
-  * `agent-list`
-  * `agent-grants-replace --agent-key SPKI --revision N --read app:one,app:prefix/ --respond app:one`
-  * `agent-revoke --agent-key SPKI`
 
   Maintainer grants are durable records only. All scope exercise is `not_supported`.
   """
 
-  alias AttentionServer.{HeadlessAgent, HeadlessOwner, HeadlessTLS, ToolEndpoint}
+  alias AttentionServer.{HeadlessOwner, HeadlessTLS, ToolEndpoint}
 
   def run([command | args]) when command in ["invite", "browser-sign-in", "sign-in-code", "decline"] do
     {options, rest, invalid} =
@@ -203,12 +197,6 @@ defmodule AttentionServer.CLI.Owner do
     person = required!(options, :person)
     code = required!(options, :code)
 
-    senders =
-      case Keyword.get(options, :senders) do
-        nil -> []
-        value -> String.split(value, ",", trim: true)
-      end
-
     AttentionServer.CLI.start_application!()
 
     if HeadlessTLS.certificate_lifecycle(certificate) != :ok,
@@ -220,7 +208,7 @@ defmodule AttentionServer.CLI.Owner do
     case HeadlessOwner.lookup(endpoint, certificate, key, person, code) do
       {:ok, %{"label" => label, "device_id" => device, "expires_at" => deadline}} ->
         AttentionServer.CLI.shell().info(
-          "Account: #{person}\nDevice label (unsafe bytes escaped): #{display_label(label)}\nPublic-key fingerprint: #{device}#{expiry_line(deadline)}"
+          "Account: #{person}\nConnection name (unsafe bytes escaped): #{display_label(label)}\nPublic-key fingerprint: #{device}#{expiry_line(deadline)}"
         )
 
         if String.trim(
@@ -235,7 +223,7 @@ defmodule AttentionServer.CLI.Owner do
                  code,
                  device,
                  deadline,
-                 senders
+                 []
                ) do
             {:ok, %{"device_id" => ^device}} ->
               AttentionServer.CLI.shell().info("approved #{device}")
@@ -261,16 +249,10 @@ defmodule AttentionServer.CLI.Owner do
   def run([command | args])
       when command in [
              "revoke-device",
-             "grant-sender",
-             "revoke-sender",
              "grant-read",
              "revoke-read",
              "grant-maintainer",
-             "revoke-maintainer",
-             "agent-register",
-             "agent-list",
-             "agent-grants-replace",
-             "agent-revoke"
+             "revoke-maintainer"
            ] do
     {options, rest, invalid} =
       OptionParser.parse(args,
@@ -283,7 +265,6 @@ defmodule AttentionServer.CLI.Owner do
           key: :string,
           person: :string,
           device: :string,
-          sender: :string,
           connector: :string,
           grant: :string,
           source: :string,
@@ -291,13 +272,7 @@ defmodule AttentionServer.CLI.Owner do
           target_id: :string,
           target_key: :string,
           grantee: :string,
-          scopes: :string,
-          agent_cert: :string,
-          agent_id: :string,
-          agent_key: :string,
-          revision: :integer,
-          read: :string,
-          respond: :string
+          scopes: :string
         ]
       )
 
@@ -325,26 +300,6 @@ defmodule AttentionServer.CLI.Owner do
                "REVOKE",
              do: HeadlessOwner.revoke_device(endpoint, certificate, key, person, device),
              else: {:error, :cancelled}
-
-        "grant-sender" ->
-          HeadlessOwner.grant_sender(
-            endpoint,
-            certificate,
-            key,
-            person,
-            required!(options, :device),
-            required!(options, :sender)
-          )
-
-        "revoke-sender" ->
-          HeadlessOwner.revoke_sender(
-            endpoint,
-            certificate,
-            key,
-            person,
-            required!(options, :device),
-            required!(options, :sender)
-          )
 
         "grant-read" ->
           target = %{
@@ -394,78 +349,9 @@ defmodule AttentionServer.CLI.Owner do
             person,
             required!(options, :grant)
           )
-
-        "agent-register" ->
-          id = required!(options, :agent_id)
-
-          fingerprint =
-            case HeadlessAgent.fingerprint(required!(options, :agent_cert)) do
-              {:ok, value} -> value
-              _ -> AttentionServer.CLI.error!("agent certificate is invalid")
-            end
-
-          AttentionServer.CLI.shell().info(
-            "Account: #{person}\nAgent ID: #{id}\nPublic-key fingerprint: #{fingerprint}"
-          )
-
-          if String.trim(
-               AttentionServer.CLI.shell().prompt(
-                 "Type ENROLL to bind this exact agent key with no grants: "
-               ) ||
-                 ""
-             ) == "ENROLL",
-             do:
-               HeadlessOwner.register_agent(endpoint, certificate, key, person, id, fingerprint),
-             else: {:error, :cancelled}
-
-        "agent-list" ->
-          HeadlessOwner.list_agents(endpoint, certificate, key, person)
-
-        "agent-grants-replace" ->
-          fingerprint = required!(options, :agent_key)
-          revision = required!(options, :revision)
-          read = split_patterns(Keyword.get(options, :read, ""))
-          respond = split_patterns(Keyword.get(options, :respond, ""))
-
-          AttentionServer.CLI.shell().info(
-            "Account: #{person}\nAgent key: #{fingerprint}\nExpected grant revision: #{revision}\nRead: #{inspect(read)}\nRespond: #{inspect(respond)}"
-          )
-
-          if String.trim(
-               AttentionServer.CLI.shell().prompt("Type REPLACE to commit these exact scopes: ") ||
-                 ""
-             ) ==
-               "REPLACE",
-             do:
-               HeadlessOwner.replace_agent_grants(
-                 endpoint,
-                 certificate,
-                 key,
-                 person,
-                 fingerprint,
-                 revision,
-                 read,
-                 respond
-               ),
-             else: {:error, :cancelled}
-
-        "agent-revoke" ->
-          fingerprint = required!(options, :agent_key)
-
-          if String.trim(
-               AttentionServer.CLI.shell().prompt(
-                 "Type REVOKE to permanently disable agent key #{fingerprint}: "
-               ) ||
-                 ""
-             ) == "REVOKE",
-             do: HeadlessOwner.revoke_agent(endpoint, certificate, key, person, fingerprint),
-             else: {:error, :cancelled}
       end
 
     case result do
-      {:ok, %{"agents" => agents}} ->
-        AttentionServer.CLI.shell().info(AttentionServer.JSON.encode!(agents))
-
       {:ok, %{"ok" => true}} ->
         AttentionServer.CLI.shell().info("owner change committed")
 
@@ -489,9 +375,6 @@ defmodule AttentionServer.CLI.Owner do
 
   defp required!(options, key),
     do: Keyword.get(options, key) || AttentionServer.CLI.error!("--#{key} is required")
-
-  defp split_patterns(""), do: []
-  defp split_patterns(value), do: String.split(value, ",", trim: true)
 
   # Pending labels are attacker supplied. Keep terminal control, bidi and
   # ambiguous backslash bytes out of the trusted owner approval display.

@@ -8,6 +8,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
     APNS,
     ClientAPI,
     ClientAPIFeedClient,
+    ClientAPISchema,
     DashboardBrowserSession,
     DashboardHTTPS,
     DeviceIdentity,
@@ -19,6 +20,10 @@ defmodule AttentionServer.ClientAPIListenerTest do
   }
 
   alias AttentionServer.ClientAPI.Idempotency
+
+  @progress_t0 1_795_507_200_000
+  @progress_session "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  @day 86_400_000
 
   defmodule TestRoutes do
     @behaviour AttentionServer.ClientAPI.Routes
@@ -479,153 +484,29 @@ defmodule AttentionServer.ClientAPIListenerTest do
     end
   end
 
-  describe "owner-registered agents on the device port" do
-    test "a registered agent reads the full view with empty grants", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted")
-      assert :ok = Relay.setup_device(relay, person, "fixture-origin")
+  describe "account search and retraction on the device port" do
+    test "a historical registered-agent row cannot authenticate on /v2", ctx do
+      server = start_supervised!({Server, Keyword.put(server_opts(ctx), :agent_fixture_mode, true)})
+      relay = Server.relay(server)
+      owner_der = TLSFixtures.certificate_der!(ctx.certs, "a1")
+      assert {:ok, person} = Relay.operator_bootstrap(relay, owner_der)
+      TLSFixtures.make_self_signed_client!(ctx.certs, "historical-agent")
 
-      for {sender, id, n} <- [{"app:first", "first", 1}, {"app:second", "second", 2}] do
-        forward_granted_fixture(relay, sender, id, n)
-      end
+      assert {:ok, agent} =
+               DeviceIdentity.from_certificate(
+                 TLSFixtures.certificate_der!(ctx.certs, "historical-agent")
+               )
 
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted", :http2)
-      assert {:ok, conn, %{status: 200} = inbox} = request(conn, "GET", "/v2/inbox")
-      assert %{"items" => items, "counts" => %{"unresolved" => 2}} = json(inbox)
-      assert Enum.sort(Enum.map(items, & &1["sender"])) == ["app:first", "app:second"]
+      assert :ok =
+               Relay.setup_agent_fixture(
+                 relay,
+                 person,
+                 "00000000-0000-4000-8000-000000000001",
+                 agent,
+                 ["app:example"]
+               )
 
-      conn =
-        Enum.reduce(items, conn, fn item, conn ->
-          Enum.reduce(["", "/entries", "/revisions/1"], conn, fn suffix, conn ->
-            assert {:ok, conn, %{status: 200}} =
-                     request(conn, "GET", "/v2/items/" <> item["item_id"] <> suffix)
-
-            conn
-          end)
-        end)
-
-      assert {:ok, conn, %{status: 200} = batch} = request(conn, "GET", "/v2/changes")
-      changes = json(batch)["changes"]
-
-      assert Enum.sort(for(%{"kind" => "item", "data" => item} <- changes, do: item["sender"])) ==
-               ["app:first", "app:second"]
-
-      visible = hd(items)["item_id"]
-
-      conn =
-        Enum.reduce(
-          [
-            {"POST", "/v2/items/" <> visible <> "/replies"},
-            {"POST", "/v2/items/" <> visible <> "/seen"},
-            {"PUT", "/v2/devices/me/focus"},
-            {"DELETE", "/v2/files/anything"},
-            {"POST", "/v2/agent/messages"},
-            {"GET", "/v2/settings"}
-          ],
-          conn,
-          fn {method, path}, conn ->
-            assert {:ok, conn, %{status: 403} = denied} = request(conn, method, path)
-            assert json(denied)["error"] == "forbidden"
-            conn
-          end
-        )
-
-      {conn, feed} = ClientAPIFeedClient.open_feed(conn, "?after=#{json(batch)["rev"]}")
-      {conn, feed} = ClientAPIFeedClient.await_open(conn, feed)
-      assert feed.status == 200
-
-      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
-      {conn, feed, closing} = ClientAPIFeedClient.until_closing(conn, feed)
-      assert closing == %{event: "closing", data: %{"reason" => "revoked"}}
-      {conn, %{done: true}} = ClientAPIFeedClient.drain(conn, feed)
-      assert {:ok, _, %{status: 401}} = request(conn, "GET", "/v2/inbox")
-    end
-
-    test "a Granted Agent retracts an account item independently of its answer grants", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted-retract")
-      assert :ok = Relay.setup_device(relay, person, "fixture-origin")
-      forward_granted_fixture(relay, "app:example", "legacy-id", 1)
-      forward_granted_fixture(relay, "app:example", "device-retract", 3)
-      forward_granted_fixture(relay, "app:example", "still-open", 4)
-
-      ctx = Map.put(ctx, :port, port)
-      assert {:ok, conn} = device_connect(ctx, "granted-retract", :http2)
-
-      assert {:ok, conn, %{status: 200} = found} =
-               request(conn, "GET", "/v2/search?message_id=legacy-id")
-
-      assert {"harklight-account-search", "1"} in found.headers
-      assert %{"items" => [%{"item_id" => id, "seen" => false}]} = json(found)
-      path = "/v2/items/#{id}"
-      headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000002"}]
-
-      assert {:ok, conn, %{status: 403}} =
-               request(conn, "POST", path <> "/answer", headers, ~s({"request_revision":1}))
-
-      retract = "/v2/agent/messages/#{id}/retract"
-      assert {:ok, conn, %{status: 200} = committed} = request(conn, "POST", retract, headers)
-
-      assert %{"message" => %{"terminal" => %{"state" => "retracted", "retracted_by" => actor}}} =
-               json(committed)
-
-      assert is_binary(actor) and actor != "" and actor != agent
-      assert {:ok, _conn, %{status: 200} = replay} = request(conn, "POST", retract, headers)
-      assert get_in(json(replay), ["message", "terminal", "retracted_by"]) == actor
-
-      assert {:ok, device} = device_connect(ctx, "a2", :http2)
-      assert {:ok, device, %{status: 200} = inbox} = request(device, "GET", "/v2/inbox")
-      items = Map.new(json(inbox)["items"], &{&1["message"]["message_id"], &1})
-      assert items["legacy-id"]["rank"]["section"] == "resolved"
-      assert items["still-open"]["rank"]["section"] == "current"
-      device_item = items["device-retract"]["item_id"]
-      device_retract = "/v2/agent/messages/#{device_item}/retract"
-      assert {:ok, device, %{status: 200}} = request(device, "POST", device_retract, headers)
-      assert {:ok, _, %{status: 200} = inbox} = request(device, "GET", "/v2/inbox")
-      items = Map.new(json(inbox)["items"], &{&1["message"]["message_id"], &1})
-      assert items["device-retract"]["rank"]["section"] == items["legacy-id"]["rank"]["section"]
-
-      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
-      assert {:ok, device} = device_connect(ctx, "a2", :http2)
-      assert {:ok, _device, %{status: 200} = item} = request(device, "GET", path)
-
-      assert %{
-               "item" => %{
-                 "seen" => false,
-                 "terminal" => %{"state" => "retracted", "retracted_by" => ^actor}
-               }
-             } = json(item)
-    end
-
-    test "a Granted Agent downloads retained account attachments", ctx do
-      {relay, person, _owner, _agent, port} = start_granted_agent(ctx, "granted-file")
-      origin = "fixture-origin"
-      assert :ok = Relay.setup_device(relay, person, origin)
-      assert :ok = Relay.setup_sender(relay, origin, "app:example")
-
-      frame = %{
-        "v" => 1,
-        "type" => "forward",
-        "op_id" => "00000000-0000-4000-8000-000000000001",
-        "session_handle" => "00000000-0000-4000-8000-000000000003",
-        "message" => %{
-          "sender_id" => "app:example",
-          "message_id" => "legacy-file",
-          "created_at" => 1,
-          "title" => "A retained attachment"
-        },
-        "files" => [%{"name" => "fixture.txt", "data_base64" => Base.encode64("fixture")}]
-      }
-
-      assert {:ok, accepted} = Relay.request_line(relay, origin, JSON.encode!(frame) <> "\n")
-      assert {:ok, %{"type" => "ok"}} = JSON.decode_line(accepted)
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted-file", :http2)
-
-      assert {:ok, conn, %{status: 200} = found} =
-               request(conn, "GET", "/v2/search?message_id=legacy-file")
-
-      assert %{"items" => [%{"files" => [%{"file_id" => file}]}]} = json(found)
-
-      assert {:ok, _conn, %{status: 200, body: "fixture"}} =
-               request(conn, "GET", "/v2/files/#{file}")
+      assert tls_refused?(Map.put(ctx, :port, Server.port(server)), "historical-agent")
     end
 
     test "Hosted accounts isolate account search, item read and retraction", ctx do
@@ -650,6 +531,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert {:ok, stranger} = device_connect(ctx, "b1", :http2)
       search = "/v2/search?message_id=alpha-id"
       assert {:ok, reader, %{status: 200} = own} = request(reader, "GET", search)
+      assert {"harklight-account-search", "1"} in own.headers
       assert %{"items" => [%{"item_id" => id, "seen" => false}]} = json(own)
       assert {:ok, stranger, %{status: 200} = empty} = request(stranger, "GET", search)
       assert %{"items" => []} = json(empty)
@@ -662,7 +544,18 @@ defmodule AttentionServer.ClientAPIListenerTest do
     end
 
     test "search keeps literal matching, exact filters, and newest-first paging", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted-search")
+      server = start_supervised!({Server, server_opts(ctx)})
+      relay = Server.relay(server)
+      owner_der = TLSFixtures.certificate_der!(ctx.certs, "a1")
+      assert {:ok, person} = Relay.operator_bootstrap(relay, owner_der)
+
+      assert {:ok, _reader} =
+               Relay.setup_device_certificate(
+                 relay,
+                 person,
+                 TLSFixtures.certificate_der!(ctx.certs, "a2")
+               )
+
       assert :ok = Relay.setup_device(relay, person, "fixture-origin")
       number = %JSON.DecimalToken{raw: "0.12345678901234567890123456789"}
       needle = number.raw
@@ -671,7 +564,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
       forward_granted_fixture(relay, "app:beta", "numeric", 2, [%{needle => number}])
       forward_granted_fixture(relay, "app:beta", "last", 3, [%{"text" => needle}])
 
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted-search", :http2)
+      assert {:ok, conn} = device_connect(Map.put(ctx, :port, Server.port(server)), "a2", :http2)
       path = "/v2/search?q=" <> needle
       assert {:ok, conn, %{status: 200} = first} = request(conn, "GET", path <> "&limit=1")
 
@@ -684,11 +577,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert is_integer(rev) and rev > 0
       assert byte_size(page) <= 4_096
       forward_granted_fixture(relay, "app:beta", "new", 4, [%{"text" => needle}])
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 1, ["app:beta"], [
-                 "app:beta"
-               ])
 
       assert {:ok, conn, %{status: 200} = second} =
                request(conn, "GET", path <> "&limit=4&page=" <> page)
@@ -720,134 +608,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
 
       assert %{"error" => "invalid_field", "field" => "page"} = json(oversized)
     end
-
-    test "only senders matching both answer grants can be answered", ctx do
-      {relay, person, owner, agent, port} = start_granted_agent(ctx, "granted-answer")
-      assert :ok = Relay.setup_device(relay, person, "fixture-origin")
-      forward_granted_fixture(relay, "app:team/first", "same", 1)
-      forward_granted_fixture(relay, "app:team/second", "same", 2)
-
-      assert {:ok, conn} = device_connect(Map.put(ctx, :port, port), "granted-answer", :http2)
-      assert {:ok, conn, %{status: 200} = inbox} = request(conn, "GET", "/v2/inbox")
-      items = Map.new(json(inbox)["items"], &{&1["sender"], &1["item_id"]})
-      path = "/v2/items/" <> items["app:team/first"] <> "/answer"
-      other_path = "/v2/items/" <> items["app:team/second"] <> "/answer"
-      headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000004"}]
-      body = JSON.encode!(%{"request_revision" => 1})
-
-      assert {:ok, conn, %{status: 403}} = request(conn, "POST", path, headers, body)
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 1, [], [
-                 "app:team/first"
-               ])
-
-      assert {:ok, conn, %{status: 403}} = request(conn, "POST", path, headers, body)
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 2, ["app:team/"], [
-                 "app:team/first"
-               ])
-
-      assert {:ok, conn, %{status: 403}} = request(conn, "POST", other_path, headers, body)
-      stale = JSON.encode!(%{"request_revision" => 2})
-      assert {:ok, conn, %{status: 409} = conflict} = request(conn, "POST", path, headers, stale)
-      assert %{"error" => "stale_request"} = json(conflict)
-
-      conn =
-        Enum.reduce(
-          [{"deliberate", true}, {"intent_ref", "obsolete"}, {"acceptance_seq", 1}],
-          conn,
-          fn {field, value}, conn ->
-            obsolete_body = JSON.encode!(%{"request_revision" => 1, field => value})
-
-            assert {:ok, conn, %{status: 400} = rejected} =
-                     request(conn, "POST", path, headers, obsolete_body)
-
-            assert %{"error" => "invalid_field", "field" => ^field} = json(rejected)
-            conn
-          end
-        )
-
-      assert {:ok, conn, %{status: 200} = answer} = request(conn, "POST", path, headers, body)
-      assert %{"item" => %{"terminal" => %{"state" => "answered"}}} = json(answer)
-      assert {:ok, conn, %{status: 200} = replay} = request(conn, "POST", path, headers, body)
-      assert header(replay, "idempotent-replayed") == ["true"]
-
-      assert {:ok, device} = device_connect(Map.put(ctx, :port, port), "a2", :http2)
-
-      device_body = JSON.encode!(%{"request_revision" => 1, "comment" => "different answer"})
-
-      assert {:ok, device, %{status: 409} = device_conflict} =
-               request(device, "POST", other_path, headers, device_body)
-
-      assert %{"error" => "idempotency_conflict"} = json(device_conflict)
-      Mint.HTTP.close(device)
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent, 3, ["app:team/"], [
-                 "app:team/"
-               ])
-
-      comment = JSON.encode!(%{"request_revision" => 1, "comment" => "settled"})
-
-      assert {:ok, conn, %{status: 409} = conflict} =
-               request(conn, "POST", other_path, headers, comment)
-
-      assert %{"error" => "idempotency_conflict"} = json(conflict)
-
-      other_headers = [{"idempotency-key", "00000000-0000-4000-8000-000000000005"}]
-
-      assert {:ok, conn, %{status: 200} = commented} =
-               request(conn, "POST", other_path, other_headers, comment)
-
-      assert %{
-               "item" => %{
-                 "item_id" => second_id,
-                 "terminal" => %{
-                   "state" => "answered",
-                   "answer" => %{"kind" => "reply", "text" => "settled"}
-                 }
-               }
-             } = json(commented)
-
-      assert second_id == items["app:team/second"]
-
-      assert :ok = Relay.owner_replace_agent_grants(relay, person, owner, agent, 4, [], [])
-      assert {:ok, _conn, %{status: 403}} = request(conn, "POST", path, headers, body)
-    end
-  end
-
-  defp start_granted_agent(ctx, name) do
-    server = start_supervised!({Server, server_opts(ctx)})
-
-    relay = Server.relay(server)
-    owner_der = TLSFixtures.certificate_der!(ctx.certs, "a1")
-    assert {:ok, person} = Relay.operator_bootstrap(relay, owner_der)
-    assert {:ok, owner} = DeviceIdentity.from_certificate(owner_der)
-
-    TLSFixtures.make_self_signed_client!(ctx.certs, name)
-
-    assert {:ok, agent} =
-             DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, name))
-
-    assert :ok =
-             Relay.owner_register_agent(
-               relay,
-               person,
-               owner,
-               "00000000-0000-4000-8000-000000000001",
-               agent
-             )
-
-    assert {:ok, _reader} =
-             Relay.setup_device_certificate(
-               relay,
-               person,
-               TLSFixtures.certificate_der!(ctx.certs, "a2")
-             )
-
-    {relay, person, owner, agent, Server.port(server)}
   end
 
   defp forward_granted_fixture(relay, sender, id, n, nested \\ []) do
@@ -1291,36 +1051,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
   describe "Seen on Progress revisions" do
     @describetag :progress_seen
 
-    setup ctx do
-      ctx =
-        Map.merge(
-          ctx,
-          web_origin(ctx, client_api_routes: [ClientAPI.Reads, ClientAPI.Writes, ClientAPI.Feed])
-        )
-
-      listener =
-        start_supervised!(
-          {ClientAPI.Listener,
-           relay: ctx.relay,
-           certfile: Path.join(ctx.certs, "server.pem"),
-           keyfile: Path.join(ctx.certs, "server.key"),
-           cacertfile: Path.join(ctx.certs, "ca.pem")}
-        )
-
-      {:ok, origin} =
-        DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
-
-      assert :ok = Relay.setup_sender(ctx.relay, origin, "app:test")
-
-      assert {:ok, _} =
-               Relay.setup_device_certificate(
-                 ctx.relay,
-                 ctx.person,
-                 TLSFixtures.certificate_der!(ctx.certs, "b1")
-               )
-
-      Map.put(ctx, :port, ClientAPI.Listener.port(listener))
-    end
+    setup ctx, do: progress_fixture(ctx, [])
 
     for surface <- [:device, :browser, :agent] do
       @tag surface: surface
@@ -1513,36 +1244,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       refute json(visible)["item"]["progress_dismissed"]
     end
 
-    test "unrelated edits preserve dismissal and leaving Progress clears it", ctx do
-      message = %{progress_message() | "progress" => %{"percent" => 10}}
-      id = send_progress(ctx, message)
-      path = "/v2/items/#{id}"
-      assert %{status: 200} = dismiss_progress(ctx, :device, id, 1, progress_op())
-
-      edited = Map.put(message, "title", "New title")
-      assert %{status: 200} = revise_progress(ctx, id, 1, edited)
-      assert %{status: 200} = detail = progress_request(ctx, :device, "GET", path)
-      assert %{"item" => %{"request_revision" => 2, "progress_dismissed" => true}} = json(detail)
-
-      assert %{status: 200} = revise_progress(ctx, id, 2, Map.delete(edited, "progress"))
-      assert %{status: 200} = ordinary = progress_request(ctx, :device, "GET", path)
-      assert %{"item" => %{"item_id" => ^id, "request_revision" => 3, "message" => content}} = json(ordinary)
-      refute Map.has_key?(content, "progress")
-      refute json(ordinary)["item"]["progress_dismissed"]
-
-      assert %{status: 200} = revise_progress(ctx, id, 3, edited)
-      assert %{status: 200} = progress = progress_request(ctx, :device, "GET", path)
-      assert %{"item" => %{"item_id" => ^id, "request_revision" => 4, "message" => %{"progress" => _}}} =
-               json(progress)
-      refute json(progress)["item"]["progress_dismissed"]
-    end
-
-    test "ordinary FYI cannot be dismissed as Progress", ctx do
-      id = send_progress(ctx, Map.delete(progress_message(), "progress"))
-      assert %{status: 400} = refused = dismiss_progress(ctx, :device, id, 1, progress_op())
-      assert json(refused)["error"] == "unsupported"
-    end
-
     # Opt in with paths to checksum-verified releases or a local Agent build.
     for binary <-
           String.split(System.get_env("HARKLIGHT_PROGRESS_AGENT_BINARIES", ""), ":", trim: true),
@@ -1706,6 +1407,800 @@ defmodule AttentionServer.ClientAPIListenerTest do
                refused = revise_progress(ctx, id, 1, Map.put(progress, "progress", 1))
 
       assert json(refused)["error"] == "already_closed"
+    end
+
+    test "without the progress_seen flag there is no due time, reminder or Clear completed", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+
+      for surface <- [:device, :browser, :agent] do
+        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
+        features = json(me)["features"]
+        refute Map.has_key?(features, "progress_reminders")
+        refute Map.has_key?(features, "bulk_progress_dismissal")
+      end
+
+      message = %{progress_message() | "progress" => %{"percent" => 10}}
+      id = send_progress(ctx, message)
+      body = %{"sender" => "app:test", "session" => @progress_session, "message" => message}
+
+      assert %{status: 400} = refused =
+               progress_write(ctx, "POST", "/v2/agent/messages",
+                 Map.put(body, "next_update_due_at_ms", t0), [])
+      assert %{"error" => "invalid_field", "field" => "next_update_due_at_ms"} = json(refused)
+
+      assert %{status: 400} = refused =
+               revise_progress(ctx, id, 1, message, %{"next_update_due_at_ms" => t0})
+      assert %{"error" => "invalid_field", "field" => "next_update_due_at_ms"} = json(refused)
+
+      for surface <- [:device, :browser] do
+        item = person_item(ctx, surface, id)
+        refute Map.has_key?(item, "next_update_due_at_ms")
+        refute Map.has_key?(item, "progress_updated_at_ms")
+
+        for snapshot <- [%{"items" => [%{"item_id" => id, "request_revision" => 1}]}, %{}] do
+          assert %{status: 404} = unknown = bulk_dismiss(ctx, surface, snapshot)
+          assert json(unknown)["error"] == "not_found"
+        end
+      end
+
+      sweep_at(ctx, t0 + 3 * @day)
+      sent = sent_message(ctx, id)
+      refute Map.has_key?(sent, "next_update_due_at_ms")
+      refute Map.has_key?(sent, "progress_updated_at_ms")
+      assert Map.get(sent, "advisories", []) == []
+      assert next_reminder(ctx) == nil
+      refute person_item(ctx, :device, id)["progress_dismissed"]
+    end
+  end
+
+  describe "Progress due times, reminders and Clear completed" do
+    @describetag :progress_seen
+
+    setup ctx, do: progress_fixture(ctx, progress_seen: true)
+
+    test "/v2/me advertises the reminders and bulk Clear", ctx do
+      for surface <- [:device, :browser, :agent] do
+        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
+        assert %{"progress_reminders" => true, "progress_dismissal" => true,
+                 "bulk_progress_dismissal" => true} = json(me)["features"]
+      end
+    end
+
+    test "a due time is given or defaulted, set afresh by each revision, and is not message content",
+         ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      message = %{progress_message() | "progress" => %{"percent" => 10}}
+      id = send_progress(ctx, message, %{"next_update_due_at_ms" => t0 + 7_200_000})
+
+      for surface <- [:device, :browser] do
+        assert %{"next_update_due_at_ms" => due, "progress_updated_at_ms" => ^t0} =
+                 person_item(ctx, surface, id)
+        assert due == t0 + 7_200_000
+      end
+
+      assert %{"next_update_due_at_ms" => due, "progress_updated_at_ms" => ^t0} = sent = sent_message(ctx, id)
+      assert due == t0 + 7_200_000
+      assert ClientAPISchema.errors(schema_defs(), "SentMessage", sent) == []
+      refute Map.has_key?(sent["message"], "next_update_due_at_ms")
+
+      # A revision without the member resets the due time to one day after it.
+      t1 = t0 + 60_000
+      at_clock(ctx, t1)
+      assert %{status: 200} = revised = revise_progress(ctx, id, 1, %{message | "progress" => %{"percent" => 20}})
+      assert %{"next_update_due_at_ms" => due, "progress_updated_at_ms" => ^t1} = json(revised)["message"]
+      assert due == t1 + @day
+      assert %{"next_update_due_at_ms" => ^due, "progress_updated_at_ms" => ^t1} = person_item(ctx, :device, id)
+
+      # Only the due time changes: no progress change, so the dismissal stays.
+      assert %{status: 200} = dismiss_progress(ctx, :device, id, 2, progress_op())
+      t2 = t1 + 60_000
+      at_clock(ctx, t2)
+      assert %{status: 200} =
+               revise_progress(ctx, id, 2, %{message | "progress" => %{"percent" => 20}},
+                 %{"next_update_due_at_ms" => 0})
+      assert %{"request_revision" => 3, "progress_dismissed" => true, "next_update_due_at_ms" => 0,
+               "progress_updated_at_ms" => ^t2} = person_item(ctx, :device, id)
+      assert %{status: 200} = history = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/3")
+      refute json(history) |> inspect() |> String.contains?("next_update_due_at_ms")
+
+      for bad <- [-1, "soon", 1.5, nil] do
+        assert %{status: 400} = refused = revise_progress(ctx, id, 3, message, %{"next_update_due_at_ms" => bad})
+        assert %{"error" => "invalid_field", "field" => "next_update_due_at_ms"} = json(refused)
+      end
+
+      # Other kinds ignore it.
+      fyi = send_progress(ctx, Map.delete(progress_message(), "progress"), %{"next_update_due_at_ms" => t0})
+      refute Map.has_key?(person_item(ctx, :device, fyi), "next_update_due_at_ms")
+      refute Map.has_key?(sent_message(ctx, fyi), "next_update_due_at_ms")
+    end
+
+    test "reminders come at max(due, update + 30 minutes) and 24 hours later, reach only the agent, and reset on update",
+         ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      message = %{progress_message() | "progress" => %{"percent" => 40}, "title" => "Index rebuild"}
+      id = send_progress(ctx, message, %{"next_update_due_at_ms" => t0 + 60_000})
+      first = t0 + 1_800_000
+
+      # The 30-minute floor applies to an earlier due time, and the Relay's timer is armed.
+      assert next_reminder(ctx) == first
+      state = :sys.get_state(ctx.relay)
+      assert Process.read_timer(state.bounce_deadline_timer) in (1_800_000 - 5_000)..1_800_000
+
+      # Reading the agent feed marks the session listening, a person item change.
+      agent_rev = json(progress_request(ctx, :agent, "GET", "/v2/agent/changes"))["rev"]
+      person_rev = json(progress_request(ctx, :device, "GET", "/v2/changes"))["rev"]
+
+      sweep_at(ctx, first - 1)
+      assert reminders(ctx, id) == []
+
+      sweep_at(ctx, first)
+      assert [%{"advisory_id" => first_id} = reminder] = reminders(ctx, id)
+
+      assert %{"author" => "server", "request_revision" => 1, "reminder" => 1, "percent" => 40,
+               "updated_at_ms" => ^t0, "evaluated_at_ms" => ^first, "delivered" => false,
+               "moot" => false} = reminder
+      assert reminder["due_at_ms"] == t0 + 60_000
+      assert reminder["text"] ==
+               "Your Progress message “Index rebuild” is at 40% and was due for an update at " <>
+                 "#{iso(t0 + 60_000)}. Send a progress update, or finish or retract it."
+      assert ClientAPISchema.errors(schema_defs(), "AgentAdvisory", reminder) == []
+
+      assert %{status: 200} = changes = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=#{agent_rev}")
+      assert Enum.any?(json(changes)["changes"], &match?(
+               %{"kind" => "advisory", "data" => %{"item_id" => ^id, "advisory" => %{"advisory_id" => ^first_id}}}, &1))
+
+      # Person clients never see it, and the reminder is no item change for them.
+      for surface <- [:device, :browser] do
+        assert %{status: 200} = person = progress_request(ctx, surface, "GET", "/v2/changes?after=#{person_rev}")
+        assert json(person)["changes"] == []
+        refute person_item(ctx, surface, id) |> inspect() |> String.contains?(first_id)
+      end
+
+      second = first + @day
+      assert next_reminder(ctx) == second
+      sweep_at(ctx, second - 1)
+      assert [_] = reminders(ctx, id)
+      sweep_at(ctx, second)
+      assert [%{"reminder" => 1}, %{"reminder" => 2, "evaluated_at_ms" => ^second, "request_revision" => 1}] =
+               reminders(ctx, id)
+
+      # No third reminder until the next update.
+      assert next_reminder(ctx) == nil
+      sweep_at(ctx, second + 10 * @day)
+      assert [_, _] = reminders(ctx, id)
+
+      assert %{status: 200} = acked =
+               progress_write(ctx, "POST", "/v2/agent/messages/#{id}/advisories/ack", %{"advisory_id" => first_id}, [])
+      assert %{"advisory_id" => ^first_id, "delivered" => true} = json(acked)
+      assert [%{"delivered" => true}, %{"delivered" => false}] = reminders(ctx, id)
+
+      update_at = second + 11 * @day
+      at_clock(ctx, update_at)
+      agent_rev = json(progress_request(ctx, :agent, "GET", "/v2/agent/changes"))["rev"]
+      assert %{status: 200} = revise_progress(ctx, id, 1, %{message | "progress" => %{"percent" => 50}})
+      assert [%{"moot" => true}, %{"moot" => true}] = reminders(ctx, id)
+
+      assert %{status: 200} = changes = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=#{agent_rev}")
+      mooted = for %{"kind" => "advisory", "data" => %{"advisory" => %{"moot" => true} = a}} <- json(changes)["changes"],
+                   do: a["advisory_id"]
+      assert first_id in mooted
+
+      assert next_reminder(ctx) == update_at + @day
+      sweep_at(ctx, update_at + @day)
+      assert [_, _, %{"request_revision" => 2, "reminder" => 1, "percent" => 50, "moot" => false}] =
+               reminders(ctx, id)
+    end
+
+    test "cleared and Seen bars are reminded; finished, retracted and answered ones are not", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      running = %{progress_message() | "progress" => %{"percent" => 10}}
+
+      cleared = send_progress(ctx, running)
+      assert %{status: 200} = dismiss_progress(ctx, :device, cleared, 1, progress_op())
+      assert %{status: 200} = mark_progress_seen(ctx, :device, cleared)
+
+      finished = send_progress(ctx, %{running | "progress" => %{"percent" => 100}})
+
+      retracted = send_progress(ctx, running)
+      assert %{status: 200} = progress_write(ctx, "POST", "/v2/agent/messages/#{retracted}/retract", %{}, [])
+
+      answered = send_progress(ctx, running)
+      headers = [{"idempotency-key", progress_op()}, {"content-type", "application/json"}]
+      assert %{status: 200} =
+               progress_request(ctx, :device, "POST", "/v2/items/#{answered}/answer", headers,
+                 ~s({"request_revision":1,"choice":"seen"}))
+
+      sweep_at(ctx, t0 + 2 * @day)
+      assert [%{"reminder" => 1}] = reminders(ctx, cleared)
+      assert person_item(ctx, :device, cleared)["progress_dismissed"]
+
+      for id <- [finished, retracted, answered], do: assert(reminders(ctx, id) == [])
+    end
+
+    test "Progress is never bounced, running or finished", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      levels = [%{"name" => "Urgent", "lower_bound" => 0, "bounce_after_days" => 0.5}]
+      headers = [{"content-type", "application/json"}, {"if-match", "*"}, {"idempotency-key", progress_op()}]
+      assert %{status: 200} =
+               progress_request(ctx, :device, "PUT", "/v2/settings/priority-levels", headers,
+                 JSON.encode!(%{"levels" => levels}))
+
+      running = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 10}})
+      finished = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 100}})
+      control = send_progress(ctx, Map.delete(progress_message(), "progress"))
+
+      sweep_at(ctx, t0 + 43_200_001)
+      sweep_at(ctx, t0 + 2 * @day)
+
+      # The same interval bounces an ordinary FYI.
+      assert [%{"advisory_type" => "unseen_interval_elapsed"}] = sent_message(ctx, control)["advisories"]
+
+      for id <- [running, finished] do
+        types = Enum.map(Map.get(sent_message(ctx, id), "advisories", []), & &1["advisory_type"])
+        assert Enum.all?(types, &(&1 == "progress_update_due"))
+        refute Map.has_key?(person_item(ctx, :device, id), "bounced")
+      end
+
+      assert %{status: 200} = inbox = progress_request(ctx, :device, "GET", "/v2/inbox")
+      ids = Enum.map(json(inbox)["items"], & &1["item_id"])
+      assert running in ids and finished in ids
+    end
+
+    test "a restarted Server sends overdue reminders, then keeps 24-hour spacing", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      id = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 20}},
+             %{"next_update_due_at_ms" => t0 + 60_000})
+
+      for child <- [:progress_listener, :web_origin, :web_relay], do: :ok = stop_supervised(child)
+
+      restart_at = t0 + 5 * @day
+      relay =
+        start_supervised!(
+          {Relay,
+           store_path: Path.join(ctx.dir, "web.sqlite3"),
+           enrollment_fixture_mode: true,
+           progress_seen: true,
+           clock: fn -> restart_at end},
+          restart: :temporary,
+          id: :restarted_relay
+        )
+
+      :sys.get_state(relay)
+      ctx = %{ctx | relay: relay, port: ClientAPI.Listener.port(progress_listener(relay, ctx.certs))}
+
+      assert [%{"reminder" => 1, "evaluated_at_ms" => ^restart_at}] = reminders(ctx, id)
+      assert next_reminder(ctx) == restart_at + @day
+    end
+
+    test "Clear completed dismisses a displayed snapshot row by row", ctx do
+      progress = progress_message()
+      done = send_progress(ctx, %{progress | "progress" => %{"percent" => 100}})
+      running = send_progress(ctx, %{progress | "progress" => %{"percent" => 30}})
+      fyi = send_progress(ctx, Map.delete(progress, "progress"))
+      assert %{status: 200} = revise_progress(ctx, running, 1, %{progress | "progress" => %{"percent" => 40}})
+
+      person_rev = json(progress_request(ctx, :device, "GET", "/v2/changes"))["rev"]
+      agent_before = sent_message(ctx, done)
+
+      rows = [
+        {done, 1, "dismissed"},
+        {running, 1, "stale"},
+        {fyi, 1, "ineligible"},
+        {"i999999", 1, "ineligible"},
+        {done, 1, "already_dismissed"}
+      ]
+
+      snapshot = %{"items" => Enum.map(rows, fn {id, n, _} -> %{"item_id" => id, "request_revision" => n} end)}
+      assert %{status: 200} = cleared = bulk_dismiss(ctx, :device, snapshot)
+
+      assert json(cleared) == %{
+               "results" =>
+                 Enum.map(rows, fn {id, n, outcome} ->
+                   %{"item_id" => id, "request_revision" => n, "outcome" => outcome}
+                 end)
+             }
+
+      assert person_item(ctx, :browser, done)["progress_dismissed"]
+      refute person_item(ctx, :browser, running)["progress_dismissed"]
+      assert %{status: 200} = feed = progress_request(ctx, :browser, "GET", "/v2/changes?after=#{person_rev}")
+      assert [%{"kind" => "item", "data" => %{"item_id" => ^done, "progress_dismissed" => true}}] =
+               json(feed)["changes"]
+      assert sent_message(ctx, done) == agent_before
+
+      row = %{"items" => [%{"item_id" => running, "request_revision" => 2}]}
+      assert %{status: 200} = browser = bulk_dismiss(ctx, :browser, row)
+      assert [%{"outcome" => "dismissed"}] = json(browser)["results"]
+      assert %{status: 200} = again = bulk_dismiss(ctx, :browser, row)
+      assert [%{"outcome" => "already_dismissed"}] = json(again)["results"]
+
+      assert %{status: 403} =
+               bulk_dismiss(ctx, :browser, row, [{"content-type", "application/json"}])
+
+      assert %{status: 200} = empty = bulk_dismiss(ctx, :device, %{"items" => []})
+      assert json(empty) == %{"results" => []}
+
+      undone = send_progress(ctx, %{progress | "progress" => %{"percent" => 100}})
+
+      for malformed <- [
+            %{},
+            %{"items" => %{}},
+            %{"items" => [%{"item_id" => undone}]},
+            %{"items" => [%{"item_id" => undone, "request_revision" => 0}]},
+            %{"items" => [%{"item_id" => undone, "request_revision" => 1}], "extra" => true}
+          ] do
+        assert %{status: 400} = refused = bulk_dismiss(ctx, :device, malformed)
+        assert %{"error" => "invalid_field", "field" => "items"} = json(refused)
+      end
+
+      refute person_item(ctx, :device, undone)["progress_dismissed"]
+    end
+  end
+
+  defp progress_fixture(ctx, relay_options) do
+    ctx =
+      Map.merge(
+        ctx,
+        web_origin(
+          ctx,
+          [client_api_routes: [ClientAPI.Reads, ClientAPI.Writes, ClientAPI.Feed]],
+          relay_options
+        )
+      )
+
+    {:ok, origin} =
+      DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+
+    assert :ok = Relay.setup_sender(ctx.relay, origin, "app:test")
+
+    assert {:ok, _} =
+             Relay.setup_device_certificate(
+               ctx.relay,
+               ctx.person,
+               TLSFixtures.certificate_der!(ctx.certs, "b1")
+             )
+
+    Map.put(ctx, :port, ClientAPI.Listener.port(progress_listener(ctx.relay, ctx.certs)))
+  end
+
+  defp progress_listener(relay, certs) do
+    start_supervised!(
+      {ClientAPI.Listener,
+       relay: relay,
+       certfile: Path.join(certs, "server.pem"),
+       keyfile: Path.join(certs, "server.key"),
+       cacertfile: Path.join(certs, "ca.pem")},
+      id: :progress_listener
+    )
+  end
+
+  defp at_clock(ctx, at), do: :sys.replace_state(ctx.relay, &%{&1 | clock: fn -> at end})
+
+  # Runs the Relay's bounce and reminder sweep as its timer does, at `at`.
+  defp sweep_at(ctx, at) do
+    state = at_clock(ctx, at)
+    send(ctx.relay, {:bounce_due, state.bounce_deadline_generation})
+    :sys.get_state(ctx.relay)
+  end
+
+  defp next_reminder(ctx),
+    do: AttentionServer.ProgressReminders.next_deadline(:sys.get_state(ctx.relay).store.engine)
+
+  defp sent_message(ctx, id) do
+    assert %{status: 200} = read = progress_request(ctx, :agent, "GET", "/v2/agent/messages/#{id}")
+    json(read)["message"]
+  end
+
+  defp person_item(ctx, surface, id) do
+    assert %{status: 200} = read = progress_request(ctx, surface, "GET", "/v2/items/#{id}")
+    json(read)["item"]
+  end
+
+  defp reminders(ctx, id) do
+    ctx
+    |> sent_message(id)
+    |> Map.get("advisories", [])
+    |> Enum.filter(&(&1["advisory_type"] == "progress_update_due"))
+  end
+
+  defp bulk_dismiss(ctx, surface, body, headers \\ nil) do
+    headers = headers || [{"content-type", "application/json"}, {"origin", ctx.origin}]
+    progress_request(ctx, surface, "POST", "/v2/items/dismiss", headers, JSON.encode!(body))
+  end
+
+  defp iso(ms),
+    do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+  defp schema_defs,
+    do: ClientAPISchema.contract_defs(Path.expand("../docs/client-api-v2.md", __DIR__))
+
+  @split "2026-12-12"
+
+  describe "Seen and Acknowledged (API version 2026-12-12)" do
+    @describetag :viewed
+
+    setup ctx do
+      flag = Map.get(ctx, :flag, true)
+
+      ctx =
+        Map.merge(
+          ctx,
+          web_origin(ctx, [client_api_routes: [ClientAPI.Reads, ClientAPI.Writes, ClientAPI.Feed]],
+            progress_seen: flag)
+        )
+
+      listener =
+        start_supervised!(
+          {ClientAPI.Listener,
+           relay: ctx.relay,
+           certfile: Path.join(ctx.certs, "server.pem"),
+           keyfile: Path.join(ctx.certs, "server.key"),
+           cacertfile: Path.join(ctx.certs, "ca.pem")}
+        )
+
+      {:ok, origin} =
+        DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+
+      assert :ok = Relay.setup_sender(ctx.relay, origin, "app:test")
+
+      assert {:ok, device} =
+               Relay.setup_device_certificate(
+                 ctx.relay,
+                 ctx.person,
+                 TLSFixtures.certificate_der!(ctx.certs, "b1")
+               )
+
+      # A second device of the same person.
+      assert {:ok, _} =
+               Relay.setup_device_certificate(
+                 ctx.relay,
+                 ctx.person,
+                 TLSFixtures.certificate_der!(ctx.certs, "unknown")
+               )
+
+      Map.merge(ctx, %{port: ClientAPI.Listener.port(listener), device: device})
+    end
+
+    @tag flag: false
+    test "without the flag the new version renames Acknowledged and nothing else changes", ctx do
+      id = send_progress(ctx, viewed_request())
+
+      for surface <- [:device, :browser] do
+        assert %{status: 200} = me = split_request(ctx, surface, "GET", "/v2/me")
+        features = json(me)["features"]
+        refute Map.has_key?(features, "seen")
+        refute Map.has_key?(features, "viewed")
+        refute Map.has_key?(features, "bulk_seen")
+        assert Map.get(features, "bulk_acknowledge") == if(surface == :device, do: true)
+
+        assert %{status: 200} = baseline_me = progress_request(ctx, surface, "GET", "/v2/me")
+        assert json(baseline_me)["features"] == baseline_features(features)
+
+        assert %{status: 200} = item = split_request(ctx, surface, "GET", "/v2/items/#{id}")
+        assert %{"acknowledged" => false} = new_item = json(item)["item"]
+        refute Map.has_key?(new_item, "seen")
+
+        assert %{status: 200} = baseline = progress_request(ctx, surface, "GET", "/v2/items/#{id}")
+        assert baseline.body == JSON.encode!(%{json(item) | "item" => baseline_item(new_item)})
+
+        assert %{status: 200} = inbox = split_request(ctx, surface, "GET", "/v2/inbox")
+        assert [listed] = json(inbox)["items"]
+        refute Map.has_key?(listed, "seen")
+        assert json(inbox)["counts"] == %{"unresolved" => 1}
+
+        assert %{status: 404} = unknown =
+                 seen_write(ctx, surface, "/v2/items/#{id}/unknown", %{"request_revision" => 1})
+
+        for path <- ["/v2/items/#{id}/seen", "/v2/items/seen", "/v2/items/#{id}/viewed", "/v2/items/viewed"] do
+          # Even a malformed body: the route is unknown, as it is today.
+          assert %{status: 404} = refused = seen_write(ctx, surface, path, %{"x" => 1})
+          assert Map.delete(json(refused), "request_id") == Map.delete(json(unknown), "request_id")
+        end
+      end
+
+      # The interim badge member is refused as any unknown member is.
+      assert %{status: 400} = push =
+               split_request(ctx, :device, "PUT", "/v2/devices/me/push",
+                 [{"content-type", "application/json"}],
+                 JSON.encode!(%{"token" => String.duplicate("ab", 32), "environment" => "sandbox",
+                                "revision" => 1, "badge" => "unviewed"}))
+      assert %{"error" => "invalid_field", "field" => "badge"} = json(push)
+
+      # Acknowledge works at both versions, under each version's path.
+      assert %{status: 200} = acknowledged = acknowledge(ctx, :device, id, [{"harklight-api-version", @split}])
+      assert %{"item" => %{"acknowledged" => true} = item} = json(acknowledged)
+      refute Map.has_key?(item, "seen")
+      other = send_progress(ctx, viewed_request())
+      assert %{status: 200} = flagged = acknowledge_baseline(ctx, :device, other)
+      assert %{"item" => %{"seen" => true} = item} = json(flagged)
+      refute Map.has_key?(item, "acknowledged")
+    end
+
+    for surface <- [:device, :browser] do
+      @tag surface: surface
+      test "#{surface} marks an item Seen at its revision and the other client converges", ctx do
+        surface = ctx.surface
+        other = if surface == :device, do: :browser, else: :device
+        id = send_progress(ctx, seen_request())
+        path = "/v2/items/#{id}"
+
+        for client <- [:device, :browser] do
+          assert %{status: 200} = me = split_request(ctx, client, "GET", "/v2/me")
+          assert json(me)["features"]["seen"] == true
+          refute Map.has_key?(json(me)["features"], "viewed")
+          assert %{status: 200} = baseline_me = progress_request(ctx, client, "GET", "/v2/me")
+          assert json(baseline_me)["features"] == baseline_features(json(me)["features"])
+        end
+
+        assert %{status: 200} = detail = split_request(ctx, other, "GET", path)
+        assert %{"item" => %{"request_revision" => 1, "seen" => false, "acknowledged" => false}} = json(detail)
+        assert %{status: 200} = inbox = split_request(ctx, other, "GET", "/v2/inbox")
+        assert json(inbox)["counts"] == %{"unresolved" => 1, "unseen" => 1}
+
+        sent_before = agent_reads(ctx, id)
+        agent_changes = agent_feed_after(ctx)
+
+        changes = "/v2/changes?after=#{json(detail)["rev"]}"
+        {conn, feed} = open_progress_feed(ctx, other, changes, [{"harklight-api-version", @split}])
+
+        assert %{status: 200} = seen = mark_seen(ctx, surface, id, 1)
+        assert %{"item" => %{"item_id" => ^id, "seen" => true, "acknowledged" => false} = item} = json(seen)
+
+        # The other client of the same person receives the change, and the
+        # unseen count moves.
+        rev = item["rev"]
+        {conn, event} = progress_change_at(conn, feed, rev)
+        assert %{event: "item", id: ^rev, data: ^item} = event
+        Mint.HTTP.close(conn)
+
+        for client <- [other, :second_device] do
+          assert %{status: 200} = batch = split_request(ctx, client, "GET", changes)
+          assert [%{"kind" => "item", "data" => ^item}, %{"kind" => "counts", "data" => counts}] =
+                   json(batch)["changes"]
+          assert counts == %{"unresolved" => 1, "unseen" => 0}
+
+          # A baseline client gets the same changes, without Seen.
+          assert %{status: 200} = baseline = progress_request(ctx, client, "GET", changes)
+          [item_change, counts_change] = json(batch)["changes"]
+          expected = %{json(batch) | "changes" => [%{item_change | "data" => baseline_item(item)}, counts_change]}
+          assert baseline.body == JSON.encode!(expected)
+        end
+
+        # Already seen: the current item, and no new change.
+        assert %{status: 200} = repeat = mark_seen(ctx, other, id, 1)
+        assert json(repeat)["item"] == item
+        assert %{status: 200} = after_repeat =
+                 split_request(ctx, other, "GET", "/v2/changes?after=#{json(seen)["rev"]}")
+        assert json(after_repeat)["changes"] == []
+
+        # Agents never observe it, on any version, and Acknowledged is unchanged.
+        assert agent_reads(ctx, id) == sent_before
+        assert agent_feed_after(ctx, agent_changes) == []
+
+        assert %{status: 200} = listed = split_request(ctx, other, "GET", "/v2/inbox")
+        assert [%{"item_id" => ^id, "seen" => true}] = json(listed)["items"]
+        assert json(listed)["counts"] == %{"unresolved" => 1, "unseen" => 0}
+
+        # A baseline client's inbox has no Seen, and keeps the added count.
+        assert %{status: 200} = baseline_inbox = progress_request(ctx, other, "GET", "/v2/inbox")
+        assert baseline_inbox.body ==
+                 JSON.encode!(Map.update!(json(listed), "items", &Enum.map(&1, fn i -> baseline_item(i) end)))
+
+        # Only the current revision can be marked; a new revision is unseen.
+        assert %{status: 409} = stale = mark_seen(ctx, surface, id, 2)
+        assert %{"error" => "stale_request", "field" => "request_revision"} = json(stale)
+
+        assert %{status: 200} =
+                 revise_progress(ctx, id, 1, Map.put(seen_request(), "title", "Revised"))
+        assert %{status: 200} = revised = split_request(ctx, other, "GET", path)
+        assert %{"item" => %{"request_revision" => 2, "seen" => false}} = json(revised)
+        assert %{status: 409} = mark_seen(ctx, other, id, 1)
+        assert %{status: 200} = again = mark_seen(ctx, other, id, 2)
+        assert %{"item" => %{"request_revision" => 2, "seen" => true}} = json(again)
+
+        for {body, field} <- [
+              {%{}, "request_revision"},
+              {%{"request_revision" => "2"}, "request_revision"},
+              {%{"request_revision" => 0}, "request_revision"},
+              {%{"request_revision" => 2, "extra" => true}, "extra"}
+            ] do
+          assert %{status: 400} = invalid = seen_write(ctx, surface, path <> "/seen", body)
+          assert %{"error" => "invalid_field", "field" => ^field} = json(invalid)
+        end
+
+        assert %{status: 404} = missing = mark_seen(ctx, surface, "i999", 1)
+        assert json(missing)["error"] == "not_found"
+        assert %{status: 400} = shared = mark_seen(ctx, surface, "shared_abc", 1)
+        assert json(shared)["error"] == "unsupported"
+
+        # The interim paths are gone.
+        assert %{status: 404} = seen_write(ctx, surface, path <> "/viewed", %{"request_revision" => 2})
+      end
+    end
+
+    test "bulk Seen reports one outcome per row in order", ctx do
+      request = send_progress(ctx, seen_request())
+      fyi = send_progress(ctx, progress_message())
+      bar = send_progress(ctx, %{progress_message() | "progress" => %{"percent" => 40}})
+      settled = send_progress(ctx, seen_request())
+      stale = send_progress(ctx, progress_message())
+
+      assert %{status: 200} =
+               progress_request(ctx, :device, "POST", "/v2/items/#{settled}/answer",
+                 [{"content-type", "application/json"}, {"idempotency-key", progress_op()}],
+                 ~s({"request_revision":1,"choice":"later"}))
+
+      assert %{status: 200} = mark_seen(ctx, :browser, request, 1)
+      assert %{status: 200} = revise_progress(ctx, stale, 1, Map.put(progress_message(), "title", "New"))
+
+      rows = [
+        {fyi, 1, "seen"},
+        {request, 1, "already_seen"},
+        {bar, 1, "seen"},
+        {settled, 1, "seen"},
+        {stale, 1, "stale"},
+        {"shared_0000", 1, "ineligible"},
+        {"i999", 1, "ineligible"}
+      ]
+
+      snapshot = for {item, revision, _} <- rows, do: %{"item_id" => item, "request_revision" => revision}
+
+      assert %{status: 200} = bulk =
+               seen_write(ctx, :device, "/v2/items/seen", %{"items" => snapshot})
+
+      assert json(bulk)["results"] ==
+               for({item, revision, outcome} <- rows,
+                   do: %{"item_id" => item, "request_revision" => revision, "outcome" => outcome})
+
+      assert %{status: 200} = inbox = split_request(ctx, :browser, "GET", "/v2/inbox")
+      seen = Map.new(json(inbox)["items"], &{&1["item_id"], &1["seen"]})
+      assert %{^fyi => true, ^request => true, ^bar => true, ^stale => false} = seen
+
+      assert %{status: 200} = repeat =
+               seen_write(ctx, :browser, "/v2/items/seen", %{"items" => Enum.take(snapshot, 1)})
+      assert [%{"outcome" => "already_seen"}] = json(repeat)["results"]
+
+      assert %{status: 200} = empty = seen_write(ctx, :device, "/v2/items/seen", %{"items" => []})
+      assert json(empty) == %{"results" => []}
+
+      for body <- [%{}, %{"items" => [%{"item_id" => stale}]}, %{"items" => snapshot, "x" => 1},
+                   %{"items" => [%{"item_id" => stale, "request_revision" => 2}, %{"item_id" => ""}]}] do
+        assert %{status: 400} = invalid = seen_write(ctx, :device, "/v2/items/seen", body)
+        assert %{"error" => "invalid_field", "field" => "items"} = json(invalid)
+      end
+
+      # The malformed snapshot wrote nothing.
+      assert %{status: 200} = still = split_request(ctx, :device, "GET", "/v2/items/#{stale}")
+      assert json(still)["item"]["seen"] == false
+    end
+
+    test "Seen survives a store restart", ctx do
+      id = send_progress(ctx, seen_request())
+      assert %{status: 200} = mark_seen(ctx, :device, id, 1)
+
+      stop_supervised!(:web_origin)
+      stop_supervised!(:web_relay)
+
+      relay =
+        start_supervised!(
+          {Relay,
+           store_path: Path.join(ctx.dir, "web.sqlite3"), enrollment_fixture_mode: true,
+           progress_seen: true},
+          restart: :temporary,
+          id: :restarted_relay
+        )
+
+      assert {:ok, %{"item" => %{"item_id" => ^id, "seen" => true, "acknowledged" => false}}} =
+               ClientAPI.Reads.item(relay, ctx.device, id)
+    end
+
+    test "an old app's Seen acknowledges and also marks Seen; each version reads its own names",
+         ctx do
+      id = send_progress(ctx, seen_request())
+      sent_before = agent_reads(ctx, id)
+      agent_changes = agent_feed_after(ctx)
+      split_changes = "/v2/changes?after=#{json(split_request(ctx, :second_device, "GET", "/v2/inbox"))["rev"]}"
+
+      # The old app (no version) taps its Seen checkmark: today's path and
+      # today's reply.
+      key = progress_op()
+      assert %{status: 200} = flagged = acknowledge_baseline(ctx, :device, id, key)
+      assert %{"item" => %{"seen" => true} = old_item} = json(flagged)
+      refute Map.has_key?(old_item, "acknowledged")
+
+      # A new client of the same person reads both states.
+      assert %{status: 200} = read = split_request(ctx, :second_device, "GET", "/v2/items/#{id}")
+      assert %{"item" => %{"acknowledged" => true, "seen" => true} = new_item} = json(read)
+      assert baseline_item(new_item) == old_item
+      assert %{status: 200} = batch = split_request(ctx, :second_device, "GET", split_changes)
+      assert [%{"kind" => "item", "data" => ^new_item}, %{"kind" => "counts", "data" => counts}] =
+               json(batch)["changes"]
+      assert counts == %{"unresolved" => 1, "unseen" => 0}
+
+      # The stored reply replays byte for byte to the old app, and in the
+      # new shape to a new client repeating the same write.
+      assert %{status: 200} = replay = acknowledge_baseline(ctx, :device, id, key)
+      assert replay.body == flagged.body
+      assert header(replay, "idempotent-replayed") == ["true"]
+      assert %{status: 200} = new_replay = acknowledge(ctx, :second_device, id, [{"harklight-api-version", @split}], key)
+      assert header(new_replay, "idempotent-replayed") == ["true"]
+      assert json(new_replay) == %{json(flagged) | "item" => new_item}
+
+      # Agents: today's names before the version, the new ones at it, and
+      # never the viewed state.
+      {baseline_sent, split_sent} = agent_reads(ctx, id)
+      assert baseline_sent["message"]["seen"] == true
+      refute Map.has_key?(baseline_sent["message"], "acknowledged")
+      assert split_sent["message"]["acknowledged"] == true
+      refute Map.has_key?(split_sent["message"], "seen")
+      assert baseline_sent == Map.update!(split_sent, "message", &agent_baseline/1)
+      assert elem(sent_before, 0)["message"]["seen"] == false
+
+      [{baseline_feed, baseline_body}, {split_feed, _split_body}] = agent_feed_after(ctx, agent_changes, :bodies)
+      assert [%{"kind" => "message", "data" => %{"seen" => true}}] = baseline_feed["changes"]
+      assert [%{"kind" => "message", "data" => %{"acknowledged" => true} = data} = row] = split_feed["changes"]
+      refute Map.has_key?(data, "seen")
+      assert baseline_body == JSON.encode!(%{split_feed | "changes" => [%{row | "data" => agent_baseline(data)}]})
+    end
+
+    test "answering with the Seen action acknowledges and marks Seen; outcome kinds follow the version",
+         ctx do
+      id = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      agent_changes = agent_feed_after(ctx)
+
+      # The old app answers its FYI with the stored Seen action.
+      assert %{status: 200} = answered =
+               progress_request(ctx, :device, "POST", "/v2/items/#{id}/answer",
+                 [{"content-type", "application/json"}, {"idempotency-key", progress_op()}],
+                 ~s({"request_revision":1,"choice":"seen"}))
+
+      assert %{"item" => %{"terminal" => %{"answer" => %{"kind" => "seen"}}} = old_item} = json(answered)
+      refute Map.has_key?(old_item, "acknowledged")
+
+      assert %{status: 200} = read = split_request(ctx, :browser, "GET", "/v2/items/#{id}")
+      assert %{"item" => %{"seen" => true, "terminal" => %{"answer" => %{"kind" => "acknowledged"}}} = new_item} =
+               json(read)
+      assert baseline_item(new_item) == old_item
+
+      {baseline_sent, split_sent} = agent_reads(ctx, id)
+      assert %{"outcome" => %{"kind" => "seen"}, "answer" => %{"acknowledgment" => "seen"}} =
+               baseline_sent["message"]["terminal"]
+      assert %{"outcome" => %{"kind" => "acknowledged"}, "answer" => %{"acknowledgment" => "seen"}} =
+               split_sent["message"]["terminal"]
+      assert baseline_sent == Map.update!(split_sent, "message", &agent_baseline/1)
+
+      [{baseline_feed, _}, {split_feed, _}] = agent_feed_after(ctx, agent_changes, :bodies)
+      assert Enum.any?(baseline_feed["changes"], &match?(%{"data" => %{"terminal" => %{"outcome" => %{"kind" => "seen"}}}}, &1))
+      assert Enum.any?(split_feed["changes"], &match?(%{"data" => %{"terminal" => %{"outcome" => %{"kind" => "acknowledged"}}}}, &1))
+      refute agent_feed_after(ctx, agent_changes) |> JSON.encode!() |> String.contains?("viewed")
+    end
+
+    test "bulk acknowledge keeps today's path and outcomes before the version and renames them at it",
+         ctx do
+      first = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      second = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      snapshot = fn id -> JSON.encode!(%{"items" => [%{"item_id" => id, "request_revision" => 1}]}) end
+      headers = [{"content-type", "application/json"}, {"idempotency-key", progress_op()}]
+
+      assert %{status: 200} = old = progress_request(ctx, :device, "POST", "/v2/items/seen", headers, snapshot.(first))
+      assert [%{"outcome" => "marked"}] = json(old)["results"]
+      assert %{status: 200} = old = progress_request(ctx, :device, "POST", "/v2/items/seen", headers, snapshot.(first))
+      assert [%{"outcome" => "already_seen"}] = json(old)["results"]
+
+      split = [{"harklight-api-version", @split} | headers]
+      assert %{status: 200} = new = progress_request(ctx, :device, "POST", "/v2/items/acknowledge", split, snapshot.(second))
+      assert [%{"outcome" => "marked"}] = json(new)["results"]
+      assert %{status: 200} = new = progress_request(ctx, :device, "POST", "/v2/items/acknowledge", split, snapshot.(first))
+      assert [%{"outcome" => "already_acknowledged"}] = json(new)["results"]
+
+      # Both acknowledged items are Seen too.
+      assert %{status: 200} = inbox = split_request(ctx, :device, "GET", "/v2/inbox")
+      assert Enum.all?(json(inbox)["items"], &(&1["seen"] and &1["terminal"]["answer"]["kind"] == "acknowledged"))
     end
   end
 
@@ -1919,11 +2414,15 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp progress_connection(ctx, :device),
     do: {ClientAPIFeedClient.connect(ctx.port, ctx.certs, "b1"), []}
 
+  defp progress_connection(ctx, :second_device),
+    do: {ClientAPIFeedClient.connect(ctx.port, ctx.certs, "unknown"), []}
+
   defp progress_connection(ctx, :agent),
     do: {ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a2"), []}
 
-  defp open_progress_feed(ctx, surface, path) do
+  defp open_progress_feed(ctx, surface, path, extra \\ []) do
     {conn, headers} = progress_connection(ctx, surface)
+    headers = extra ++ headers
 
     assert {:ok, conn, ref} =
              Mint.HTTP.request(
@@ -1955,6 +2454,103 @@ defmodule AttentionServer.ClientAPIListenerTest do
   end
 
   defp progress_op, do: AttentionServer.ConversationFiles.new_upload_id()
+
+  defp viewed_request do
+    %{
+      "title" => "Review",
+      "created_at" => 1,
+      "message_type" => "request",
+      "answer_ui" => %{
+        "schema" => "attention-client.actions/1",
+        "actions" => [
+          %{"id" => "later", "label" => "Later", "kind" => "value", "value" => %{"choice" => "later"}}
+        ]
+      }
+    }
+  end
+
+  defp seen_request, do: viewed_request()
+
+  defp split_request(ctx, surface, method, path, headers \\ [], body \\ nil),
+    do: progress_request(ctx, surface, method, path, [{"harklight-api-version", @split} | headers], body)
+
+  defp mark_seen(ctx, surface, id, revision),
+    do: seen_write(ctx, surface, "/v2/items/#{id}/seen", %{"request_revision" => revision})
+
+  defp seen_write(ctx, surface, path, body) do
+    headers = [{"content-type", "application/json"}, {"origin", ctx.origin}]
+    split_request(ctx, surface, "POST", path, headers, JSON.encode!(body))
+  end
+
+  defp acknowledge(ctx, surface, id, version, key \\ progress_op()) do
+    headers = [{"content-type", "application/json"}, {"idempotency-key", key}, {"origin", ctx.origin}]
+    progress_request(ctx, surface, "POST", "/v2/items/#{id}/acknowledge", version ++ headers, "{}")
+  end
+
+  defp acknowledge_baseline(ctx, surface, id, key \\ progress_op()) do
+    headers = [{"content-type", "application/json"}, {"idempotency-key", key}, {"origin", ctx.origin}]
+    progress_request(ctx, surface, "POST", "/v2/items/#{id}/seen", headers, "{}")
+  end
+
+  # The baseline shape of a 2026-12-12 Item, written out independently of the
+  # Server's translation: `acknowledged` was `seen`, Seen did not exist, and
+  # the Seen action's answer kind was `seen`.
+  defp baseline_item(item) do
+    item
+    |> Map.delete("seen")
+    |> Map.delete("acknowledged")
+    |> Map.put("seen", item["acknowledged"])
+    |> then(fn
+      %{"terminal" => %{"answer" => %{"kind" => "acknowledged"}}} = i -> put_in(i, ["terminal", "answer", "kind"], "seen")
+      i -> i
+    end)
+  end
+
+  defp agent_baseline(message) do
+    message
+    |> Map.delete("acknowledged")
+    |> Map.put("seen", message["acknowledged"])
+    |> then(fn
+      %{"terminal" => %{"outcome" => %{"kind" => "acknowledged"}}} = m -> put_in(m, ["terminal", "outcome", "kind"], "seen")
+      m -> m
+    end)
+  end
+
+  defp baseline_features(features) do
+    features
+    |> Map.delete("seen")
+    |> then(fn f ->
+      case Map.pop(f, "bulk_acknowledge") do
+        {nil, f} -> f
+        {value, f} -> Map.put(f, "bulk_seen", value)
+      end
+    end)
+  end
+
+  # The Agent's reads of a sent message, before and at 2026-12-12.
+  defp agent_reads(ctx, id) do
+    path = "/v2/agent/messages/#{id}"
+    assert %{status: 200} = baseline = progress_request(ctx, :agent, "GET", path)
+    assert %{status: 200} = split = split_request(ctx, :agent, "GET", path)
+    refute split.body |> String.contains?("viewed")
+    {json(baseline), json(split)}
+  end
+
+  defp agent_feed_after(ctx) do
+    assert %{status: 200} = head = progress_request(ctx, :agent, "GET", "/v2/agent/changes?after=0")
+    json(head)["rev"]
+  end
+
+  defp agent_feed_after(ctx, rev, form \\ :changes) do
+    path = "/v2/agent/changes?after=#{rev}"
+    assert %{status: 200} = baseline = progress_request(ctx, :agent, "GET", path)
+    assert %{status: 200} = split = split_request(ctx, :agent, "GET", path)
+
+    case form do
+      :changes -> json(baseline)["changes"] ++ json(split)["changes"]
+      :bodies -> [{json(baseline), baseline.body}, {json(split), split.body}]
+    end
+  end
 
   # -- web origin fixture ---------------------------------------------------
 

@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.Search do
   @moduledoc false
 
-  alias AttentionServer.{AgentAccess, BounceDecision, JSON, Message}
+  alias AttentionServer.{BounceDecision, JSON, LargeData, Message}
 
   @states ~w(open answered cleared expired superseded retracted)
   @max_token_bytes 4_096
@@ -71,7 +71,7 @@ defmodule AttentionServer.ClientAPI.Search do
 
     with {:ok, candidates} <- load.(latest..earliest//-1) do
       Enum.reduce_while(candidates, {needed, reversed}, fn {seq, key, message}, {left, acc} ->
-        case {AgentAccess.contains?(message, query), left} do
+        case {contains?(message, query), left} do
           {true, 1} -> {:halt, {0, [{seq, key} | acc]}}
           {true, _} -> {:cont, {left - 1, [{seq, key} | acc]}}
           {false, _} -> {:cont, {left, acc}}
@@ -84,16 +84,15 @@ defmodule AttentionServer.ClientAPI.Search do
     end
   end
 
-  def candidates(engine, %{person: person} = principal, sequence, filters) do
+  def candidates(engine, %{person: person}, sequence, filters) do
     for seq <- sequence,
         %{key: {^person, sender, id} = key} <- [engine.events[{person, seq}]],
         %{accepted_seq: ^seq} = record <- [engine.messages[key]],
         BounceDecision.person_visible?(record),
-        AgentAccess.visible_sender?(principal, sender),
         is_nil(filters["sender"]) or sender == filters["sender"],
         is_nil(filters["message_id"]) or id == filters["message_id"],
         is_nil(filters["session"]) or Map.get(record, :session_handle) == filters["session"],
-        AgentAccess.state_matches?(record, filters["state"]) do
+        state_matches?(record, filters["state"]) do
       {seq, key, if(filters["q"], do: record.message)}
     end
   end
@@ -129,4 +128,20 @@ defmodule AttentionServer.ClientAPI.Search do
       take_page(rest, left - 1, next_size, [item | reversed], seq)
     end
   end
+
+  defp state_matches?(_, nil), do: true
+  defp state_matches?(%{terminal: nil}, "open"), do: true
+  defp state_matches?(%{terminal: %{state: state}}, state), do: true
+  defp state_matches?(_, _), do: false
+
+  defp contains?(_value, nil), do: true
+  defp contains?(value, needle) when is_binary(value), do: String.contains?(value, needle)
+  defp contains?(%LargeData.Ref{} = ref, needle), do: LargeData.contains?(ref, needle)
+  defp contains?(%JSON.DecimalToken{}, _needle), do: false
+
+  defp contains?(value, needle) when is_map(value),
+    do: Enum.any?(value, fn {_, v} -> contains?(v, needle) end)
+
+  defp contains?(value, needle) when is_list(value), do: Enum.any?(value, &contains?(&1, needle))
+  defp contains?(_, _), do: false
 end

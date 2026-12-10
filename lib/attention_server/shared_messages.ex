@@ -1,7 +1,7 @@
 defmodule AttentionServer.SharedMessages do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Engine, Message, SharedAnswers, SharedReminders}
+  alias AttentionServer.{BounceDecision, ChatWindow, Engine, Message, SharedAnswers, SharedReminders, Via}
   alias AttentionServer.ClientAPI.{PeopleProfiles, Resources, SharedAttachments, SharedCapability}
 
   def organizations(%Engine{} = engine, person) do
@@ -238,10 +238,8 @@ defmodule AttentionServer.SharedMessages do
 
   def retract(%Engine{} = engine, record, now) do
     with :ok <- writable_sender(record) do
-      updated =
-        record
-        |> Map.put(:terminal, %{"state" => "retracted", "at_ms" => now})
-        |> Map.put(:chat_open, false)
+      # Chat stays open for 10 minutes after the retraction, as after any close.
+      updated = Map.put(record, :terminal, %{"state" => "retracted", "at_ms" => now})
 
       {:ok, Engine.put_row(engine, :shared_messages, record.id, updated)}
     end
@@ -258,7 +256,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def reply(%Engine{} = engine, record, author, attrs) do
-    with :ok <- replyable(record),
+    with :ok <- replyable(engine, record, Map.get(attrs, :at_ms) || ChatWindow.now()),
          :ok <- notify_target(engine, record.id, attrs[:notify_person_id]) do
       position = Map.get(record, :entry_high, 0) + 1
 
@@ -292,9 +290,30 @@ defmodule AttentionServer.SharedMessages do
     end
   end
 
-  def replyable(%{terminal: %{"state" => "retracted"}}), do: {:error, :already_retracted}
-  def replyable(%{chat_open: false}), do: {:error, :already_closed}
-  def replyable(_record), do: :ok
+  @doc """
+  When the shared message's Chat closes: the Chat window after the message closes
+  (its resolved answer, clearing or retraction), or nil while it is open.
+  """
+  def chat_closes_at(engine, record), do: ChatWindow.closes_at(terminal_at(engine, record))
+
+  @doc "Whether the shared Chat accepts entries now."
+  def chat_writable?(engine, record), do: replyable(engine, record, ChatWindow.now()) == :ok
+
+  defp terminal_at(engine, record) do
+    case SharedAnswers.sender_projection(engine, record) do
+      %{terminal: %{"at_ms" => at}} -> at
+      _ -> nil
+    end
+  end
+
+  @doc "Whether Chat accepts an entry at `now`: not closed by the agent, and within its window."
+  def replyable(_engine, %{chat_open: false}, _now), do: {:error, :already_closed}
+
+  def replyable(engine, record, now) do
+    if ChatWindow.passed?(chat_closes_at(engine, record), now),
+      do: {:error, :already_closed},
+      else: :ok
+  end
 
   defp notify_target(_engine, _id, nil), do: :ok
 
@@ -313,7 +332,7 @@ defmodule AttentionServer.SharedMessages do
     |> Enum.sort_by(& &1.position)
   end
 
-  def person_entry(recipient, person, entry, rev) do
+  def person_entry(recipient, person, entry, rev, via \\ nil) do
     entry =
       case get_in(recipient, [:frozen, :delivery]) do
         %{} = delivery ->
@@ -323,12 +342,26 @@ defmodule AttentionServer.SharedMessages do
 
     entry_wire(recipient.item_id, recipient_entry_id(entry.id, person), entry, rev)
     |> add_person_delivery(entry, person)
+    |> Via.put_entry(via)
   end
 
-  def sender_entry(record, entry, rev) do
+  def sender_entry(%Engine{} = engine, record, entry, rev) do
     entry_wire(record.id, entry.id, entry, rev)
     |> add_sender_delivery(entry)
+    |> Via.put_entry(via(engine, record))
+    |> put_chat_window(engine, record, entry)
   end
+
+  # A person Chat entry written after the message closed tells the agent how
+  # long Chat stays open.
+  defp put_chat_window(wire, engine, record, %{author: {:person, _}, at_ms: at}) do
+    case ChatWindow.entry_window(terminal_at(engine, record), at) do
+      nil -> wire
+      window -> Map.put(wire, "chat_window", window)
+    end
+  end
+
+  defp put_chat_window(wire, _engine, _record, _entry), do: wire
 
   defp entry_wire(item_id, entry_id, entry, rev) do
     %{
@@ -342,6 +375,9 @@ defmodule AttentionServer.SharedMessages do
 
   defp entry_author({:person, _}), do: "person"
   defp entry_author(:sender), do: "origin"
+
+  @doc "The connection a shared record was sent through."
+  def via(engine, record), do: Via.origin(engine, Map.get(record, :sender_key))
 
   def recipient_entry_id(id, person) do
     hash = :crypto.hash(:sha256, :erlang.term_to_binary({id, person}))
@@ -428,7 +464,7 @@ defmodule AttentionServer.SharedMessages do
       {id, %{group_id: ^group_id} = record}, next ->
         next = freeze_recipients(engine, next, id, record, departing)
 
-        if record.chat_open, do: join_open_group(next, id, joining), else: next
+        if chat_writable?(engine, record), do: join_open_group(next, id, joining), else: next
 
       _, next ->
         next
@@ -524,8 +560,10 @@ defmodule AttentionServer.SharedMessages do
         do: {record, recipient}
   end
 
-  def counts(engine, person, capability \\ %{}) do
-    %{"unresolved" => individual} = AttentionServer.ClientAPI.Resources.counts(engine, person)
+  # Shared items count in `unseen` as they do in `unresolved`
+  # (docs/progress-seen.md "Badges and counts").
+  def counts(engine, person, capability \\ %{}, unseen? \\ false) do
+    individual = AttentionServer.ClientAPI.Resources.counts(engine, person, unseen?)
     affiliations = organizations(engine, person)
 
     shared =
@@ -535,7 +573,7 @@ defmodule AttentionServer.SharedMessages do
           not SharedReminders.bounced?(recipient) and SharedAnswers.available?(engine, message, recipient, person)
       end)
 
-    %{"unresolved" => individual + shared}
+    Map.new(individual, fn {name, count} -> {name, count + shared} end)
   end
 
   def badge_count(engine, person, capability \\ %{}) do
@@ -579,7 +617,7 @@ defmodule AttentionServer.SharedMessages do
     record = if frozen, do: replace_terminal(record, frozen.terminal), else: record
 
     active? = is_nil(frozen) and MapSet.member?(organizations(engine, person), record.organization_id)
-    open? = active? and record.chat_open
+    open? = active? and chat_writable?(engine, record)
     can_answer = active? and SharedAnswers.available?(engine, record, recipient, person)
     answers = SharedAnswers.person_projection(engine, record, recipient, person)
 
@@ -592,8 +630,11 @@ defmodule AttentionServer.SharedMessages do
       "request_revision" => record.revision,
       "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
-      "seen" => recipient.seen_revision == record.revision,
-      "chat" => chat_state(engine, record, recipient, person),
+      "acknowledged" => recipient.seen_revision == record.revision,
+      "chat" =>
+        engine
+        |> chat_state(record, recipient, person)
+        |> ChatWindow.put_chat(chat_closes_at(engine, record), not record.chat_open, ChatWindow.now()),
       "rank" => %{"key" => recipient.item_id, "section" => if(not is_nil(frozen) or not is_nil(answers.terminal) or SharedReminders.bounced?(recipient), do: "resolved", else: "current")},
       "terminal" => answers.terminal,
       "shared" => %{
@@ -607,6 +648,7 @@ defmodule AttentionServer.SharedMessages do
     }
     |> Resources.put_progress_dismissal(record.message, frozen || recipient)
     |> Map.merge(Map.take(record, ["created_at_ms"]))
+    |> Via.put(via(engine, record))
     |> maybe_group(if(frozen, do: Map.get(frozen, :group) || group_identity(engine, record), else: group_identity(engine, record)))
   end
 
@@ -681,16 +723,18 @@ defmodule AttentionServer.SharedMessages do
       "revision" => record.revision,
       "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
-      "seen" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),
+      "acknowledged" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),
+      "chat" => ChatWindow.sent_chat(chat_closes_at(engine, record), not record.chat_open, ChatWindow.now()),
       "shared" => %{
         "shared_id" => record.id,
         "organization_id" => record.organization_id,
         "answer_policy" => answer_policy(record.answer_policy),
-        "chat_open" => is_nil(frozen) and record.chat_open,
+        "chat_open" => is_nil(frozen) and chat_writable?(engine, record),
         "answers" => answers.answers
       }
     }
     |> Map.merge(Map.take(record, ["session", "created_at_ms"]))
+    |> Via.put(via(engine, record))
     |> maybe_terminal(answers.terminal)
     |> maybe_group(if(frozen, do: Map.get(record, :sender_frozen_group), else: group_identity(engine, record)))
     |> put_advisories(SharedReminders.advisory_projection(engine, record))

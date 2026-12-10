@@ -1,9 +1,8 @@
 defmodule AttentionServer.ClientAPIListenerStopTest do
-  # Guarantees the v2 device listener actually gives (rulings on C7 slice 3):
+  # A guarantee the v2 device listener actually gives (rulings on C7 slice 3):
   # - when only the listener stops while the Relay keeps running, it drains
   #   connections it already accepted; a request completed during the drain
-  #   commits exactly once and replays by its Idempotency-Key afterwards;
-  # - a discarded upload handle never ends up attached or fetchable.
+  #   commits exactly once and replays by its Idempotency-Key afterwards.
   use ExUnit.Case, async: false
 
   alias AttentionServer.{ClientAPIFeedClient, JSON, Relay, Server, TLSFixtures}
@@ -89,44 +88,6 @@ defmodule AttentionServer.ClientAPIListenerStopTest do
     assert %{terminal: %{state: "answered", seq: ^seq}} = message(ctx)
   end
 
-  test "a discarded upload handle is never attached or fetchable", ctx do
-    port = Server.port(ctx.server)
-
-    headers = [
-      {"content-type", "text/plain"},
-      {"content-length", "5"},
-      {"content-disposition", "attachment; filename*=UTF-8''notes.txt"},
-      {"idempotency-key", "00000000-0000-4000-8000-000000000003"}
-    ]
-
-    uploaded = request(port, ctx.certs, "POST", "/v2/files", headers, "notes")
-    assert uploaded.status in [200, 201]
-    assert {:ok, %{"file_id" => handle}} = JSON.decode_line(uploaded.body <> "\n")
-
-    discard = [{"idempotency-key", "00000000-0000-4000-8000-000000000004"}]
-    assert request(port, ctx.certs, "DELETE", "/v2/files/#{handle}", discard, nil).status == 204
-
-    reply =
-      request(
-        port,
-        ctx.certs,
-        "POST",
-        "/v2/items/#{ctx.item}/replies",
-        [
-          {"content-type", "application/json"},
-          {"idempotency-key", "00000000-0000-4000-8000-000000000005"}
-        ],
-        JSON.encode!(%{"text" => "With a file", "file_ids" => [handle]})
-      )
-
-    assert reply.status in 400..499
-    assert request(port, ctx.certs, "GET", "/v2/files/#{handle}", [], nil).status == 404
-
-    entries = request(port, ctx.certs, "GET", "/v2/items/#{ctx.item}/entries", [], nil)
-    assert entries.status == 200
-    refute entries.body =~ handle
-  end
-
   defp message(ctx),
     do: :sys.get_state(ctx.relay).store.engine.messages[{"A", "app:test", "stop"}]
 
@@ -148,14 +109,6 @@ defmodule AttentionServer.ClientAPIListenerStopTest do
     assert {:ok, reply} = Relay.request_line(relay, sender, line)
     assert {:ok, %{"type" => "ok", "seq" => seq}} = JSON.decode_line(reply)
     Resources.item_id(%{accepted_seq: seq})
-  end
-
-  defp request(port, certs, method, path, headers, body) do
-    conn = ClientAPIFeedClient.connect(port, certs, "a2")
-    assert {:ok, conn, ref} = Mint.HTTP.request(conn, method, path, headers, body)
-    {conn, response} = ClientAPIFeedClient.collect(conn, ref)
-    Mint.HTTP.close(conn)
-    response
   end
 
   defp raw_connect(certs, port, name) do

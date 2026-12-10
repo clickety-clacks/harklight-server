@@ -60,7 +60,6 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
     :seeded,
     :unseeded,
     {:closing, :device},
-    {:closing, :agent},
     {:closing, :person},
     {:closing, :owner}
   ]
@@ -170,6 +169,28 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
     pending = ChangeLog.changes_touched(old, next, changed)
     assert pending == ChangeLog.changes(old, next, ChangeLog.changed_resources(old, next))
     assert pending == %{@person => [{:item, ChangeLog.item_resource(key)}]}
+    :ok = Store.close(state.store)
+  end
+
+  # Seen is a person-only item change that moves Counts.unseen
+  # (docs/progress-seen.md).
+  test "a Seen revision alone names its item and the person's counts, never the agent log",
+       %{tmp_dir: directory} do
+    state = start(directory)
+    state = forward(state, 1, "m1", hd(@sessions), false)
+    old = state.store.engine
+    [key] = Map.keys(old.messages)
+    next = Engine.put_viewed(%{old | touched_keys: MapSet.new()}, key, 1, at(2))
+    touched = next.touched_keys
+    assert touched == MapSet.new([{:row, :viewed_revisions, key}])
+    next = %{next | touched_keys: nil}
+    changed = ChangeLog.changed_resources_touched(old, next, touched, [])
+    pending = ChangeLog.changes_touched(old, next, changed)
+    assert pending == ChangeLog.changes(old, next, ChangeLog.changed_resources(old, next))
+    assert pending == %{@person => [{:item, ChangeLog.item_resource(key)}, {:counts, "counts"}]}
+    assert %{agent_pending: agent} = ChangeLog.commit_log_touched(old, next, touched, [])
+    assert agent == %{}
+    assert Store.incremental_verdict(state.store, next, touched) == :ok
     :ok = Store.close(state.store)
   end
 

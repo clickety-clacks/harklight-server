@@ -45,7 +45,8 @@ defmodule AttentionServer.APNSRuntimeConfigTest do
     "ATTENTION_SERVER_ENROLL_BIND" => nil,
     "ATTENTION_SERVER_BIND" => nil,
     "ATTENTION_SERVER_OWNER_BIND" => nil,
-    "ATTENTION_SERVER_JOIN_NAME" => nil
+    "ATTENTION_SERVER_JOIN_NAME" => nil,
+    "ATTENTION_SERVER_CHAT_WINDOW_MS" => nil
   }
 
   setup_all do
@@ -190,6 +191,22 @@ defmodule AttentionServer.APNSRuntimeConfigTest do
 
       with_env(%{variable => "0"}, fn ->
         refute Keyword.has_key?(runtime_apns_config(), :attempt_timeout_ms)
+      end)
+    end)
+  end
+
+  test "the Chat window is a start-up setting that defaults to 10 minutes" do
+    variable = "ATTENTION_SERVER_CHAT_WINDOW_MS"
+    chat_window = fn -> Config.Reader.read!(@config, env: :test)[:attention_server][:chat_window_ms] end
+
+    with_env(@server_env, fn ->
+      assert chat_window.() == nil
+      assert AttentionServer.ChatWindow.window_ms() == 600_000
+
+      with_env(%{variable => "1500"}, fn -> assert chat_window.() == 1_500 end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        with_env(%{variable => "ten"}, fn -> assert chat_window.() == nil end)
       end)
     end)
   end

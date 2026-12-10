@@ -1,0 +1,109 @@
+name: Harklight compatibility
+description: >-
+  Checks a built Server package against Harklight Agent {current, previous} and Tightbeam current,
+  with the harness in the public tightbeam repository (compat/harklight). Fails when the cell against
+  the current Agent fails; the cell against the previous Agent never blocks and feeds only the
+  compatibility line. The annotations name each failing operation and the Agent/Tightbeam versions.
+  Otherwise writes compatibility.json into dist-dir and release notes with the computed line, listing
+  only the versions whose cells passed.
+
+inputs:
+  dist-dir:
+    description: Directory holding harklight-server-*-linux-x86_64.tar.gz and its SHA256SUMS.
+    required: true
+  notes-file:
+    description: Release notes to which the computed compatibility line is appended.
+    default: RELEASE_NOTES.md
+
+outputs:
+  notes-file:
+    description: Release notes with the compatibility line.
+    value: ${{ steps.declare.outputs.notes-file }}
+  compatibility-sha256:
+    description: SHA-256 of the compatibility.json written into dist-dir.
+    value: ${{ steps.declare.outputs.sha256 }}
+
+runs:
+  using: composite
+  steps:
+    # The tightbeam commit is pinned here; it carries both the harness and the support-window rule.
+    - uses: actions/checkout@v7
+      with:
+        repository: clickety-clacks/tightbeam
+        ref: 59bd991693c5b2a5b482b9f694ecf64830378b40
+        sparse-checkout: compat/harklight
+        persist-credentials: false
+        path: .compat/tightbeam
+
+    - uses: actions/setup-node@v6
+      with:
+        node-version: "24"
+        package-manager-cache: false
+
+    - name: Read the Harklight Agent support window
+      id: agents
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        window="$(node .compat/tightbeam/compat/harklight/window.mjs harklight-agent)"
+        echo "$window"
+        echo "previous=$(jq -er '.[0].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
+        echo "current=$(jq -er '.[1].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
+
+    - name: Check the previous Harklight Agent
+      id: previous
+      uses: ./.compat/tightbeam/compat/harklight
+      with:
+        label: server-agent-${{ steps.agents.outputs.previous }}-tightbeam-current
+        server-dir: ${{ inputs.dist-dir }}
+        agent-release: ${{ steps.agents.outputs.previous }}
+        tightbeam-release: latest
+
+    - name: Check the current Harklight Agent
+      id: current
+      uses: ./.compat/tightbeam/compat/harklight
+      with:
+        label: server-agent-${{ steps.agents.outputs.current }}-tightbeam-current
+        server-dir: ${{ inputs.dist-dir }}
+        agent-release: ${{ steps.agents.outputs.current }}
+        tightbeam-release: latest
+
+    - name: Stop publication when the cell against the current Harklight Agent failed
+      shell: bash
+      env:
+        PREVIOUS_AGENT: ${{ steps.agents.outputs.previous }}
+        PREVIOUS_PASSED: ${{ steps.previous.outputs.passed }}
+        CURRENT_AGENT: ${{ steps.agents.outputs.current }}
+        CURRENT_PASSED: ${{ steps.current.outputs.passed }}
+      run: |
+        result() { [[ $1 == true ]] && echo passed || echo FAILED; }
+        echo "previous Harklight Agent $PREVIOUS_AGENT: $(result "$PREVIOUS_PASSED") (reported in the compatibility line only)"
+        echo "current Harklight Agent $CURRENT_AGENT: $(result "$CURRENT_PASSED")"
+        if [[ "$CURRENT_PASSED" != true ]]; then
+          echo "::error::The cell against the current Harklight Agent $CURRENT_AGENT failed; publication stops. The annotations above name each failing operation and the Agent/Tightbeam versions."
+          exit 1
+        fi
+
+    - name: Compute the compatibility line and compatibility.json
+      id: declare
+      shell: bash
+      env:
+        DIST: ${{ inputs.dist-dir }}
+        NOTES: ${{ inputs.notes-file }}
+        PREVIOUS: ${{ steps.previous.outputs.cell }}
+        CURRENT: ${{ steps.current.outputs.cell }}
+      run: |
+        set -euo pipefail
+        results="$RUNNER_TEMP/harklight-compat-results"
+        mkdir -p "$results/previous" "$results/current"
+        cp "$PREVIOUS" "$results/previous/cell.json"
+        cp "$CURRENT" "$results/current/cell.json"
+        archive="$(find "$DIST" -maxdepth 1 -name 'harklight-server-*-linux-x86_64.tar.gz' -printf '%f\n')"
+        version="$(sed -E 's/^harklight-server-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.tar\.gz$/\1/' <<<"$archive")"
+        line="$(node .compat/tightbeam/compat/harklight/declare.mjs harklight-server "$version" "$results" "$DIST/compatibility.json")"
+        notes="$RUNNER_TEMP/harklight-release-notes.md"
+        { cat "$NOTES"; printf '\n%s\n' "$line"; } > "$notes"
+        echo "$line"
+        { echo "notes-file=$notes"; echo "sha256=$(sha256sum "$DIST/compatibility.json" | awk '{print $1}')"; } >> "$GITHUB_OUTPUT"

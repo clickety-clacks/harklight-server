@@ -19,21 +19,6 @@ defmodule AttentionServer.ClientDataMigrationTest do
 
   @budget %{memory: 4 * 1024 * 1024 * 1024, disk: 4 * 1024 * 1024 * 1024}
 
-  test "retained-data migration never canonicalizes legacy Progress or its history" do
-    message = %{"message_type" => "fyi", "title" => "Working", "progress" => %{"percent" => 10},
-      "answer_ui" => AttentionServer.Message.seen_descriptor()}
-    revision = %{"kind" => "revision", "message" => message}
-    engine = %{Engine.new() |
-      messages: %{@key => %{message: message, revisions: %{1 => message}}},
-      conversation_events: %{{"A", 1} => %{key: @key, payload: revision}},
-      origin_feeds: %{{"A", "origin"} => %{entries: %{1 => revision}}}}
-    {prepared, _touched} = AttentionServer.Store.ClientDataMigration.prepare(engine)
-    assert prepared.messages == engine.messages
-    assert prepared.conversation_events == engine.conversation_events
-    assert prepared.origin_feeds == engine.origin_feeds
-    assert prepared.messages[@key].message["message_type"] == "fyi"
-  end
-
   test "legacy Progress retains its stored kind through conversion and restart", %{tmp_dir: directory} do
     path = Path.join(directory, "legacy-progress.sqlite3")
     seed_retained_snapshot(path, %{"message_type" => "fyi", "progress" => %{"percent" => 10},

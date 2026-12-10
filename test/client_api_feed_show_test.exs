@@ -107,7 +107,7 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
     agent = connect(ctx.port, ctx.certs, "a1")
 
     {:ok, agent, ref} =
-      Mint.HTTP.request(agent, "GET", "/v2/agent/changes", [{"accept", "text/event-stream"}], nil)
+      Mint.HTTP.request(agent, "GET", "/v2/agent/changes?focus=1", [{"accept", "text/event-stream"}], nil)
 
     agent_feed = %{ref: ref, buffer: "", status: nil, headers: [], done: false}
     {agent, agent_feed} = await_open(agent, agent_feed)

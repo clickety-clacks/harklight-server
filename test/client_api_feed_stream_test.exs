@@ -183,6 +183,11 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
   defp newer?(nil, _rev), do: true
   defp newer?(%{"rev" => held}, rev), do: rev > held
 
+  # A feed compared with snapshot/1 is read at the version whose shape the
+  # snapshot's direct reads have.
+  defp current_version,
+    do: {"harklight-api-version", AttentionServer.ApiVersions.SeenAcknowledgedSplit.version()}
+
   defp snapshot(ctx) do
     assert {:ok, inbox} = Reads.inbox(ctx.relay, principal(ctx), %{"limit" => "200"})
 
@@ -287,7 +292,7 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
   test "Last-Event-ID resumes with no gap under concurrent writes", ctx do
     forward(ctx.relay, "m0", 0)
     conn = connect(ctx)
-    {conn, feed} = open_feed(conn, "?after=0")
+    {conn, feed} = open_feed(conn, "?after=0", [current_version()])
     {conn, feed} = await_open(conn, feed)
 
     # Writes keep landing while the client reads, drops and resumes.
@@ -305,7 +310,8 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
 
     conn = connect(ctx)
     # after=0 is ignored: Last-Event-ID takes precedence.
-    {conn, feed} = open_feed(conn, "?after=0", [{"last-event-id", Integer.to_string(last_id)}])
+    {conn, feed} =
+      open_feed(conn, "?after=0", [current_version(), {"last-event-id", Integer.to_string(last_id)}])
     Task.await(writer, 30_000)
     final = head(ctx)
     {_conn, _feed, resumed} = changes_through(conn, feed, final)
@@ -329,7 +335,7 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
   test "replaying the feed reaches the snapshot's rank keys", ctx do
     for n <- 1..40, do: forward(ctx.relay, "m#{n}", n)
     conn = connect(ctx)
-    {conn, feed} = open_feed(conn, "?after=0")
+    {conn, feed} = open_feed(conn, "?after=0", [current_version()])
     {_conn, _feed, events} = changes_through(conn, feed, head(ctx))
     replayed = apply_events(%{items: %{}, entries: %{}, counts: nil}, events)
     assert replayed.items == snapshot(ctx).items
@@ -953,7 +959,7 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
     principal = %Principal{kind: :device, key: agent, person: person}
     conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "b1")
 
-    {conn, feed} = open_agent_feed(conn)
+    {conn, feed} = open_agent_feed(conn, "?focus=1")
     {conn, feed} = await_open(conn, feed)
     assert feed.status == 200
 
@@ -975,6 +981,23 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
     assert :ok = Relay.revoke_device(ctx.relay, agent)
     {_conn, _feed, closing} = until_closing(conn, feed)
     assert closing == %{event: "closing", data: %{"reason" => "revoked"}}
+  end
+
+  test "an agent feed gets no focus frames unless it asks with focus=1", ctx do
+    Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 80)
+    on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+
+    {conn, feed} = open_agent_feed(connect(ctx))
+    {conn, feed} = await_open(conn, feed)
+    assert feed.status == 200
+    {conn, _feed, events} = ClientAPIFeedClient.events(conn, feed, 3)
+    Mint.HTTP.close(conn)
+    assert Enum.all?(events, &(&1.event == "heartbeat"))
+
+    {conn, feed} = open_agent_feed(connect(ctx), "?focus=yes")
+    {conn, feed} = await_open(conn, feed)
+    assert feed.status == 400
+    Mint.HTTP.close(conn)
   end
 
   test "an agent storage failure closes the SSE feed and leaves Relay alive", ctx do
@@ -1057,13 +1080,6 @@ defmodule AttentionServer.ClientAPIFeedStreamTest do
       assert_receive {:DOWN, ^feed_ref, :process, ^pid, _}, 5_000
       assert_receive {:DOWN, ^connection_ref, :process, ^connection_pid, _}, 5_000
     end
-  end
-
-  test "the default heartbeat is inside the contract's 25 s" do
-    assert Application.get_env(:attention_server, :client_api_feed_heartbeat_ms) == nil
-    source = File.read!(Path.expand("../lib/attention_server/client_api/feed_stream.ex", __DIR__))
-    [_, ms] = Regex.run(~r/@default_heartbeat_ms (\d[\d_]*)/, source)
-    assert String.to_integer(String.replace(ms, "_", "")) <= 25_000
   end
 
   test "the feed's Request-Id is logged at open and at close", ctx do

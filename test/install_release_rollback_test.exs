@@ -62,8 +62,8 @@ defmodule AttentionServer.InstallReleaseRollbackTest do
   end
 
   @tag timeout: 30_000
-  test "an unavailable optional owner route does not block other server functionality", context do
-    {output, status} = run_installer("optional-route", context)
+  test "a successful upgrade keeps the candidate selected and migrated state intact", context do
+    {output, status} = run_installer("upgrade-success", context)
 
     assert status == 0, output
     assert sha256_file(context.store_path) == context.store_sha256

@@ -37,7 +37,7 @@ defmodule AttentionServer.GroupsTest do
     refute Map.has_key?(engine.shared_recipients, {"closed", @invitee})
 
     item = engine.shared_recipients[{"open", @invitee}]
-    assert %{"request_revision" => 2, "message" => %{"title" => "Current"}, "seen" => false} =
+    assert %{"request_revision" => 2, "message" => %{"title" => "Current"}, "acknowledged" => false} =
              SharedMessages.person_item(engine, @invitee, engine.shared_messages["open"], item, 1)
 
     assert [%{id: "prior"}] = SharedMessages.entries(engine, engine.shared_messages["open"])

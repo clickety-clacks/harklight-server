@@ -126,9 +126,20 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert exchange =~ "secure"
     assert exchange =~ "HttpOnly"
 
+    old_address =
+      send_https(certs, port, [
+        "GET /devices?declined=1 HTTP/1.1\r\n",
+        "Host: relay.test:#{port}\r\n",
+        "Cookie: __Host-harklight=#{cookie}\r\n",
+        "Connection: close\r\n\r\n"
+      ])
+
+    assert old_address =~ "HTTP/1.1 303"
+    assert old_address =~ "location: /connections?declined=1\r\n"
+
     view =
       send_https(certs, port, [
-        "GET /devices HTTP/1.1\r\n",
+        "GET /connections HTTP/1.1\r\n",
         "Host: relay.test:#{port}\r\n",
         "Cookie: __Host-harklight=#{cookie}\r\n",
         "Connection: close\r\n\r\n"
@@ -136,8 +147,13 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert view =~ "HTTP/1.1 200"
     assert view =~ "referrer-policy: no-referrer"
+    assert view =~ "<h1>Connections</h1>"
+
+    assert view =~
+             "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
+
     assert view =~ person
-    assert view =~ "Unknown"
+    refute view =~ "Unknown"
     assert view =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute view =~ ~s(<form action="/devices/add" method="post">)
     assert view =~ "Create a new invitation"
@@ -223,7 +239,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert wrong_origin =~ "HTTP/1.1 403"
-    assert wrong_origin =~ "Invitation unavailable"
+    assert wrong_origin =~ "This page is out of date"
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 0
 
     null_cross_site =
@@ -249,7 +265,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert null_without_site_proof =~ "HTTP/1.1 403"
-    assert null_without_site_proof =~ "This invitation form could not be verified."
+    assert null_without_site_proof =~ "This page is out of date"
     assert map_size(:sys.get_state(relay).store.engine.join_invitations) == 0
 
     invitation =
@@ -264,20 +280,20 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert invitation =~ "HTTP/1.1 200"
     assert invitation =~ "Invitation ready"
-    assert invitation =~ "<h2>Destination</h2>"
+    assert invitation =~ ~s(<h2 class="h">Destination</h2>)
     assert invitation =~ "This invitation configures the Harklight server and account for you."
     assert invitation =~ "Server: <strong>relay.test</strong>"
     assert invitation =~ "Account: <strong>#{person}</strong>"
     assert invitation =~ "Expires: <strong>"
 
     assert invitation =~
-             ~s(<button class="button" id="share-invitation" type="button">Share invitation</button>)
+             ~s(<button class="btn btn-primary" id="share-invitation" type="button">Share invitation</button>)
 
     assert invitation =~
-             ~s(<button class="button" id="copy-invitation" type="button">Copy tappable link</button>)
+             ~s(<button class="btn btn-secondary" id="copy-invitation" type="button">Copy tappable link</button>)
 
     assert invitation =~
-             ~s(<button class="button" id="copy-full-invitation" type="button">Copy full link</button>)
+             ~s(<button class="btn btn-secondary" id="copy-full-invitation" type="button">Copy full link</button>)
 
     assert invitation =~ ~s(<script src="/invitation-share.js" defer></script>)
     assert invitation =~ "__Host-harklight-invite=#{invite_request_id}"
@@ -392,10 +408,10 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert unsigned_components_script =~ "HTTP/1.1 401"
 
     # The Create response and its request cookie can both be lost. A later
-    # Devices visit must not silently prepare another ordinary Create request.
+    # Connections visit must not silently prepare another ordinary Create request.
     without_request_cookie =
       send_https(certs, port, [
-        "GET /devices HTTP/1.1\r\nHost: relay.test:#{port}\r\n",
+        "GET /connections HTTP/1.1\r\nHost: relay.test:#{port}\r\n",
         "Cookie: __Host-harklight=#{cookie}\r\nConnection: close\r\n\r\n"
       ])
 
@@ -491,8 +507,8 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert review =~ "HTTP/1.1 200"
-    assert review =~ ~s(placeholder="app:agent/")
-    assert review =~ "An ID ending in / covers every ID that begins with it."
+    assert review =~ "Connection name"
+    refute review =~ "app:agent/"
 
     approval =
       URI.encode_query(%{
@@ -513,8 +529,10 @@ defmodule AttentionServer.DashboardHTTPSTest do
 
     assert approved =~ "HTTP/1.1 303"
 
-    assert :sys.get_state(relay).store.engine.sender_grants[{person, pending.key}] ==
-             MapSet.new(["app:agent/", "app:example"])
+    # Sender IDs on approval are ignored; the connection is marked as an agent.
+    engine = :sys.get_state(relay).store.engine
+    assert engine.sender_grants[{person, pending.key}] == nil
+    assert AttentionServer.Engine.agent_connection?(engine, person, pending.key)
 
     assert {410, _} = resolve_join(certs, port, payload["invite_token"])
 
@@ -529,7 +547,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert used =~ "HTTP/1.1 409"
-    assert used =~ "This invitation was used"
+    assert used =~ "This invitation was already used"
     assert used =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute used =~ ~s(<form action="/devices/add" method="post">)
     refute used =~ link

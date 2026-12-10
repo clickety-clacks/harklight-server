@@ -106,11 +106,13 @@ defmodule AttentionServer.FeatureFlagsTest do
 
   defp features(push_routing, level_editing),
     do: %{
-      "bulk_seen" => true,
+      "bulk_acknowledge" => true,
       "progress_dismissal" => true,
       "progress_kind" => true,
       "alarm" => true,
       "choice_notes" => true,
+      "ui1_selections" => true,
+      "choice_groups" => true,
       "handoff_captions" => true,
       "server_matched_push_routing" => push_routing,
       "priority_level_editing" => level_editing

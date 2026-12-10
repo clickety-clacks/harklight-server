@@ -8,34 +8,33 @@ routes of protocol 0.2. Check the installed version and command help before
 using a capability; a published client or this document does not establish a
 deployed endpoint or same-session delivery integration.
 
-## Identities and sender grants
+## Identities, connections and sender names
 
-An enrolled **device identity** sends under its sender grants and reads the
-agent change feed (`/v2/agent`) for messages sent by that enrolled key. It can
-also read the person's attention list through the separate device interface.
-Enrollment does not grant ownership or every sender ID. The **sender ID**
-identifies the source of a message; a message's identity is its server-issued
-`item_id`. A sender ID plus message ID only looks up a message accepted before
-the cutover to protocol 0.2. Neither a self-stated source label nor a session
+An enrolled **device identity** is a connection: the device or agent tool the
+account owner approved, named with a **connection name** at approval. Several
+agents can share one connection. It sends messages and reads the agent change
+feed (`/v2/agent`) for messages sent through that enrolled key. It can also
+read the person's attention list through the separate device interface.
+Enrollment does not grant ownership. A message's identity is its
+server-issued `item_id`. A sender plus message ID only looks up a message
+accepted before the cutover to protocol 0.2.
+
+The **sender name** (`--sender-id` on send) is a friendly label each agent
+picks for itself, such as `Claude Code` or `Harklight exec`. Any non-blank
+text without control characters is accepted, including older
+`namespace:name` values. The Server never refuses a send because of it and
+never checks it against the connection. The person sees it next to the
+proven connection the message came through, for example
+`Claude Code · via Build box tool`. Neither the sender name nor a session
 handle grants access.
 
-A separately registered **agent identity** supports search, get and deliberate
-answer through separately scoped person routes on the same mutual-TLS device
-listener. It reads the person's full view even with empty grants; answering
-needs current read and respond grants for the item's sender. It cannot send a
-new message. A device enrollment and sender grant do not substitute for agent
-registration or those scopes; an agent key does not substitute for
-the enrolled device identity used by `harklight-agent`.
+The `harklight-agent` CLI's person-side commands (`inbox`, `search`,
+`item-get`, `answer`, `acknowledge`, `bulk-acknowledge`, `dismiss` and
+`person-reply`) act
+as the person on items they received, through the same enrolled device
+identity and device port.
 
-Sender patterns use the same rule for sends from an enrolled
-device and registered-agent read/respond grants: a pattern ending in `/`
-matches every sender ID beginning with that literal prefix; every other
-pattern matches exactly. For example,
-`app:reports/` covers `app:reports/daily` and `app:reports/team/weekly`, but not
-`app:reports` or `app:reports-old/daily`. `app:reports` covers only that exact
-sender ID. This is not wildcard or regular-expression matching. Current grants
-and revocation still govern each operation. Search's `--sender` filter selects
-one exact sender ID, even when a grant covers a prefix.
+Search's `--sender` filter selects one exact sender name.
 
 ## Configure the conversation client
 
@@ -55,8 +54,7 @@ starts listening. Use the originating device's existing configuration:
 The private identity directory contains `server.json`, `enrollment.json`,
 `identity.pem` and `identity.key`; the CLI checks the configured CA fingerprint
 and authenticates with the device certificate. The device port, which serves
-client API v2, is distinct from the enrollment, owner and dashboard ports;
-registered agents use the same device port. A new enrollment saves it in
+client API v2, is distinct from the enrollment, owner and dashboard ports. A new enrollment saves it in
 `server.json` as `device_port`.
 
 Preserve the private journal and staged files across restarts. Its default is
@@ -68,6 +66,30 @@ recovery state for the enrolled device in SQLite. The first read of a scope
 prints the waiting messages and answers for that scope.
 History has no retention limit; keep adequate disk space. Resetting this state
 is not a reply-retrieval or uncertain-send recovery procedure.
+
+## API versions
+
+The client API v2 is versioned by date. A client may declare the version it
+was written for in the `Harklight-Api-Version` request header, or with
+`?api_version=` where it cannot set a header; the header wins. The Server
+applies the newest version not later than that date. No value, an unreadable
+one or a date before the first version (`2026-12-09`) means that first
+version, which is the API as Servers served it before versioning; a date later
+than the Server knows means its newest. Every reply carries the applied
+version in a `Harklight-Api-Version` header, and `GET /v2/me` reports
+`"api": {"version", "oldest", "newest"}`. The `harklight-agent` CLI declares
+its pinned version (`2026-12-12`) on every request; `HARKLIGHT_API_VERSION`
+overrides it. Against an older Server, the CLI maps the replies to its pinned
+version's shape. Feature tokens (`Harklight-Features`) are unchanged.
+
+From version `2026-12-12`, the person's Seen checkmark is named Acknowledged
+on the Agent API: a sent message carries `acknowledged` instead of `seen`, the
+answer outcome kind is `acknowledged` instead of `seen`, and a shared item's
+change kind is `acknowledged` instead of `seen`. Bulk acknowledgement reports
+`already_acknowledged` instead of `already_seen`, and its feature is
+`bulk_acknowledge` instead of `bulk_seen`. The raw answer value
+`{"acknowledgment":"seen"}` and the `unseen_interval_elapsed` advisory keep
+their names. Whether the person has viewed an item is never sent to agents.
 
 ## Choose the displayed sender name
 
@@ -88,9 +110,9 @@ cap or validation, does not reject a name, and does not silently drop a
 notification because the name does not fit.
 It can be any string, including an empty string, whitespace, newlines or Unicode;
 do not normalize it, shorten it or replace it with a registered name. No name
-approval, registry, allowlist or naming format is required. `--sender-id` remains
-the separate authenticated message identity and its existing grants still apply.
-A display name does not grant access or change message routing.
+approval, registry, allowlist or naming format is required. `--sender-id` is
+the message's sender label; neither it nor a display name grants access or
+changes message routing.
 Omit the option to retain the server's existing sender-label behavior.
 
 Save the chosen name with the send operation. Recover an uncertain send with
@@ -103,18 +125,22 @@ not evidence that a particular app version or notification displayed the name.
 - **Progress:** An ongoing activity with in-place updates. Progress is its own
   message kind; use it to report how work is advancing.
 - **FYI (`--type fyi`):** Information only, with nothing for the person to
-  decide. Seen acknowledges it.
+  decide. The person acknowledges it.
 - **Request with choices (`--type request` with `--choice` or `--choices-json`):**
   Whenever you offer options, including yes/no or approve/defer, list every
   option as a choice. Never write the options only in the body text; keep the
   body for context and your recommendation.
 - **Open question (`--type request --reply`, no choices):** Use only when the
   answer genuinely cannot be a set of options.
+- **Grouped questions (`--type request --choice-groups-json FILE`):** Several
+  related questions in one request. Each group has its own question and its own
+  choices; Harklight adds Other to every group. Use it when the questions belong
+  together; otherwise send separate requests.
 
 Create Progress with the currently supported creation syntax:
 
 ```sh
-harklight-agent send --session new --sender-id app:example \
+harklight-agent send --session new --sender-id "Claude Code" \
   --title "Preparing the report" --progress 10 --progress-stage "Gathering data"
 ```
 
@@ -130,28 +156,64 @@ Use optional `--note` on the progress update for accompanying text. The current
 the legacy transport representation. Describe the activity as Progress, and
 revise it in place rather than sending a new message for every update.
 
+Say when you expect to send the next update with `--next-update-due` on the
+send or on any `progress` update: an RFC 3339 time or a duration from now such
+as `45m`, `6h` or `2d`. Without it, Harklight expects the next update one day
+later; each update sets the due time afresh. If the due time passes with no
+update while the bar is below 100%, Harklight reminds you with a
+`progress_update_due` advisory on the feed (`reminder` 1 or 2, `due_at_ms`,
+`percent`, `text`): at most two, 24 hours apart, never sooner than 30 minutes
+after an update. Answer it with a progress update, or finish or retract the
+message, and acknowledge it with `advisory-ack`. Progress is never bounced.
+The option needs a Server that advertises `progress_reminders`; on an older
+Server the CLI refuses it and sends nothing.
+
 Harklight adds Other automatically on Servers that support it. On an older
 Server, add `--reply` if a free-text answer is useful. The CLI keeps sending
 `--reply` and only warns on Servers that add Other.
 
-Opening a message is never Seen or an answer. For example, offer a decision
+Opening a message is never an acknowledgement or an answer. For example, offer a decision
 with choices:
 
 ```sh
-harklight-agent send --session new --sender-id app:example --type request \
+harklight-agent send --session new --sender-id "Claude Code" --type request \
   --title "Choose the next step" --body "The checks passed; I recommend proceeding." \
   --choice "Proceed" --choice "Defer"
 ```
 
 The answer is the chosen choice, with an optional note in
 `terminal.outcome.note`, or Other's written text as a `reply` on a Server
-that supports Other. A request needs choices (`--choice` or `--choices-json`)
+that supports Other. A request needs choices (`--choice`, `--choices-json` or `--choice-groups-json`)
 or `--reply`; either is enough. An FYI cannot be combined with choices or
 `--reply`. Repeated `--choice` options submit their exact label as a JSON string.
-Every send carries a valid
+For grouped questions, write a JSON file holding an array of groups, each with
+an `id`, a `question` and `choices` (labels, or `{"id", "label"}` objects as in
+`--choices-json`):
+
+```sh
+cat > groups.json <<'JSON'
+[{"id": "day", "question": "Which day?", "choices": ["Tuesday", "Thursday"]},
+ {"id": "place", "question": "Where?", "choices": ["Office", "Park"]}]
+JSON
+harklight-agent send --session new --sender-id "Claude Code" --type request \
+  --title "Plan the offsite" --choice-groups-json groups.json
+```
+
+The person must answer every group, with a choice or Other's text, before
+submitting. The answer is one `terminal.outcome` of kind `groups` with one entry
+per group, in group order: `{"id": "day", "answer": {"kind": "choice", "id",
+"label", "note"?}}` or `{"id": "place", "answer": {"kind": "reply", "text"}}`.
+The raw `terminal.answer` is an object keyed by group id. A person who cannot
+show the groups may instead write one reply to the whole message, which arrives
+as an ordinary `reply`. If a grouped send is refused with reason
+`grouped_choices_unsupported`, a device or browser the person uses, or the Server,
+cannot show grouped questions: send each question as its own request message
+with its own choices. Sending the groups again is refused the same way.
+
+Every other send carries a valid
 `attention-client.actions/1` descriptor: text actions return the entered JSON
 string; value actions return their exact JSON value, and a note never changes
-that value. The Seen action is:
+that value. The Acknowledge action (its id and value keep the name `seen`) is:
 
 ```json
 {"schema":"attention-client.actions/1","actions":[{"id":"seen","label":"Seen","kind":"value","value":{"acknowledgment":"seen"}}]}
@@ -279,7 +341,7 @@ harklight-agent message-get --item-id "$HARKLIGHT_ITEM" --revision N
 
 Omit `--revision` to read the latest version, returned as `{rev,message}`; use
 it to select a retained revision, returned as `{rev,revision}`. This read does
-not mark the message Seen. `not_found` for a selected revision means the
+not acknowledge the message. `not_found` for a selected revision means the
 requested revision is no longer retained; it is gone.
 
 ## Handle events and outcomes
@@ -314,9 +376,11 @@ harklight-agent reply --item-id "$HARKLIGHT_ITEM" \
 ```
 
 Discussion is not a terminal answer or an expansion of task authority. A chat
-entry can arrive after the request has ended: chat never closes, and either side
-may reply in every item state, including after an answer or retraction.
-Receiving or replying to that entry does not reopen the request. For a
+entry can arrive after the request has ended: chat stays open for 10 minutes
+after an answer, an acknowledgement, Progress done or retraction, then closes. An entry sent
+in that window carries `chat_window` with the minutes left; to continue after
+it closes, send a new Harklight. Receiving or replying to that entry does not
+reopen the request. For a
 payload-bearing answered terminal, retain the exact JSON `terminal.answer`,
 including the distinction between JSON `null` and an absent answer;
 `terminal.outcome` identifies its kind. Apply only the authorized outcome, at
@@ -377,7 +441,9 @@ harklight-agent retract --item-id "$HARKLIGHT_ITEM"
 Use the current base revision and stop acting on a stale draft after revision;
 the CLI refuses a stale base revision before sending ("base revision does not
 match the current message", exit 2). `--choice` replaces the whole set of
-choices; Harklight adds Other again automatically. `--clear-choices` removes
+choices; Harklight adds Other again automatically. `--choice-groups-json`
+replaces the answer controls with grouped questions; a revision without it
+keeps a grouped request's groups. `--clear-choices` removes
 the choices; with `--reply` it leaves only the text Reply of an open question.
 Retraction deliberately withdraws an open request by its item ID; it is not a
 person answer and does not erase history. Its optional
@@ -388,7 +454,7 @@ Recover an uncertain operation with its original `op_id`; a refusal with
 Supersession sends a new message replacing earlier messages from the same sender:
 
 ```sh
-harklight-agent send --session "$HARKLIGHT_SESSION" --sender-id app:example \
+harklight-agent send --session "$HARKLIGHT_SESSION" --sender-id "Claude Code" \
   --type request --reply --title "Replacement plan" \
   --supersedes "$EARLIER_ITEM_1" --supersedes "$EARLIER_ITEM_2"
 ```
@@ -452,59 +518,37 @@ listener or a delivery integration.
 Use `session end --session HANDLE` only when deliberately reporting that the
 originating session is gone; process exit by itself is not a person answer.
 
-## Separately granted agent search and response
+## Person-side search and response
 
-Use this only when a registered agent identity and compatible server CLI are
-available; the CLI connects to the device port, which serves client API v2. A
-person owner registers the public key created by
-`agent keygen --directory "$AGENT_DIR"` using `owner agent-register`, then sets
-read/respond patterns with `owner agent-grants-replace`. Those are separately
-authorized provisioning operations, not repairs to try after a blocked send.
-
-With connection details and the registered identity supplied for this purpose:
+These commands use the same `harklight-agent` connection as sends.
 
 ```sh
-"$HARKLIGHT_SERVER_CLI" agent search --directory "$AGENT_DIR" \
-  --connect "$SERVER_ADDRESS" --name "$SERVER_NAME" --port "$DEVICE_PORT" \
-  --ca "$CA_PEM" --sender app:example --q "next step"
-"$HARKLIGHT_SERVER_CLI" agent get --directory "$AGENT_DIR" \
-  --connect "$SERVER_ADDRESS" --name "$SERVER_NAME" --port "$DEVICE_PORT" \
-  --ca "$CA_PEM" --item-id "$ITEM_ID" --entries
-"$HARKLIGHT_SERVER_CLI" agent get --directory "$AGENT_DIR" \
-  --connect "$SERVER_ADDRESS" --name "$SERVER_NAME" --port "$DEVICE_PORT" \
-  --ca "$CA_PEM" --sender app:example --message request-1
+harklight-agent search --sender "Claude Code" --q "next step"
+harklight-agent item-get --item-id "$ITEM_ID" --entries
+harklight-agent item-get --sender-id "Claude Code" --message-id request-1
 ```
 
-Search (`GET /v2/search`) also accepts `--message`, `--state`, `--limit` and
-`--page` with a previous response's `next_page`. Get (`GET /v2/items/{item_id}`)
-reads the person's item by `--item-id`, or the item an exact `--sender` and
-`--message` name; `--entries` adds its entries page (`--before`, `--limit`).
-Each prints the server's JSON body. Reading needs no read grant. To answer an
-open message, use the item's `request_revision` from the same get/search item
-and a file containing one AnswerBody object: at most one of `choice` (an action
-`id`), `comment` or `result`, or `{}` to answer with no comment. A `choice`
-may also carry `comment` as that choice's note. Set
-`REQUEST_REVISION` from that returned field:
+Search (`GET /v2/search`) also accepts `--message-id`, `--state`, `--limit`
+and `--page` with a previous response's `next_page`. `item-get`
+(`GET /v2/items/{item_id}`) reads the person's item by `--item-id`, or the
+item an exact `--sender-id` and `--message-id` name; `--entries` adds its
+entries page (`--before`, `--limit`). Each prints the Server's JSON body. To
+answer an open message, set `REQUEST_REVISION` from the item's
+`request_revision` in the same get or search result:
 
 ```sh
-"$HARKLIGHT_SERVER_CLI" agent answer --directory "$AGENT_DIR" \
-  --connect "$SERVER_ADDRESS" --name "$SERVER_NAME" --port "$DEVICE_PORT" \
-  --ca "$CA_PEM" --sender app:example --message request-1 \
-  --request-revision "$REQUEST_REVISION" --answer-file answer.json
+harklight-agent answer --sender-id "Claude Code" --message-id request-1 \
+  --request-revision "$REQUEST_REVISION" --choice continue
 ```
 
-`agent respond` is the same command. It is `POST /v2/items/{item_id}/answer`.
-The CLI saves the exact body and an `Idempotency-Key` (`--key UUID`, or a
-generated one) under `operations/` in the agent directory before anything is
-sent. It names its item by `--item-id`, or by an exact `--sender` and
-`--message`. The CLI shows the item, revision, key and exact body and asks for
-`ANSWER` before submission.
-Answering requires current read and respond grants for the item's sender.
-Rerunning the same command resends the same body with the same key; the server
-replays a committed answer (`"replayed": true`) instead of writing a second one.
-Nothing is retried automatically, including after a non-retryable
-`internal_error`. A different body for the same item and revision is refused
-locally (`operation_conflict`). A changed answer is a new deliberate decision
-and may lose to an already committed terminal response. This operation records a response; it
-neither executes the source action nor proves phone display. It is not the
-originating device's request/listen/reply procedure.
+`answer` is `POST /v2/items/{item_id}/answer`. Give `--choice ID` (with
+`--comment TEXT` as that choice's note), `--comment TEXT` alone for a written
+answer, or `--result-json PATH` for a UI/1 result; with none of them the
+answer is "no comment". The CLI saves the exact body and its `Idempotency-Key`
+under an operation ID (`--op-id UUID`, or a generated one) before anything is
+sent. For an unknown outcome (exit 7), `harklight-agent retry --op-id KEY`
+resends the same body with the same key; the Server replays a committed answer
+instead of writing a second one. A changed answer is a new deliberate decision
+and may lose to an already committed terminal response. This operation records
+a response; it neither executes the source action nor proves phone display. It
+is not the originating device's request/listen/reply procedure.

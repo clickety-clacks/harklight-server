@@ -108,12 +108,13 @@ defmodule AttentionServer.JSONTest do
     end
   end
 
-  test "sender identity and message schema retain valid unknown fields but reject bad authority identifiers" do
+  test "sender labels and message schema retain valid unknown fields but reject unusable labels" do
     assert Message.sender_id?("agentd://Host/app")
-    refute Message.sender_id?("Agentd://host/app")
-    refute Message.sender_id?("app:test wrong")
+    assert Message.sender_id?("Agentd://host/app")
+    assert Message.sender_id?("app:test wrong")
+    assert Message.sender_id?("app:")
     refute Message.sender_id?("app:test\nwrong")
-    refute Message.sender_id?("app:")
+    refute Message.sender_id?(" ")
 
     message = %{
       "sender_id" => "app:MixedCase",

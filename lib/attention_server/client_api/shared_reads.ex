@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.SharedReads do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Engine, SharedMessages}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, SharedMessages}
   alias AttentionServer.ClientAPI.{Auth, Errors, Reads, SharedCapability}
   alias AttentionServer.Repository.RecipientItems
   alias AttentionServer.Repository.Postgres.{Identities, Settings, SharedAccess, Transaction}
@@ -98,11 +98,13 @@ defmodule AttentionServer.ClientAPI.SharedReads do
           high = get_in(recipient, [:frozen, :entry_high])
           entries = SharedMessages.entries(store.engine, message, high)
 
+          via = SharedMessages.via(store.engine, message)
+
           page_entries(entries, params, head, fn entry ->
             case ChangeLog.rev(store, person, ChangeLog.shared_entry_resource(entry.id)) do
-              {:ok, entry_rev} -> {:ok, SharedMessages.person_entry(recipient, person, entry, entry_rev)}
+              {:ok, entry_rev} -> {:ok, SharedMessages.person_entry(recipient, person, entry, entry_rev, via)}
               {:error, :not_found} when is_map_key(message, :group_id) ->
-                {:ok, SharedMessages.person_entry(recipient, person, entry, rev)}
+                {:ok, SharedMessages.person_entry(recipient, person, entry, rev, via)}
               error -> error
             end
           end, &SharedMessages.recipient_entry_id(&1.id, person))
@@ -120,7 +122,6 @@ defmodule AttentionServer.ClientAPI.SharedReads do
 
     with %{sender_person: ^person, sender_key: ^origin} = message <- store.engine.shared_messages[id],
          true <- SharedCapability.visible?(message, capability),
-         true <- Engine.shared_sender_allowed?(store.engine, person, origin, message.sender_id),
          {:ok, head} <- AgentChangeLog.head(store, scope),
          {:ok, rev} <- AgentChangeLog.rev(store, scope, {:shared_message, id}) do
       historical = SharedMessages.historical_record(message, Map.get(message, :sender_frozen_revision))
@@ -131,7 +132,7 @@ defmodule AttentionServer.ClientAPI.SharedReads do
 
           page_entries(entries, params, head, fn entry ->
             with {:ok, rev} <- AgentChangeLog.rev(store, scope, {:shared_entry, entry.id}) do
-              {:ok, SharedMessages.sender_entry(message, entry, rev)}
+              {:ok, SharedMessages.sender_entry(store.engine, message, entry, rev)}
             end
           end, & &1.id)
 
