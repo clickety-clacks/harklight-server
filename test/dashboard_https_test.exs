@@ -301,13 +301,15 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert invitation =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute invitation =~ ~s(<form action="/devices/add" method="post">)
     assert [_, link] = Regex.run(~r/value="(harklight:\/\/join#[^"]+)"/, invitation)
-    assert invitation =~ ~s(<p id="agent-setup-label"><strong>On a computer</strong></p>)
-
-    assert invitation =~
-             ~s(id="agent-setup-command"><code>harklight-agent setup &#39;#{link}&#39;</code></pre>)
-
-    assert invitation =~
-             ~s(id="copy-agent-setup" type="button" aria-controls="agent-setup-command")
+    for id <- ["agent-setup-command", "tightbeam-setup-command"] do
+      assert [_, text] = Regex.run(~r/id="#{id}"><code>(.*?)<\/code>/s, invitation)
+      assert text =~ link
+      assert text =~ "Connections URL"
+    end
+    assert invitation =~ "Claude Code on MacBook"
+    assert invitation =~ "Codex on MacBook"
+    assert invitation =~ "tightbeam harklight-agent setup"
+    assert invitation =~ "Copy this into your agent"
 
     "harklight://join#" <> encoded = link
 
@@ -375,7 +377,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert share_script =~ "HTTP/1.1 200"
-    assert share_script =~ ~s(["copy-agent-setup", setup, "Setup command copied.")
+    assert share_script =~ ~s(["copy-agent-setup", setup, "Agent instructions copied.")
     assert share_script =~ "navigator.clipboard.writeText(field.value ?? field.textContent)"
     refute share_script =~ payload["invite_token"]
 

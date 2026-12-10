@@ -1448,7 +1448,8 @@ defmodule AttentionServer.DashboardReadHTTP do
     const copyFields = [
       ["copy-invitation", link, "Tappable invitation copied.", "tappable link"],
       ["copy-full-invitation", full, "Full invitation copied.", "full link"],
-      ["copy-agent-setup", setup, "Setup command copied.", "setup command"]
+      ["copy-agent-setup", setup, "Agent instructions copied.", "agent instructions"],
+      ["copy-tightbeam-setup", document.getElementById("tightbeam-setup-command"), "Tightbeam instructions copied.", "Tightbeam instructions"]
     ];
 
     for (const [id, field, copied, label] of copyFields) {
