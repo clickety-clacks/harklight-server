@@ -303,10 +303,37 @@ defmodule AttentionServer.PushDispatcher.Worker do
   defp deliver_claim(state, claim), do: send_attempt(state, claim)
 
   defp send_attempt(state, claim) do
+    case shape(claim) do
+      {:send, push} -> send_push(state, claim, push)
+      :unchanged -> {%{state: "suppressed"}, state.cached_token}
+    end
+  end
+
+  @doc """
+  Shapes a claim for the API version its binding declared. A badge-only claim
+  whose badge, so shaped, is the one from before the Seen that queued it is
+  `:unchanged`: it is not sent, and finishing it as suppressed settles its
+  work.
+  """
+  def shape(claim) do
+    version = Map.get(claim, :api_version)
+    push = AttentionServer.ApiVersions.push(version, claim)
+
+    case Map.get(claim, :badge_before) do
+      nil ->
+        {:send, push}
+
+      before ->
+        if AttentionServer.ApiVersions.push(version, Map.merge(claim, before)).badge == push.badge,
+          do: :unchanged,
+          else: {:send, push}
+    end
+  end
+
+  defp send_push(state, claim, push) do
     # The linked task owns the passive Mint connection. Stop it before handing
     # the serial dispatch lane to the next claim.
     started_at = System.monotonic_time(:millisecond)
-    push = AttentionServer.ApiVersions.push(Map.get(claim, :api_version), claim)
     task = Task.async(fn -> state.apns_send.(state.apns, push, state.cached_token) end)
 
     {result, outcome} =

@@ -3310,6 +3310,7 @@ defmodule AttentionServer.Store do
       valid_push_claim?(state, claim_id, claim_high, claim_conversation_high, claim_at,
         Map.get(binding, :claim_shared, false) or Map.get(binding, :claim_badge, false)) and
       (not Map.has_key?(binding, :pending_badge) or (active and is_binary(binding.pending_badge))) and
+      valid_badge_before?(binding) and
       valid_push_outcome?(Map.get(binding, :last_outcome)) and
       if(active,
         do:
@@ -3343,6 +3344,22 @@ defmodule AttentionServer.Store do
     do:
       is_nil(claim_id) and is_nil(claim_high) and is_nil(claim_conversation_high) and
         is_nil(claim_at)
+
+  # Queued Seen badge work's counts from before the Seen, kept only beside
+  # that work.
+  defp valid_badge_before?(binding) do
+    case Map.fetch(binding, "pending_badge_before") do
+      :error ->
+        true
+
+      {:ok, {unresolved, unseen}} ->
+        Map.has_key?(binding, :pending_badge) and is_integer(unresolved) and unresolved >= 0 and
+          is_integer(unseen) and unseen >= 0
+
+      {:ok, _} ->
+        false
+    end
+  end
 
   defp valid_push_outcome?(nil), do: true
 

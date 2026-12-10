@@ -37,6 +37,10 @@ defmodule AttentionServer.Engine do
   @pending_types ~w(resync ack push_register push_remove push_status)
   @push_claim_timeout_ms 30_000
   @push_window_ms 300_000
+  # Queued Seen badge work's counts from before the Seen, as
+  # `{unresolved, unseen}`. A string key, so the stored binding holds no atom
+  # an older Server lacks.
+  @badge_before "pending_badge_before"
   @maintainer_scopes MapSet.new(~w(devices senders view_items configure))
 
   defstruct touched_keys: nil,
@@ -220,6 +224,18 @@ defmodule AttentionServer.Engine do
         }
 
         claim = put_badge(claim, badge_counts(next, person, binding))
+
+        # A badge-only claim also carries the badge from before the Seen that
+        # queued it, so the dispatcher can drop it when the badge the binding
+        # is sent would not change.
+        claim =
+          case {stream, Map.get(binding, @badge_before)} do
+            {:badge, {unresolved, unseen}} ->
+              Map.put(claim, :badge_before, put_badge(%{}, %{unresolved: unresolved, unseen: unseen}))
+
+            _ ->
+              claim
+          end
 
         # Pushes are shaped for the API version the registering build declared.
         claim =
@@ -521,7 +537,7 @@ defmodule AttentionServer.Engine do
 
         # A registering app sets its own badge, so queued Seen badge work is
         # dropped.
-        binding = Map.delete(binding, :pending_badge)
+        binding = drop_badge_work(binding)
 
         # The API version the registering build declared, kept so its pushes
         # are shaped for it. Absent means none was declared. A string key, so
@@ -727,7 +743,7 @@ defmodule AttentionServer.Engine do
         invalidated_at = Map.get(outcome, :invalidated_at_ms)
 
         if is_integer(invalidated_at) and invalidated_at >= binding.registered_at do
-          base = Map.drop(base, [:pending_shared, :pending_badge])
+          base = base |> Map.delete(:pending_shared) |> drop_badge_work()
           clear_push_claim(%{
             base
             | active: false,
@@ -743,7 +759,7 @@ defmodule AttentionServer.Engine do
         end
 
       "expired" ->
-        base = Map.drop(base, [:pending_shared, :pending_badge])
+        base = base |> Map.delete(:pending_shared) |> drop_badge_work()
         clear_push_claim(%{
           base
           | state: "expired",
@@ -779,7 +795,7 @@ defmodule AttentionServer.Engine do
     binding =
       case Map.get(claim, :badge_work) do
         nil -> binding
-        work -> if Map.get(binding, :pending_badge) == work, do: Map.delete(binding, :pending_badge), else: binding
+        work -> if Map.get(binding, :pending_badge) == work, do: drop_badge_work(binding), else: binding
       end
 
     if push_pending?(binding) do
@@ -5818,13 +5834,12 @@ defmodule AttentionServer.Engine do
     %{unresolved: open + shared, unseen: unseen + shared}
   end
 
-  # A push carries the unseen count as its badge, and both counts so that
-  # `AttentionServer.ApiVersions.push/2` can shape it for its binding.
+  # A push carries the unseen count as its badge, and both counts so that the
+  # push dispatcher can shape it for its binding.
   defp put_badge(claim, counts), do: Map.merge(claim, %{badge: counts.unseen, badge_counts: counts})
 
-  # The badge number this binding is sent for these counts.
-  defp sent_badge(binding, counts),
-    do: AttentionServer.ApiVersions.push(Map.get(binding, "api_version"), put_badge(%{}, counts)).badge
+  # Drops queued Seen badge work with its counts from before the Seen.
+  defp drop_badge_work(binding), do: Map.drop(binding, [:pending_badge, @badge_before])
 
   defp inbox_badges(engine, person) do
     engine
@@ -5878,9 +5893,10 @@ defmodule AttentionServer.Engine do
     do: Map.get(engine.viewed_revisions, key) == Map.get(record, :revision, 1)
 
   @doc """
-  Records that the person has seen the item's current request revision. Each
-  of the person's active push bindings whose badge number this changes is
-  queued a badge-only push.
+  Records that the person has seen the item's current request revision. When
+  this lowers the person's unseen count, each of their active push bindings is
+  queued a badge-only push carrying the counts from before it; the push
+  dispatcher drops one whose badge number would not change.
   """
   def put_viewed(%__MODULE__{} = engine, {person, _sender, _id} = key, revision, now_ms) do
     record = Map.fetch!(engine.messages, key)
@@ -5897,10 +5913,8 @@ defmodule AttentionServer.Engine do
 
     Enum.reduce(engine.push_bindings, engine, fn
       {{^person, _device} = key, %{active: true} = binding}, next ->
-        if sent_badge(binding, badge_counts(before, person, binding)) ==
-             sent_badge(binding, badge_counts(engine, person, binding)),
-           do: next,
-           else: put_row(next, :push_bindings, key, queue_badge(binding, work, now_ms))
+        %{unresolved: unresolved, unseen: unseen} = badge_counts(before, person, binding)
+        put_row(next, :push_bindings, key, queue_badge(binding, work, {unresolved, unseen}, now_ms))
 
       _, next ->
         next
@@ -5909,8 +5923,8 @@ defmodule AttentionServer.Engine do
 
   # As SharedPush queues shared badge work: a binding mid-send keeps its
   # claim and sends again as soon as it completes; a blocked one stays blocked.
-  defp queue_badge(binding, work, now_ms) do
-    binding = Map.put(binding, :pending_badge, work)
+  defp queue_badge(binding, work, before, now_ms) do
+    binding = binding |> Map.put(:pending_badge, work) |> Map.put(@badge_before, before)
 
     case binding.state do
       "sending" -> %{binding | next_at: binding.next_at || now_ms}

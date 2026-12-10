@@ -1594,8 +1594,10 @@ defmodule AttentionServer.APNSPushTest do
     assert {:ok, badge} = Relay.claim_push(relay, send_at + 3)
     assert %{stream: :badge, presentation: :background, locator: nil} = badge
     assert badge.badge_counts == %{unresolved: 2, unseen: 1}
+    assert {:send, shaped} = Worker.shape(badge)
+    assert shaped.badge == 1
 
-    {outcome, _cached_token} = APNS.send(APNS.prepare!(apns_options(ctx)), sent(badge), nil)
+    {outcome, _cached_token} = APNS.send(APNS.prepare!(apns_options(ctx)), shaped, nil)
     assert outcome.state == "provider_accepted"
     assert_receive {:apns_request, "POST", _path, _headers, body}, 12_000
     assert {:ok, payload} = JSON.decode_line(body <> "\n")
@@ -1609,12 +1611,18 @@ defmodule AttentionServer.APNSPushTest do
     assert see.(first).status == 200
     assert {:ok, nil} = Relay.claim_push(relay, send_at + 6)
 
-    # A binding registered without a version keeps today's badge: Seen queues
-    # nothing for it, and every open item counts.
+    # A binding registered without a version keeps today's badge: every open
+    # item counts, so the badge-only work Seen queues for it is dropped
+    # unsent and settled.
     register.(2, [], 4_203)
     assert see.(second).status == 200
-    assert {:ok, nil} = Relay.claim_push(relay, send_at + 7)
+    assert {:ok, %{stream: :badge} = unchanged} = Relay.claim_push(relay, send_at + 7)
+    assert unchanged.badge_counts == %{unresolved: 2, unseen: 0}
+    assert Worker.shape(unchanged) == :unchanged
+    assert :ok = Relay.finish_push(relay, unchanged, %{state: "suppressed"}, send_at + 8)
     refute Map.has_key?(stored_binding(relay, app), :pending_badge)
+    refute Map.has_key?(stored_binding(relay, app), "pending_badge_before")
+    assert {:ok, nil} = Relay.claim_push(relay, send_at + 9)
 
     forward.("third", 4_204)
     assert {:ok, today} = Relay.claim_push(relay, send_at + 600_000)
