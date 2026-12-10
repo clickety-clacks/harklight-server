@@ -108,6 +108,21 @@ defmodule AttentionServer.NativeSignInTest do
     end
   end
 
+  test "Hosted sign-in methods follow the configured list", %{tmp_dir: dir} do
+    {:ok, relay} =
+      Relay.start_link(
+        store_path: Path.join(dir, "methods.sqlite3"),
+        deployment_mode: :saas,
+        sign_in_s1: true,
+        hosted_phone_configure: true,
+        hosted_sign_in_methods: ~w(apple email_code)
+      )
+
+    router = Router.init(relay: relay, auth: {:browser, nil, "https://example.test"})
+    methods = Plug.Test.conn(:get, "/v2/auth/methods") |> Router.call(router)
+    assert json(methods) == %{"methods" => ~w(apple email_code link_token)}
+  end
+
   test "Hosted phone link proof creates one account-bound device and the session survives restart",
        %{tmp_dir: dir} do
     clock = :atomics.new(1, [])

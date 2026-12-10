@@ -94,17 +94,24 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     assert %{"ok" => true, "invitation" => invitation} =
              owner(c, "a1", %{"type" => "invite_create"})
 
-    {request, approval} = request_agent_enrollment(c, invitation, "a2")
+    {_phone, phone_approval} =
+      request_agent_enrollment(c, invitation, "unknown", %{
+        "enrollment_kind" => "device",
+        "status_secret" => String.duplicate("c", 64)
+      })
 
-    assert %{"error" => "not_found"} =
-             owner(c, "a1", Map.put(approval, "sender_grants", []))
+    assert %{"error" => "not_found"} = owner(c, "a1", phone_approval)
 
     assert {:error, :unauthorized} =
-             Relay.certificate_device_person(c.relay, approval["expected_device_id"])
+             Relay.certificate_device_person(c.relay, phone_approval["expected_device_id"])
 
-    assert %{"ok" => true} =
-             owner(c, "a1", Map.put(approval, "sender_grants", ["app:fixture"]))
+    assert %{"ok" => true, "invitation" => invitation} =
+             owner(c, "a1", %{"type" => "invite_create"})
 
+    {request, approval} = request_agent_enrollment(c, invitation, "a2")
+
+    # No sender IDs are needed; older owner CLIs that send them are ignored.
+    assert %{"ok" => true} = owner(c, "a1", approval)
     assert_agent_enrollment(c, request, c.person, approval["expected_device_id"])
   end
 
@@ -172,29 +179,8 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     assert approve.(c.legacy_pending.approval_code, old_fields).status == 409
     assert {:error, :unauthorized} = Relay.certificate_device_person(c.relay, c.legacy_pending.key)
 
-    missing_senders = approve.(approval["approval_code"], fields)
-    assert missing_senders.status == 409
-    assert Plug.Conn.get_resp_header(missing_senders, "content-type") == ["text/html; charset=utf-8"]
-    assert missing_senders.resp_body =~ "Enter at least one sender ID"
-    assert missing_senders.resp_body =~ ~s(href="/devices">Back to devices)
-    assert missing_senders.resp_body =~ ~s(aria-invalid="true")
-    assert missing_senders.resp_body =~ ~s(src="/devices/approval.js")
-    assert missing_senders.resp_body =~ "app:my-agent"
-
-    invalid_senders = approve.(approval["approval_code"], %{fields | "senders" => "agent"})
-    assert invalid_senders.status == 409
-    assert invalid_senders.resp_body =~ "Correct: “agent”"
-    assert invalid_senders.resp_body =~ ~s(value="agent")
-
-    mixed = approve.(approval["approval_code"], %{fields | "senders" => "app:example, agent-two"})
-    assert mixed.status == 409
-    assert mixed.resp_body =~ ~s(value="app:example, agent-two")
-    assert mixed.resp_body =~ "Correct: “agent-two”"
-    refute mixed.resp_body =~ "Correct: “app:example”"
-    assert {:error, :unauthorized} =
-             Relay.certificate_device_person(c.relay, approval["expected_device_id"])
-
-    assert approve.(approval["approval_code"], %{fields | "senders" => "app:fixture"}).status == 303
+    # Sender IDs are no longer needed to approve an agent connection.
+    assert approve.(approval["approval_code"], fields).status == 303
     assert_agent_enrollment(c, request, person, approval["expected_device_id"])
     assert {:ok, %{"agent_connected" => true}} =
              JSON.decode_line(signed_in_history.().resp_body <> "\n")

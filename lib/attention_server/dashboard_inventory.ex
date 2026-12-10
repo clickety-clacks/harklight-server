@@ -9,7 +9,9 @@ defmodule AttentionServer.DashboardInventory do
   use the person-scoped functions. Neither view infers presence from enrollment.
   """
 
-  alias AttentionServer.Engine
+  alias AttentionServer.{ConnectorGrants, DashboardConnections, Engine, Via}
+
+  @agent_marker "agent_connection"
 
   def for_owner(%Engine{} = engine, person, owner_key) do
     case Engine.owner_revision(engine, person, owner_key) do
@@ -43,19 +45,50 @@ defmodule AttentionServer.DashboardInventory do
   end
 
   defp snapshot(engine, scope, display_name) do
-    devices =
+    device_rows =
       engine.devices
-      |> Enum.filter(fn {_key, device} -> visible_person?(scope, device.person) end)
+      |> Enum.filter(fn {_key, device} ->
+        visible_person?(scope, device.person) and
+          not DashboardConnections.connector_connection?(device)
+      end)
       |> Enum.map(fn {key, device} ->
         %{
           device_id: key,
           label: device_label(device, key),
           person_name: device.person,
           revoked: device.revoked,
-          connection: :unknown
+          connection: :unknown,
+          kind: if(Map.get(device, @agent_marker) == true, do: "agent", else: "device"),
+          added_at: Map.get(device, :enrolled_at),
+          # Only the Harklight iPhone app enrolls a device that is not an agent
+          # connection; a row without that enrolment is shown as a Device.
+          platform:
+            if(Map.get(device, @agent_marker) != true and is_integer(Map.get(device, :enrolled_at)),
+              do: "ios"
+            )
         }
       end)
-      |> Enum.sort_by(& &1.device_id)
+
+    # A connector grant (an MCP client) is listed once, by its grant id, with
+    # the state of its agent connection when it has one.
+    connector_rows =
+      engine.connector_grants
+      |> Enum.filter(fn {_id, grant} -> visible_person?(scope, grant.person) end)
+      |> Enum.map(fn {id, grant} ->
+        connection = Map.get(engine.devices, ConnectorGrants.connection_key(id), %{})
+
+        %{
+          device_id: id,
+          label: Via.connector(id, Map.get(grant, :label))["label"],
+          person_name: grant.person,
+          revoked: grant.revoked or Map.get(connection, :revoked) == true,
+          connection: :unknown,
+          kind: "connector",
+          added_at: Map.get(connection, :enrolled_at)
+        }
+      end)
+
+    devices = Enum.sort_by(device_rows ++ connector_rows, & &1.device_id)
 
     waiting =
       engine.pending_enrollments
@@ -63,7 +96,13 @@ defmodule AttentionServer.DashboardInventory do
         visible_person?(scope, item.person) and item.state == :pending
       end)
       |> Enum.map(fn {code, item} ->
-        %{code: code, label: item.label, person_name: item.person, device_id: item.key}
+        %{
+          code: code,
+          label: item.label,
+          person_name: item.person,
+          device_id: item.key,
+          kind: if(Map.get(item, :enrollment_kind) == "device", do: "device", else: "agent")
+        }
       end)
       |> Enum.sort_by(& &1.code)
 

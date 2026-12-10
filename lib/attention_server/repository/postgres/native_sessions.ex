@@ -18,7 +18,7 @@ defmodule AttentionServer.Repository.Postgres.NativeSessions do
   def resolve(bearer) do
     if DeviceProof.secret?(bearer) do
       hash = DeviceProof.digest(bearer)
-      params = [Base.decode16!(hash, case: :lower), System.system_time(:millisecond)]
+      params = [Base.decode16!(hash, case: :lower), AttentionServer.Clock.now_ms()]
       find(@scope_sql, params, hash)
     else
       {:error, :unauthorized}

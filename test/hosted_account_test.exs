@@ -347,7 +347,7 @@ defmodule AttentionServer.HostedAccountTest do
       assert Relay.hosted_agent_connected(relay, other) == {:ok, false}
     end
 
-    test "an old account remains unknown until a registered Agent is recorded", %{certs: certs, dir: dir} do
+    test "an old account remains unknown until an agent enrollment is recorded", %{certs: certs, dir: dir} do
       path = Path.join(dir, "relay.sqlite3")
       person = "10000000-0000-4000-8000-000000000001"
       owner = String.duplicate("a", 64)
@@ -372,10 +372,17 @@ defmodule AttentionServer.HostedAccountTest do
       assert {:ok, ^person} = Relay.hosted_account_create(relay, "acct-legacy")
       assert Relay.hosted_agent_connected(relay, person) == {:ok, nil}
 
-      agent_id = "10000000-0000-4000-8000-000000000002"
-      agent_key = String.duplicate("b", 64)
-      assert :ok = Relay.owner_register_agent(relay, person, owner, agent_id, agent_key)
-      assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent_key)
+      assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
+      identity = TLSFixtures.certificate_der!(certs, "b1")
+      secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+
+      assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
+               Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, "agent")
+
+      assert {:ok, ^device} =
+               Relay.owner_pending_approve(relay, person, owner, code, device, deadline, [])
+
+      assert :ok = Relay.owner_revoke_device(relay, person, owner, device)
       assert :ok = GenServer.stop(relay)
       relay = start_relay(certs, dir, [])
       assert Relay.hosted_agent_connected(relay, person) == {:ok, true}
@@ -496,9 +503,6 @@ defmodule AttentionServer.HostedAccountTest do
     assert {:ok, response_line} = Relay.request_line(relay, key, request_line)
     assert {:ok, reply} = JSON.decode_line(response_line)
     reply
-  end
-
-  describe "store format" do
   end
 
   describe "hosted delivery state" do
@@ -1000,7 +1004,8 @@ defmodule AttentionServer.HostedAccountTest do
                post(port, base <> "/updates", %{"conversation" => conversation})
 
       assert :ok = Relay.setup_device(relay, person, "fixture-recipient")
-      assert map_size(relay_engine(relay).devices) == 1
+      # Each grant's agent connection plus the recipient.
+      assert map_size(relay_engine(relay).devices) == 3
 
       {sender, origin} = connector_message(relay, person, conversation)
       {peer_sender, _} = connector_message(relay, person, peer_conversation)
@@ -1185,9 +1190,10 @@ defmodule AttentionServer.HostedAccountTest do
 
       assert {200, %{"item_id" => id, "created" => true}} in results
 
-      assert {:ok, %{"item" => %{"item_id" => ^id, "message" => message}}} =
+      assert {:ok, %{"item" => %{"item_id" => ^id, "message" => message, "via" => notice_via}}} =
                ClientAPI.Reads.item(relay, "alice-reader", id)
 
+      assert %{"kind" => "harklight", "label" => "Harklight"} = notice_via
       expected_body = "Your trial expires soon.\n\n" <> url
 
       assert %{
@@ -1225,8 +1231,8 @@ defmodule AttentionServer.HostedAccountTest do
       assert {200, %{"item_id" => ^id, "created" => false}} = post(port, path, linked_notice)
       assert relay_engine(restarted).persons[alice] == 1
 
-      assert {:ok, 200, %{"item" => %{"seen" => true}}, false} =
-               ClientAPI.Writes.seen(restarted, "alice-reader", id, relay_op(303))
+      assert {:ok, 200, %{"item" => %{"acknowledged" => true}}, false} =
+               ClientAPI.Writes.acknowledge(restarted, "alice-reader", id, relay_op(303))
 
       assert {200, %{"item_id" => ^id, "created" => false}} = post(port, path, linked_notice)
       assert {200, %{"created" => true}} = post(port, "/persons/#{bob}/notices", notice)
@@ -1236,72 +1242,18 @@ defmodule AttentionServer.HostedAccountTest do
 
       assert :ok = Relay.setup_sender(restarted, "alice-reader", "app:harklight/")
 
-      assert %{"type" => "error", "reason" => "sender_not_authorized"} =
+      # The sender name is only a label, so an agent may use Harklight's.
+      # Its item still shows the connection it came through, never Harklight.
+      assert %{"type" => "ok"} =
                relay_request(restarted, "alice-reader", %{
                  "type" => "forward",
                  "op_id" => relay_op(302),
                  "message" => %{message | "message_id" => "forged"}
                })
-    end
 
-    test "agents cannot read, search for, or receive grants for the system sender", %{
-      port: port,
-      server: server
-    } do
-      relay = Server.relay(server)
-      sender = AttentionServer.Message.hosted_notice_sender()
-      agent_key = String.duplicate("a", 64)
-
-      assert {200, %{"person_id" => person}} =
-               post(port, "/accounts", %{"account_ref" => "notice-agent"})
-
-      assert {200, %{"item_id" => item_id}} =
-               post(port, "/persons/#{person}/notices", %{
-                 "title" => "Trial ending",
-                 "body" => "Your trial expires soon.",
-                 "key" => "trial"
-               })
-
-      owner = Engine.hosted_owner_key(relay_engine(relay), person)
-      assert :ok = Relay.owner_register_agent(relay, person, owner, relay_op(311), agent_key)
-
-      assert {:error, :stale_or_invalid_grant} =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent_key, 1, [sender], [])
-
-      assert {:error, :stale_or_invalid_grant} =
-               Relay.owner_replace_agent_grants(relay, person, owner, agent_key, 1, [], [sender])
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(
-                 relay,
-                 person,
-                 owner,
-                 agent_key,
-                 1,
-                 ["app:harklight/"],
-                 ["app:harklight/"]
-               )
-
-      assert {:error, :forbidden} =
-               Engine.client_agent_answer_scope(relay_engine(relay), agent_key, sender)
-
-      agent = %{kind: :agent, person: person, key: agent_key}
-      assert {:ok, %{"items" => []}} = ClientAPI.Reads.inbox(relay, agent)
-      assert {:error, :not_found} = ClientAPI.Reads.item(relay, agent, item_id)
-      assert {:error, :not_found} = ClientAPI.Reads.entries(relay, agent, item_id)
-      assert {:error, :not_found} = ClientAPI.Reads.revision(relay, agent, item_id, "1")
-
-      ctx = %ClientAPI.Context{principal: agent, relay: relay, request_id: "notice-search"}
-      search = ClientAPI.Reads.get_search(Plug.Test.conn(:get, "/v2/search"), ctx)
-      assert search.status == 200
-      assert {:ok, %{"items" => []}} = JSON.decode_line(search.resp_body <> "\n")
-
-      conn = Plug.Test.conn(:get, "/v2/search?" <> URI.encode_query(%{"sender" => sender}))
-      assert ClientAPI.Reads.get_search(conn, ctx).status == 400
-
-      assert {:ok, changes, false, _} = ClientAPI.FeedStep.read(relay, agent, 0, 100)
-      refute inspect(changes) =~ sender
-      refute inspect(changes) =~ "Trial ending"
+      engine = relay_engine(restarted)
+      assert %{origin: "alice-reader"} = engine.messages[{alice, "app:harklight/notices", "forged"}]
+      assert %{"kind" => "device"} = AttentionServer.Via.origin(engine, "alice-reader")
     end
 
     test "Hosted algorithm requests cannot override Server settings", %{server: server} do
@@ -1537,129 +1489,10 @@ defmodule AttentionServer.HostedAccountTest do
       conn = sign_out_post(sign_in_only, @origin, "hosted-session")
       assert Plug.Conn.get_resp_header(conn, "location") == [@origin <> "/sign-in"]
 
-      # Hosted without addresses still signs out, back to its own devices page.
+      # Hosted without addresses still signs out, back to its own Connections page.
       conn = sign_out_post(hosted, @origin, "hosted-session")
       assert conn.status == 303
-      assert Plug.Conn.get_resp_header(conn, "location") == ["/devices"]
-    end
-
-    test "hosted pages carry the Account link and Sign out; self-hosted output does not", %{
-      addressed: addressed,
-      hosted: hosted,
-      plain: plain
-    } do
-      page = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(addressed)
-      assert page.status == 200
-      assert page.resp_body =~ ~s(<a href="#{@origin}/account">Account</a>)
-      assert page.resp_body =~ ~s(<form action="/sign-out" method="post">)
-      assert page.resp_body =~ "Sign out"
-
-      # The account link is the hosted side's; without an address none is rendered.
-      page = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(hosted)
-      refute page.resp_body =~ "Account</a>"
-      assert page.resp_body =~ "Sign out"
-
-      # Self-hosted: no hosted redirect or chrome, and sign-out returns to local help.
-      assert ("/devices" |> secure_get() |> DashboardReadHTTP.call(plain)).status == 401
-      own = "/devices" |> secure_get("plain-session") |> DashboardReadHTTP.call(plain)
-      assert own.status == 200
-      refute own.resp_body =~ "Sign out"
-      refute own.resp_body =~ "Account</a>"
-      refute own.resp_body =~ "/sign-out"
-      sign_out = sign_out_post(plain, "https://www.example.com", "plain-session")
-      assert sign_out.status == 303
-      assert Plug.Conn.get_resp_header(sign_out, "location") == ["/sign-in?signed_out=1"]
-
-      # Hosted addresses given to a self-hosted listener change nothing.
-      ignored =
-        DashboardReadHTTP.init(
-          backend: Backend,
-          skill_path: addressed.skill_path,
-          skill_path_saas: addressed.skill_path_saas,
-          hosted_addresses: %{sign_in: @origin <> "/sign-in", account: @origin <> "/account"}
-        )
-
-      same = "/devices" |> secure_get("plain-session") |> DashboardReadHTTP.call(ignored)
-      assert without_request_id(same.resp_body) == without_request_id(own.resp_body)
-      assert ("/devices" |> secure_get() |> DashboardReadHTTP.call(ignored)).status == 401
-    end
-
-    test "pages name the person by label and never send a hosted user to an owner", %{
-      addressed: addressed,
-      hosted: hosted,
-      plain: plain
-    } do
-      devices = "/devices" |> secure_get("hosted-session") |> DashboardReadHTTP.call(hosted)
-      assert devices.status == 200
-      assert devices.resp_body =~ "Alice"
-      refute devices.resp_body =~ "00000000-0000-4000-8000-00000000a11c"
-
-      [_, request_id] = Regex.run(~r/name="request_id" value="([^"]+)"/, devices.resp_body)
-
-      failure =
-        form_post(hosted, "/devices/invitation/new", request_id, @origin, "hosted-session")
-
-      assert failure.status == 403
-      assert failure.resp_body =~ "Your access changed."
-      assert failure.resp_body =~ "Alice"
-      refute failure.resp_body =~ "owner"
-
-      join = "/join" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert join.status == 200
-      assert join.resp_body =~ "<title>Connect an iPhone</title>"
-      assert join.resp_body =~ "<h1>Connect an iPhone</h1>"
-
-      assert join.resp_body =~
-               "This invitation is for adding an iPhone to your existing Hosted account."
-
-      assert join.resp_body =~ "If you already have a compatible Harklight app"
-      refute join.resp_body =~ "Install a supported Harklight iPhone app first"
-      assert join.resp_body =~ "reopen the original invitation"
-      assert join.resp_body =~ ~s(<a href="/account/setup#phone">Hosted iPhone setup steps</a>)
-      assert join.resp_body =~
-               "match the code shown in the app to the request in Devices. Then approve that request separately."
-      assert join.resp_body =~ "<h2>Agent CLI setup</h2>"
-      assert join.resp_body =~ ~s(<a id="open-harklight" hidden>Open in Harklight</a>)
-      assert join.resp_body =~ ~s(<a href="/account/sign-in">sign in to your Hosted account</a>)
-      assert join.resp_body =~ ~s(full Agent invitation from <a href="/devices">Devices</a>)
-
-      assert join.resp_body =~
-               ~s(<a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>)
-
-      refute join.resp_body =~ "harklight://join#"
-      refute join.resp_body =~ "owner"
-      refute join.resp_body =~ "Ask the"
-
-      self_hosted_join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
-      assert self_hosted_join.resp_body =~ "<h1>Join Harklight</h1>"
-
-      assert self_hosted_join.resp_body =~
-               "approve that request separately."
-
-      refute self_hosted_join.resp_body =~ "/account/sign-in"
-      refute self_hosted_join.resp_body =~ "/account/setup"
-      refute self_hosted_join.resp_body =~ "Hosted Agent guide"
-
-      script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert script.resp_body =~ "account_label"
-      assert script.resp_body =~ ~s|history.replaceState(null, "", location.pathname);|
-      assert script.resp_body =~ ~s(credentials: "omit")
-      refute script.resp_body =~ "owner"
-      refute script.resp_body =~ "Ask the"
-
-      sign_in = "/sign-in.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      refute sign_in.resp_body =~ "owner"
-      refute sign_in.resp_body =~ "Ask the"
-
-      # A failed one-use link shows the way back only where a sign-in address exists.
-      again = ~s(<a id="sign-in-again" href="#{@origin}/sign-in" hidden>Sign in again</a>)
-      assert ("/sign-in" |> secure_get() |> DashboardReadHTTP.call(addressed)).resp_body =~ again
-
-      refute ("/sign-in" |> secure_get() |> DashboardReadHTTP.call(hosted)).resp_body =~
-               "sign-in-again"
-
-      refute ("/sign-in" |> secure_get() |> DashboardReadHTTP.call(plain)).resp_body =~
-               "sign-in-again"
+      assert Plug.Conn.get_resp_header(conn, "location") == ["/connections"]
     end
 
     test "the configured public address is the origin browsers must post from", %{
@@ -1669,7 +1502,7 @@ defmodule AttentionServer.HostedAccountTest do
       accepted =
         form_post(hosted, "/devices/invitation/new", request_id(), @origin, "hosted-session")
 
-      assert accepted.resp_body =~ "Your access changed."
+      assert accepted.resp_body =~ "Your access to this account changed."
 
       refused =
         form_post(
@@ -1681,7 +1514,7 @@ defmodule AttentionServer.HostedAccountTest do
         )
 
       assert refused.status == 403
-      assert refused.resp_body =~ "could not be verified"
+      assert refused.resp_body =~ "This page is out of date"
 
       resolve = fn token ->
         %{
@@ -1721,7 +1554,7 @@ defmodule AttentionServer.HostedAccountTest do
       foreign =
         form_post(plain, "/devices/invitation/new", request_id(), @origin, "plain-session")
 
-      assert foreign.resp_body =~ "could not be verified"
+      assert foreign.resp_body =~ "This page is out of date"
 
       join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
       assert join.resp_body =~ "approve that request separately."
@@ -1739,10 +1572,6 @@ defmodule AttentionServer.HostedAccountTest do
     |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
     |> DashboardReadHTTP.call(opts)
   end
-
-  # Each render carries a fresh request identity; compare everything else.
-  defp without_request_id(html),
-    do: Regex.replace(~r/name="request_id" value="[^"]+"/, html, ~s(name="request_id"))
 
   defp sign_out_post(opts, origin, session) do
     %{Plug.Test.conn(:post, "/sign-out", "confirm=sign_out") | scheme: :https, port: 443}

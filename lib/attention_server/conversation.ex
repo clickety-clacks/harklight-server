@@ -74,7 +74,7 @@ defmodule AttentionServer.Conversation do
             :support,
             declared
             |> Map.put("origin", origin)
-            |> Map.put("reported_at", System.system_time(:millisecond))
+            |> Map.put("reported_at", AttentionServer.Clock.now_ms())
           )
       end
 
@@ -237,7 +237,7 @@ defmodule AttentionServer.Conversation do
     if Map.has_key?(engine.origin_actions, key) do
       {:error, :already_acted}
     else
-      action = %{op_id: op_id, at: System.system_time(:millisecond)}
+      action = %{op_id: op_id, at: AttentionServer.Clock.now_ms()}
       {:ok, Engine.put_row(engine, :origin_actions, key, action)}
     end
   end
@@ -403,7 +403,7 @@ defmodule AttentionServer.Conversation do
         {:error, :not_found}
 
       session ->
-        updated = %{session | last_detached_at: System.system_time(:millisecond)}
+        updated = %{session | last_detached_at: AttentionServer.Clock.now_ms()}
         {:ok, Engine.put_row(engine, :origin_sessions, key, updated)}
     end
   end

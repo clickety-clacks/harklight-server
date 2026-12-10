@@ -1,7 +1,7 @@
 defmodule AttentionServer.AgentAPI.Advisories do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, BounceDecision, Engine, RouteBIndex, Store}
+  alias AttentionServer.{AgentChangeLog, BounceDecision, Engine, ProgressReminders, RouteBIndex, Store}
   alias AttentionServer.ClientAPI.{Projection, Resources}
 
   def stamp_decisions(%Store{change_log: false}, next, _keys), do: {:ok, next}
@@ -80,7 +80,7 @@ defmodule AttentionServer.AgentAPI.Advisories do
           record
           |> Map.get("item_advisories", %{})
           |> Map.values()
-          |> Enum.sort_by(& &1["request_revision"])
+          |> Enum.sort_by(&{&1["request_revision"], Map.get(&1, "reminder", 0)})
           |> Enum.map(&render_item(engine, item, &1))
 
         legacy ++ current
@@ -168,6 +168,12 @@ defmodule AttentionServer.AgentAPI.Advisories do
   defp render_item(engine, item, advisory) do
     advisory
     |> Map.put_new("decided_at_rev", 0)
-    |> Map.put("moot", BounceDecision.notice_moot?(engine, item, advisory["request_revision"]))
+    |> Map.put("moot", moot?(engine, item, advisory))
   end
+
+  defp moot?(engine, item, %{"advisory_type" => "progress_update_due"} = advisory),
+    do: ProgressReminders.moot?(engine, item, advisory)
+
+  defp moot?(engine, item, advisory),
+    do: BounceDecision.notice_moot?(engine, item, advisory["request_revision"])
 end

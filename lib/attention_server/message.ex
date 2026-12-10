@@ -1,8 +1,9 @@
 defmodule AttentionServer.Message do
   @moduledoc false
 
-  @namespace ~r/\A[a-z][a-z0-9+.\-]*\z/
-  @forbidden_rest ~r/[\s\p{Cc}]/u
+  alias AttentionServer.ChoiceGroups
+
+  @control ~r/\p{Cc}/u
   @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
   @uuid_v4 ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
   @urgencies ~w(low normal high now)
@@ -36,15 +37,11 @@ defmodule AttentionServer.Message do
   @doc "The written-answer action Harklight guarantees on a request with choices."
   def other_action, do: @other_action
 
+  # The sender name is a friendly label the agent picks for itself. Any
+  # non-blank text without control characters is accepted, including older
+  # `namespace:name` values, which are plain labels too.
   def sender_id?(value) when is_binary(value) do
-    case String.split(value, ":", parts: 2) do
-      [namespace, rest] ->
-        rest != "" and Regex.match?(@namespace, namespace) and
-          not Regex.match?(@forbidden_rest, rest)
-
-      _ ->
-        false
-    end
+    String.valid?(value) and String.trim(value) != "" and not Regex.match?(@control, value)
   end
 
   def sender_id?(_), do: false
@@ -117,7 +114,7 @@ defmodule AttentionServer.Message do
   def validate_typed_message(message) when is_map(message) and not is_struct(message) do
     with :ok <- validate_present_message_type(message) do
       case Map.fetch(message, "message_type") do
-        :error -> :ok
+        :error -> if ChoiceGroups.grouped?(message), do: validate_request(message), else: :ok
         {:ok, "fyi"} -> validate_fyi(message)
         {:ok, "progress"} -> validate_progress(message)
         {:ok, "request"} -> validate_request(message)
@@ -137,6 +134,9 @@ defmodule AttentionServer.Message do
       not seen_action?(action) and match?({:ok, _}, validate_action(action, 1, MapSet.new()))
     end)
   end
+
+  def request_for_alert?(%{"answer_ui" => %{"schema" => "attention-client.choice-groups/1", "groups" => [_ | _]}}),
+    do: true
 
   def request_for_alert?(%{"answer_ui" => %{"schema" => @ui_schema, "inputs" => [_ | _]}}),
     do: true
@@ -202,6 +202,9 @@ defmodule AttentionServer.Message do
       not plain_object?(answer_ui) ->
         request_unsupported_schema(answer_ui)
 
+      Map.get(answer_ui, "schema") == ChoiceGroups.schema() ->
+        ChoiceGroups.validate(answer_ui)
+
       Map.get(answer_ui, "schema") != @actions_schema ->
         # A custom screen (UI/1, or a version this Server does not know) never
         # refuses the message. UI/1 is checked by the single send-time
@@ -210,12 +213,18 @@ defmodule AttentionServer.Message do
         # the plain reply instead.
         :ok
 
-      Map.get(answer_ui, "actions") == [] ->
-        request_needs_controls()
-
       true ->
-        validate_request_actions(answer_ui)
+        validate_request_descriptor(answer_ui)
     end
+  end
+
+  @doc false
+  # The single-question rules for an actions descriptor; grouped choices apply
+  # them to each group.
+  def validate_request_descriptor(answer_ui) do
+    if Map.get(answer_ui, "actions") == [],
+      do: request_needs_controls(),
+      else: validate_request_actions(answer_ui)
   end
 
   @doc false
@@ -244,9 +253,11 @@ defmodule AttentionServer.Message do
   }
 
   @doc """
-  Admits a message's custom answer screen at send time. A screen that cannot
-  be shown (over a limit, malformed, bad file reference, or a request
-  screen with no input) never refuses the message: the screen is
+  Admits a message's custom answer screen at send time. The /v2 agent API
+  refuses a UI/1 screen that cannot be shown before this runs
+  (answer_ui_refusal/2). For device-protocol and connector frames, a screen
+  that cannot be shown (over a limit, malformed, bad file reference, or a
+  request screen with no input) never refuses the message: the screen is
   replaced by the plain Reply that a message with no screen gets, and the
   delivered message carries `answer_ui_unavailable` with the reason so
   clients can say the custom screen is not shown. Returns the message and any
@@ -256,6 +267,8 @@ defmodule AttentionServer.Message do
 
   def admit_answer_ui(message, delivered_file_names, limits)
       when is_map(message) and not is_struct(message) and is_list(delivered_file_names) do
+    message = with_default_illustrations(message)
+
     case Map.get(message, "answer_ui") do
       %{"schema" => @ui_schema} = answer_ui ->
         case ui1_problem(message, answer_ui, delivered_file_names, limits) do
@@ -267,6 +280,11 @@ defmodule AttentionServer.Message do
       when is_list(actions) ->
         {with_other(message, answer_ui, actions), []}
 
+      %{"schema" => "attention-client.choice-groups/1"} ->
+        if Map.get(message, "message_type", "request") == "request",
+          do: {ChoiceGroups.with_others(message), []},
+          else: {message, []}
+
       _ ->
         # The actions descriptor is validated with the message type; a version
         # this Server does not know is passed through for the client to show or
@@ -277,35 +295,72 @@ defmodule AttentionServer.Message do
 
   def admit_answer_ui(message, _delivered_file_names, _limits), do: {message, []}
 
+  @doc """
+  The exact problem with a message's UI/1 answer screen, or nil when it can be
+  shown (or is not UI/1). The /v2 agent send and revise refuse a screen with a
+  problem instead of replacing it.
+  """
+  def answer_ui_problem(message, delivered_file_names, limits \\ AttentionServer.UI1.limits())
+
+  def answer_ui_problem(%{"answer_ui" => %{"schema" => @ui_schema}} = message, names, limits)
+      when is_list(names) do
+    message = with_default_illustrations(message)
+    ui1_problem(message, message["answer_ui"], names, limits)
+  end
+
+  def answer_ui_problem(_message, _names, _limits), do: nil
+
+  # A UI/1 screen without illustrations has none: it is stored with
+  # `"illustrations": []` so clients always receive the member.
+  defp with_default_illustrations(
+         %{"answer_ui" => %{"schema" => @ui_schema} = answer_ui} = message
+       )
+       when not is_map_key(answer_ui, "illustrations"),
+       do: Map.put(message, "answer_ui", Map.put(answer_ui, "illustrations", []))
+
+  defp with_default_illustrations(message), do: message
+
+  @doc "The /v2 refusal for a UI/1 answer screen that cannot be shown."
+  def answer_ui_refusal(message, delivered_file_names) do
+    case answer_ui_problem(message, delivered_file_names) do
+      nil -> :ok
+      detail -> {:error, {:answer_ui_invalid, detail}, "answer_ui"}
+    end
+  end
+
   # A typed request with choices always offers Other: one written-answer
   # action, labelled Other. A sender's single text action becomes the Other;
   # a request with none gets the reserved Other action appended. A request
   # without choices (an open question) and every non-request is unchanged.
-  defp with_other(%{"message_type" => "request"} = message, answer_ui, actions) do
+  defp with_other(%{"message_type" => "request"} = message, answer_ui, actions),
+    do: Map.put(message, "answer_ui", Map.put(answer_ui, "actions", actions_with_other(actions)))
+
+  defp with_other(message, _answer_ui, _actions), do: message
+
+  @doc false
+  # The actions of one question with Other applied: appended when there are
+  # choices and no text action, or the single text action relabelled Other.
+  def actions_with_other(actions) do
     choices? = Enum.any?(actions, &choice_action?/1)
 
     case Enum.split_with(actions, &match?(%{"kind" => "text"}, &1)) do
       {[], _} when choices? ->
-        Map.put(message, "answer_ui", Map.put(answer_ui, "actions", actions ++ [@other_action]))
+        actions ++ [@other_action]
 
       {[_text], _} when choices? ->
-        relabelled =
-          Enum.map(actions, fn
-            %{"kind" => "text"} = action -> Map.put(action, "label", @other_action["label"])
-            action -> action
-          end)
-
-        Map.put(message, "answer_ui", Map.put(answer_ui, "actions", relabelled))
+        Enum.map(actions, fn
+          %{"kind" => "text"} = action -> Map.put(action, "label", @other_action["label"])
+          action -> action
+        end)
 
       _ ->
-        message
+        actions
     end
   end
 
-  defp with_other(message, _answer_ui, _actions), do: message
-
-  defp choice_action?(%{"kind" => "value"} = action), do: not seen_action?(action)
-  defp choice_action?(_action), do: false
+  @doc false
+  def choice_action?(%{"kind" => "value"} = action), do: not seen_action?(action)
+  def choice_action?(_action), do: false
 
   @doc """
   Whether `id` names a choice the person may answer with a note: a value

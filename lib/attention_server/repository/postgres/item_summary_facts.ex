@@ -94,7 +94,7 @@ defmodule AttentionServer.Repository.Postgres.ItemSummaryFacts do
          {:ok, chat} <- chat(row, rank["_reply"]),
          {:ok, availability} <- availability(row.handle, availability) do
       {:ok, %{
-        rank: rank, seen: seen, head: row.head, resource_revision: revision || max(row.seed, 1),
+        rank: rank, acknowledged: seen, head: row.head, resource_revision: revision || max(row.seed, 1),
         request_revision: row.raw_revision, chat: chat, availability: availability
       }}
     else

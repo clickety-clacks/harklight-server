@@ -6,7 +6,7 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   echo "This package supports Linux x86_64; build on the declared target." >&2
   exit 2
 fi
-version=0.2.41
+version=0.2.53
 dist_dir="$repo_dir/dist"
 if [[ $# -gt 0 ]]; then dist_dir=$1; fi
 mkdir -p "$dist_dir"
@@ -37,6 +37,9 @@ for fixture in run.exs scenarios.exs README.md; do
   install -m 644 "scripts/compatibility/$fixture" "$stage/$name/fixtures/compatibility/$fixture"
 done
 install -m 644 support/tls_fixtures.ex "$stage/$name/fixtures/compatibility/tls_fixtures.ex"
+mkdir -p "$stage/$name/fixtures/e2e-stack"
+install -m 755 scripts/e2e-stack/stack "$stage/$name/fixtures/e2e-stack/stack"
+install -m 644 scripts/e2e-stack/README.md "$stage/$name/fixtures/e2e-stack/README.md"
 "$repo_dir/scripts/build-skills.sh" "$stage/$name/skills"
 cp -a third_party "$stage/$name/THIRD_PARTY"
 for application in "$stage/$name"/lib/*; do

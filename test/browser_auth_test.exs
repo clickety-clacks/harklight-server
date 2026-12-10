@@ -115,7 +115,7 @@ defmodule AttentionServer.BrowserAuthTest do
     end)
 
     response =
-      Plug.Test.conn(:get, "/devices")
+      Plug.Test.conn(:get, "/connections")
       |> Map.put(:scheme, :https)
       |> Map.put(:port, 443)
       |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)

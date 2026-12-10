@@ -100,7 +100,7 @@ defmodule AttentionServer.CLI.Operator do
     with {:ok, cutoff} <- BouncePolicy.cutoff(),
          {:ok, engine} <- Store.read_stopped_engine(path) do
       {_ignored, _keys, counts} =
-        BounceDecision.startup(engine, System.system_time(:millisecond), cutoff)
+        BounceDecision.startup(engine, AttentionServer.Clock.now_ms(), cutoff)
 
       AttentionServer.CLI.shell().info(JSON.encode!(%{"full" => counts.full, "soft" => counts.soft}))
     else

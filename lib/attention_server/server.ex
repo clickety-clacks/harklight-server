@@ -105,6 +105,7 @@ defmodule AttentionServer.Server do
         sign_in_s1: Keyword.get(opts, :sign_in_s1, false),
         hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
         native_passkeys: Keyword.get(opts, :native_passkeys, false),
+        hosted_sign_in_methods: Keyword.get(opts, :hosted_sign_in_methods),
         auth_migration_devices: Keyword.get(opts, :auth_migration_devices, []),
         jev_endpoint: Keyword.get(opts, :jev_endpoint),
         jev_model: Keyword.get(opts, :jev_model),
@@ -112,6 +113,8 @@ defmodule AttentionServer.Server do
         feature_flags_path: Keyword.get(opts, :feature_flags_path),
         shared_messages: Keyword.get(opts, :shared_messages, false),
         groups: Keyword.get(opts, :groups, false),
+        progress_seen: Keyword.get(opts, :progress_seen, false),
+        agent_fixture_mode: Keyword.get(opts, :agent_fixture_mode, false),
         upload_cap: upload_cap
       ]
 

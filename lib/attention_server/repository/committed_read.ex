@@ -15,11 +15,10 @@ defmodule AttentionServer.Repository.CommittedRead do
   defguard supported?(request)
            when is_tuple(request) and
                   ((tuple_size(request) == 2 and
-                      elem(request, 0) in [:cursor, :owner_identity, :agent_identity]) or
+                      elem(request, 0) in [:cursor, :owner_identity]) or
                      (tuple_size(request) == 3 and
                         elem(request, 0) in [
                           :owner_revision,
-                          :owner_list_agents,
                           :dashboard_levels
                         ]) or
                      (tuple_size(request) == 4 and elem(request, 0) == :dashboard_inventory))
@@ -27,7 +26,6 @@ defmodule AttentionServer.Repository.CommittedRead do
   def execute(engine, {:cursor, key}), do: Engine.acknowledged_cursor(engine, key)
   def execute(:postgres, {:owner_identity, key}), do: Identities.owner_identity(key)
   def execute(engine, {:owner_identity, key}), do: Engine.owner_identity(engine, key)
-  def execute(engine, {:agent_identity, key}), do: Engine.agent_identity(engine, key)
 
   def execute(:postgres, {:owner_revision, person, key}) do
     case Identities.owner_identity(key) do
@@ -39,9 +37,6 @@ defmodule AttentionServer.Repository.CommittedRead do
 
   def execute(engine, {:owner_revision, person, key}),
     do: Engine.owner_revision(engine, person, key)
-
-  def execute(engine, {:owner_list_agents, person, key}),
-    do: Engine.owner_list_agents(engine, person, key)
 
   def execute(engine, {:dashboard_inventory, person, key, person}) when is_binary(person),
     do: DashboardInventory.for_account_owner(engine, person, key)

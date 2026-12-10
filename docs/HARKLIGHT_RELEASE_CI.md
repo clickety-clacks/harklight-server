@@ -97,10 +97,7 @@ installer does not inspect, clear, or mark that work delivered. A provider may
 accept a push before the server commits its local completion; restart cannot
 establish exactly-once delivery. A repeated tuple that is already installed
 and running is a no-op after the package process matches the selected release.
-The installer attempts a read-only authenticated owner `agent-list` request
-over the existing TLS listener; if that route is unavailable, it warns and
-continues with the already-running package. That request creates no message and
-its response is discarded. If the selected tuple is already current but its
+If the selected tuple is already current but its
 service is stopped, retry cancels any pending restart, starts that same package,
 and waits for the same process-readiness check. Installations are serialized by
 a per-root lock.
@@ -120,16 +117,11 @@ switching the selector, or starting and checking the prior release can fail,
 leaving partial state or the service stopped. Restoring loses writes made after
 the backup snapshot and cannot undo external effects.
 
-After the candidate process becomes ready, the authenticated owner
-`agent-list` check is warning-only. Its failure does not fail installation and
-does not trigger rollback. There is no automatic rollback after process
-readiness. The actual package and service result, not the workflow's exit alone,
+After the candidate process becomes ready, there is no automatic rollback.
+The actual package and service result, not the workflow's exit alone,
 determine whether installation succeeded.
 
-The installer reads back that the selected package process is active, then
-attempts an authenticated owner TLS request. Failure of the owner route emits a
-warning and does not undo readiness or trigger rollback. A successful response
-establishes that the server application and its existing store can answer; the
+The installer reads back that the selected package process is active; the
 readiness check does not verify external push-notification ingress or native
 notification display. A separate observation step owns those checks and
 reports an ingress-only failure as degraded availability.

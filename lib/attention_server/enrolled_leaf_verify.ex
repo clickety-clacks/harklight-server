@@ -49,9 +49,8 @@ defmodule AttentionServer.EnrolledLeafVerify do
     do: match?({:ok, _, _}, Certificates.resolve(key, mode))
 
   defp active?(relay, :client_api, key),
-    do: active?(relay, :device, key) or active?(relay, :agent, key)
+    do: active?(relay, :device, key)
 
   defp active?(relay, :removal, key), do: match?({:ok, _}, Relay.removal_identity(relay, key))
   defp active?(relay, :owner, key), do: match?({:ok, _, _}, Relay.owner_identity(relay, key))
-  defp active?(relay, :agent, key), do: match?({:ok, _, _, _}, Relay.agent_identity(relay, key))
 end

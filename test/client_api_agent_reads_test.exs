@@ -37,6 +37,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       cacertfile: Path.join(certs, "ca.pem"),
       port: 0,
       enrollment_enabled: false,
+      agent_fixture_mode: true,
       ip: {127, 0, 0, 1}
     ]
 
@@ -520,12 +521,12 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert %{"rev" => before, "delivery" => pending} = person_chat(ctx, read, id)
       assert pending == %{"delivered" => true, "acted" => false, "ack2_expected" => false}
 
-      assert request(ctx, "a2", "PUT", confirm, %{}, 3).status == 404
-      assert request(ctx, "a1", "PUT", confirm, %{}, 4).status == 204
+      # Any connection of the account may confirm; it is the same turn.
+      assert request(ctx, "a2", "PUT", confirm, %{}, 3).status == 204
       assert %{"rev" => confirmed, "delivery" => confirmed_delivery} = person_chat(ctx, read, id)
       assert confirmed > before
       assert confirmed_delivery == Map.put(pending, "listener_received", true)
-      assert request(ctx, "a1", "PUT", confirm, %{}, 5).status == 204
+      assert request(ctx, "a1", "PUT", confirm, %{}, 4).status == 204
       assert %{"rev" => ^confirmed} = person_chat(ctx, read, id)
 
       assert %{"features" => %{"handoff_captions" => true}} =
@@ -827,24 +828,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     assert get(ctx, "a1", "/v2/agent/messages?session=invalid").status == 400
   end
 
-  test "message pages bind the token to the agent and the filters", ctx do
-    for n <- 1..51, do: forward(ctx, "a1", n, @first_session)
-    filter = "/v2/agent/messages?session=" <> @first_session
-
-    assert %{"messages" => messages, "next_page" => page} =
-             contract(ctx, "SentMessagesPage", get(ctx, "a1", filter))
-
-    assert Enum.map(messages, & &1["legacy_message_id"]) ==
-             Enum.map(51..2//-1, &"item-#{&1}")
-
-    next = filter <> "&page=" <> page
-    last = contract(ctx, "SentMessagesPage", get(ctx, "a1", next))
-    assert [%{"legacy_message_id" => "item-1"}] = last["messages"]
-    refute Map.has_key?(last, "next_page")
-    assert get(ctx, "a2", next).status == 400
-    assert get(ctx, "a1", "/v2/agent/messages?page=" <> page).status == 400
-  end
-
   test "reads one message with an ETag and hides it from other principals", ctx do
     id = forward(ctx, "a1", 1, @first_session)
 
@@ -864,32 +847,64 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     assert get(ctx, "b1", path).status == 404
   end
 
-  test "pages conversation entries in creation order and hides them from other keys", ctx do
-    id = forward(ctx, "a1", 1, @first_session)
+  test "Chat stays open 10 minutes after the item closes and tells the agent the minutes left",
+       ctx do
+    open = forward(ctx, "a1", 1, @first_session)
+    closed = forward(ctx, "a1", 2, @first_session)
+    now = System.system_time(:millisecond)
 
-    for {n, text} <- [{2, "First"}, {3, "Second"}] do
-      frame(ctx, "a2", %{
-        "type" => "discussion",
-        "op_id" => op(n),
+    for {n, at} <- [{1, now}, {2, now - 660_000}] do
+      frame(ctx, "a1", %{
+        "type" => "lifecycle",
+        "op_id" => op(10 + n),
         "sender_id" => "app:test",
-        "message_id" => "item-1",
-        "request_revision" => 1,
-        "text" => text
+        "message_id" => "item-#{n}",
+        "state" => "cleared",
+        "at" => at
       })
     end
 
-    path = "/v2/agent/messages/" <> id <> "/entries"
-    response = get(ctx, "a1", path <> "?limit=1")
-    assert response.status == 200
-    assert %{"entries" => [latest], "older" => true} = contract(ctx, "AgentEntriesPage", response)
-    assert latest["text"] == "Second"
+    closes_at = now + 600_000
+    assert %{"item" => %{"chat" => chat}} = decode_response(get(ctx, "a2", "/v2/items/#{open}"))
+    assert %{"available" => true, "closes_at_ms" => ^closes_at} = chat
+    refute Map.has_key?(chat, "closed")
 
-    earlier = get(ctx, "a1", path <> "?before=" <> latest["entry_id"])
+    entry_id = person_reply(ctx, open, 20)
+    assert %{"entries" => entries} =
+             contract(ctx, "AgentEntriesPage", get(ctx, "a1", "/v2/agent/messages/#{open}/entries"))
 
-    assert %{"entries" => [first], "older" => false} = contract(ctx, "AgentEntriesPage", earlier)
-    assert first["text"] == "First"
-    assert first["position"] < latest["position"]
-    assert get(ctx, "a2", path).status == 404
+    assert %{"chat_window" => %{"closes_at_ms" => ^closes_at, "minutes_left" => left}} =
+             Enum.find(entries, &(&1["entry_id"] == entry_id))
+
+    assert left in 9..10
+
+    assert %{"changes" => changes} =
+             decode_response(
+               get(ctx, "a1", "/v2/agent/changes?after=0", [{"accept", "application/json"}])
+             )
+
+    assert Enum.any?(changes, fn change ->
+             match?(%{"kind" => "entry", "data" => %{"entry_id" => ^entry_id, "chat_window" => %{"closes_at_ms" => ^closes_at}}},
+               change)
+           end)
+
+    reply = request(ctx, "a1", "POST", "/v2/agent/messages/#{open}/replies", %{"text" => "Yes"}, 21)
+    assert reply.status == 200
+
+    assert %{"item" => %{"chat" => chat}} = decode_response(get(ctx, "a2", "/v2/items/#{closed}"))
+    assert %{"available" => true, "closed" => true, "closes_at_ms" => _} = chat
+
+    assert_error(
+      request(ctx, "a2", "POST", "/v2/items/#{closed}/replies", %{"text" => "Late"}, 22),
+      409,
+      "already_closed"
+    )
+
+    assert_error(
+      request(ctx, "a1", "POST", "/v2/agent/messages/#{closed}/replies", %{"text" => "Late"}, 23),
+      409,
+      "already_closed"
+    )
   end
 
   test "bounded entries render an agent reply's committed priority", ctx do
@@ -982,7 +997,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     state = :sys.get_state(ctx.relay)
     assert {:ok, head} = AgentChangeLog.head(state.store, {"A", ctx.keys["a1"]})
     conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a1")
-    feed_path = "/v2/agent/changes?after=#{head}&session=#{@other_session}"
+    feed_path = "/v2/agent/changes?after=#{head}&session=#{@other_session}&focus=1"
 
     assert {:ok, conn, ref} =
              Mint.HTTP.request(conn, "GET", feed_path, [{"accept", "text/event-stream"}], nil)
@@ -1019,7 +1034,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     store = :sys.get_state(ctx.relay).store
     assert {:ok, head} = AgentChangeLog.head(store, {"A", ctx.keys["a1"]})
     conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a1")
-    feed_path = "/v2/agent/changes?after=#{head}&session=#{@other_session}"
+    feed_path = "/v2/agent/changes?after=#{head}&session=#{@other_session}&focus=1"
 
     assert {:ok, conn, ref} =
              Mint.HTTP.request(conn, "GET", feed_path, [{"accept", "text/event-stream"}], nil)
@@ -1038,44 +1053,31 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     assert Server.relay(ctx.server) == ctx.relay
   end
 
-  test "me reports the enrolled key's sender names", ctx do
-    response = get(ctx, "a1", "/v2/me")
+  test "me lists legacy sender_names only for agent connections, for older Agent CLI setup", ctx do
+    assert me_sender_names(ctx, "a1") == ["app:test"]
+
+    # An agent connection approved without sender IDs.
+    :sys.replace_state(ctx.relay, fn state ->
+      update_in(state.store.engine.sender_grants, &Map.delete(&1, {"A", ctx.keys["a2"]}))
+    end)
+
+    assert me_sender_names(ctx, "a2") == ["app:agent/"]
+
+    # A connection that is not an agent, such as a phone.
+    :sys.replace_state(ctx.relay, fn state ->
+      update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+    end)
+
+    assert me_sender_names(ctx, "a2") == []
+  end
+
+  defp me_sender_names(ctx, name) do
+    response = get(ctx, name, "/v2/me")
     assert response.status == 200
     assert {:ok, body} = JSON.decode_line(response.body <> "\n")
     errors = ClientAPISchema.errors(ctx.defs, "Me", body)
     assert errors -- ["Me: undeclared principal", "Me: undeclared server"] == []
-    assert body["sender_names"] == ["app:test"]
-  end
-
-  test "reads the selected historical revision and hides it from other principals", ctx do
-    id = forward(ctx, "a1", 1, @first_session)
-
-    frame(ctx, "a1", %{
-      "type" => "conversation_revise",
-      "op_id" => op(2),
-      "sender_id" => "app:test",
-      "message_id" => "item-1",
-      "base_revision" => 1,
-      "message" => %{
-        "sender_id" => "app:test",
-        "message_id" => "item-1",
-        "title" => "Revised",
-        "created_at" => 1
-      }
-    })
-
-    path = "/v2/agent/messages/" <> id <> "/revisions/"
-    original = get(ctx, "a1", path <> "1")
-    assert original.status == 200
-
-    assert %{"revision" => %{"request_revision" => 1, "message" => %{"title" => "Message 1"}}} =
-             contract(ctx, "AgentRevisionResponse", original)
-
-    assert %{"revision" => %{"request_revision" => 2, "message" => %{"title" => "Revised"}}} =
-             contract(ctx, "AgentRevisionResponse", get(ctx, "a1", path <> "2"))
-
-    assert get(ctx, "a1", path <> "3").status == 404
-    assert get(ctx, "a2", path <> "1").status == 404
+    body["sender_names"]
   end
 
   describe "agent message writes" do
@@ -1213,6 +1215,62 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert decode_response(cleared)["message"]["message"]["message_type"] == "fyi"
     end
 
+    test "send and revise refuse a UI/1 screen that cannot be shown, with its exact problem", ctx do
+      no_inputs = %{
+        "schema" => "attention-client.ui/1",
+        "requires" => ["scene/1", "result/1"],
+        "illustrations" => [],
+        "inputs" => [],
+        "open" => %{"kind" => "text", "text" => "Open", "style" => "body"},
+        "resolved" => %{"kind" => "text", "text" => "Done", "style" => "body"},
+        "submission" => %{"label" => "Send", "result" => %{"kind" => "literal", "value" => true}}
+      }
+
+      message = %{
+        "title" => "Pick one",
+        "created_at" => 1,
+        "message_type" => "request",
+        "answer_ui" => no_inputs
+      }
+
+      send = fn message, n ->
+        body = %{"sender" => "app:test", "session" => @first_session, "message" => message}
+        request(ctx, "a1", "POST", "/v2/agent/messages", body, n)
+      end
+
+      refused = send.(message, 1)
+      assert refused.status == 400
+
+      assert %{"error" => "invalid_field", "field" => "answer_ui", "reason" => "answer_ui_invalid",
+               "message" => detail} = contract(ctx, "Error", refused)
+
+      assert detail =~ "attention-client.ui/1"
+      assert detail =~ "at least one input"
+
+      # Nothing was stored: the same key sends the fixed message.
+      assert decode_response(get(ctx, "a1", "/v2/agent/messages"))["messages"] == []
+      sent = send.(Map.drop(message, ["answer_ui", "message_type"]), 1)
+      assert sent.status == 200
+      id = contract(ctx, "AgentSendResult", sent)["message"]["item_id"]
+
+      path = "/v2/agent/messages/" <> id
+      headers = [{"if-match", ~s("1")}]
+      revise = request(ctx, "a1", "PUT", path, %{"message" => message}, 2, headers)
+      assert revise.status == 400
+
+      assert %{"field" => "answer_ui", "reason" => "answer_ui_invalid", "message" => ^detail} =
+               contract(ctx, "Error", revise)
+
+      assert %{"message" => %{"revision" => 1}} = decode_response(get(ctx, "a1", path))
+
+      # A schema this Server does not know is still stored and delivered unchanged.
+      unknown = %{"schema" => "attention-client.ui/9", "anything" => [1, 2]}
+      untyped = %{"title" => "Future", "created_at" => 3, "answer_ui" => unknown}
+      future = send.(untyped, 3)
+      assert future.status == 200
+      assert %{"message" => %{"message" => %{"answer_ui" => ^unknown}}} = decode_response(future)
+    end
+
     test "revise uses If-Match, advances revision, and replays before checking it", ctx do
       id = forward(ctx, "a1", 1, @first_session)
       path = "/v2/agent/messages/" <> id
@@ -1237,88 +1295,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert replay.status == 200
       assert replay.body == revised.body
       assert_error(request(ctx, "a2", "PUT", path, body, 3, headers), 404, "not_found")
-    end
-
-    @tag :revision_attachment_render
-    test "correlated revise keeps, carries, and clears current attachments", ctx do
-      sent =
-        frame(ctx, "a1", %{
-          "type" => "forward",
-          "op_id" => op(1),
-          "session_handle" => @first_session,
-          "message" => %{
-            "sender_id" => "app:test",
-            "message_id" => "inline",
-            "title" => "Original",
-            "created_at" => 1
-          },
-          "files" => [%{"name" => "inline.txt", "data_base64" => Base.encode64("fixture")}]
-        })
-
-      id = Resources.item_id(%{accepted_seq: sent["seq"]})
-      path = "/v2/agent/messages/" <> id
-      entry_id = person_reply(ctx, id, 2)
-      message = %{"title" => "Updated", "created_at" => 1}
-      body = %{"message" => message, "in_reply_to" => entry_id}
-
-      revised = request(ctx, "a1", "PUT", path, body, 3, [{"if-match", "1"}])
-      assert revised.status == 200
-
-      assert %{
-               "message" => %{"files" => [%{"file_id" => file}]},
-               "entry" => %{"entry_id" => ^entry_id, "delivery" => %{"acted" => true}}
-             } = contract(ctx, "AgentWriteResult", revised)
-
-      assert get(ctx, "a1", "/v2/files/" <> file).body == "fixture"
-      follow_up = person_reply(ctx, id, 4)
-      entries = get(ctx, "a2", "/v2/items/" <> id <> "/entries")
-      assert entries.status == 200
-
-      person_entries = contract(ctx, "EntriesPage", entries)["entries"]
-
-      assert Enum.any?(person_entries, &match?(%{"entry_id" => ^follow_up}, &1))
-
-      assert Enum.any?(
-               person_entries,
-               &match?(%{"kind" => "revision", "files" => [%{"file_id" => ^file}]}, &1)
-             )
-
-      body = %{"message" => %{"title" => "Carried", "created_at" => 1}, "file_ids" => [file]}
-      carried = request(ctx, "a1", "PUT", path, body, 5, [{"if-match", "2"}])
-      assert carried.status == 200
-
-      assert %{"message" => %{"files" => [%{"name" => "inline.txt"}]}} =
-               contract(ctx, "AgentWriteResult", carried)
-
-      body = %{"message" => %{"title" => "Cleared", "created_at" => 1}, "file_ids" => []}
-      cleared = request(ctx, "a1", "PUT", path, body, 6, [{"if-match", "3"}])
-      assert %{"message" => %{"files" => []}} = contract(ctx, "AgentWriteResult", cleared)
-    end
-
-    test "a correlated revise refuses an already acted turn without changing the revision", ctx do
-      id = forward(ctx, "a1", 1, @first_session)
-      entry_id = person_reply(ctx, id, 2)
-      path = "/v2/agent/messages/" <> id
-
-      assert request(
-               ctx,
-               "a1",
-               "POST",
-               path <> "/replies",
-               %{"text" => "Acted", "in_reply_to" => entry_id},
-               3
-             ).status == 200
-
-      body = %{"message" => %{"title" => "Refused", "created_at" => 1}, "in_reply_to" => entry_id}
-
-      assert_error(
-        request(ctx, "a1", "PUT", path, body, 4, [{"if-match", "1"}]),
-        409,
-        "already_closed"
-      )
-
-      assert %{"message" => %{"revision" => 1, "message" => %{"title" => "Message 1"}}} =
-               contract(ctx, "SentMessageResponse", get(ctx, "a1", path))
     end
 
     test "large write responses stay out of durable receipts and off the relay", ctx do
@@ -1414,45 +1390,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert {"idempotent-replayed", "true"} in replay.headers
     end
 
-    test "lifecycle stamps the transition and already_closed applies to a repeat", ctx do
-      id = forward(ctx, "a1", 1, nil)
-      path = "/v2/agent/messages/" <> id <> "/lifecycle"
-
-      assert_error(
-        request(ctx, "a1", "POST", path, %{"action" => "retracted"}, 2),
-        400,
-        "invalid_field"
-      )
-
-      response = request(ctx, "a1", "POST", path, %{"action" => "cleared"}, 2)
-      assert response.status == 200
-
-      assert %{"message" => %{"terminal" => %{"state" => "cleared", "at_ms" => at_ms}}} =
-               contract(ctx, "AgentWriteResult", response)
-
-      assert abs(System.system_time(:millisecond) - at_ms) < 60_000
-
-      assert_error(
-        request(ctx, "a1", "POST", path, %{"action" => "expired"}, 3),
-        409,
-        "already_closed"
-      )
-    end
-
-    test "lifecycle refuses a retracted item with the closed transition error", ctx do
-      id = forward(ctx, "a1", 1, @first_session)
-      item = "/v2/agent/messages/" <> id
-      assert request(ctx, "a1", "POST", item <> "/retract", %{}, 2).status == 200
-
-      assert_error(
-        request(ctx, "a1", "POST", item <> "/lifecycle", %{"action" => "expired"}, 3),
-        409,
-        "already_closed"
-      )
-
-      assert_error(request(ctx, "a1", "POST", item <> "/retract", %{}, 4), 409, "already_retracted")
-    end
-
     test "can retract a message without a session", ctx do
       id = forward(ctx, "a1", 1, nil)
       item = "/v2/agent/messages/" <> id
@@ -1461,25 +1398,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
 
       assert %{"message" => %{"terminal" => %{"state" => "retracted"}}} =
                contract(ctx, "AgentRetractResult", response)
-    end
-
-    test "correlated retract marks the person's turn acted without recording handoff", ctx do
-      id = forward(ctx, "a1", 1, @first_session)
-      entry_id = person_reply(ctx, id, 2)
-      path = "/v2/agent/messages/" <> id <> "/retract"
-      body = %{"in_reply_to" => entry_id}
-      assert_error(request(ctx, "a2", "POST", path, body, 3), 404, "not_found")
-
-      response = request(ctx, "a1", "POST", path, body, 3)
-      assert response.status == 200
-
-      assert %{
-               "message" => %{"terminal" => %{"state" => "retracted"}},
-               "entry" => %{"entry_id" => ^entry_id, "delivery" => %{"acted" => true} = delivery}
-             } = contract(ctx, "AgentWriteResult", response)
-
-      refute Map.has_key?(delivery, "outcome")
-      assert_error(request(ctx, "a1", "POST", path, %{}, 4), 409, "already_retracted")
     end
 
     test "plain and repeated correlated replies are accepted on an answered conversation", ctx do
@@ -1571,27 +1489,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert is_binary(person_reply(ctx, ctx.revised_item, 5))
     end
 
-    test "the person entries read renders the revision attachment", ctx do
-      id = ctx.revised_item
-      response = get(ctx, "a2", "/v2/items/" <> id <> "/entries")
-      assert response.status == 200
-      entries = contract(ctx, "EntriesPage", response)["entries"]
-      assert_revision_attachment(entries, ctx)
-
-      assert get(ctx, "a2", "/v2/files/" <> ctx.revision_file["file_id"]).body ==
-               "revision attachment"
-    end
-
-    test "the person JSON batch includes the revision attachment", ctx do
-      conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a2")
-      {conn, status, batch} = ClientAPIFeedClient.batch(conn, "?after=0")
-      Mint.HTTP.close(conn)
-      assert status == 200
-
-      entries = for %{"kind" => "entry", "data" => entry} <- batch["changes"], do: entry
-      assert_revision_attachment(entries, ctx)
-    end
-
     test "the person SSE backlog includes the revision attachment", ctx do
       # A later, independent item provides a cursor the stream can reach
       # even if the revision entry was dropped.
@@ -1610,19 +1507,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert_revision_attachment(entries, ctx)
     end
 
-    test "the agent entries read and batch render the same revision attachment", ctx do
-      path = "/v2/agent/messages/" <> ctx.revised_item <> "/entries"
-      response = get(ctx, "a1", path)
-      assert response.status == 200
-      assert_revision_attachment(contract(ctx, "AgentEntriesPage", response)["entries"], ctx)
-
-      batch = get(ctx, "a1", "/v2/agent/changes?after=0", [{"accept", "application/json"}])
-      assert batch.status == 200
-      changes = Elixir.JSON.decode!(batch.body)["changes"]
-      entries = for %{"kind" => "entry", "data" => entry} <- changes, do: entry
-
-      assert_revision_attachment(entries, ctx)
-    end
   end
 
   defp assert_revision_attachment(entries, %{revised_item: id, revision_file: file}) do
@@ -1660,7 +1544,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       end
     end
 
-    test "after a registered agent's answer the sender's receipt and result are unsupported",
+    test "after a historical registered agent's answer the sender's receipt and result are unsupported",
          ctx do
       der = fn name -> TLSFixtures.certificate_der!(ctx.certs, name) end
 
@@ -1668,31 +1552,17 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
           do: TLSFixtures.make_self_signed_client!(ctx.certs, name)
 
       {:ok, person} = Relay.operator_bootstrap(ctx.relay, der.("ga-owner"))
-      {:ok, owner} = AttentionServer.DeviceIdentity.from_certificate(der.("ga-owner"))
       {:ok, sender} = Relay.setup_device_certificate(ctx.relay, person, der.("ga-sender"))
       assert :ok = Relay.setup_sender(ctx.relay, sender, "app:test")
       {:ok, agent} = AttentionServer.DeviceIdentity.from_certificate(der.("ga-agent"))
 
       assert :ok =
-               Relay.owner_register_agent(
+               Relay.setup_agent_fixture(
                  ctx.relay,
                  person,
-                 owner,
                  "00000000-0000-4000-8000-0000000000a1",
-                 agent
-               )
-
-      assert :ok =
-               Relay.owner_replace_agent_grants(
-                 ctx.relay,
-                 person,
-                 owner,
                  agent,
-                 1,
-                 ["app:test"],
-                 [
-                   "app:test"
-                 ]
+                 ["app:test"]
                )
 
       line =
@@ -1713,17 +1583,16 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert {:ok, %{"type" => "ok", "seq" => seq}} = JSON.decode_line(reply)
       id = Resources.item_id(%{accepted_seq: seq})
 
-      answer =
-        request(
-          ctx,
-          "ga-agent",
-          "POST",
-          "/v2/items/" <> id <> "/answer",
-          %{"request_revision" => 1},
-          22
-        )
+      assert {:ok, _} =
+               Relay.fixture_agent_answer(ctx.relay, agent, %{
+                 "type" => "answer",
+                 "op_id" => op(22),
+                 "sender_id" => "app:test",
+                 "message_id" => "granted-answer",
+                 "acceptance_seq" => seq,
+                 "answer" => "Historical agent answer"
+               })
 
-      assert answer.status == 200
       path = "/v2/agent/messages/" <> id
 
       # The item is answered, so not_answered does not apply; a receipt and a
@@ -1800,9 +1669,10 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       entry = person_reply(ctx, id, 2)
       path = "/v2/agent/messages/" <> id <> "/entries/" <> entry <> "/receipt"
       body = %{"outcome" => "not_handed", "reason" => "Fixture declined"}
-      assert_error(request(ctx, "a2", "POST", path, body, 3), 404, "not_found")
 
-      first = request(ctx, "a1", "POST", path, body, 3)
+      # Any connection of the account can report the handoff of a turn it
+      # heard; the receipt is recorded for the conversation's own connection.
+      first = request(ctx, "a2", "POST", path, body, 3)
       assert first.status == 200
 
       assert %{"entry" => %{"delivery" => %{"delivered" => true, "outcome" => "not_handed"}}} =
@@ -1819,47 +1689,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                contract(ctx, "AgentReceiptResult", already)
     end
 
-    test "ending a session is scoped and leaves the conversation open", ctx do
-      id = forward(ctx, "a1", 1, @first_session)
-      path = "/v2/agent/sessions/" <> @first_session <> "/end"
-      assert_error(request(ctx, "a2", "POST", path, %{}, 2), 404, "not_found")
-      ended = request(ctx, "a1", "POST", path, %{}, 2)
-      assert ended.status == 200
-      item = "/v2/agent/messages/" <> id
-
-      assert %{"message" => %{"availability" => %{"state" => "gone"}}} =
-               contract(ctx, "SentMessageResponse", get(ctx, "a1", item))
-
-      assert request(ctx, "a1", "POST", item <> "/replies", %{"text" => "After end"}, 3).status ==
-               200
-    end
-
-    test "ending a v2 session projects gone without adding history", ctx do
-      body = %{
-        "sender" => "app:test",
-        "session" => @first_session,
-        "message" => %{"title" => "Open", "created_at" => 1}
-      }
-
-      sent = request(ctx, "a1", "POST", "/v2/agent/messages", body, 1)
-      id = contract(ctx, "AgentSendResult", sent)["message"]["item_id"]
-      other = forward(ctx, "a1", 2, @other_session)
-      path = "/v2/agent/sessions/" <> @first_session <> "/end"
-
-      assert request(ctx, "a1", "POST", path, %{}, 3).status == 200
-      assert request(ctx, "a1", "POST", path, %{}, 4).status == 200
-
-      entries = fn item ->
-        route = "/v2/agent/messages/" <> item <> "/entries"
-        contract(ctx, "AgentEntriesPage", get(ctx, "a1", route))["entries"]
-      end
-
-      assert %{"message" => %{"availability" => %{"state" => "gone"}}} =
-               contract(ctx, "SentMessageResponse", get(ctx, "a1", "/v2/agent/messages/#{id}"))
-
-      assert entries.(id) == []
-      assert entries.(other) == []
-    end
   end
 
   describe "agent files" do

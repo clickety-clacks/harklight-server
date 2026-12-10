@@ -126,6 +126,9 @@ defmodule AttentionServer.Store.KeyedTransaction do
   defp write_shared_chat_receipt(_store, _engine, _audit), do: :ok
 
   @doc false
+  # Bulk dismissal rows carry no Idempotency-Key.
+  def write_progress_dismissal_receipt(_db, %{progress_dismissal: {_, nil, _, _, _}}), do: :ok
+
   def write_progress_dismissal_receipt(db, %{progress_dismissal: {person, key, digest, body, _}}) do
     Idempotency.save_in_transaction(db, person, key, digest, 200, body)
   end
@@ -213,7 +216,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
       audit.person,
       audit.actor,
       audit.action,
-      System.system_time(:millisecond)
+      AttentionServer.Clock.now_ms()
     ])
   end
 

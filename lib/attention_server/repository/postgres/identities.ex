@@ -24,7 +24,7 @@ defmodule AttentionServer.Repository.Postgres.Identities do
   def browser_context(cookie) when is_binary(cookie) do
     hash = BrowserAuth.hash(cookie)
 
-    case Transaction.query(@browser_scope, [hash, System.system_time(:millisecond)]) do
+    case Transaction.query(@browser_scope, [hash, AttentionServer.Clock.now_ms()]) do
       {:ok, %{rows: [[person, key, revision]]}} ->
         {:ok, %{person: person, key: key, revision: revision, browser_session_id: hash}}
 

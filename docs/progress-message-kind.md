@@ -30,7 +30,7 @@ For compatibility the CLI deliberately sends the existing wire shape on both old
 
 `harklight-agent capabilities --local` reports `{"cli_features":{"progress_kind":true},"progress_wire":"legacy"}` without identity, network access or journal writes. Integrations such as Tightbeam can select supported argv before preparing a send. This describes local CLI syntax support, not Server discovery.
 
-`GET /v2/me` is available to the enrolled device identity used for CLI sends; separately registered agent principals currently cannot use that route or send new messages. This work does not expand those principals' permissions. The CLI need not call it, send a new feature token, retry a rejected native send, or expose an FYI fallback to the agent. Old Servers therefore receive precisely the already supported Progress representation.
+`GET /v2/me` is available to the enrolled device identity used for CLI sends. The CLI need not call it, send a new feature token, retry a rejected native send, or expose an FYI fallback to the agent. Old Servers therefore receive precisely the already supported Progress representation.
 
 ## FYI semantics and preserved lifecycle
 

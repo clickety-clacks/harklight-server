@@ -2,7 +2,9 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
   @moduledoc false
 
   alias AttentionServer.ClientAPI.Resources
+  alias AttentionServer.Via
   alias AttentionServer.Repository.Postgres.{Attributes, Items, Repo, Transaction}
+  alias AttentionServer.Repository.Postgres.Via, as: PostgresVia
 
   @rows "ordinary_entry_views"
   @state "ordinary_entry_view_state"
@@ -33,10 +35,13 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
           :skip
 
         {item, position} when is_binary(item) and position in 1..@max_position ->
-          with {:ok, _} <- visible_head(person, item),
+          with {:ok, _head, origin} <- visible_head(person, item),
                {:ok, %{"rev" => newest} = entry} when is_integer(newest) <-
-                 view_fact(@rows, address(person, item, position)) do
-            if newest > rev, do: :skip, else: {:ok, Resources.stamp(entry, rev)}
+                 view_fact(@rows, address(person, item, position)),
+               {:ok, via} <- PostgresVia.origin(origin) do
+            if newest > rev,
+              do: :skip,
+              else: {:ok, entry |> Via.put_entry(via) |> Resources.stamp(rev)}
           else
             {:error, :not_found} -> :skip
             _ -> {:error, :storage_unavailable}
@@ -89,7 +94,7 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
   # missing or hidden items. Authorization, the head and page share a snapshot.
   def page(person, item, before, limit_result) do
     if Repo.in_transaction?() do
-      with {:ok, head} <- visible_head(person, item),
+      with {:ok, head, origin} <- visible_head(person, item),
            {:ok, limit} when limit in 1..200 <- limit_result,
            :ok <- ready(person, item),
            {:ok, upper} <- upper(person, item, before),
@@ -100,7 +105,9 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
              ORDER BY address DESC LIMIT $4
              """, [@rows, prefix(person, item) <> <<0>>, upper, limit + 1]),
            {page, extra} = Enum.split(rows, limit),
-           {:ok, visible} <- decode(page) do
+           {:ok, visible} <- decode(page),
+           {:ok, via} <- PostgresVia.origin(origin) do
+        visible = Enum.map(visible, &Via.put_entry(&1, via))
         {:ok, %{"rev" => head, "entries" => visible, "older" => extra != []}}
       else
         {:ok, _} -> {:error, {:invalid_field, "limit"}}
@@ -114,7 +121,7 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
   defp visible_head(person, item) do
     case Transaction.query(
            """
-           SELECT recipient.attributes, coalesce(stream.head, 0)
+           SELECT recipient.attributes, coalesce(stream.head, 0), message.origin_key
            FROM harklight.message_recipients recipient
            JOIN harklight.messages message ON message.id=recipient.message_id
              AND message.person_id=recipient.person_id AND message.kind='ordinary'
@@ -122,8 +129,8 @@ defmodule AttentionServer.Repository.Postgres.EntryViews do
              ON stream.person_id=recipient.person_id AND stream.origin_key=''
            WHERE recipient.person_id=$1 AND recipient.item_id=$2
            """, [person, item]) do
-      {:ok, %{rows: [[body, head]]}} ->
-        with {:ok, _} <- Items.recipient_attributes(body), do: {:ok, head}
+      {:ok, %{rows: [[body, head, origin]]}} ->
+        with {:ok, _} <- Items.recipient_attributes(body), do: {:ok, head, origin}
 
       {:ok, %{rows: []}} -> {:error, :not_found}
       {:error, _} -> {:error, :storage_unavailable}

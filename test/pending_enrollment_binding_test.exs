@@ -57,8 +57,9 @@ defmodule AttentionServer.PendingEnrollmentBindingTest do
     assert {:ok, %{"state" => "approved", "device_id" => ^device_key}} =
              Engine.pending_status(approved, secret)
 
-    assert {:ok, approved} =
-             Engine.owner_revoke_sender(approved, @person, owner_key, device_key, "app:test")
+    # Sender IDs on approval are accepted and ignored; no grant is created.
+    assert approved.sender_grants == %{}
+    assert Engine.agent_connection?(approved, @person, device_key)
 
     assert {:ok, approved} = Engine.owner_revoke_device(approved, @person, owner_key, device_key)
 
@@ -76,8 +77,7 @@ defmodule AttentionServer.PendingEnrollmentBindingTest do
 
     assert {:ok, %{"state" => "revoked"}} = Engine.pending_status(approved, secret)
     assert approved.devices[device_key].revoked
-    refute MapSet.member?(approved.sender_grants[{@person, device_key}], "app:test")
-    refute MapSet.member?(approved.sender_grants[{@person, device_key}], "app:other")
+    refute Map.has_key?(approved.sender_grants, {@person, device_key})
   end
 
   test "waiting requests and approved receipts without deadlines persist across restart", %{

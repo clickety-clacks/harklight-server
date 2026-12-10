@@ -155,8 +155,7 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
 
   defp allowed_history(engine, %{kind: kind, person: person, key: actor}, record)
        when kind in [:device, :browser] do
-    with %{sender_person: ^person, sender_key: ^actor} <- record,
-         true <- Engine.shared_sender_allowed?(engine, person, actor, record.sender_id) do
+    with %{sender_person: ^person, sender_key: ^actor} <- record do
       {:ok, Map.get(record, :sender_frozen_revision, record.revision), Map.get(record, :sender_frozen_entry_high)}
     else
       _ ->

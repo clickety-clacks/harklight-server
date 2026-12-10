@@ -82,7 +82,7 @@ defmodule AttentionServer.ClientAPI.Uploads do
         capture
       ) do
     file_id = "fs" <> Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     with {:ok, dir} <- dir(store),
          :ok <- ensure(db),
@@ -142,7 +142,7 @@ defmodule AttentionServer.ClientAPI.Uploads do
              db,
              "SELECT name, content_type, size, sha256 FROM client_staged_files " <>
                "WHERE file_id = ? AND person_id = ? AND at_ms >= ?",
-             [file_id, person, System.system_time(:millisecond) - @retention_ms]
+             [file_id, person, AttentionServer.Clock.now_ms() - @retention_ms]
            ) do
       path = Path.join(dir, file_id)
 
@@ -220,7 +220,7 @@ defmodule AttentionServer.ClientAPI.Uploads do
            one(
              db,
              "SELECT 1 FROM client_staged_files WHERE file_id = ? AND person_id = ? AND at_ms >= ?",
-             [file_id, person, System.system_time(:millisecond) - @retention_ms]
+             [file_id, person, AttentionServer.Clock.now_ms() - @retention_ms]
            ),
          :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE"),
          :ok <- commit_discard(store, db, person, file_id, key, digest, retained?) do

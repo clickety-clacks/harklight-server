@@ -221,7 +221,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
                [{"harklight-continuation", agent_shared_token} | shared_only])
   end
 
-  test "revoked sender grant blocks shared receipt replay with or without staged files", ctx do
+  test "a shared send takes any sender label and replays after a grant is revoked", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)
     {sender, first, second} = people(ctx, relay)
@@ -229,16 +229,21 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     plain = body([first])
     handle = stage_attachment(ctx, server, "a1", 80, "message.txt", "fixture")
     with_file = Map.put(plain, "file_ids", [handle])
-    assert {200, _, _} = send_request(ctx, server, @key, plain, true)
+    assert {200, sent, _} = send_request(ctx, server, @key, plain, true)
     assert {200, _, _} = send_request(ctx, server, @another_key, with_file, true)
 
     owner = AttentionServer.Engine.hosted_owner_key(:sys.get_state(relay).store.engine, sender)
     assert {:ok, device} =
              AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a1"))
+    assert %{"message" => %{"via" => %{"kind" => "device", "id" => ^device}}} = sent
     assert :ok = Relay.owner_revoke_sender(relay, sender, owner, device, "app:test")
-    assert {:ok, ^sender} = Relay.device_person(relay, device)
-    assert {403, %{"error" => "forbidden"}, _} = send_request(ctx, server, @key, plain, true)
-    assert {403, %{"error" => "forbidden"}, _} = send_request(ctx, server, @another_key, with_file, true)
+
+    assert {200, ^sent, _} = send_request(ctx, server, @key, plain, true)
+    assert {200, _, _} = send_request(ctx, server, @another_key, with_file, true)
+
+    labeled = Map.put(body([second]), "sender", "Claude Code")
+    assert {200, %{"message" => %{"sender" => "Claude Code"}}, _} =
+             send_request(ctx, server, op_key(90), labeled, true)
   end
 
   test "retained terminal uses the same retraction and clear projection after departure", ctx do
@@ -476,7 +481,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     close_key = "10000000-0000-4000-8000-000000000003"
     retract_key = "10000000-0000-4000-8000-000000000004"
 
-    assert {200, %{"message" => %{"shared" => %{"chat_open" => false}}}, _} =
+    assert {200, %{"message" => %{"shared" => %{"chat_open" => false}, "chat" => %{"closed" => true}}}, _} =
              write_request(ctx, server, "a1", "POST", sender_path <> "/chat/close", close_key, %{}, authority)
 
     assert {200, %{"message" => %{"terminal" => %{"state" => "retracted"}}}, _} =
@@ -574,6 +579,119 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              get_request(ctx, server, "b1", second_path <> "/entries", headers)
 
     assert {200, %{"changes" => []}, _} = get_request(ctx, server, "a1", feed_path, [])
+  end
+
+  test "shared Chat stays open 10 minutes after retraction and tells the agent the minutes left", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+
+    assert {200, %{"rev" => before, "continuation" => continuation}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
+
+    assert {200, %{"message" => %{"item_id" => open}}, _} =
+             send_request(ctx, server, op_key(201), body([first]), true)
+
+    assert {200, %{"message" => %{"item_id" => late}}, _} =
+             send_request(ctx, server, op_key(202), body([first]), true)
+
+    {open_path, _} = recipient_paths(relay, open, first, first)
+    {late_path, _} = recipient_paths(relay, late, first, first)
+
+    assert {200, %{"message" => %{"terminal" => %{"state" => "retracted", "at_ms" => retracted_at}}}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> open <> "/retract",
+               op_key(203), %{}, headers)
+
+    closes_at = retracted_at + 600_000
+    sender_chat = %{"closes_at_ms" => closes_at, "closed" => false}
+
+    assert {200, %{"message" => %{"chat" => ^sender_chat, "shared" => %{"chat_open" => true}}}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> open, headers)
+
+    assert {200, %{"changes" => changes}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/changes?after=#{before}",
+               [{"harklight-continuation", continuation} | headers])
+
+    assert %{"data" => %{"chat" => ^sender_chat}} =
+             changes
+             |> Enum.filter(&(&1["kind"] == "message" and &1["data"]["item_id"] == open))
+             |> List.last()
+
+    assert {200, %{"item" => %{"chat" => chat, "shared" => %{"chat_writable" => true}}}, _} =
+             get_request(ctx, server, "a2", open_path, headers)
+
+    assert %{"closes_at_ms" => ^closes_at} = chat
+    refute Map.has_key?(chat, "closed")
+
+    assert {200, %{"entry" => %{"shared_entry_id" => turn}}, _} =
+             write_request(ctx, server, "a2", "POST", open_path <> "/replies", op_key(204),
+               %{"text" => "One more thing"}, headers)
+
+    assert {200, %{"entries" => entries}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> open <> "/entries", headers)
+
+    assert %{"chat_window" => %{"closes_at_ms" => ^closes_at, "minutes_left" => left}} =
+             Enum.find(entries, &(&1["entry_id"] == turn))
+
+    assert left in 9..10
+
+    assert {200, %{"entry" => entry}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> open <> "/replies",
+               op_key(205), %{"text" => "Noted"}, headers)
+
+    refute Map.has_key?(entry, "chat_window")
+
+    # A retraction more than 10 minutes ago has closed Chat both ways.
+    past = System.system_time(:millisecond) - 600_001
+    clock = :sys.get_state(relay).clock
+    :sys.replace_state(relay, &%{&1 | clock: fn -> past end})
+
+    assert {200, _, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> late <> "/retract",
+               op_key(206), %{}, headers)
+
+    :sys.replace_state(relay, &%{&1 | clock: clock})
+
+    assert {200, %{"item" => %{"chat" => %{"closed" => true}, "shared" => %{"chat_writable" => false}}}, _} =
+             get_request(ctx, server, "a2", late_path, headers)
+
+    assert {200, %{"message" => %{"chat" => %{"closed" => true, "closes_at_ms" => _}, "shared" => %{"chat_open" => false}}}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> late, headers)
+
+    assert {409, %{"error" => "already_closed"}, _} =
+             write_request(ctx, server, "a2", "POST", late_path <> "/replies", op_key(207),
+               %{"text" => "Too late"}, headers)
+
+    assert {409, %{"error" => "already_closed"}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/messages/" <> late <> "/replies",
+               op_key(208), %{"text" => "Too late"}, headers)
+  end
+
+  test "a shared send refuses a UI/1 screen that cannot be shown, with its exact problem", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, _second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first])
+
+    screen = %{
+      "schema" => "attention-client.ui/1",
+      "requires" => ["scene/1"],
+      "illustrations" => [],
+      "inputs" => [%{"kind" => "text", "id" => "reply", "label" => "Reply"}],
+      "open" => %{"kind" => "input", "id" => "reply", "layout" => "editor"},
+      "resolved" => %{"kind" => "text", "text" => "Done", "style" => "body"},
+      "submission" => %{"label" => "Send", "result" => %{"kind" => "input", "id" => "reply"}}
+    }
+
+    shared = put_in(body([first]), ["message", "answer_ui"], screen)
+
+    assert {400, %{"error" => "invalid_field", "field" => "answer_ui", "reason" => "answer_ui_invalid",
+                   "message" => detail}, _} = send_request(ctx, server, op_key(301), shared, true)
+
+    assert detail =~ "attention-client.ui/1"
+    assert :sys.get_state(relay).store.engine.shared_messages == %{}
   end
 
   test "shared attachments have one durable copy and retain the frozen recipient access", ctx do
@@ -1226,7 +1344,49 @@ defmodule AttentionServer.ClientAPISharedSendTest do
 
     assert Enum.sort(for %{"kind" => "seen", "data" => data} <- changes, do: data["request_revision"]) ==
              [1, 2]
+
+    # At API version 2026-12-12 the same changes are kind `acknowledged`, and
+    # the bytes differ from the baseline's only in the Acknowledged names.
+    split = [{"harklight-api-version", "2026-12-12"}]
+    feed_headers = [{"harklight-continuation", continuation} | headers]
+    path = "/v2/agent/changes?after=#{feed_before}"
+    baseline = raw_request(ctx, server, "a1", "GET", path, feed_headers, nil)
+    renamed = raw_request(ctx, server, "a1", "GET", path, split ++ feed_headers, nil)
+    assert {:ok, %{"changes" => split_changes} = split_body} = JSON.decode_line(renamed.body <> "\n")
+    assert Enum.count(split_changes, &(&1["kind"] == "acknowledged")) == 2
+    refute Enum.any?(split_changes, &(&1["kind"] == "seen"))
+
+    assert baseline.body == JSON.encode!(%{split_body | "changes" => unsplit(split_changes)})
+
+    # A shared item's checkmark is `acknowledged` at 2026-12-12 and `seen`
+    # before it; shared items are outside the viewed Seen in every version.
+    assert {200, %{"item" => %{"acknowledged" => true} = item}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> other, split ++ headers)
+    refute Map.has_key?(item, "seen")
+    assert {200, %{"item" => %{"seen" => true} = old_item}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> other, headers)
+    refute Map.has_key?(old_item, "acknowledged")
+
+    assert %{status: 200} = repeated =
+             raw_request(ctx, server, "a2", "POST", "/v2/items/acknowledge",
+               [{"content-type", "application/json"} | split ++ headers],
+               JSON.encode!(%{"items" => [seen_row(other, 2)]}))
+    assert {:ok, %{"results" => [%{"outcome" => "already_acknowledged"}]}} =
+             JSON.decode_line(repeated.body <> "\n")
   end
+
+  # Renames 2026-12-12's Acknowledged names back to the earlier `seen`.
+  defp unsplit(list) when is_list(list), do: Enum.map(list, &unsplit/1)
+
+  defp unsplit(map) when is_map(map),
+    do:
+      Map.new(map, fn
+        {"acknowledged", value} -> {"seen", value}
+        {"kind", "acknowledged"} -> {"kind", "seen"}
+        {key, value} -> {key, unsplit(value)}
+      end)
+
+  defp unsplit(value), do: value
 
   defp bulk_seen_effects(relay, person) do
     store = :sys.get_state(relay).store

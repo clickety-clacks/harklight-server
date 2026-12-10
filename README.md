@@ -13,15 +13,15 @@ through Harklight.
 
 ## Install the server
 
-For the FORMAT32 v0.2.41 server package, use the release page below after
+For the FORMAT32 v0.2.53 server package, use the release page below after
 publication to download the Linux x86_64 archive, `SHA256SUMS` and
 `SELF_HOST.md`. Verify the checksum before extraction:
 
-[v0.2.41 release](https://github.com/clickety-clacks/harklight-server/releases/tag/v0.2.41)
+[v0.2.53 release](https://github.com/clickety-clacks/harklight-server/releases/tag/v0.2.53)
 
 ```sh
 sha256sum -c SHA256SUMS
-tar -xzf harklight-server-0.2.41-linux-x86_64.tar.gz
+tar -xzf harklight-server-0.2.53-linux-x86_64.tar.gz
 ```
 
 Follow [SELF_HOST.md](SELF_HOST.md) for a fresh installation, tailnet routing,
@@ -38,7 +38,7 @@ HTTPS web origin. Harklight Agent and overlapping device certificates continue
 to use the device listener. See [RELEASE_NOTES.md](RELEASE_NOTES.md)
 for the compatibility of published packages.
 
-State, owner/device identities, trust roots and sender grants live outside the
+State, owner/device identities and trust roots live outside the
 versioned package. Run one server per database and keep private backups. The
 server built from this source writes FORMAT31, a store of individual records.
 An existing FORMAT30 store (written by v0.2.16 through v0.2.25) is converted
@@ -48,18 +48,13 @@ FORMAT29 or earlier, first upgrade through v0.2.16–v0.2.20 so it writes
 FORMAT30, then convert it. Preserve the
 state path, private files and trust root, and keep the existing owner identity.
 
-Every registered, non-revoked agent can read the account's messages regardless
-of sender. Sender filters select search results. Answering requires both a
-matching read grant and a matching respond grant.
-
 Before upgrading, stop the server and retain a complete private
 state backup. The release installer also takes one full private-root backup
 while the service is stopped and before switching releases. If a switched
 auth-capable candidate fails to start or become ready, the installer stops it
 and preserves the current state and the backup for repair with a compatible
 release.
-The optional owner agent-list check is warning-only and does not trigger a
-rollback; there is no automatic rollback after readiness. Recovery can fail
+There is no automatic rollback after readiness. Recovery can fail
 and leave the service stopped. A successful isolated rehearsal is evidence for
 the tested archive and sequence, not a guarantee of recovery in every
 installation.
@@ -138,8 +133,7 @@ use `harklight-agent read --session HANDLE` when the originating work resumes;
 it reads once without acknowledging an event or promising future delivery.
 Enrolled-device `read` and `respond` remain available for requests already
 stored by the server; they do not create new messages or retrieve a delivery
-receipt. Enrolled devices and registered agents can search and read within their
-account. Registered agents still need the applicable grants to respond.
+receipt. Enrolled devices can search and read within their account.
 
 Agent search lists messages newest original acceptance first. Pass back its
 `next_page` with the same filters for the next page.
@@ -159,7 +153,7 @@ answering the request. Clients use client API v2.
 ## Device joining and notifications
 
 The optional HTTPS owner dashboard creates person-bound one-use invitations,
-reviews the current code and key and approves devices with optional sender grants.
+reviews the current code and key, and approves each connection under a connection name.
 The app keeps its own private key. A pending approval does not expire, and
 starting again with the same key returns the same waiting request and code;
 denial, cancellation and revocation remain terminal. See
@@ -192,7 +186,7 @@ they do not establish real-device notification delivery.
 
 The existing runtime identifiers remain supported: Mix app `:attention_server`,
 namespace `AttentionServer`, `ATTENTION_SERVER_*` variables, `mix attention.*`
-and `bin/attention_server`. Devices, registered agents and the conversation
+and `bin/attention_server`. Devices and the conversation
 CLI use client API v2 on the device port. Durable
 messages and operation receipts preserve first acceptance and exact retry
 semantics across restart. Tailnet access alone grants no person or sender rights.

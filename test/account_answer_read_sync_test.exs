@@ -194,7 +194,7 @@ defmodule AttentionServer.AccountAnswerReadSyncTest do
       assert {:ok, %{"items" => items}} = Reads.inbox(relay, device)
 
       assert Map.new(items, &{&1["message"]["message_id"], &1["terminal"]["answer"]}) ==
-               outcomes
+               Map.put(outcomes, "seen", %{"kind" => "acknowledged"})
     end
 
     assert {:ok, [], 0} = RelayReaders.events(relay, "foreign", 0)

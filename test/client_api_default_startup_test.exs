@@ -233,6 +233,8 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
              "progress_kind" => true,
                  "alarm" => true,
                  "choice_notes" => true,
+                 "ui1_selections" => true,
+                 "choice_groups" => true,
                  "handoff_captions" => true,
                  "server_matched_push_routing" => false,
                  "priority_level_editing" => false
@@ -242,13 +244,6 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
         Supervisor.stop(ctx.server)
       end
     end
-  end
-
-  test "the protocol 0.1 device adapters and the flag query are gone" do
-    refute Code.ensure_loaded?(AttentionServer.WebSocketRelay)
-    refute Code.ensure_loaded?(AttentionServer.TLSRelay)
-    assert Code.ensure_loaded?(Server)
-    refute function_exported?(Server, :client_api_v2?, 1)
   end
 
   describe "a Relay started directly" do

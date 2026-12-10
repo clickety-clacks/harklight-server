@@ -234,6 +234,14 @@ defmodule AttentionServer.APNS do
     unsigned <> "." <> base64url(raw_signature)
   end
 
+  # One phone can hold accounts on several Servers. A collapse id shared by
+  # every Server lets one Server's notification replace another's, so each
+  # Server collapses only its own.
+  defp server_collapse_id(collapse_id, server) when is_binary(server) and server != "",
+    do: collapse_id <> "-" <> server
+
+  defp server_collapse_id(collapse_id, _server), do: collapse_id
+
   defp signature_pair({:"ECDSA-Sig-Value", r, s}), do: {r, s}
   defp signature_pair({r, s}), do: {r, s}
 
@@ -262,7 +270,7 @@ defmodule AttentionServer.APNS do
       address: claim.address,
       push_type: push_type,
       priority: priority,
-      collapse_id: collapse_id,
+      collapse_id: server_collapse_id(collapse_id, Map.get(claim, :server)),
       payload:
         if(Map.get(claim, :relayed), do: relay_payload(claim), else: request_payload(claim))
     }
@@ -631,8 +639,8 @@ defmodule AttentionServer.APNS do
 
   defp payload_size(payload), do: byte_size(JSON.encode!(payload)) + @server_field_bytes
 
-  defp valid_push_locator?(%{stream: :shared, presentation: :background, locator: nil, badge: badge})
-       when is_integer(badge) and badge >= 0,
+  defp valid_push_locator?(%{stream: stream, presentation: :background, locator: nil, badge: badge})
+       when stream in [:shared, :badge] and is_integer(badge) and badge >= 0,
        do: true
 
   defp valid_push_locator?(claim), do: valid_locator?(Map.get(claim, :locator))

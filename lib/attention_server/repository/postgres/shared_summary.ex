@@ -25,6 +25,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
          {:ok, members, recipients} <- members(id, revision),
          {:ok, answers} <- answers(id),
          {:ok, chat} <- chat(id, person, recipient, 0, %{started: false, unread: 0, read: nil, origin: nil}),
+         {:ok, via} <- AttentionServer.Repository.Postgres.Via.origin(Map.get(record, :sender_key)),
          true <- is_integer(rev) do
       record = Map.merge(record, %{revision: revision, message: message})
       recipient = Map.put(recipient, :seen_revision, seen)
@@ -36,15 +37,18 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
         "item_id" => item, "rev" => rev, "sender" => record.sender_id,
         "request_revision" => revision, "message" => message,
         "files" => SharedAttachments.wire(Map.get(record, :files, [])),
-        "seen" => seen == revision, "chat" => chat_body(chat, person, item),
+        "acknowledged" => seen == revision, "chat" => chat |> chat_body(person, item)
+          |> AttentionServer.ChatWindow.put_chat(SharedMessages.chat_closes_at(scoped, record), not record.chat_open,
+            AttentionServer.ChatWindow.now()),
         "rank" => %{"key" => item, "section" => if(not is_nil(projected.terminal) or SharedReminders.bounced?(recipient), do: "resolved", else: "current")},
         "terminal" => projected.terminal,
         "shared" => %{"shared_id" => id, "answer_policy" => policy(record.answer_policy),
-          "chat_writable" => record.chat_open, "can_answer" => SharedAnswers.available?(scoped, record, recipient, person),
+          "chat_writable" => SharedMessages.chat_writable?(scoped, record), "can_answer" => SharedAnswers.available?(scoped, record, recipient, person),
           "members" => members, "answers" => projected.answers}
       }
       |> Resources.put_progress_dismissal(message, recipient)
       |> Map.merge(Map.take(record, ["created_at_ms"]))
+      |> AttentionServer.Via.put(via)
       item_body = if Map.has_key?(record, :group_id),
         do: put_in(item_body, ["shared", "group"], %{"id" => record.group_id, "name" => group_name || Map.get(record, :group_name)}),
         else: item_body

@@ -4,9 +4,9 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   alias AttentionServer.{DashboardReadHTTP, JSON}
 
   @origin "https://server.example.test:9443"
-  @web_commit "d23d7626a73cc2a2d890f7a9a4406ae191eaa81b"
-  @web_archive "harklight-web-d23d7626a73cc2a2d890f7a9a4406ae191eaa81b.tar.gz"
-  @web_archive_sha256 "b94c4ce796904e5246c1ea591d9290dd4745539b0ee31190e53d9a2c87043183"
+  @web_commit "31462052f211e6e82d2d6aa29f294246d3aed0ae"
+  @web_archive "harklight-web-31462052f211e6e82d2d6aa29f294246d3aed0ae.tar.gz"
+  @web_archive_sha256 "e43b2500543f73eedd2e8fe28324c6a27686448e55ab5cc5598b31acfaedbcf5"
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
 
   @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; base-uri 'none'; frame-ancestors 'none'"
@@ -114,7 +114,7 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
              ]
     end
 
-    devices = get("/devices", "active", opts)
+    devices = get("/connections", "active", opts)
     assert devices.status == 200
     assert Plug.Conn.get_resp_header(devices, "content-security-policy") == [@dashboard_csp]
   end
@@ -173,7 +173,7 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   end
 
   test "signed-out pages explain how to get a new link", %{opts: opts} do
-    for path <- ["/inbox", "/settings", "/app/", "/devices"] do
+    for path <- ["/inbox", "/settings", "/app/", "/connections", "/devices"] do
       response = get(path, nil, opts)
 
       assert response.status == 401

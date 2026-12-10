@@ -162,9 +162,9 @@ defmodule AttentionServer.DashboardBackend do
 
   def approve_pending(
         %__MODULE__{relay: relay},
-        {%{person_id: person, owner_key: key}, code, expected_key, deadline, senders}
+        {%{person_id: person, owner_key: key}, code, expected_key, deadline, connection_name}
       ),
-      do: Relay.owner_pending_approve(relay, person, key, code, expected_key, deadline, senders)
+      do: Relay.owner_pending_approve(relay, person, key, code, expected_key, deadline, [], connection_name)
 
   def decline_pending(
         %__MODULE__{relay: relay},
@@ -176,5 +176,11 @@ defmodule AttentionServer.DashboardBackend do
         %__MODULE__{relay: relay},
         {%{person_id: person, owner_key: key}, device_key}
       ),
-      do: Relay.owner_revoke_device(relay, person, key, device_key)
+      do: Relay.owner_connection_remove(relay, person, key, device_key)
+
+  def rename_device(
+        %__MODULE__{relay: relay},
+        {%{person_id: person, owner_key: key}, device_key, name}
+      ),
+      do: Relay.owner_connection_rename(relay, person, key, device_key, name)
 end

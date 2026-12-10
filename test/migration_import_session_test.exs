@@ -60,38 +60,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, %{"revision" => 7}} = JSON.decode_line(subscription_reply)
           assert :ok = Relay.owner_revoke_device(relay, person, owner, device)
 
-          assert :ok =
-                   Relay.owner_register_agent(
-                     relay,
-                     person,
-                     owner,
-                     "30000000-0000-4000-8000-000000000001",
-                     agent
-                   )
-
-          assert :ok =
-                   Relay.owner_replace_agent_grants(
-                     relay,
-                     person,
-                     owner,
-                     agent,
-                     1,
-                     ["app:read"],
-                     ["app:respond"]
-                   )
-
-          assert :ok =
-                   Relay.owner_replace_agent_grants(
-                     relay,
-                     person,
-                     owner,
-                     agent,
-                     2,
-                     ["app:read", "app:read-more"],
-                     ["app:respond"]
-                   )
-
-          assert :ok = Relay.owner_revoke_agent(relay, person, owner, agent)
+          # Historical registered-agent row with retained grant history from an earlier release.
+          seed_historical_agent(relay, person, owner, "30000000-0000-4000-8000-000000000001", agent)
+          seed_retained_grants(relay, person, owner, agent, ["app:read"], ["app:respond"])
+          seed_retained_grants(relay, person, owner, agent, ["app:read", "app:read-more"], ["app:respond"])
+          revoke_historical_agent(relay, person, owner, agent)
           if epoch == 1, do: seed_original_answer_target(relay, fixture)
         after
           GenServer.stop(relay)
@@ -1306,6 +1279,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert %{status: 200, resp_body: ^body} =
         Plug.Test.conn(:get, "/v2/items/#{item}")
         |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
         |> Router.call(opts)
       assert {:ok, %{"rev" => current_head, "item" => %{"item_id" => ^item, "request_revision" => 1,
           "terminal" => %{"state" => "answered", "answer" => %{"kind" => "no_comment"}}} = current}} =
@@ -1337,9 +1311,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp verify_imported_original_answer(fixture, receipt) do
       alias AttentionServer.Repository.RecipientItems
-      alias AttentionServer.Repository.Postgres.SeenAnswer
 
-      %{person: person, device: device, item: item, key: key, status: status, original: original, terminal: terminal} = receipt
+      %{person: person, item: item, key: key, status: status, original: original, terminal: terminal} = receipt
       conflicting_digest = Base.decode16!(receipt.conflicting_digest, case: :lower)
       at = System.system_time(:millisecond)
       assert {:ok, %{rows: recent}} = Transaction.query("""
@@ -1355,26 +1328,38 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert recent == []
       end
 
-      conn = original_answer_request(fixture, item, key)
-      replay = fn operation_key, revision ->
-        Transaction.run([], fn _ ->
-          assert {:ok, %{person: ^person, key: ^device, kind: :device} = actor} =
-            Auth.device(conn, {:postgres, :self_hosted})
-          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, revision, operation_key, at)
+      before = original_answer_rows(person, key)
+      transport_id = "synthetic-import-replay"
+      attempted_send = make_ref()
+      observer = self()
+      request = fn operation_key, revision ->
+        fixture
+        |> original_answer_request(item, operation_key, revision)
+        |> Plug.Conn.assign(:client_api_request_id, transport_id)
+        |> Plug.Conn.put_resp_header("request-id", transport_id)
+        |> Plug.Conn.register_before_send(fn response ->
+          send(observer, {attempted_send, response.status, Repo.in_transaction?()})
+          response
         end)
       end
 
-      before = original_answer_rows(person, key)
-      assert {:ok, {^status, {:encoded_json, ^original} = body, true}} = replay.(key, 1)
-      assert {:error, :idempotency_conflict} = replay.(key, 2)
-      assert {:ok, nil} = replay.("a012a37e-a157-4c79-8d49-e143e59d611b", 1)
-      assert {:ok, _, %{terminal: ^terminal}} = RecipientItems.fetch(:postgres, person, item)
-      assert original_answer_rows(person, key) == before
+      assert {:error, :rollback_nested_replay} = Transaction.run([], fn _ ->
+        assert Repo.in_transaction?()
 
-      transport_id = "synthetic-import-replay"
-      conn = Plug.Conn.put_resp_header(conn, "request-id", transport_id)
+        for revision <- [1, 0] do
+          conn = request.(key, revision)
+          assert {:error, :nested_transaction, ^conn} =
+            Writes.replay_postgres_certificate_no_comment(conn, :self_hosted, at)
+        end
+
+        refute_receive {^attempted_send, _, _}, 0
+        {:error, :rollback_nested_replay}
+      end)
+      refute_receive {^attempted_send, _, _}, 0
+
       assert %{status: ^status, resp_body: ^original} = response =
-        Writes.respond(conn, {:ok, status, body, true})
+        request.(key, 1) |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      assert_receive {^attempted_send, ^status, false}, 0
       assert [^transport_id] = Plug.Conn.get_resp_header(response, "request-id")
       if status == 409 do
         request_id = receipt.request_id
@@ -1384,6 +1369,30 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+
+      assert %{status: 409, resp_body: conflict} = response =
+        request.(key, 2) |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      assert_receive {^attempted_send, 409, false}, 0
+      assert {:ok, %{"error" => "idempotency_conflict"}} = JSON.decode_line(conflict <> "\n")
+      assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+
+      assert {:miss, %{state: :unset}} =
+        request.("a012a37e-a157-4c79-8d49-e143e59d611b", 1)
+        |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      refute_receive {^attempted_send, _, _}, 0
+
+      assert %{status: 400, resp_body: invalid} =
+        request.(key, 0) |> Writes.replay_postgres_certificate_no_comment(:self_hosted, at)
+      assert_receive {^attempted_send, 400, false}, 0
+      assert {:ok, %{"error" => "invalid_field", "field" => "request_revision"}} =
+        JSON.decode_line(invalid <> "\n")
+
+      opts = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      assert %{status: 404} = Router.call(request.(key, 1), opts)
+      assert_receive {^attempted_send, 404, false}, 0
+      refute_receive {^attempted_send, _, _}, 0
+      assert {:ok, _, %{terminal: ^terminal}} = RecipientItems.fetch(:postgres, person, item)
+      assert original_answer_rows(person, key) == before
     end
 
     defp verify_imported_compact_answer(fixture, receipt) do
@@ -1435,8 +1444,18 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         {:error, :restore_compact_visibility}
       end)
 
-      conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
-      assert %{status: 200, resp_body: json} = response = Errors.send_streamed_json(conn, 200, current)
+      attempted_send = make_ref()
+      observer = self()
+      compact_conn =
+        Plug.Conn.register_before_send(conn, fn response ->
+          send(observer, {attempted_send, response.status, Repo.in_transaction?()})
+          response
+        end)
+
+      assert %{status: 200, resp_body: json} = response =
+        Writes.replay_postgres_certificate_no_comment(compact_conn, :self_hosted, after_recent_expiry)
+      assert_receive {^attempted_send, 200, false}, 0
+      refute_receive {^attempted_send, _, _}, 0
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
       assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
       assert json == JSON.encode!(current)
@@ -1445,7 +1464,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       # rank can advance, while the answered item's content and terminal stay fixed.
       assert Map.take(projected, Map.keys(source_item)) == source_item
 
-      assert %{status: 202, resp_body: json} = response = Errors.send_streamed_json(conn, 202, fallback)
+      fallback_conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
+      assert %{status: 202, resp_body: json} = response = Errors.send_streamed_json(fallback_conn, 202, fallback)
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
       assert {:ok, ^fallback} = JSON.decode_line(json <> "\n")
       assert original_answer_rows(person, key) == before
@@ -1540,11 +1560,16 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert original_answer_rows(person, key) == before
     end
 
-    defp original_answer_request(fixture, item, key) do
-      Plug.Test.conn(:post, "/v2/items/#{item}/answer", JSON.encode!(%{"request_revision" => 1}))
+    defp original_answer_request(fixture, item, key, revision \\ 1) do
+      Plug.Test.conn(:post, "/v2/items/#{item}/answer", JSON.encode!(%{"request_revision" => revision}))
       |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
       |> Plug.Conn.put_req_header("content-type", "application/json")
       |> Plug.Conn.put_req_header("idempotency-key", key)
+      # Stored replies keep the newest shape; asking for it keeps the sent
+      # bytes identical to the retained bytes. Some replays are called without
+      # the Router, so the version is applied here as the Router would.
+      |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
+      |> AttentionServer.ApiVersions.resolve()
     end
 
     defp original_answer_rows(person, key) do
@@ -1951,7 +1976,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         state = Map.get(store.engine.bounce_revisions, key, %{})
         substantive = Map.get(Map.get(state, :raw_to_substantive, %{}), raw,
           Map.get(state, :current_substantive_revision, raw))
-        seen = AttentionServer.ClientAPI.Resources.seen?(store.engine, key, record)
+        seen = AttentionServer.ClientAPI.Resources.acknowledged?(store.engine, key, record)
         {ImportMessages.id(key, record), person, if(seen, do: substantive),
           %{visible: AttentionServer.BounceDecision.person_visible?(record),
             substantive_revision: substantive, origin_result: Map.get(record, :origin_result)}}
@@ -3819,6 +3844,122 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp assert_typed(text, expected) do
       assert {:ok, envelope} = JSON.decode_line(text <> "\n")
       assert {:ok, ^expected} = Attributes.decode(envelope)
+    end
+
+    defp seed_historical_agent(relay, person, owner, agent_id, agent_key) do
+      alias AttentionServer.{Engine, Store}
+
+      :sys.replace_state(relay, fn state ->
+        {next, :ok, touched} =
+          Engine.with_touches(state.store.engine, fn engine ->
+            agent = %{
+              person: person,
+              id: agent_id,
+              senders: MapSet.new(),
+              read_grants: MapSet.new(),
+              respond_grants: MapSet.new(),
+              grant_revision: 1,
+              granted_by: owner,
+              grant_history: [
+                %{
+                  revision: 1,
+                  actor: owner,
+                  read_grants: MapSet.new(),
+                  respond_grants: MapSet.new(),
+                  revoked: false,
+                  action: "register",
+                  at_ms: System.system_time(:millisecond)
+                }
+              ],
+              revoked: false,
+              enrollment_revision: 1
+            }
+
+            {Engine.put_row(engine, :agents, agent_key, agent), :ok}
+          end)
+
+        next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+        audit = %{person: person, actor: owner, action: "owner_agent_register"}
+        {:ok, store} = Store.commit(state.store, next, audit)
+        %{state | store: store}
+      end)
+    end
+
+    defp revoke_historical_agent(relay, person, owner, agent_key) do
+      alias AttentionServer.{Engine, Store}
+
+      :sys.replace_state(relay, fn state ->
+        {next, :ok, touched} =
+          Engine.with_touches(state.store.engine, fn engine ->
+            agent = engine.agents[agent_key]
+            revision = agent.grant_revision + 1
+
+            snapshot = %{
+              revision: revision,
+              actor: owner,
+              read_grants: agent.read_grants,
+              respond_grants: agent.respond_grants,
+              revoked: true,
+              action: "revoke",
+              at_ms: System.system_time(:millisecond)
+            }
+
+            updated = %{
+              agent
+              | revoked: true,
+                enrollment_revision: agent.enrollment_revision + 1,
+                grant_revision: revision,
+                granted_by: owner,
+                grant_history: agent.grant_history ++ [snapshot]
+            }
+
+            {Engine.put_row(engine, :agents, agent_key, updated), :ok}
+          end)
+
+        next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+        audit = %{person: person, actor: owner, action: "owner_agent_revoke"}
+        {:ok, store} = Store.commit(state.store, next, audit)
+        %{state | store: store}
+      end)
+    end
+
+    defp seed_retained_grants(relay, person, owner, agent_key, read, respond) do
+      alias AttentionServer.{Engine, Store}
+
+      :sys.replace_state(relay, fn state ->
+        {next, :ok, touched} =
+          Engine.with_touches(state.store.engine, fn engine ->
+            agent = engine.agents[agent_key]
+            revision = agent.grant_revision + 1
+            {read, respond} = {MapSet.new(read), MapSet.new(respond)}
+
+            snapshot = %{
+              revision: revision,
+              actor: owner,
+              read_grants: read,
+              respond_grants: respond,
+              revoked: false,
+              action: "replace",
+              at_ms: System.system_time(:millisecond)
+            }
+
+            updated = %{
+              agent
+              | read_grants: read,
+                respond_grants: respond,
+                grant_revision: revision,
+                granted_by: owner,
+                grant_history: agent.grant_history ++ [snapshot]
+            }
+
+            {Engine.put_row(engine, :agents, agent_key, updated), :ok}
+          end)
+
+        next = if state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next
+        audit = %{person: person, actor: owner, action: "owner_agent_grants_replace"}
+        {:ok, store} = Store.commit(state.store, next, audit)
+        %{state | store: store}
+      end)
     end
   end
 end

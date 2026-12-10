@@ -2,16 +2,31 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
   @moduledoc false
 
   alias AttentionServer.{ChangeLog, Conversation, Engine, RouteBIndex, Store}
+  alias AttentionServer.AgentAPI.Owners
 
   @recent_ms 60_000
   @projection_page_size 100
   @empty %{open: %{}, batches: %{}}
 
+  # A reader that declares its owners listens for its owned conversations
+  # whichever connection it reads through; one that owns nothing listens for
+  # none. An undeclared reader listens for its own connection.
+  def observe(%{params: %{owners: %Owners{owner: []}}}, _action), do: :ok
+
+  def observe(
+        %{relay: relay, principal: %{person: person}, params: %{session: session, owners: %Owners{owner: owner}}},
+        action
+      ),
+      do: notify(relay, action, {:owners, person, owner, session})
+
   def observe(
         %{relay: relay, principal: %{person: person, key: key}, params: %{session: session}},
         action
-      ) do
-    send(GenServer.whereis(relay), {:agent_feed_activity, action, {person, key, session}})
+      ),
+      do: notify(relay, action, {person, key, session})
+
+  defp notify(relay, action, scope) do
+    send(GenServer.whereis(relay), {:agent_feed_activity, action, scope})
     :ok
   catch
     :error, :badarg -> :ok
@@ -22,10 +37,26 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
   def listening?(state, scope),
     do: listening?(state.store.engine, activity(state), scope)
 
-  def listening?(engine, activity, {person, origin, _} = scope) do
+  def listening?(engine, activity, {person, origin, _} = scope, owner \\ nil) do
     covered?(activity, scope) or
       (RouteBIndex.v2_session?(engine.route_b_index, scope) and
-         covered?(activity, {person, origin, nil}))
+         covered?(activity, {person, origin, nil})) or
+      owner_listening?(engine, activity, scope, owner)
+  end
+
+  defp owner_listening?(_engine, _activity, _scope, nil), do: false
+
+  defp owner_listening?(engine, activity, {person, _, handle} = scope, owner) do
+    Enum.any?([activity.open, activity.batches], fn readers ->
+      Enum.any?(Map.keys(readers), fn
+        {:owners, ^person, list, session} ->
+          (session == handle or (is_nil(session) and RouteBIndex.v2_session?(engine.route_b_index, scope))) and
+            Owners.matches?(list, owner)
+
+        _ ->
+          false
+      end)
+    end)
   end
 
   # Render only the availability committed with the Item's revision.
@@ -60,7 +91,7 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
       get_in(engine.events, [{person, record.accepted_seq}, :payload]) || %{}
   end
 
-  defp desired_status(engine, activity, {person, origin, _} = scope, session, record, legacy) do
+  defp desired_status(engine, activity, {person, origin, _} = scope, owner, session, record, legacy) do
     cond do
       Map.get(session || %{}, :gone, false) or
           Engine.authorized_person(engine, origin) != {:ok, person} ->
@@ -69,7 +100,7 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
       unsupported?(record, session, legacy) ->
         "unsupported"
 
-      listening?(engine, activity, scope) ->
+      listening?(engine, activity, scope, owner) ->
         "listening"
 
       true ->
@@ -120,6 +151,26 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
 
   def handle_info(:project, nil, state), do: project(state)
 
+  def handle_info(action, {:owners, person, owner, session} = scope, state) do
+    state = reopen_owned(state, scope, action)
+    previous = activity(state)
+    current = update(previous, scope, action)
+    state = Map.put(state, :agent_feed_activity, current)
+
+    if covered?(previous, scope) == covered?(current, scope) do
+      state
+    else
+      keys =
+        for {{^person, sender, _} = key, %{session_handle: handle}} <- state.store.engine.messages,
+            is_binary(handle),
+            is_nil(session) or session == handle,
+            Owners.matches?(owner, sender),
+            do: key
+
+      enqueue(state, keys)
+    end
+  end
+
   def handle_info(action, {person, origin, session} = scope, state) do
     before = state
     state = maybe_reopen(state, scope, action)
@@ -166,6 +217,23 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
   end
 
   defp maybe_reopen(state, _, _), do: state
+
+  # A declared reader scoped to one session reopens that session where it
+  # holds a conversation the reader owns, as a connection's own reader does.
+  defp reopen_owned(state, {:owners, person, owner, session}, :open) when is_binary(session) do
+    engine = state.store.engine
+
+    origins =
+      for {{^person, origin, ^session} = scope, %{gone: true}} <- engine.origin_sessions,
+          Enum.any?(RouteBIndex.session_messages(engine.route_b_index, scope), fn {_, sender, _} ->
+            Owners.matches?(owner, sender)
+          end),
+          do: origin
+
+    Enum.reduce(origins, state, &maybe_reopen(&2, {person, &1, session}, :open))
+  end
+
+  defp reopen_owned(state, _scope, _action), do: state
 
   defp covered?(activity, scope),
     do: Map.has_key?(activity.open, scope) or Map.has_key?(activity.batches, scope)
@@ -261,13 +329,13 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
     end
   end
 
-  defp prepare_item(store, engine, {person, _, _} = key, activity, clock) do
+  defp prepare_item(store, engine, {person, owner, _} = key, activity, clock) do
     with %{origin: origin, session_handle: handle} = record when is_binary(handle) <-
            Map.get(engine.messages, key),
          scope = {person, origin, handle},
          %{} = session <- Map.get(engine.origin_sessions, scope) do
       legacy = legacy_availability(engine, key, record)
-      status = desired_status(engine, activity, scope, session, record, legacy)
+      status = desired_status(engine, activity, scope, owner, session, record, legacy)
       {previous, stamp} = committed_availability(record, session, Map.get(engine.item_availability, key), legacy)
       prior = render_committed(previous, stamp)
       legacy_state = render_committed(baseline_status(record, legacy), legacy["last_detached_at"])

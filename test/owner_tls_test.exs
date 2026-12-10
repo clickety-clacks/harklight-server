@@ -177,7 +177,8 @@ defmodule AttentionServer.OwnerTLSTest do
       "sender_id" => "app:test"
     }
 
-    assert %{"ok" => true} = request(listener, certs, "a1", revoke_sender)
+    # Approval ignores sender IDs, so there is no grant to revoke.
+    assert %{"error" => "not_found"} = request(listener, certs, "a1", revoke_sender)
     grant_id = "00000000-0000-4000-8000-000000000088"
     target = %{"kind" => "device", "id" => device_key, "key_fingerprint" => device_key}
 

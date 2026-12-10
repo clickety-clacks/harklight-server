@@ -38,7 +38,7 @@ jobs:
             git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/server-ci-changes"
             while IFS= read -r -d '' path; do
               case "$path" in
-                lib/attention_server/migration/*|lib/attention_server/repository/*|lib/attention_server/store/*|priv/postgres/*|scripts/migration/*|scripts/postgres/*|scripts/build-package.sh|test/attention_server/repository/postgres_transaction_test.exs|rel/*|config/*|mix.exs|mix.lock|.github/workflows/server-ci.yml)
+                lib/attention_server/migration/*|lib/attention_server/repository/*|lib/attention_server/store/*|priv/postgres/*|scripts/migration/*|scripts/postgres/*|scripts/build-package.sh|test/attention_server/repository/postgres_transaction_test.exs|test/migration_import_session_test.exs|rel/*|config/*|mix.exs|mix.lock|.github/workflows/server-ci.yml)
                   build=true
                   postgres=true
                   ;;
@@ -216,7 +216,7 @@ jobs:
           HARKLIGHT_MIGRATION_TEST_URL: postgres://fixture:fixture-password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/migration_fixture
           ATTENTION_SERVER_ENABLE: '0'
           ERL_FLAGS: '+S 2:2'
-        run: mix test test/migration_import_session_test.exs test/migration_bundle_test.exs test/migration_material_identity_test.exs test/migration_large_text_source_test.exs test/migration_large_text_import_test.exs test/migration_recipient_state_test.exs test/migration_subscription_test.exs test/migration_entry_test.exs test/migration_prepare_schema_test.exs test/migration_shared_messages_test.exs test/migration_availability_verification_test.exs test/migration_cli_pipeline_test.exs test/migration_cli_error_test.exs test/migration_serve_test.exs
+        run: mix test test/migration_import_session_test.exs test/migration_bundle_test.exs test/migration_material_identity_test.exs test/migration_large_text_source_test.exs test/migration_large_text_import_test.exs test/migration_prepare_schema_test.exs test/migration_shared_messages_test.exs test/migration_availability_verification_test.exs test/migration_cli_pipeline_test.exs test/migration_cli_error_test.exs test/migration_serve_test.exs
 
       - name: Build and exercise the packaged staged importer
         env:

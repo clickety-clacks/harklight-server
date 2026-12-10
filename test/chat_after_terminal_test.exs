@@ -85,7 +85,7 @@ defmodule AttentionServer.ChatAfterTerminalTest do
     entries
   end
 
-  test "chat stays open both ways after answered, cleared, expired, retracted and superseded", %{
+  test "chat stays open both ways for 10 minutes after answered, cleared, expired, retracted and superseded", %{
     relay: relay
   } do
     for {id, n} <- [{"answered", 10}, {"cleared", 20}, {"retracted", 30}, {"old", 40}, {"expired", 60}] do
@@ -111,7 +111,7 @@ defmodule AttentionServer.ChatAfterTerminalTest do
                "sender_id" => "app:test",
                "message_id" => "cleared",
                "state" => "cleared",
-               "at" => 5
+               "at" => System.system_time(:millisecond)
              })
 
     assert %{"type" => "ok", "state" => "retracted"} =
@@ -129,7 +129,7 @@ defmodule AttentionServer.ChatAfterTerminalTest do
                "sender_id" => "app:test",
                "message_id" => "expired",
                "state" => "expired",
-               "at" => 6
+               "at" => System.system_time(:millisecond)
              })
 
     # A newer message from the same sender supersedes the old one.
@@ -157,6 +157,25 @@ defmodule AttentionServer.ChatAfterTerminalTest do
       # The outcome is not touched by chat.
       assert terminal_state(relay, id) == before
     end
+
+    # After the 10 minutes, Chat is closed both ways.
+    send_request(relay, "late", 170)
+    assert %{"type" => "ok", "event_id" => late} = discussion(relay, "late", 171, "Before")
+
+    assert %{"type" => "ok"} =
+             request(relay, "origin", %{
+               "type" => "lifecycle",
+               "op_id" => op(172),
+               "sender_id" => "app:test",
+               "message_id" => "late",
+               "state" => "cleared",
+               "at" => System.system_time(:millisecond) - 600_001
+             })
+
+    assert %{"type" => "error", "reason" => "chat_closed"} = discussion(relay, "late", 173, "Too late")
+
+    assert %{"type" => "error", "reason" => "chat_closed"} =
+             reply(relay, "late", 174, String.to_integer(late), "Too late")
 
     # A second answer is still refused.
     assert %{"type" => "error", "reason" => "closed"} =
