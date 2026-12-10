@@ -775,6 +775,13 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     end
   end
 
+  defp person_file_uses(changes, entry) do
+    changes
+    |> Enum.filter(&match?(%{"kind" => "entry", "data" => %{"entry_id" => ^entry}}, &1))
+    |> List.last()
+    |> get_in(["data", "delivery", "file_uses"])
+  end
+
   defp fault_on_entry(target) do
     Application.put_env(:attention_server, :client_api_projection_fault, fn
       {:entry, id} when id == target or target == :any -> raise "deterministic projection fault"
@@ -1815,8 +1822,30 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert %{"duplicate" => true} =
                decode_response(request(ctx, "a1", "POST", path, failed, 6))
 
+      # The person's feed carries the agent's report on the turn.
+      assert %{"rev" => before_use, "changes" => changes} =
+               decode_response(get(ctx, "a2", "/v2/changes?after=0"))
+
+      assert [%{"file_id" => ^file, "transfer" => "not_transferred", "transfer_reason" => "Fixture"}] =
+               person_file_uses(changes, entry)
+
       usable = request(ctx, "a1", "POST", path, %{"file_id" => file, "use" => "used"}, 7)
       assert usable.status == 200
+
+      # The use report alone advances the person entry: it syncs as a new revision.
+      assert %{"changes" => changes} =
+               decode_response(get(ctx, "a2", "/v2/changes?after=#{before_use}"))
+
+      assert [%{"file_id" => ^file, "transfer" => "not_transferred", "use" => "used"} = use] =
+               person_file_uses(changes, entry)
+
+      refute Map.has_key?(use, "use_reason")
+
+      assert %{"entries" => entries} =
+               decode_response(get(ctx, "a2", "/v2/items/" <> item_id <> "/entries"))
+
+      assert %{"delivery" => %{"file_uses" => [%{"use" => "used"}]}} =
+               Enum.find(entries, &(&1["entry_id"] == entry))
 
       assert %{
                "use" => "used",

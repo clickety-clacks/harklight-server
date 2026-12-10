@@ -303,7 +303,12 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
             "listener_received": { "const": true },
             "receipt_expected": { "const": false },
             "agent_seen": { "const": true },
-            "agent_acted": { "const": true }
+            "agent_acted": { "const": true },
+            "file_uses": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/AgentFileUse" },
+              "description": "The agent's transfer and use reports on this entry's files, one per reported file, as on the agent's read of the same turn. Absent when there are none."
+            }
           }
         }
       }
@@ -917,6 +922,11 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   independent persisted action for that turn. Leave either absent when no
   such fact exists. A handoff receipt or a result on another turn supplies
   neither. Answers and No comment retain their existing presentation.
+  `file_uses` lists the agent's file transfer and use reports for the
+  entry's files, in the agent's `AgentFileUse` shape: `file_id`, with
+  `transfer`, `transfer_reason`, `use` and `use_reason` only when reported.
+  It is absent until the agent reports on a file. A report advances the
+  Entry revision like other delivery evidence.
 - **Caption evidence.** Before service use the existing availability
   captions. After service use Sending until an explicit failure or
   qualifying evidence. Preserve the genuine failure caption for gone or
