@@ -258,8 +258,8 @@ if server_enabled? and backend == "sqlite" do
     sign_in_s1: System.get_env("ATTENTION_SERVER_SIGN_IN_S1") == "1",
     hosted_phone_configure: System.get_env("ATTENTION_SERVER_HOSTED_PHONE_CONFIGURE_ENABLED") == "1",
     native_passkeys: System.get_env("ATTENTION_SERVER_NATIVE_PASSKEYS") == "1",
-    # Temporary flag (docs/feature-flags.md): Seen (viewed), unviewed badge, Progress reminders.
-    progress_seen: System.get_env("ATTENTION_SERVER_PROGRESS_SEEN") == "1",
+    # Temporary flag (docs/feature-flags.md): Seen, unseen badge, Progress reminders.
+    progress_seen: System.get_env("ATTENTION_SERVER_PROGRESS_SEEN", "1") == "1",
     hosted_sign_in_methods:
       (case System.get_env("ATTENTION_SERVER_HOSTED_SIGN_IN_METHODS") do
          nil -> nil
