@@ -10,8 +10,11 @@
 - The Agent skill documents how to follow focus and open a message or its
   Chat. Device authentication refusals now log a reason, a short fingerprint
   and the request ID.
+- Chat entries show the agent's file transfer and use reports. New reports
+  update the entry on connected devices.
 - API version 2026-12-12 introduces separate Seen and Acknowledged semantics.
-  The Seen and Progress feature flag remains off by default.
+  Packaged FORMAT32 Servers enable synced Seen and Progress by default.
+  Set `ATTENTION_SERVER_PROGRESS_SEEN=0` to opt out.
 
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. The Server
 continues to serve API versions 2026-12-09, 2026-12-10 and 2026-12-11, and adds
