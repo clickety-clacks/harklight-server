@@ -1154,7 +1154,10 @@ defmodule AttentionServer.ClientAPI.Resources do
 
         %{"author" => "person"} = entry ->
           delivery =
-            put_present(person_delivery(marks), "receipt_expected", payload["receipt_expected"])
+            marks
+            |> person_delivery()
+            |> put_present("receipt_expected", payload["receipt_expected"])
+            |> put_present("file_uses", file_uses(engine, key, record, payload, entry["files"]))
 
           entry
           |> Map.put("delivery", delivery)
@@ -1331,7 +1334,42 @@ defmodule AttentionServer.ClientAPI.Resources do
     {id, evidence}
   end
 
+  # A file report changes no marks; folding it makes the report's change-log
+  # row re-render the turn with its current `file_uses`.
+  defp delivery_effect(%{"kind" => kind, "event_id" => id}, _, _, _)
+       when kind in ["file_use", "file_transfer"] and is_binary(id),
+       do: {id, %{}}
+
   defp delivery_effect(_, _, _, _), do: nil
+
+  # The agent's transfer and use reports on the turn's files, by file, as on
+  # the agent read of the same turn. Absent when there are none.
+  defp file_uses(engine, {person, _, _}, %{origin: origin}, %{"event_id" => event_id}, [_ | _] = files)
+       when is_binary(event_id) do
+    with {feed_seq, ""} <- Integer.parse(event_id),
+         %{} = receipt <- Map.get(engine.origin_receipts, {person, origin, feed_seq}) do
+      uses = Map.get(receipt, :uses, %{})
+      transfers = Map.get(receipt, :transfers, %{})
+
+      reports =
+        for file <- files,
+            use <- [Map.get(uses, file["name"])],
+            transfer <- [Map.get(transfers, file["name"])],
+            use || transfer do
+          %{"file_id" => file["file_id"]}
+          |> put_present("transfer", transfer && transfer["status"])
+          |> put_present("transfer_reason", transfer && transfer["reason"])
+          |> put_present("use", use && use["status"])
+          |> put_present("use_reason", use && use["reason"])
+        end
+
+      if reports != [], do: reports
+    else
+      _ -> nil
+    end
+  end
+
+  defp file_uses(_engine, _key, _record, _payload, _files), do: nil
 
   @doc false
   def delivery_target(%{"kind" => "receipt", "delivered" => true, "event_id" => id}), do: id
