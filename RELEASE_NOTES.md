@@ -1,3 +1,24 @@
+# Harklight Server v0.2.54
+
+- Self-hosters can set `ATTENTION_SERVER_MIN_IOS_APP_BUILD` to require a
+  minimum iOS build. An app that declares a lower build receives HTTP 426 on
+  client API requests and can still read the minimum from `GET /v2/me`.
+  The setting is unset by default. Push delivery is unchanged.
+- Agent reads of answered requests include `terminal.answer_author`, with
+  `person`, `agent`, or `unknown`. It describes who entered the answer and
+  does not change permissions or approval.
+- The Agent skill documents how to follow focus and open a message or its
+  Chat. Device authentication refusals now log a reason, a short fingerprint
+  and the request ID.
+- API version 2026-12-12 introduces separate Seen and Acknowledged semantics.
+  The Seen and Progress feature flag remains off by default.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. The Server
+continues to serve API versions 2026-12-09, 2026-12-10 and 2026-12-11, and adds
+2026-12-12. Bundled Web remains 0.2.27. Requests without a valid iOS build
+header are unaffected by the minimum setting. Rolling back to 0.2.53 removes
+the minimum-build and answer-author responses.
+
 # Harklight Server v0.2.53
 
 The bundled web client moves from 0.2.25 to 0.2.27. The only difference is
