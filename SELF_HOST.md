@@ -288,7 +288,8 @@ Browser sign-out ends that browser session. Removing a phone from
 **Connections** ends that phone's sessions and delivery binding.
 
 To add an Agent while S1 is active, use **Create Agent invitation** in
-**Connections**, then run `harklight-agent setup` with the full invitation.
+**Connections**, then run the setup command for the app using the full
+invitation. See [Connect an agent app](#connect-an-agent-app).
 Check the **Connection name** and approve the exact waiting key with
 **Approve this connection**. Self-hosted owners can also use
 `harklight owner invite` and `harklight owner approve`. A Hosted account
@@ -396,11 +397,22 @@ appended again while they remain in the applied set during the same server run.
 ## Connect Claude Code or Codex
 
 Set `ATTENTION_SERVER_JOIN_NAME` to the Server DNS name clients validate. Use
-an Agent CLI release that includes `setup`. On the computer running Claude Code
+Harklight Agent 0.2.18 or later. On the computer running Claude Code
 or Codex, install the CLI with `brew install clickety-clacks/tap/harklight-agent`.
 
-1. In the dashboard, open **Connections** and choose **Create invitation**. Copy
-   the **On a computer** command and run it on the agent’s computer.
+### Connect an agent app
+
+Give each app on the computer its own connection and invitation. All of that
+app's agents use its connection. Use your own app's connection and keep
+Tightbeam's Harklight folders for Tightbeam.
+
+1. In the dashboard, open **Connections** and choose **Create invitation**.
+   Run the command for your app with the full invitation on that computer.
+
+   ```sh
+   harklight-agent setup --account claude-code --label 'Claude Code on <computer>' '<invitation link>'
+   harklight-agent setup --account codex --label 'Codex on <computer>' '<invitation link>'
+   ```
 2. In **Connections**, review the pending request, match the approval code printed
    by `setup`, check the **Connection name** and choose **Approve this
    connection**.
@@ -409,19 +421,20 @@ or Codex, install the CLI with `brew install clickety-clacks/tap/harklight-agent
 
 With the owner CLI, use `harklight owner invite --output FILE` with your usual
 owner connection options and transfer the private invitation file to the
-agent’s computer. Run `harklight-agent setup FILE` there. Approve the displayed
+agent’s computer. Use the setup command above for your app, with `FILE` in
+place of the invitation link. Approve the displayed
 code with `harklight owner approve --code CODE`, using the same owner
 connection options.
 
 ### Wake the agent when a reply arrives
 
-An agent sends with `harklight-agent send`, saves the returned session handle,
-and then waits with `harklight-agent listen --next --session <session>`. That
-command exits as soon as a reply arrives and prints it as JSON lines. Each
-harness can turn that exit into a new agent turn. The wake runs on the agent's
+An agent passes its app’s `--account <name>` on every command. It sends with
+`harklight-agent --account <name> send`, saves the returned session handle and
+waits with `harklight-agent --account <name> listen --next --session <session>`.
+The command exits as soon as a reply arrives and prints it as JSON lines. The wake runs on the agent's
 computer, so it works the same with a self-hosted Server and with Hosted.
 
-| Harness | Wake on reply | How |
+| App | Wake on reply | How |
 | --- | --- | --- |
 | Claude Code | Supported | The agent runs `listen --next` as a background Bash command. Claude Code starts a new turn when it exits. |
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
@@ -435,7 +448,7 @@ from `~/.agents/skills`, where `setup` installs the skill when Codex is
 present. Otherwise, copy `~/.claude/skills/harklight` there.
 
 In Claude Code, the Monitor tool can instead stream
-`harklight-agent listen --follow --session <session>` into the session for a
+`harklight-agent --account claude-code listen --follow --session <session>` into the session for a
 short wait; Monitor stops after 30 minutes at most. To continue a Claude Code
 session that isn't open anywhere, run
 `claude -p --resume <session-id> "Read the Harklight reply"`. Claude Code
@@ -450,7 +463,7 @@ then run this in another terminal:
 ```sh
 THREAD=<codex session id>
 HARKLIGHT_SESSION=<session handle>
-while out=$(harklight-agent listen --next --session "$HARKLIGHT_SESSION"); do
+while out=$(harklight-agent --account codex listen --next --session "$HARKLIGHT_SESSION"); do
   codex queue --thread "$THREAD" --resume --message "Harklight update for session $HARKLIGHT_SESSION:
 $out"
 done
@@ -468,19 +481,21 @@ is done. For a headless Codex run, the loop can call
 Use that only for a session that isn't open in a terminal.
 
 **Without a wake**, the agent sees replies only while it runs. It catches up
-with `harklight-agent read --session <session>` when its work resumes.
+with `harklight-agent --account <name> read --session <session>` when its work resumes.
 Desktop agents connected through `harklight-agent mcp` (below) aren't woken.
 While the agent is running, it waits by calling the `listen` tool, which returns
 on a reply or after `timeout_seconds`.
 
 ### Desktop agents
 
-Desktop agents such as Claude Desktop and Cursor reach Harklight through the Agent CLI's
-local MCP server. Connect the computer with `harklight-agent setup` as above, then add this
-to the desktop agent's MCP configuration (Claude Desktop: `claude_desktop_config.json`;
-Cursor: `~/.cursor/mcp.json`), using the full path from `command -v harklight-agent`:
+Set up a connection for the desktop app as above. Use `claude-desktop` with
+the label `Claude Desktop on <computer>`, or `cursor` with the label
+`Cursor on <computer>`. Add this entry to the app's configuration
+(`claude_desktop_config.json` for Claude Desktop or `~/.cursor/mcp.json` for
+Cursor). Use the full path from `command -v harklight-agent` and the account
+name you chose.
 
-    {"mcpServers": {"harklight": {"command": "/full/path/to/harklight-agent", "args": ["mcp"]}}}
+    {"mcpServers": {"harklight": {"command": "/full/path/to/harklight-agent", "args": ["--account", "claude-desktop", "mcp"]}}}
 
 The desktop agent then has the same tools as Hosted's MCP connector. The Server needs no
 extra process or setting.

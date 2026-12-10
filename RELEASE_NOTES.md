@@ -12,6 +12,8 @@
   and the request ID.
 - Chat entries show the agent's file transfer and use reports. New reports
   update the entry on connected devices.
+- The Harklight skill and Hosted setup guide explain how each agent app
+  can use its own named connection with `--account`.
 - API version 2026-12-12 introduces separate Seen and Acknowledged semantics.
   Packaged FORMAT32 Servers enable synced Seen and Progress by default.
   Set `ATTENTION_SERVER_PROGRESS_SEEN=0` to opt out.
