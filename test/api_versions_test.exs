@@ -133,7 +133,7 @@ defmodule AttentionServer.ApiVersionsTest do
         &(&1["message"]["title"] == "plain title")
       )
 
-    # Before 2026-12-11 this path acknowledges.
+    # Before 2026-12-12 this path acknowledges.
     path = "/v2/items/#{item["item_id"]}/seen"
 
     seen =

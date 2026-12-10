@@ -1819,9 +1819,9 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp schema_defs,
     do: ClientAPISchema.contract_defs(Path.expand("../docs/client-api-v2.md", __DIR__))
 
-  @split "2026-12-11"
+  @split "2026-12-12"
 
-  describe "Seen and Acknowledged (API version 2026-12-11)" do
+  describe "Seen and Acknowledged (API version 2026-12-12)" do
     @describetag :viewed
 
     setup ctx do
@@ -2492,7 +2492,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
     progress_request(ctx, surface, "POST", "/v2/items/#{id}/seen", headers, "{}")
   end
 
-  # The baseline shape of a 2026-12-11 Item, written out independently of the
+  # The baseline shape of a 2026-12-12 Item, written out independently of the
   # Server's translation: `acknowledged` was `seen`, Seen did not exist, and
   # the Seen action's answer kind was `seen`.
   defp baseline_item(item) do
@@ -2527,7 +2527,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
     end)
   end
 
-  # The Agent's reads of a sent message, before and at 2026-12-11.
+  # The Agent's reads of a sent message, before and at 2026-12-12.
   defp agent_reads(ctx, id) do
     path = "/v2/agent/messages/#{id}"
     assert %{status: 200} = baseline = progress_request(ctx, :agent, "GET", path)

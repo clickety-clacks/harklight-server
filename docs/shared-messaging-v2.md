@@ -230,7 +230,7 @@ AgentAnswerTerminal = AgentTerminal + {answer_id: OpaqueId, speaker: Speaker}
 PersonAnswer = {person_id: OpaqueId, terminal: PersonAnswerTerminal}
 AgentAnswer = {person_id: OpaqueId, terminal: AgentAnswerTerminal}
 SharedAnswerConflict = Error + {terminal: PersonAnswerTerminal}
-SharedSeenChange = {rev: Rev, kind: "acknowledged" (before API version 2026-12-11: "seen"), data: {item_id: OpaqueId,
+SharedSeenChange = {rev: Rev, kind: "acknowledged" (before API version 2026-12-12: "seen"), data: {item_id: OpaqueId,
                     event_id: OpaqueId, request_revision: positive integer,
                     at_ms: TimeMs, speaker: Speaker}}
 SharedAnswerChange = {rev: Rev, kind: "answer", data: {item_id: OpaqueId,
@@ -367,7 +367,7 @@ events without a unique legacy resource:
  "request_revision":2,"at_ms":295,"speaker":{"kind":"person","id":"person_s","display_name":"Sam","handle":"sam"}}}
 ```
 
-Clients before API version `2026-12-11` (docs/api-versions.md) receive this
+Clients before API version `2026-12-12` (docs/api-versions.md) receive this
 kind as `seen`.
 
 ```json

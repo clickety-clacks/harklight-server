@@ -23,7 +23,7 @@ defmodule AttentionServer.ApiVersions.SeenAcknowledgedSplit do
   alias AttentionServer.ClientAPI.Writes
 
   @impl true
-  def version, do: "2026-12-11"
+  def version, do: "2026-12-12"
 
   @impl true
   def summary,

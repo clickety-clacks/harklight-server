@@ -1345,9 +1345,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert Enum.sort(for %{"kind" => "seen", "data" => data} <- changes, do: data["request_revision"]) ==
              [1, 2]
 
-    # At API version 2026-12-11 the same changes are kind `acknowledged`, and
+    # At API version 2026-12-12 the same changes are kind `acknowledged`, and
     # the bytes differ from the baseline's only in the Acknowledged names.
-    split = [{"harklight-api-version", "2026-12-11"}]
+    split = [{"harklight-api-version", "2026-12-12"}]
     feed_headers = [{"harklight-continuation", continuation} | headers]
     path = "/v2/agent/changes?after=#{feed_before}"
     baseline = raw_request(ctx, server, "a1", "GET", path, feed_headers, nil)
@@ -1358,7 +1358,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
 
     assert baseline.body == JSON.encode!(%{split_body | "changes" => unsplit(split_changes)})
 
-    # A shared item's checkmark is `acknowledged` at 2026-12-11 and `seen`
+    # A shared item's checkmark is `acknowledged` at 2026-12-12 and `seen`
     # before it; shared items are outside the viewed Seen in every version.
     assert {200, %{"item" => %{"acknowledged" => true} = item}, _} =
              get_request(ctx, server, "a2", "/v2/items/" <> other, split ++ headers)
@@ -1375,7 +1375,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              JSON.decode_line(repeated.body <> "\n")
   end
 
-  # Renames 2026-12-11's Acknowledged names back to the earlier `seen`.
+  # Renames 2026-12-12's Acknowledged names back to the earlier `seen`.
   defp unsplit(list) when is_list(list), do: Enum.map(list, &unsplit/1)
 
   defp unsplit(map) when is_map(map),

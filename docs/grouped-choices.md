@@ -265,10 +265,8 @@ A written answer to the whole message reads as `reply`, and no comment as
 
 ### 4.1 The version
 
-Grouped choices is a dated API version (see §4.6). Its name is the date
-its version change merges to `main`; until then this document writes it as
-`CHOICE_GROUPS`, and the commit that merges the version change replaces it
-here with the real date. A client build that can show and answer grouped
+Grouped choices is the dated API version `2026-12-11` (see §4.6), written
+`CHOICE_GROUPS` below. A client build that can show and answer grouped
 choices declares a version at or after `CHOICE_GROUPS` with
 `Harklight-Api-Version` (or `api_version=` on an `EventSource` URL). A
 declared version covers every version change up to it, so a client moves its

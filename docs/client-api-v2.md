@@ -82,7 +82,7 @@ rule and the changelog).
 |---|---|
 | `2026-12-09` | Baseline. |
 | `2026-12-10` | Unknown content is shown as a placeholder. Clients at or after it show a message type, answer format or entry kind they do not recognise as "Can't show this message. Please update Harklight." Nothing on the wire changes. |
-| `2026-12-11` | Seen is split ([progress-seen.md](progress-seen.md), "Versions"). The checkmark is Acknowledged: `Item.acknowledged` and `SentMessage.acknowledged` (earlier: `seen`), answer outcome kind `acknowledged` (earlier: `seen`), the shared items' Agent change kind `acknowledged` (earlier: `seen`), `POST /v2/items/{item_id}/acknowledge` and `POST /v2/items/acknowledge` (earlier: `POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`), bulk outcome `already_acknowledged` (earlier: `already_seen`) and `features.bulk_acknowledge` (earlier: `bulk_seen`). Seen now means the person viewed the item: `Item.seen`, `POST /v2/items/{item_id}/seen`, `POST /v2/items/seen` and `features.seen`, none of which exist earlier, and the push badge counts unseen items (earlier: open items). `Counts.unseen` is in every version. |
+| `2026-12-12` | Seen is split ([progress-seen.md](progress-seen.md), "Versions"). The checkmark is Acknowledged: `Item.acknowledged` and `SentMessage.acknowledged` (earlier: `seen`), answer outcome kind `acknowledged` (earlier: `seen`), the shared items' Agent change kind `acknowledged` (earlier: `seen`), `POST /v2/items/{item_id}/acknowledge` and `POST /v2/items/acknowledge` (earlier: `POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`), bulk outcome `already_acknowledged` (earlier: `already_seen`) and `features.bulk_acknowledge` (earlier: `bulk_seen`). Seen now means the person viewed the item: `Item.seen`, `POST /v2/items/{item_id}/seen`, `POST /v2/items/seen` and `features.seen`, none of which exist earlier, and the push badge counts unseen items (earlier: open items). `Counts.unseen` is in every version. |
 
 ## 3. Resources
 
@@ -124,8 +124,8 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "request_revision": { "type": "integer", "minimum": 1 },
         "message": { "type": "object", "description": "Current message content, passed through unchanged" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Every file the item offers: the current revision's files plus any earlier revision's files that the current answer_ui references by name. Answer forms validate against this list alone." },
-        "acknowledged": { "type": "boolean", "description": "Acknowledged for the current substantive revision (today's opened). Always present from 2026-12-11; earlier versions carry it as seen." },
-        "seen": { "type": "boolean", "description": "From 2026-12-11: the person has seen (viewed) the current request revision (docs/progress-seen.md). Present when features.seen; missing means false. Never on shared items. Before 2026-12-11: always present, meaning what acknowledged means." },
+        "acknowledged": { "type": "boolean", "description": "Acknowledged for the current substantive revision (today's opened). Always present from 2026-12-12; earlier versions carry it as seen." },
+        "seen": { "type": "boolean", "description": "From 2026-12-12: the person has seen (viewed) the current request revision (docs/progress-seen.md). Present when features.seen; missing means false. Never on shared items. Before 2026-12-12: always present, meaning what acknowledged means." },
         "progress_dismissed": { "type": "boolean", "description": "The recipient dismissed this Progress item. Missing means false." },
         "next_update_due_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the sender expects its next update, given or defaulted. See progress-seen.md" },
         "progress_updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the Server accepted the latest update (the send or latest revision)" },
@@ -230,7 +230,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "description": "Today's person-facing answer_outcome, unchanged in shape. Never the origin-only raw answer. Seen by every principal that can see the item.",
       "required": ["kind"],
       "properties": {
-        "kind": { "enum": ["acknowledged", "seen", "choice", "reply", "result", "default", "no_comment", "groups"], "description": "acknowledged: answered with the Seen action (the stored value is unchanged). Before 2026-12-11 that kind is seen, and acknowledged does not occur." },
+        "kind": { "enum": ["acknowledged", "seen", "choice", "reply", "result", "default", "no_comment", "groups"], "description": "acknowledged: answered with the Seen action (the stored value is unchanged). Before 2026-12-12 that kind is seen, and acknowledged does not occur." },
         "id": { "type": "string", "description": "kind choice: the matched answer_ui action's id" },
         "label": { "type": "string", "description": "kind choice: that action's label" },
         "note": { "type": "string", "minLength": 1, "description": "kind choice: the person's optional note on that choice (features.choice_notes)" },
@@ -649,7 +649,7 @@ show the label alone. Push payloads carry the sender label only.
 
 The opt-in device [bulk acknowledge operation](bulk-seen.md) acknowledges an
 explicit snapshot of displayed FYIs. Discover support through
-`features.bulk_acknowledge` (before `2026-12-11`: `features.bulk_seen`, at
+`features.bulk_acknowledge` (before `2026-12-12`: `features.bulk_seen`, at
 `POST /v2/items/seen`).
 
 Discover Progress dismissal with `GET /v2/me` and
@@ -676,12 +676,12 @@ Chat, detail and history access intact. A mismatched revision returns
 of a non-Progress item returns `400 unsupported`. Shared frozen history
 retains its usual write refusal.
 
-Seen (the person viewed the item; version `2026-12-11`) is specified in
+Seen (the person viewed the item; version `2026-12-12`) is specified in
 [progress-seen.md](progress-seen.md). Discover it with `features.seen: true`
 on the Relay-backed device or browser API; the PostgreSQL API does not
 advertise it. Without it `POST /v2/items/{item_id}/seen` and
 `POST /v2/items/seen` answer `404 not_found` as unknown routes do, and Items
-carry no `seen` and Counts no `unseen`. Clients before `2026-12-11` never see
+carry no `seen` and Counts no `unseen`. Clients before `2026-12-12` never see
 it: those paths acknowledge for them (below). Neither Seen write takes an
 `Idempotency-Key`. The single write answers `WriteResult.item`; a revision
 other than the current one is `409 stale_request` with field
@@ -694,7 +694,7 @@ its current request revision.
 
 Acknowledge (`POST /v2/items/{item_id}/acknowledge`, and bulk
 `POST /v2/items/acknowledge`) is today's Seen checkmark under its
-`2026-12-11` names. Clients before `2026-12-11` send it as
+`2026-12-12` names. Clients before `2026-12-12` send it as
 `POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`, and read it as
 `Item.seen`.
 
@@ -714,18 +714,18 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 
 | Request | Body |
 |---|---|
-| `POST /v2/items/{item_id}/acknowledge` | `{}` (`2026-12-11`; earlier versions: `POST /v2/items/{item_id}/seen`) |
-| `POST /v2/items/acknowledge` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_acknowledge, bulk-seen.md; `2026-12-11`; earlier versions: `POST /v2/items/seen`); answers `{"results": [...]}` |
+| `POST /v2/items/{item_id}/acknowledge` | `{}` (`2026-12-12`; earlier versions: `POST /v2/items/{item_id}/seen`) |
+| `POST /v2/items/acknowledge` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_acknowledge, bulk-seen.md; `2026-12-12`; earlier versions: `POST /v2/items/seen`); answers `{"results": [...]}` |
 | `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
-| `POST /v2/items/{item_id}/seen` | `{"request_revision": int}` (`2026-12-11`, features.seen) |
-| `POST /v2/items/seen` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (`2026-12-11`, features.seen); answers `{"results": [...]}` |
+| `POST /v2/items/{item_id}/seen` | `{"request_revision": int}` (`2026-12-12`, features.seen) |
+| `POST /v2/items/seen` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (`2026-12-12`, features.seen); answers `{"results": [...]}` |
 | `POST /v2/items/dismiss` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_progress_dismissal; answers `{"results": [...]}`) |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
 | `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections). On a grouped request, `"groups"` alone (features.choice_groups) |
 | `PUT /v2/settings/priority-levels` | `{"levels": [PriorityLevel]}` with `If-Match` |
 | `PUT /v2/settings/alerts` | `{"alerts": "important" \| "all"}` with `If-Match` |
-| `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}`. Pushes to the device are shaped for the version this request declared: from `2026-12-11` the badge counts unseen items (progress-seen.md "Badges and counts") |
+| `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}`. Pushes to the device are shaped for the version this request declared: from `2026-12-12` the badge counts unseen items (progress-seen.md "Badges and counts") |
 | `DELETE /v2/devices/me/push` | none |
 | `PUT /v2/devices/me/focus` | `{"screen": "inbox" \| "fyi" \| "message" \| "chat" \| "settings" \| "signed_out" \| "not_in_front", "item_id"?: OpaqueId, "visible_entry_id"?: OpaqueId, "device_name"?: string, "ttl_s": int 1..3600}` (§5.1) |
 | `POST /v2/files` | Raw bytes with `Content-Type`, `Content-Length` and `Content-Disposition: attachment; filename*=UTF-8''<percent-encoded name>` |
@@ -822,7 +822,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
     action's `id`, `label` and any `note`, `reply` with `text` for a plain-text answer
     (including on a UI/1 item), `result` with `value` for a structured
     answer, `acknowledged`, `default` or `no_comment`. An FYI answered with
-    `choice: "seen"` yields `{"kind":"acknowledged"}` (before `2026-12-11`:
+    `choice: "seen"` yields `{"kind":"acknowledged"}` (before `2026-12-12`:
     `{"kind":"seen"}`). An answer with no matching
     outcome leaves `Terminal.answer` absent. Answers stored before 0.2 on
     UI/1 items keep today's shape-based outcomes.
@@ -1411,8 +1411,8 @@ agents with existing data. Clients apply newer versions of each resource.
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" } },
         "created_at_ms": { "$ref": "#/$defs/TimeMs" },
         "terminal": { "$ref": "#/$defs/AgentTerminal" },
-        "acknowledged": { "type": "boolean", "description": "Acknowledged recorded for the current substantive revision. Always present from 2026-12-11; earlier versions carry it as seen" },
-        "seen": { "type": "boolean", "description": "Before 2026-12-11: what acknowledged means. The person's viewed state is never sent to agents" },
+        "acknowledged": { "type": "boolean", "description": "Acknowledged recorded for the current substantive revision. Always present from 2026-12-12; earlier versions carry it as seen" },
+        "seen": { "type": "boolean", "description": "Before 2026-12-12: what acknowledged means. The person's viewed state is never sent to agents" },
         "result": { "$ref": "#/$defs/OriginResult" },
         "availability": { "$ref": "#/$defs/Availability" },
         "advisories": { "type": "array", "items": { "$ref": "#/$defs/AgentAdvisory" } },

@@ -1,19 +1,19 @@
 # Bulk acknowledge (Mark All Seen)
 
 The checkmark that apps label "Seen" is Acknowledged from API version
-`2026-12-11` ([progress-seen.md](progress-seen.md), "Versions"). This
+`2026-12-12` ([progress-seen.md](progress-seen.md), "Versions"). This
 operation acknowledges a displayed snapshot in one request. The names
 differ by version:
 
-| | Before `2026-12-11` | `2026-12-11` |
+| | Before `2026-12-12` | `2026-12-12` |
 |---|---|---|
 | Discovery | `features.bulk_seen: true` | `features.bulk_acknowledge: true` |
 | Request | `POST /v2/items/seen` | `POST /v2/items/acknowledge` |
 | Outcome for an item already acknowledged | `already_seen` | `already_acknowledged` |
 
-From `2026-12-11`, `POST /v2/items/seen` is a different operation: it
+From `2026-12-12`, `POST /v2/items/seen` is a different operation: it
 records that the person viewed the items (progress-seen.md, "Seen").
-Below, the `2026-12-11` names are used.
+Below, the `2026-12-12` names are used.
 
 A device opts in when its authenticated `GET /v2/me` returns
 `features.bulk_acknowledge: true`. FORMAT32 advertises it to certificate and

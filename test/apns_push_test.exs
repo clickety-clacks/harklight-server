@@ -1523,10 +1523,10 @@ defmodule AttentionServer.APNSPushTest do
   end
 
   # docs/progress-seen.md "Badges and counts": a binding registered by a build
-  # at 2026-12-11 or later counts unseen items, and Seen on any client sends it
+  # at 2026-12-12 or later counts unseen items, and Seen on any client sends it
   # a badge-only push; a binding registered by an earlier build keeps today's
   # badge and is never sent one.
-  test "a 2026-12-11 binding's badge counts unseen items and follows Seen; an earlier binding's does not",
+  test "a 2026-12-12 binding's badge counts unseen items and follows Seen; an earlier binding's does not",
        ctx do
     store_path = Path.join(ctx.dir, "unseen-badge.sqlite3")
 
@@ -1538,7 +1538,7 @@ defmodule AttentionServer.APNSPushTest do
     assert :ok = Supervisor.terminate_child(server, :push_dispatcher)
     relay = Server.relay(server)
     {sender, app} = setup_test_devices(relay, ctx.certs)
-    split = [{"harklight-api-version", "2026-12-11"}]
+    split = [{"harklight-api-version", "2026-12-12"}]
 
     assert json(v2(server, ctx.certs, "a2", "GET", "/v2/me", nil, split))["features"]["seen"] == true
     refute Map.has_key?(json(v2(server, ctx.certs, "a2", "GET", "/v2/me"))["features"], "seen")
