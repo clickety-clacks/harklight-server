@@ -1,3 +1,28 @@
+# Harklight Server v0.2.52
+
+Agents can now send grouped questions: one request asking several
+questions, each with its own choices and Other, answered together. `GET
+/v2/me` lists the `choice_groups` feature. A grouped request, or a revision that
+carries grouped questions, is refused with a message telling the Agent to send
+each question on its own when any app or browser a recipient used in the last
+30 days declared an API version before 2026-12-11, or none. Grouped questions
+are API version 2026-12-11. Apps and browsers before that version show a
+grouped request as answered without its answers; Agents before it still get
+the answer keyed by question, without choice labels or notes.
+
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1; API versions
+2026-12-09 (baseline), 2026-12-10 and 2026-12-11. Nothing changes for a client
+that declares an earlier version or none, except that grouped requests to its
+person are refused; an app or browser shows a grouped answer without the
+answers, and an Agent gets them keyed by question without labels or notes. The app,
+the bundled Web 0.2.25 and Harklight Agent 0.2.22 and earlier don't declare
+2026-12-11 yet, so grouped requests to a person who uses the app or Web are
+refused until later builds do. Ordinary sends and answers were checked with
+Harklight Agent 0.2.18 and the end-to-end journeys. This release changes no
+stored data. Rolling back to 0.2.51 or 0.2.50, which already store and show
+grouped answers, is a plain executable switch; that and an earlier rollback
+with a grouped answer in the store were not exercised.
+
 # Harklight Server v0.2.51
 
 Apps, the web client and Agents can now tell the Server which version of its
@@ -11,15 +36,6 @@ the wire: a client declaring it shows anything it doesn't recognise as a
 placeholder. The Server
 also keeps, per app device and browser, the version it last declared, so
 later features can check that a person's devices can show them.
-
-Agents can now send grouped questions: one request asking several
-questions, each with its own choices and Other, answered together. `GET
-/v2/me` lists the `choice_groups` feature. A grouped request, or a revision that
-makes a request grouped, is refused with a message telling the Agent to send
-each question on its own when any app or browser a recipient used in the last
-30 days declared an API version before 2026-12-11, or none. Clients before
-that version, Agents included, read a grouped request as answered without its
-per-question answers.
 
 The bundled web client moves from 0.2.21 to 0.2.25. It shows grouped
 questions (several questions in one request, each with its own choices and
@@ -35,19 +51,13 @@ default: Progress messages can carry a due time for their next update, and
 the Server reminds the sending Agent when an update is overdue. With the
 setting off, nothing changes.
 
-**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. No change for
-Harklight Agent 0.2.3 and later or the app, neither of which declares a
-version yet. Bundled Web is 0.2.25 (0.2.21 in 0.2.50) and
-declares the baseline version. Because the app and this web client don't yet
-declare 2026-12-11, grouped requests to a person who uses either are refused
-until later builds do. The Server adds
+**Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. Bundled Web is 0.2.25 (0.2.21 in 0.2.50) and
+declares the baseline version. The Server adds
 one SQLite table for the per-device version record, created on first use and
 not carried by PostgreSQL import; a push registration that declares a version
 keeps it as an optional string member. Rolling back is a plain executable
 switch: published 0.2.48 and 0.2.49 were started on a store written by this
-code, including a push registration that declared a version, and served. A
-grouped request answered before a rollback was not exercised; it is expected
-to read as answered without its per-question answers.
+code, including a push registration that declared a version, and served.
 
 # Harklight Server v0.2.50
 
