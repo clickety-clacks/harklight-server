@@ -357,8 +357,9 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
 
     "Me": {
       "type": "object",
-      "required": ["server", "principal", "account", "features", "limits"],
+      "required": ["server", "principal", "account", "features", "limits", "min_ios_app_build"],
       "properties": {
+        "min_ios_app_build": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }], "description": "The minimum supported iOS CFBundleVersion, or null when no minimum is set." },
         "server": {
           "type": "object",
           "required": ["id"],
@@ -1249,7 +1250,8 @@ Silent sync pushes omit both members.
                             "already_retracted", "already_closed", "not_answered", "idempotency_conflict", "precondition_failed",
                             "cursor_expired", "unauthorized", "forbidden", "retry_later",
                             "storage_unavailable", "internal_error", "payload_too_large", "unsupported",
-                            "account_paused", "grant_revoked"] },
+                            "account_paused", "grant_revoked", "app_update_required"] },
+        "min_ios_app_build": { "type": "integer", "minimum": 1, "description": "Present on app_update_required." },
         "field": { "type": "string" },
         "retryable": { "type": "boolean" },
         "request_id": { "$ref": "#/$defs/OpaqueId" },
@@ -1284,9 +1286,15 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `grant_revoked` | 410 | false | Hosted loopback only: the `Harklight-Connector-Grant` named a revoked connector grant |
 | `payload_too_large` | 413 | false | Body or file over the limit (`too_large`, `upload_cap_exceeded`) |
 | `unsupported` | 400 | false | The server does not serve this here: a grouped request when a recipient's recently used device or browser cannot show grouped choices (`reason: "grouped_choices_unsupported"`), push with push disabled, or a reply, answer receipt or agent result on an item with no agent conversation, or an answer receipt or agent result after a non-person answer (such as a default or historical agent answer) |
+| `app_update_required` | 426 | false | The declared iOS build is below `min_ios_app_build`. Applies to every client API request including live feed connections, except `GET /v2/me`. |
 | `internal_error` | 500 | false | An unexpected server fault during request handling, projection, or rendering. Includes `Request-Id` and has no `Retry-After`. |
 | `retry_later` | 503 | true | Load shedding, with `Retry-After` |
 | `storage_unavailable` | 503 | true | The store could not commit, with `Retry-After` |
+
+The iOS app sends `Harklight-iOS-App-Build` with its positive integer
+`CFBundleVersion` on every client API request. Missing or invalid headers are
+treated as absent. `GET /v2/me` reports `min_ios_app_build` even when the
+client build is below it. Push delivery continues for registered devices.
 
 No other token is sent. Error bodies never contain free-form text, message
 content, tokens or identities.

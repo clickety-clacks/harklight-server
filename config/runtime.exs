@@ -82,6 +82,27 @@ parse_optional_bind = fn variable ->
   end
 end
 
+min_ios_app_build =
+  case System.get_env("ATTENTION_SERVER_MIN_IOS_APP_BUILD") do
+    value when value in [nil, ""] ->
+      nil
+
+    value ->
+      case Integer.parse(value) do
+        {build, ""} when build > 0 ->
+          build
+
+        _ ->
+          Logger.warning(
+            "Invalid ATTENTION_SERVER_MIN_IOS_APP_BUILD; no minimum iOS app build applies"
+          )
+
+          nil
+      end
+  end
+
+config :attention_server, :min_ios_app_build, min_ios_app_build
+
 # Opt-in operator configuration. Tests and an unconfigured application do not
 # start a listener or create an account. Bind addresses and ports are explicit.
 server_enabled? = System.get_env("ATTENTION_SERVER_ENABLE") == "1"

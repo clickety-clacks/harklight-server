@@ -164,12 +164,18 @@ defmodule AttentionServer.ClientAPI.Router do
         route = match(ApiVersions.routes(conn, opts.routes), conn.method, segments)
         conn = ApiVersions.put_operation(conn, route)
 
-        # The load limit is counted before authentication, which calls the
-        # Relay, so a saturated server sheds requests instead of queueing them.
-        if stream?(route),
-          do: authenticated(conn, opts, segments, route, request_id),
-          else:
-            limited(conn, opts, fn -> authenticated(conn, opts, segments, route, request_id) end)
+        case required_ios_app_build(conn, segments) do
+          nil ->
+            # The load limit is counted before authentication, which calls the
+            # Relay, so a saturated server sheds requests instead of queueing them.
+            if stream?(route),
+              do: authenticated(conn, opts, segments, route, request_id),
+              else:
+                limited(conn, opts, fn -> authenticated(conn, opts, segments, route, request_id) end)
+
+          minimum ->
+            Errors.send_error(conn, "app_update_required", details: %{"min_ios_app_build" => minimum})
+        end
 
       _ ->
         Errors.send_error(conn, "not_found")
@@ -180,6 +186,18 @@ defmodule AttentionServer.ClientAPI.Router do
     do: Keyword.get(route_opts, :stream, false)
 
   defp stream?(:nomatch), do: false
+
+  defp required_ios_app_build(%Plug.Conn{method: "GET"}, ["me"]), do: nil
+
+  defp required_ios_app_build(conn, _segments) do
+    with minimum when is_integer(minimum) <- Application.get_env(:attention_server, :min_ios_app_build),
+         [value] <- get_req_header(conn, "harklight-ios-app-build"),
+         {build, ""} when build > 0 and build < minimum <- Integer.parse(value) do
+      minimum
+    else
+      _ -> nil
+    end
+  end
 
   # The isolated PostgreSQL router exposes only completed projections.
   # Each projection authorizes the request in the same database snapshot
