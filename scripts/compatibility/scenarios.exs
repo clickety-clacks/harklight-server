@@ -162,27 +162,8 @@ defmodule AttentionServer.CompatibilityScenarios do
 
     check!(revised["message"]["revision"] == 2, "revision incremented")
 
-    reply_body = %{"text" => "Please explain"}
-
-    reply_body =
-      if opts[:file_reports] do
-        handles = for op_id <- [31, 32] do
-          request(ctx, :phone, :post, "/v2/files", @attachment, [
-            {"content-type", "text/plain"},
-            {"content-length", to_string(byte_size(@attachment))},
-            {"content-disposition", "attachment; filename*=UTF-8''person-#{op_id}.txt"},
-            {"idempotency-key", op(op_id)}
-          ])
-          |> body!(201)
-          |> Map.fetch!("file_id")
-        end
-
-        Map.put(reply_body, "file_ids", handles)
-      else
-        reply_body
-      end
-
-    person_reply = write(ctx, :phone, :post, "/v2/items/#{item}/replies", reply_body, 21)
+    person_reply =
+      write(ctx, :phone, :post, "/v2/items/#{item}/replies", %{"text" => "Please explain"}, 21)
 
     entry = person_reply["entry"]["entry_id"]
     check!(is_binary(entry), "reply assigned an entry ID")
@@ -206,13 +187,7 @@ defmodule AttentionServer.CompatibilityScenarios do
       "handoff recorded"
     )
 
-    if opts[:file_reports] do
-      [reported, _unreported] = person_reply["entry"]["files"]
-      path = "/v2/agent/messages/#{item}/entries/#{entry}/file-use"
-      write(ctx, :agent, :post, path,
-        %{"file_id" => reported["file_id"], "transfer" => "not_transferred", "reason" => "Fixture"}, 33)
-      write(ctx, :agent, :post, path, %{"file_id" => reported["file_id"], "use" => "used"}, 34)
-    end
+    file_report_entry = if opts[:file_reports], do: report_person_files(ctx, item, receipt_body)
 
     write(
       ctx,
@@ -361,6 +336,9 @@ defmodule AttentionServer.CompatibilityScenarios do
         "response" => receipt_replay
       }
     }
+    |> then(fn manifest ->
+      if file_report_entry, do: Map.put(manifest, "file_report_entry_id", file_report_entry), else: manifest
+    end)
   end
 
   def verify(relay, fixture, manifest) do
@@ -486,6 +464,31 @@ defmodule AttentionServer.CompatibilityScenarios do
   defp role!("other"), do: :other
   defp op(n), do: "30000000-0000-4000-8000-" <> String.pad_leading(to_string(n), 12, "0")
   defp json_headers(n), do: [{"content-type", "application/json"}, {"idempotency-key", op(n)}]
+
+  defp report_person_files(ctx, item, receipt_body) do
+    handles =
+      for op_id <- [31, 32] do
+        request(ctx, :phone, :post, "/v2/files", @attachment, [
+          {"content-type", "text/plain"},
+          {"content-length", to_string(byte_size(@attachment))},
+          {"content-disposition", "attachment; filename*=UTF-8''person-#{op_id}.txt"},
+          {"idempotency-key", op(op_id)}
+        ])
+        |> body!(201)
+        |> Map.fetch!("file_id")
+      end
+
+    reply = write(ctx, :phone, :post, "/v2/items/#{item}/replies",
+      %{"text" => "Files for the agent", "file_ids" => handles}, 33)
+
+    %{"entry_id" => entry, "files" => [%{"file_id" => reported}, _unreported]} = reply["entry"]
+    turn = "/v2/agent/messages/#{item}/entries/#{entry}"
+    write(ctx, :agent, :post, turn <> "/receipt", receipt_body, 34)
+    write(ctx, :agent, :post, turn <> "/file-use",
+      %{"file_id" => reported, "transfer" => "not_transferred", "reason" => "Fixture"}, 35)
+    write(ctx, :agent, :post, turn <> "/file-use", %{"file_id" => reported, "use" => "used"}, 36)
+    entry
+  end
 
   defp write(ctx, role, method, path, body, n, headers \\ []),
     do:

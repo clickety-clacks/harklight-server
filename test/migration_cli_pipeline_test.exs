@@ -1966,7 +1966,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, manifest, _} = Bundle.verify(bundle)
         assert {:error, :synthetic_entry_corruption} = Postgrex.transaction(db, fn tx ->
           item = history["item_id"]
-          entry_id = history["entry_id"]
+          entry_id = history["file_report_entry_id"]
           path = "/v2/items/#{item}/entries"
           source = Enum.find(history["observations"], &(&1["path"] == path))
           entry = Enum.find(source["body"]["entries"], &(&1["entry_id"] == entry_id))
@@ -2624,7 +2624,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       path = "/v2/items/#{history["item_id"]}/entries"
       source = Enum.find(history["observations"], &(&1["role"] == "phone" and &1["path"] == path))
       entries = source["body"]["entries"]
-      entry_id = history["entry_id"]
+      entry_id = history["file_report_entry_id"]
       assert %{"files" => [%{"file_id" => file}, %{}], "delivery" => %{"file_uses" => reports}} =
                Enum.find(entries, &(&1["entry_id"] == entry_id))
       assert reports == [%{"file_id" => file, "transfer" => "not_transferred",
