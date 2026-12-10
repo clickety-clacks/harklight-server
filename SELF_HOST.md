@@ -743,8 +743,13 @@ against its actual cluster and roles without replacement. An incomplete one
 must match the recorded owner, paths, PostgreSQL programs, port and service
 files. Recovery inspects the actual databases and refuses to replace a cluster
 with application objects or unexpected databases. Only a positively owned,
-stopped, unclaimed setup may be recreated; unknown or uninspectable state is
-preserved for repair. This does not yet integrate setup into the stopped-source
+stopped, unclaimed setup may be recreated. Its previous cluster is retained in
+`ROOT/postgres.previous-<operation-id>`; recovery never deletes that cluster.
+Unknown or uninspectable state is preserved for repair. The original resume
+path remains usable after a recreation preflight failure. Completed resume
+requires the recorded local connection configuration and, in supervised mode,
+both recorded service files. `--remote-url` cannot be combined with `--resume`.
+This does not yet integrate setup into the stopped-source
 migration driver: the original installation must be backed up before conversion,
 and migration readiness remains false.
 

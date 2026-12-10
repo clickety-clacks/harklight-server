@@ -403,15 +403,15 @@ do_preflight() {
   check_version
   note "PostgreSQL programs: $pg_bin (major $(pg_major))"
   [[ -d "$state" ]] || fail "state directory $state does not exist; bootstrap Harklight first"
-  if [[ "$mode" == local ]]; then
-    [[ ! -e "$pgroot" ]] || fail "$pgroot already exists; it is never reused or overwritten. Move it away deliberately or choose another --root"
+  if [[ "$mode" == local || "$mode" == resume ]]; then
+    [[ "$mode" == resume || ! -e "$pgroot" ]] || fail "$pgroot already exists; it is never reused or overwritten. Move it away deliberately or choose another --root"
     ((${#run_dir} <= 90)) || fail "the socket directory path is too long for PostgreSQL; use a shorter --root"
     if port_in_use "$port"; then fail "loopback port $port is already in use; choose another with --port"; fi
     if ((use_service)); then
       command -v systemctl >/dev/null || fail "systemctl is required for service supervision (or pass --no-service)"
       systemctl_user show-environment >/dev/null 2>&1 || fail "the systemd user manager is unavailable; log in with a user session (or enable linger) or pass --no-service"
-      [[ ! -e "$unit_dir/$UNIT" ]] || fail "$unit_dir/$UNIT already exists; one supervised local cluster per user. Remove that install deliberately or use --no-service"
-      [[ ! -e "$unit_dir/$SERVER_UNIT.d/postgres.conf" ]] || fail "the Server already has a PostgreSQL service dependency; preserve it and inspect the existing setup"
+      [[ "$mode" == resume || ! -e "$unit_dir/$UNIT" ]] || fail "$unit_dir/$UNIT already exists; one supervised local cluster per user. Remove that install deliberately or use --no-service"
+      [[ "$mode" == resume || ! -e "$unit_dir/$SERVER_UNIT.d/postgres.conf" ]] || fail "the Server already has a PostgreSQL service dependency; preserve it and inspect the existing setup"
     fi
     local need have
     need="$(required_mb)"
@@ -455,17 +455,20 @@ setup_record() {
 import json, os, sys, uuid
 path, phase, root, state, pg_bin, port, service, unit_dir = sys.argv[1:]
 if phase == 'planned':
-    if os.path.exists(path): raise SystemExit('setup journal already exists; use setup --resume')
+    if os.path.exists(path):
+        previous = json.load(open(path))
+        if previous.get('phase') != 'recreating':
+            raise SystemExit('setup journal already exists; use setup --resume')
     value = dict(version=1, operation_id=str(uuid.uuid4()), root=root, state=state,
                  pg_bin=os.path.realpath(pg_bin), port=int(port), service=int(service),
                  unit_dir=unit_dir, uid=os.getuid(), gid=os.getgid())
 else:
     with open(path) as f: value = json.load(f)
 value['phase'] = phase
-if phase == 'unit-written':
+if phase == 'unit-intent':
     import hashlib
-    value['unit_sha256'] = hashlib.sha256(open(unit_dir + '/harklight-postgres.service', 'rb').read()).hexdigest()
-    value['dropin_sha256'] = hashlib.sha256(open(unit_dir + '/harklight-server.service.d/postgres.conf', 'rb').read()).hexdigest()
+    value['unit_sha256'] = hashlib.sha256(open(root + '/postgres/intended-unit', 'rb').read()).hexdigest()
+    value['dropin_sha256'] = hashlib.sha256(open(root + '/postgres/intended-dropin', 'rb').read()).hexdigest()
 def save(dest):
     with open(dest + '.partial', 'w') as f:
         os.chmod(f.name, 0o600)
@@ -536,12 +539,15 @@ try:
             if os.lstat(parent).st_uid != v['uid']: raise ValueError()
             for name in dirs + files:
                 if os.lstat(parent + '/' + name).st_uid != v['uid']: raise ValueError()
-    unit = unit_dir + '/harklight-postgres.service'
-    if os.path.exists(unit):
-        if hashlib.sha256(open(unit, 'rb').read()).hexdigest() != v.get('unit_sha256'): raise ValueError()
-    dropin = unit_dir + '/harklight-server.service.d/postgres.conf'
-    if os.path.exists(dropin):
-        if hashlib.sha256(open(dropin, 'rb').read()).hexdigest() != v.get('dropin_sha256'): raise ValueError()
+    if int(service):
+        for filename, field in [('harklight-postgres.service', 'unit_sha256'),
+                                ('harklight-server.service.d/postgres.conf', 'dropin_sha256')]:
+            filename = unit_dir + '/' + filename
+            if os.path.lexists(filename):
+                if hashlib.sha256(open(filename, 'rb').read()).hexdigest() != v.get(field):
+                    raise ValueError()
+            elif v['phase'] == 'complete':
+                raise ValueError()
     print(v['phase'])
 except (OSError, ValueError, KeyError, TypeError):
     raise SystemExit('local setup ownership or pinned options cannot be established; preserve it')
@@ -549,7 +555,15 @@ PY_RESUME
 )" || fail "local setup identity check refused; nothing was removed"
   if [[ "$phase" == complete ]]; then
     [[ -f "$env_file" && -f "$migrator_env" ]] || fail "completed setup is missing configuration; preserve it for repair"
+    [[ "$(read_env_var "$env_file" ATTENTION_SERVER_POSTGRES_URL)" == "postgres://$ROLE@127.0.0.1:$port/$DBNAME?sslmode=disable" &&
+       "$(read_env_var "$migrator_env" HARKLIGHT_MIGRATOR_URL)" == "postgres://$MIGRATOR@127.0.0.1:$port/$DBNAME?sslmode=disable" &&
+       "$(read_env_var "$env_file" ATTENTION_SERVER_POSTGRES_PASSWORD_FILE)" == "$local_password_file" &&
+       "$(read_env_var "$migrator_env" HARKLIGHT_MIGRATOR_PASSWORD_FILE)" == "$migrator_password" &&
+       -f "$pgroot/cluster.port" && "$(< "$pgroot/cluster.port")" == "$port" ]] ||
+      fail "completed setup configuration differs from the recorded local destination"
     load_config
+    [[ "$(psql_rt -c 'select current_database()')" == "$DBNAME" &&
+       "$(psql_mg -c 'select current_database()')" == "$DBNAME" ]] || fail "completed setup database differs"
     [[ "$rt_name" == "$ROLE" && "$mg_name" == "$MIGRATOR" ]] || fail "completed setup roles differ"
     [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "completed setup points at a different cluster"
     check_roles
@@ -557,37 +571,79 @@ PY_RESUME
     return 0
   fi
   if ((use_service)); then require_stopped; fi
-  [[ ! -e "$unit_dir/$UNIT" ]] || unit_created=1
+  if ((use_service)) && [[ -e "$unit_dir/$UNIT" ]]; then unit_created=1; fi
   created_pgroot=1
   trap setup_cleanup EXIT
   setup_stop_proven || fail "partial setup could not be confirmed stopped; preserving it"
   if [[ -f "$data_dir/PG_VERSION" ]]; then
-    [[ -f "$pgroot/cluster.port" && "$(< "$pgroot/cluster.port")" == "$port" ]] ||
-      fail "partial cluster is missing its pinned connection settings; preserving it"
-    "$pg_bin/pg_ctl" -D "$data_dir" -l "$pgroot/postgres.log" -w start >/dev/null ||
+    [[ ! -e "$pgroot/cluster.port" || "$(< "$pgroot/cluster.port")" == "$port" ]] ||
+      fail "partial cluster has different pinned connection settings; preserving it"
+    # Inspection works even when initdb finished before configuration publication.
+    # Use a private socket and explicit peer mapping; never expose this cluster.
+    mkdir -p -m 700 -- "$run_dir"
+    printf 'local all %s peer map=harklight\n' "$ADMIN_ROLE" > "$pgroot/inspect-hba.conf"
+    printf 'harklight %s %s\n' "$(id -un)" "$ADMIN_ROLE" > "$pgroot/inspect-ident.conf"
+    "$pg_bin/pg_ctl" -D "$data_dir" -l "$pgroot/postgres.log" \
+      -o "-c listen_addresses='' -c port=$port -c unix_socket_directories='$run_dir' -c hba_file='$pgroot/inspect-hba.conf' -c ident_file='$pgroot/inspect-ident.conf'" -w start >/dev/null ||
       fail "partial cluster cannot be inspected; preserving it"
     [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "partial setup connects to another cluster"
     [[ "$(psql_admin postgres -c "select count(*) from pg_database where datname not in ('template0','template1','postgres','$DBNAME')")" == 0 ]] ||
       fail "partial cluster has unexpected databases; preserving it"
-    local db count
-    for db in postgres "$DBNAME"; do
-      [[ "$(psql_admin postgres -c "select count(*) from pg_database where datname='$db'")" == 1 ]] || continue
-      count="$(psql_admin "$db" -c "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%' and c.relkind in ('r','p','v','m','S','f')")" || fail "partial cluster cannot be checked for imported data"
+    local db count exists
+    for db in postgres template1 "$DBNAME"; do
+      exists="$(psql_admin postgres -c "select count(*) from pg_database where datname='$db'")" ||
+        fail "partial cluster database inventory is unreadable; preserving it"
+      [[ "$exists" == 0 || "$exists" == 1 ]] || fail "invalid database inventory; preserving it"
+      [[ "$exists" == 1 ]] || continue
+      count="$(psql_admin "$db" <<'SQL_OBJECTS'
+select
+ (select count(*) from pg_class where relnamespace not in
+   (select oid from pg_namespace where nspname in ('pg_catalog','information_schema') or nspname like 'pg_toast%')) +
+ (select count(*) from pg_proc where pronamespace not in
+   (select oid from pg_namespace where nspname in ('pg_catalog','information_schema'))) +
+ (select count(*) from pg_type where typnamespace not in
+   (select oid from pg_namespace where nspname in ('pg_catalog','information_schema') or nspname like 'pg_toast%')) +
+ (select count(*) from pg_namespace where nspname not in ('pg_catalog','information_schema','public') and nspname not like 'pg_toast%') +
+ (select count(*) from pg_largeobject_metadata) +
+ (select count(*) from pg_extension where extname <> 'plpgsql') +
+ (select count(*) from pg_foreign_server) +
+ (select count(*) from pg_foreign_data_wrapper) +
+ (select count(*) from pg_language where lanname not in ('internal','c','sql','plpgsql')) +
+ (select count(*) from pg_collation where collnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_conversion where connamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_operator where oprnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_opclass where opcnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_opfamily where opfnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_ts_config where cfgnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_ts_dict where dictnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_ts_parser where prsnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_ts_template where tmplnamespace <> 'pg_catalog'::regnamespace) +
+ (select count(*) from pg_event_trigger) +
+ (select count(*) from pg_publication) +
+ (select count(*) from pg_subscription);
+SQL_OBJECTS
+)" || fail "partial cluster cannot be checked for application objects; preserving it"
       [[ "$count" == 0 ]] || fail "partial cluster contains application objects; preserving it for import recovery"
     done
     setup_stop_proven || fail "inspected partial cluster could not be confirmed stopped; preserving it"
   else
-    [[ "$phase" == planned || "$phase" == owned ]] || fail "partial cluster files are inconsistent with its journal; preserving it"
+    [[ "$phase" == planned || "$phase" == owned || "$phase" == recreating ]] || fail "partial cluster files are inconsistent with its journal; preserving it"
   fi
-  # Only positively owned, stopped, unclaimed setup is eligible for recreation.
+  # Check recreation prerequisites before changing the resumable installation.
+  do_preflight resume
+  setup_record recreating
+  # Preserve the stopped cluster, even after the empty-catalog check.
+  local preserved="$root/postgres.previous-$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["operation_id"])' "$setup_journal")"
   if ((unit_created)); then
     systemctl_user disable "$UNIT" >/dev/null
     rm -f -- "$unit_dir/$UNIT" "$unit_dir/$SERVER_UNIT.d/postgres.conf"
     systemctl_user daemon-reload
   fi
-  rm -rf -- "$pgroot"
-  rm -f -- "$env_file" "$env_file.tmp"
-  mv -- "$setup_journal" "$setup_journal.recovered-$(date -u +%Y%m%dT%H%M%S)-$$"
+  if [[ -e "$pgroot" ]]; then
+    [[ ! -e "$preserved" ]] || fail "preserved cluster already exists; keep both for repair"
+    mv -- "$pgroot" "$preserved"
+  fi
+  if [[ -e "$env_file" ]]; then mv -- "$env_file" "$preserved/previous-postgres.env"; fi
   trap - EXIT
   created_pgroot=0 unit_created=0
   resume_dir=""
@@ -639,7 +695,7 @@ EOF
   if ((use_service)); then
     mkdir -p -- "$unit_dir"
     unit_created=1
-    cat > "$unit_dir/$UNIT" <<EOF
+    cat > "$pgroot/intended-unit" <<EOF
 [Unit]
 Description=Harklight Server PostgreSQL (dedicated cluster)
 After=network.target
@@ -656,11 +712,26 @@ RestartSec=5
 WantedBy=default.target
 EOF
     mkdir -p -- "$unit_dir/$SERVER_UNIT.d"
-    cat > "$unit_dir/$SERVER_UNIT.d/postgres.conf" <<EOF
+    cat > "$pgroot/intended-dropin" <<EOF
 [Unit]
 Wants=$UNIT
 After=$UNIT
 EOF
+    setup_record unit-intent
+    python3 -I - "$pgroot" "$unit_dir" <<'PY_UNITS'
+import os, sys
+from pathlib import Path
+root, units = map(Path, sys.argv[1:])
+for source, dest in [(root / 'intended-unit', units / 'harklight-postgres.service'),
+                     (root / 'intended-dropin', units / 'harklight-server.service.d/postgres.conf')]:
+    pending = dest.with_name(dest.name + '.partial')
+    with pending.open('wb') as f:
+        f.write(source.read_bytes()); f.flush(); os.fsync(f.fileno())
+    os.replace(pending, dest)
+    fd = os.open(dest.parent, os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+PY_UNITS
     setup_record unit-written
     systemctl_user daemon-reload
     systemctl_user enable --now "$UNIT" >/dev/null 2>&1
@@ -1505,6 +1576,7 @@ EOF
 case "$cmd" in
   preflight) do_preflight local ;;
   setup)
+    [[ -z "$remote_url" || -z "$resume_dir" ]] || fail "--resume applies only to the recorded local setup; remote options cannot change it"
     if [[ -n "$remote_url" ]]; then do_setup_remote; else do_setup_local; fi ;;
   print-tls-mode) pg_ca=${ca_file:-}; ssl_default "${positional[0]:?}" ;;
   status) do_status ;;
