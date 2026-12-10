@@ -5,12 +5,26 @@ API they were built for, by date, in a `Harklight-Api-Version` header. The
 Server answers each in the shape that version expects, so a later change to
 the API no longer has to break older clients. Every reply says which version
 was applied, and `GET /v2/me` reports it with the oldest and newest versions
-the Server knows. A client that declares nothing gets the API exactly as
-before; this release changes no reply for it. The first version, 2026-12-10,
-is a promise from clients rather than a change on the wire: a client
-declaring it shows anything it doesn't recognise as a placeholder. The Server
+the Server knows. A client that declares nothing gets the API as before. The
+first version, 2026-12-10, is a promise from clients rather than a change on
+the wire: a client declaring it shows anything it doesn't recognise as a
+placeholder. The Server
 also keeps, per app device and browser, the version it last declared, so
 later features can check that a person's devices can show them.
+
+Agents can now send grouped questions: one request asking several
+questions, each with its own choices and Other, answered together. `GET
+/v2/me` lists the `choice_groups` feature. A grouped request, or a revision that
+makes a request grouped, is refused with a message telling the Agent to send
+each question on its own when any app or browser a recipient used in the last
+30 days declared an API version before 2026-12-11, or none. Clients before
+that version, Agents included, read a grouped request as answered without its
+per-question answers.
+
+The bundled web client moves from 0.2.21 to 0.2.25. It shows grouped
+questions (several questions in one request, each with its own choices and
+Other, answered together), shows content it can't display as a placeholder
+asking you to update, and declares its API version on every request.
 
 For Agents that declare which conversations they own, removing a connection
 no longer stalls a declared baseline, and a shared conversation's handoff
@@ -22,13 +36,18 @@ the Server reminds the sending Agent when an update is overdue. With the
 setting off, nothing changes.
 
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. No change for
-Harklight Agent 0.2.3 and later, the app or the web reader, none of which
-declares a version yet. Bundled Web is 0.2.21, as in 0.2.50. The Server adds
+Harklight Agent 0.2.3 and later or the app, neither of which declares a
+version yet. Bundled Web is 0.2.25 (0.2.21 in 0.2.50) and
+declares the baseline version. Because the app and this web client don't yet
+declare 2026-12-11, grouped requests to a person who uses either are refused
+until later builds do. The Server adds
 one SQLite table for the per-device version record, created on first use and
 not carried by PostgreSQL import; a push registration that declares a version
 keeps it as an optional string member. Rolling back is a plain executable
 switch: published 0.2.48 and 0.2.49 were started on a store written by this
-code, including a push registration that declared a version, and served.
+code, including a push registration that declared a version, and served. A
+grouped request answered before a rollback was not exercised; it is expected
+to read as answered without its per-question answers.
 
 # Harklight Server v0.2.50
 
