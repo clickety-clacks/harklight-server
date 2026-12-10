@@ -14,10 +14,12 @@ later features can check that a person's devices can show them.
 
 Agents can now send grouped questions: one request asking several
 questions, each with its own choices and Other, answered together. `GET
-/v2/me` lists the `choice_groups` feature. A grouped request is refused, with
-a message telling the Agent to send each question on its own, when any app or
-browser a recipient used in the last 30 days declared an API version before
-2026-12-11; clients before that version don't see the grouped answer.
+/v2/me` lists the `choice_groups` feature. A grouped request, or a revision that
+makes a request grouped, is refused with a message telling the Agent to send
+each question on its own when any app or browser a recipient used in the last
+30 days declared an API version before 2026-12-11, or none. Clients before
+that version, Agents included, read a grouped request as answered without its
+per-question answers.
 
 The bundled web client moves from 0.2.21 to 0.2.25. It shows grouped
 questions (several questions in one request, each with its own choices and
@@ -43,7 +45,9 @@ one SQLite table for the per-device version record, created on first use and
 not carried by PostgreSQL import; a push registration that declares a version
 keeps it as an optional string member. Rolling back is a plain executable
 switch: published 0.2.48 and 0.2.49 were started on a store written by this
-code, including a push registration that declared a version, and served.
+code, including a push registration that declared a version, and served. A
+grouped request answered before a rollback was not exercised; it is expected
+to read as answered without its per-question answers.
 
 # Harklight Server v0.2.50
 
