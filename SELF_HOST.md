@@ -732,8 +732,26 @@ authentication, listening on `127.0.0.1` only (default port 15432, not the
 usual 5432, so it does not collide with a PostgreSQL you already run), a
 private password file per role, and a `harklight-postgres.service` user service
 with automatic restart. It orders `harklight-server.service` after it. It never
-reuses an existing data directory and never touches another PostgreSQL on the
-machine; if setup fails partway it removes only what that run created.
+reuses an unrecorded data directory and never touches another PostgreSQL on the
+machine. Before creating the cluster it durably records its operation, paths,
+owner and options in `ROOT/postgres-setup.json`. If setup fails, it tries to stop
+the owned cluster and preserves its files even if stopping cannot be confirmed.
+
+To resume, repeat the original options and add
+`--resume ROOT/postgres-setup.json` to `setup`. A completed setup is checked
+against its actual cluster and roles without replacement. An incomplete one
+must match the recorded owner, paths, PostgreSQL programs, port and service
+files. Recovery inspects the actual databases and refuses to replace a cluster
+with application objects or unexpected databases. Only a positively owned,
+stopped, unclaimed setup may be recreated. Its previous cluster is retained in
+`ROOT/postgres.previous-<operation-id>`; recovery never deletes that cluster.
+Unknown or uninspectable state is preserved for repair. The original resume
+path remains usable after a recreation preflight failure. Completed resume
+requires the recorded local connection configuration and, in supervised mode,
+both recorded service files. `--remote-url` cannot be combined with `--resume`.
+This does not yet integrate setup into the stopped-source
+migration driver: the original installation must be backed up before conversion,
+and migration readiness remains false.
 
 **Two roles.** `harklight_migrator` owns the `harklight` database and schema and
 is the only role that runs migrations and import activation. `harklight` is the

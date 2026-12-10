@@ -112,6 +112,9 @@ jobs:
       - name: Backup, restore and refusal self-test
         run: timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/selftest.sh
 
+      - name: Owned setup interruption and destination recovery
+        run: timeout --signal=TERM --kill-after=30s 3m bash scripts/postgres/setup-recovery-test.sh /usr/lib/postgresql/16/bin
+
       - name: Migration orchestration test (contract test double)
         run: |
           sudo apt-get install -y strace
