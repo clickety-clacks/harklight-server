@@ -1,3 +1,10 @@
+# Unreleased
+
+The `harklight` skill and the Hosted agent setup guide now give each agent app
+its own named connection, chosen with `--account`, and say not to reuse
+Tightbeam's Harklight folders or connection. The skill lists accounts with
+`harklight-agent accounts`.
+
 # Harklight Server v0.2.53
 
 The bundled web client moves from 0.2.25 to 0.2.27. The only difference is
@@ -141,11 +148,6 @@ Web is 0.2.21, as in 0.2.47. Harklight Agent 0.2.3 and later are unchanged.
 Rolling back to 0.2.47 is a plain executable switch.
 
 # Harklight Server v0.2.47
-
-The `harklight` skill and the Hosted agent setup guide now give each agent app
-its own named connection, chosen with `--account`, and say not to reuse
-Tightbeam's Harklight folders or connection. The skill lists accounts with
-`harklight-agent accounts`.
 
 The dashboard's **Devices** page is now **Connections**, at `/connections`, and
 explains what a connection is: one connection per agent app. `/devices`
