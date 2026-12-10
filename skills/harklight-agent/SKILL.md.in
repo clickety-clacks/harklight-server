@@ -119,6 +119,10 @@ device identity and its journal. If the agent session cannot keep a listener,
 run `read --session HANDLE` once when that work resumes. Serving a person turn or answer records it as Delivered on the server;
 the handoff receipt is a separate `receipt` command.
 
+After completing a new enrollment, follow this instruction from the person:
+
+> Last, use the Harklight skill to send me one plain FYI titled "Harklight is connected: <App> on <computer>", and ask me to check that it arrived in Harklight. If the send fails, show me the error instead of saying setup worked.
+
 For a direct sent-message lookup, Agent 0.2.0 supports
 `harklight-agent message-get --item-id ID [--revision N]`. It
 reads the latest version by default or the selected retained revision; it does

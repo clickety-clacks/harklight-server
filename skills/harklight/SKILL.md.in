@@ -30,6 +30,10 @@ connection.
 If you need to check which Server and account a connection uses, ask the person
 to run `harklight-agent --account <name> setup` and share the status it prints.
 
+After completing setup, follow this instruction from the person:
+
+> Last, use the Harklight skill to send me one plain FYI titled "Harklight is connected: <App> on <computer>", and ask me to check that it arrived in Harklight. If the send fails, show me the error instead of saying setup worked.
+
 `--sender-id` is a friendly name you pick for yourself, such as `Claude Code`
 or `Codex`. All of one app's agents share its connection; each picks
 its own name. The person sees it next to the connection's name, for example
