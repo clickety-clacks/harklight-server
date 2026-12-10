@@ -1,13 +1,10 @@
 # Seen, Acknowledged and Progress reminders: wire contract
 
-Status: revision 3. The Seen/Acknowledged names follow the approved Harklight API
-versioning design (section 5.2): they belong to API version `2026-12-12`
-(working date; the final date is the day the Server change merges, and this
-document is updated then). The Progress parts are additive and
-version-independent. Until the feature flag `ATTENTION_SERVER_PROGRESS_SEEN`
-([feature-flags.md](feature-flags.md)) defaults on, a Server advertises the
-Progress parts and Seen in `GET /v2/me` `features` only when they are
-available.
+The Seen/Acknowledged names belong to API version `2026-12-12`.
+The Progress parts are additive and version-independent. Packaged SQLite
+Servers enable Seen and the Progress features by default. The Server advertises
+these features in `GET /v2/me` only when they are available. See
+[feature-flags.md](feature-flags.md) for the temporary opt-out.
 
 The product change has two parts:
 
