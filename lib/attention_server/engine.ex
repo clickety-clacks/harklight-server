@@ -4208,12 +4208,17 @@ defmodule AttentionServer.Engine do
           {key, value}, acc when is_binary(value) -> Map.put(acc, key, value)
           _, acc -> acc
         end)
+      |> Map.put("answer_author", answer_author(actor.kind))
       |> put_selections(frame["answer_selections"])
       |> put_answer_groups(frame["answer_groups"])
     else
       terminal
     end
   end
+
+  defp answer_author(kind) when kind in [:device, :browser], do: "person"
+  defp answer_author(:agent), do: "agent"
+  defp answer_author(_kind), do: "unknown"
 
   # UI/1 selections are kept under a string key, so the stored terminal holds
   # no atom an older Server lacks.
@@ -4328,6 +4333,7 @@ defmodule AttentionServer.Engine do
   @doc false
   def no_comment_terminal(%{key: actor, kind: kind} = principal, op_id, seq, committed_at) do
     %{
+      "answer_author" => answer_author(kind),
       state: "answered",
       kind: "no_comment",
       at: committed_at,

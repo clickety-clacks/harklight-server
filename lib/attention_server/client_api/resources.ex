@@ -484,9 +484,15 @@ defmodule AttentionServer.ClientAPI.Resources do
       "by_this_person" => Conversation.terminal_author(record, terminal) == "person"
     }
     |> put_present("answer", answer_outcome(record, terminal))
+    |> put_present("answer_author", answer_author(terminal))
     |> put_present("selections", Map.get(terminal, "selections"))
     |> put_present("retracted_by", Conversation.retracted_by(person, terminal))
   end
+
+  def answer_author(%{state: "answered"} = terminal),
+    do: Map.get(terminal, "answer_author", "unknown")
+
+  def answer_author(_terminal), do: nil
 
   # Today's person-facing answer_outcome (contract rulings round 4, item 3).
   # The origin-only raw answer is never included.

@@ -197,6 +197,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "properties": {
         "state": { "enum": ["answered", "cleared", "expired", "superseded", "retracted"] },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
+        "answer_author": { "enum": ["person", "agent", "unknown"], "description": "Present on answered terminals on supporting Servers. Older stored answers and answers with no identifiable author read as unknown." },
         "answer": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
         "by_this_person": { "type": "boolean", "description": "Settled by any client of this person, not only this device" },
@@ -1387,6 +1388,7 @@ agents with existing data. Clients apply newer versions of each resource.
       "properties": {
         "state": { "enum": ["answered", "cleared", "expired", "superseded", "retracted"] },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
+        "answer_author": { "enum": ["person", "agent", "unknown"], "description": "Present on answered terminals on supporting Servers. Older stored answers and answers with no identifiable author read as unknown." },
         "answer": { "description": "The raw stored answer, including an explicit null. Present exactly when an answer value was stored." },
         "outcome": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
@@ -2437,6 +2439,14 @@ person Entry update. The authenticated origin and the turn's receiving
 session must match the recorded service for that exact Chat turn. A transport write,
 elapsed time or a pre-write Delivered record supplies no confirmation.
 
+An answered message carries `terminal.answer_author` on supporting Servers.
+It is `person` for an answer entered in the app or browser, `agent` for an
+agent-entered answer, or `unknown` for earlier stored answers and answers
+without an identifiable author, such as automatic defaults. This field
+describes who entered the answer and does not confer approval or permission.
+It appears beside the raw answer and outcome on message reads and message
+changes, including the Agent feed. Account-view reads expose the same field.
+
 A message read can carry a present-null raw answer. The matching outcome
 below identifies a structured result.
 
@@ -2454,6 +2464,7 @@ below identifies a structured result.
     "terminal": {
       "state": "answered",
       "at_ms": 1720000001000,
+      "answer_author": "person",
       "answer": null,
       "outcome": { "kind": "result", "value": null }
     }

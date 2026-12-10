@@ -336,7 +336,9 @@ loser under first/named receives the existing 409 already_answered with
 the effective `terminal` added to the error, including the actual speaker.
 The successful write returns the existing `{rev,item}` shape. Under first
 or named, effective terminal is the shared settlement and by_this_person is
-computed per viewer. Under everyone, keep one answer per subject in `shared.answers`. Each is
+computed per viewer. Answered terminals carry `answer_author` alongside the
+answer on both views. A person-entered shared answer is `person`. Earlier stored
+answers and automatic defaults are `unknown`. Under everyone, keep one answer per subject in `shared.answers`. Each is
 `{person_id:OpaqueId,terminal:PersonAnswerTerminal}` in person projections
 and `{person_id:OpaqueId,terminal:AgentAnswerTerminal}` in Agent projections. The terminal has
 viewer-relative by_this_person on the person side and raw answer plus outcome
