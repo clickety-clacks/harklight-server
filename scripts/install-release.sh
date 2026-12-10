@@ -164,54 +164,10 @@ process_uses_release() {
   [[ "$executable" == "$path"/erts-*/bin/beam.smp ]]
 }
 
-owner_api_ready() {
-  local path="$1"
-  (
-    set +e
-    set +u
-    set -a
-    if ! source "$state/server.env" >/dev/null 2>&1; then exit 1; fi
-    set +a
-    set -euo pipefail
-
-    local address name port person
-    address="${ATTENTION_SERVER_OWNER_BIND:-127.0.0.1}"
-    case "$address" in
-      0.0.0.0) address=127.0.0.1 ;;
-      ::) address=::1 ;;
-    esac
-    name="${ATTENTION_SERVER_JOIN_NAME:-}"
-    port="${ATTENTION_SERVER_OWNER_PORT:-}"
-    [[ -n "$name" && "$port" =~ ^[0-9]+$ ]] || exit 1
-    [[ -f "$state/tls/ca.pem" && -f "$state/owner/identity.pem" &&
-       -f "$state/owner/identity.key" && -f "$state/person-id" ]] || exit 1
-    person="$(< "$state/person-id")"
-    [[ -n "$person" ]] || exit 1
-
-    export ATTENTION_SERVER_ENABLE=0
-    "$path/bin/harklight" owner agent-list \
-      --connect "$address" \
-      --name "$name" \
-      --port "$port" \
-      --ca "$state/tls/ca.pem" \
-      --cert "$state/owner/identity.pem" \
-      --key "$state/owner/identity.key" \
-      --person "$person" >/dev/null 2>&1
-  )
-}
-
 package_process_ready() {
   local path="$1"
   systemctl --user is-active --quiet "$unit" &&
     process_uses_release "$path"
-}
-
-warn_unavailable_owner_route() {
-  local path="$1"
-  if ! owner_api_ready "$path"; then
-    printf 'Warning: the authenticated owner agent-list route is unavailable for %s; continuing with the other server functionality.\n' \
-      "${path##*/}" >&2
-  fi
 }
 
 service_condition() {
@@ -243,7 +199,6 @@ resume_previous() {
     systemctl --user stop "$unit" && service_is_stopped || return 1
     return 1
   fi
-  warn_unavailable_owner_route "$current_path"
   return 0
 }
 
@@ -333,8 +288,6 @@ rollback_failed_upgrade() {
     fi
     fail "upgrade failed: $cause; the pre-install mutable root and prior release $current_tag were restored, but the prior process did not become active; candidate writes since the backup were discarded by restoration; service is stopped"
   fi
-
-  warn_unavailable_owner_route "$current_path"
 
   fail "upgrade failed: $cause; restored the pre-install mutable root from the retained backup and selected prior release $current_tag, which is serving; candidate writes since the backup may have been lost; the candidate files remain unselected"
 }
@@ -468,7 +421,6 @@ if [[ -z "$backup_final" && "$current_tag" == "$HARKLIGHT_RELEASE_TAG" ]] &&
       sleep 1
     done
     ((ready == 1)) || fail "selected release process did not become active under the selected package; no install success was reported"
-    warn_unavailable_owner_route "$target"
     printf 'Harklight release tuple %s@%s source=%s archive_sha256=%s is already running; no restart performed.\n' \
       'clickety-clacks/harklight-server' "$HARKLIGHT_RELEASE_TAG" "$HARKLIGHT_SOURCE_COMMIT" "$HARKLIGHT_ARCHIVE_SHA256"
     exit 0
@@ -495,8 +447,6 @@ if [[ -z "$backup_final" && "$current_tag" == "$HARKLIGHT_RELEASE_TAG" ]] &&
   done
   ((ready == 1)) || fail "current release recovery process did not become active under the selected package; selected package and latest state were retained"
 
-  warn_unavailable_owner_route "$target"
-
   printf 'Harklight release tuple %s@%s source=%s archive_sha256=%s was restarted under the selected package.\n' \
     'clickety-clacks/harklight-server' "$HARKLIGHT_RELEASE_TAG" "$HARKLIGHT_SOURCE_COMMIT" "$HARKLIGHT_ARCHIVE_SHA256"
   exit 0
@@ -504,7 +454,6 @@ fi
 
 if ((switched)) && package_process_ready "$target"; then
   rm -f -- "$pending_backup"
-  warn_unavailable_owner_route "$target"
   printf 'Harklight release tuple %s@%s source=%s archive_sha256=%s resumed under the selected package.\n' \
     'clickety-clacks/harklight-server' "$HARKLIGHT_RELEASE_TAG" "$HARKLIGHT_SOURCE_COMMIT" "$HARKLIGHT_ARCHIVE_SHA256"
   printf 'State backup retained.\n'
@@ -605,7 +554,6 @@ if ((ready == 0)); then
 fi
 
 rm -f -- "$pending_backup"
-warn_unavailable_owner_route "$target"
 
 printf 'Harklight release tuple %s@%s source=%s archive_sha256=%s is running under the selected package.\n' \
   'clickety-clacks/harklight-server' "$HARKLIGHT_RELEASE_TAG" "$HARKLIGHT_SOURCE_COMMIT" "$HARKLIGHT_ARCHIVE_SHA256"

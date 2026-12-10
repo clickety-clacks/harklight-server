@@ -39,7 +39,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp call(relay, request), do: GenServer.call(relay, {:client_api, __MODULE__, request}, :infinity)
 
   @doc false
-  def bulk_seen(state, %{person: person, engine_key: actor}, item, revision, capability) do
+  def bulk_acknowledge(state, %{person: person, engine_key: actor}, item, revision, capability) do
     engine = state.store.engine
 
     with true <- capability.shared? and SharedCapability.readable?(state, person, capability),
@@ -49,7 +49,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
          false <- SharedReminders.bounced?(recipient),
          :eligible <- AttentionServer.ClientAPI.BulkSeen.eligible(record, revision) do
       if recipient.seen_revision == revision do
-        {:reply, :already_seen, state}
+        {:reply, :already_acknowledged, state}
       else
         mark_bulk_seen(state, record, recipient, person, actor, revision)
       end
@@ -86,7 +86,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     with {:ok, principal} <- Reads.client_principal(engine, who),
          true <- SharedCapability.readable?(state, principal.person, capability) || {:error, :unsupported},
-         {:ok, record, recipient} <- locate(engine, principal, direction, params.item_id),
+         {:ok, record, recipient} <- locate(engine, principal, direction, operation, params.item_id),
          true <- SharedCapability.visible?(record, capability) || {:error, :not_found},
          {:ok, actor} <- write_actor(principal, who),
          scope = wire_scope(principal, direction),
@@ -112,20 +112,26 @@ defmodule AttentionServer.ClientAPI.SharedChat do
     end
   end
 
-  defp locate(engine, %{kind: kind, person: person}, :person, item)
+  defp locate(engine, %{kind: kind, person: person}, :person, _operation, item)
        when kind in [:device, :browser],
        do: SharedMessages.recipient_message(engine, person, item)
 
-  defp locate(engine, %{kind: :device, person: person, key: actor}, :sender, item) do
-    with %{sender_person: ^person, sender_key: ^actor} = record <- engine.shared_messages[item],
-         true <- Engine.shared_sender_allowed?(engine, person, actor, record.sender_id) do
+  # A handoff receipt is accepted from any connection of the account, as for
+  # an ordinary conversation, while the sending connection is still current.
+  # Other sender writes go through the sending connection.
+  defp locate(engine, %{kind: :device, person: person, key: actor}, :sender, operation, item) do
+    with %{sender_person: ^person, sender_key: origin} = record <- engine.shared_messages[item],
+         true <-
+           origin == actor or
+             (operation in [:chat_receipt, :shared_answer_receipt] and
+                Engine.authorized_person(engine, origin) == {:ok, person}) do
       {:ok, record, nil}
     else
       _ -> {:error, :not_found}
     end
   end
 
-  defp locate(_engine, _principal, _direction, _item), do: {:error, :not_found}
+  defp locate(_engine, _principal, _direction, _operation, _item), do: {:error, :not_found}
 
   defp write_actor(%{kind: :browser, person: person}, %{session_id: session})
        when is_binary(session) and byte_size(session) > 0,
@@ -146,7 +152,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     result =
       with :ok <- room_authority(state.store.engine, chat, record, recipient),
-           :ok <- SharedMessages.replyable(record),
+           :ok <- SharedMessages.replyable(state.store.engine, record, chat.now),
            :ok <- SharedAttachments.validate_ids(body["file_ids"]),
            {:ok, prepared} <- SharedAttachments.prepare(state.store, {chat.person, chat.actor}, body["file_ids"], attrs) do
         {:ok, state.store.upload_dir, prepared}
@@ -325,7 +331,8 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     with {:ok, head} <- ChangeLog.head(store, chat.person),
          {:ok, rev} <- ChangeLog.rev(store, chat.person, ChangeLog.shared_entry_resource(id)) do
-      {:ok, %{"rev" => head, "entry" => SharedMessages.person_entry(recipient, chat.person, entry, rev)}}
+      via = SharedMessages.via(engine, engine.shared_messages[entry.shared_id])
+      {:ok, %{"rev" => head, "entry" => SharedMessages.person_entry(recipient, chat.person, entry, rev, via)}}
     end
   end
 
@@ -353,7 +360,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     with {:ok, head} <- AgentChangeLog.head(store, scope),
          {:ok, rev} <- AgentChangeLog.rev(store, scope, {:shared_entry, id}) do
-      body = %{"rev" => head, "entry" => SharedMessages.sender_entry(record, entry, rev)}
+      body = %{"rev" => head, "entry" => SharedMessages.sender_entry(engine, record, entry, rev)}
       {:ok, Map.merge(body, Map.get(chat, :outcome, %{}))}
     end
   end

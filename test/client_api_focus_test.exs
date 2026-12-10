@@ -296,7 +296,7 @@ defmodule AttentionServer.ClientAPIFocusTest do
              Writes.focus(relay, "reader", %{"screen" => "inbox", "ttl_s" => 120})
 
     refute Map.has_key?(body, "show")
-    assert {:ok, %{"item" => %{"seen" => false}}} = Reads.item(relay, "reader", item)
+    assert {:ok, %{"item" => %{"acknowledged" => false}}} = Reads.item(relay, "reader", item)
 
     # Only the latest show is held, and it survives the device leaving the list.
     assert %{"state" => "held"} = show(relay, item, "message")

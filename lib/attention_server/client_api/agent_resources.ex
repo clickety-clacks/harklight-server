@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.AgentResources do
   @moduledoc "Shared agent snapshot and change-feed projections."
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Conversation, Engine, RouteBIndex}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, ChatWindow, Conversation, Engine, RouteBIndex}
   alias AttentionServer.ClientAPI.{Projection, Resources}
 
   alias AttentionServer.Repository.AgentItems
@@ -17,13 +17,14 @@ defmodule AttentionServer.ClientAPI.AgentResources do
          request_revision = Map.get(record, :revision, 1),
          {:ok, current} <- revision(state, key, request_revision) do
       Projection.run({:item, Resources.item_id(record)}, fn ->
-        {:ok, project_message(engine, scope, key, record, rev, current, Resources.seen?(engine, key, record))}
+        message = project_message(engine, scope, key, record, rev, current, Resources.acknowledged?(engine, key, record))
+        {:ok, AttentionServer.ProgressReminders.put_fields(message, record)}
       end)
     end
   end
 
   @doc false
-  def project_message(engine, {person, agent} = scope, {person, sender, id} = key, record, rev, current, seen) do
+  def project_message(engine, {person, agent} = scope, {person, sender, id} = key, record, rev, current, acknowledged) do
     %{
       "item_id" => Resources.item_id(record),
       "rev" => rev,
@@ -31,7 +32,8 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       "revision" => Map.get(record, :revision, 1),
       "message" => current["message"],
       "files" => current["files"],
-      "seen" => seen
+      "acknowledged" => acknowledged,
+      "chat" => ChatWindow.sent_chat(ChatWindow.record_closes_at(record), false, ChatWindow.now())
     }
     |> put("session", Map.get(record, :session_handle))
     |> put("created_at_ms", Map.get(record, :accepted_at))
@@ -40,6 +42,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
     |> put("availability", availability(engine, person, agent, record))
     |> put("advisories", advisories(engine, scope, key))
     |> put("result", Resources.origin_result(record))
+    |> put("via", AttentionServer.Via.origin(engine, record.origin))
   end
 
   def revision(state, key, n) do
@@ -161,10 +164,11 @@ defmodule AttentionServer.ClientAPI.AgentResources do
   end
 
   @doc false
-  def project_entry(raw, engine, scope, rev, at) do
+  def project_entry(raw, engine, scope, rev, at, record \\ nil) do
     raw
     |> enrich_delivery(engine, scope)
     |> Resources.put_at(at)
+    |> put_chat_window(engine, scope, record)
     |> Resources.stamp(rev)
     |> then(&Resources.render(:entry, &1, nil))
   end
@@ -181,12 +185,34 @@ defmodule AttentionServer.ClientAPI.AgentResources do
 
   defp enrich_delivery(raw, _engine, _scope), do: raw
 
+  # A person Chat entry written after the item closed tells the agent how long
+  # Chat stays open.
+  defp put_chat_window(%{"author" => "person", "kind" => "reply"} = entry, engine, {person, _}, record) do
+    record =
+      record ||
+        case engine.conversation_events[{person, entry["position"]}] do
+          %{key: key} -> Map.get(engine.messages, key)
+          _ -> nil
+        end
+
+    with %{terminal: %{at: terminal_at}} <- record,
+         %{} = window <- ChatWindow.entry_window(terminal_at, entry["at_ms"]) do
+      Map.put(entry, "chat_window", window)
+    else
+      _ -> entry
+    end
+  end
+
+  defp put_chat_window(entry, _engine, _scope, _record), do: entry
+
   defp terminal(_engine, _scope, %{terminal: nil}), do: nil
 
   defp terminal(engine, {person, _agent} = scope, %{terminal: terminal} = record) do
     base =
       %{"state" => terminal.state, "at_ms" => terminal.at}
       |> put("outcome", Resources.answer_outcome(record, terminal))
+      |> put("answer_author", Resources.answer_author(terminal))
+      |> put("selections", Map.get(terminal, "selections"))
       |> put("retracted_by", Conversation.retracted_by(person, terminal))
 
     base =

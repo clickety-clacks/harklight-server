@@ -1,14 +1,12 @@
 defmodule AttentionServer.AgentServiceTest do
-  # Registered agents read and answer over client API v2 on the device port;
-  # owners register, scope and revoke them over owner TLS. The protocol 0.1
-  # agent listeners these cases first exercised are retired.
+  # Legacy owner-registered agent operations are removed; account search and
+  # answers run on /v2 for enrolled devices and browsers.
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
   alias AttentionServer.{
     DeviceIdentity,
-    HeadlessAgent,
     HeadlessTLS,
     JSON,
     Relay,
@@ -23,7 +21,6 @@ defmodule AttentionServer.AgentServiceTest do
     certs = TLSFixtures.create!()
     TLSFixtures.make_self_signed_client!(certs, "b2")
     TLSFixtures.make_self_signed_client!(certs, "agent")
-    TLSFixtures.make_self_signed_client!(certs, "other-agent")
     on_exit(fn -> File.rm_rf!(certs) end)
     %{certs: certs}
   end
@@ -37,339 +34,61 @@ defmodule AttentionServer.AgentServiceTest do
     %{certs: certs, path: path, server: server, relay: Server.relay(server)}
   end
 
-  test "an agent answer on /v2 settles the person's waiting item for its devices", ctx do
-    {person, device_key} = person_with_device(ctx)
-    assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "waiting", "request")
-    agent_key = register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
-    assert {:ok, ^person, @agent_id, 1} = Relay.agent_identity(ctx.relay, agent_key)
+  test "owner TLS rejects retired registered-agent frames", ctx do
+    {person, _device_key} = person_with_device(ctx)
+    {:ok, agent_key} = DeviceIdentity.from_certificate(der(ctx, "agent"))
 
-    assert {:ok, 200, %{"rev" => rev, "counts" => %{"unresolved" => 1}}} =
-             get(ctx, "a2", "/v2/inbox")
-
-    id = item_id(ctx, "agent", "app:test", "waiting")
-
-    assert {:ok, 200, %{"item" => %{"terminal" => %{"state" => "answered"}}}} =
-             answer(ctx, "agent", id, %{"request_revision" => 1, "comment" => "done"}, key(1))
-
-    assert {:ok, 200, %{"counts" => %{"unresolved" => 0}}} = get(ctx, "a2", "/v2/inbox")
-    assert {:ok, 200, %{"changes" => changes}} = get(ctx, "a2", "/v2/changes?after=#{rev}")
-
-    assert [%{"item_id" => ^id, "terminal" => terminal}] =
-             for(%{"kind" => "item", "data" => item} <- changes, do: item)
-
-    assert %{"state" => "answered", "answer" => %{"kind" => "reply", "text" => "done"}} =
-             terminal
+    for frame <- [
+          %{
+            "type" => "agent_register",
+            "agent_id" => @agent_id,
+            "key_fingerprint" => agent_key
+          },
+          %{
+            "type" => "agent_grants_replace",
+            "key_fingerprint" => agent_key,
+            "expected_revision" => 1,
+            "read_grants" => [],
+            "respond_grants" => []
+          },
+          %{"type" => "agent_revoke", "key_fingerprint" => agent_key},
+          %{"type" => "agent_list"}
+        ] do
+      assert %{"error" => "invalid_request"} = owner_request(ctx, "a1", person, frame)
+    end
   end
 
-  test "registered agents read only their own person while answers stay scoped and durable",
-       ctx do
+  test "a historical registered-agent row survives restart but cannot authenticate on /v2", ctx do
     {person, device_key} = person_with_device(ctx)
-    {:ok, other} = Relay.operator_bootstrap(ctx.relay, der(ctx, "b1"))
-    {:ok, b_device} = Relay.setup_device_certificate(ctx.relay, other, der(ctx, "b2"))
-
-    for sender <- ~w(app:test app:private app:sub/x),
-        do: assert(:ok = Relay.setup_sender(ctx.relay, device_key, sender))
-
-    assert :ok = Relay.setup_sender(ctx.relay, b_device, "app:test")
-    assert %{"seq" => 1} = forward(ctx.relay, device_key, "app:test", "one", "printer jam")
-    assert %{"seq" => 2} = forward(ctx.relay, device_key, "app:private", "hidden", "secret")
-    assert %{"seq" => 3} = forward(ctx.relay, device_key, "app:sub/x", "three", "other")
-    assert %{"seq" => 1} = forward(ctx.relay, b_device, "app:test", "one", "B printer jam")
-
     {:ok, agent_key} = DeviceIdentity.from_certificate(der(ctx, "agent"))
-    {:ok, owner_key} = DeviceIdentity.from_certificate(der(ctx, "a1"))
+    assert :ok = Relay.setup_agent_fixture(ctx.relay, person, @agent_id, agent_key, ["app:test"])
+    assert %{"type" => "ok", "seq" => seq} = forward(ctx.relay, device_key, "app:test", "hist", "old")
+
+    assert {:ok, _} =
+             Relay.fixture_agent_answer(ctx.relay, agent_key, %{
+               "type" => "answer",
+               "op_id" => unique_op(),
+               "sender_id" => "app:test",
+               "message_id" => "hist",
+               "acceptance_seq" => seq,
+               "answer" => "historical answer"
+             })
+
     assert {:error, _} = quietly(fn -> get(ctx, "agent", "/v2/search") end)
-
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => agent_key
-             })
-
-    assert %{
-             "ok" => true,
-             "agents" => [%{"read_grants" => [], "respond_grants" => [], "grant_revision" => 1}]
-           } = owner_request(ctx, "a1", person, %{"type" => "agent_list"})
-
-    # Empty grants read every sender of the agent's own person, never another's.
-    assert {:ok, 200, %{"items" => items}} = get(ctx, "agent", "/v2/search")
-
-    assert Enum.map(items, &{&1["sender"], &1["message"]["message_id"]}) == [
-             {"app:sub/x", "three"},
-             {"app:private", "hidden"},
-             {"app:test", "one"}
-           ]
-
-    one = item_id(ctx, "agent", "app:test", "one")
-
-    assert {:ok, 200, %{"item" => %{"message" => %{"unknown" => %{"text" => "printer jam"}}}}} =
-             get(ctx, "agent", "/v2/items/" <> one)
-
-    assert %{"error" => "not_found"} =
-             owner_request(ctx, "b1", other, %{
-               "type" => "agent_grants_replace",
-               "key_fingerprint" => agent_key,
-               "expected_revision" => 1,
-               "read_grants" => ["app:private"],
-               "respond_grants" => ["app:private"]
-             })
-
-    replace_grants(ctx, person, agent_key, 1, ["app:test", "app:sub/"], [])
-    body = %{"request_revision" => 1}
-
-    assert {:ok, 403, %{"error" => "forbidden"}} = answer(ctx, "agent", one, body, key(1))
-
-    replace_grants(ctx, person, agent_key, 2, ["app:test"], ["app:test"])
-
-    assert %{"error" => "not_found"} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_grants_replace",
-               "key_fingerprint" => agent_key,
-               "expected_revision" => 2,
-               "read_grants" => ["app:private"],
-               "respond_grants" => ["app:private"]
-             })
-
-    assert %{grant_revision: 3, grant_history: history} =
-             :sys.get_state(ctx.relay).store.engine.agents[agent_key]
-
-    assert Enum.map(history, &{&1.revision, &1.action, &1.actor}) == [
-             {1, "register", owner_key},
-             {2, "replace", owner_key},
-             {3, "replace", owner_key}
-           ]
-
-    assert {:ok, 200, %{"item" => %{"terminal" => answered}}, false} =
-             answer_with_replay(ctx, "agent", one, body, key(2))
-
-    assert %{"state" => "answered", "answer" => %{"kind" => "no_comment"}} = answered
-    assert {:ok, 200, _, true} = answer_with_replay(ctx, "agent", one, body, key(2))
-
-    assert {:ok, 409, %{"error" => "already_answered"}} =
-             answer(ctx, "agent", one, %{"request_revision" => 1, "comment" => "late"}, key(3))
 
     server = restart(ctx)
     restarted = %{ctx | server: server, relay: Server.relay(server)}
+    assert {:error, _} = quietly(fn -> get(restarted, "agent", "/v2/search") end)
 
-    assert %{grant_revision: 3, grant_history: ^history} =
-             :sys.get_state(restarted.relay).store.engine.agents[agent_key]
+    assert {:ok, 200, %{"items" => [item]}} =
+             get(restarted, "a2", "/v2/search?sender=app:test&message_id=hist")
 
-    assert {:ok, 200, %{"item" => %{"terminal" => ^answered}}, true} =
-             answer_with_replay(restarted, "agent", one, body, key(2))
-
-    assert {:ok, 200, %{"item" => %{"terminal" => ^answered}}} =
-             get(restarted, "agent", "/v2/items/" <> one)
-  end
-
-  test "agent admission refuses device keys, expired certificates and revoked keys", ctx do
-    {person, device_key} = person_with_device(ctx)
-    assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "secret", "private")
-
-    assert %{"error" => "not_found"} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => device_key
-             })
-
-    agent_key = register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
-    assert {:error, :forbidden} = Relay.acknowledged_cursor(ctx.relay, agent_key)
-    {:ok, expired_key} = DeviceIdentity.from_certificate(der(ctx, "expired"))
-
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_register",
-               "agent_id" => "00000000-0000-4000-8000-0000000000a2",
-               "key_fingerprint" => expired_key
-             })
-
-    assert {:error, _} = quietly(fn -> get(ctx, "expired", "/v2/search") end)
-    id = item_id(ctx, "agent", "app:test", "secret")
-    assert {:ok, conn} = connect(ctx, "agent")
-    assert {:ok, conn, %{status: 200}} = request(conn, "GET", "/v2/items/" <> id)
-
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_revoke",
-               "key_fingerprint" => agent_key
-             })
-
-    # The already-open connection gets no content and cannot answer: the next
-    # request is refused and the server may then close the connection.
-    assert {:ok, conn, %{status: 401}} = request(conn, "GET", "/v2/items/" <> id)
-
-    late =
-      request(
-        conn,
-        "POST",
-        "/v2/items/" <> id <> "/answer",
-        [{"idempotency-key", key(1)}],
-        JSON.encode!(%{"request_revision" => 1})
-      )
-
-    assert match?({:ok, _, %{status: 401}}, late) or match?({:error, _, _}, late)
-
-    assert {:ok, 200, %{"item" => %{"terminal" => nil}}} = get(ctx, "a2", "/v2/items/" <> id)
-    assert {:error, _} = quietly(fn -> get(ctx, "agent", "/v2/search") end)
-  end
-
-  test "headless self-signed service key is usable only after exact owner registration",
-       ctx do
-    {person, device_key} = person_with_device(ctx)
-    assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "question", "text")
-    directory = Path.join(Path.dirname(ctx.path), "service-key")
-    assert {:ok, fingerprint} = HeadlessAgent.create_identity(directory)
-    assert byte_size(fingerprint) == 64
-    assert {:error, :existing_identity} = HeadlessAgent.create_identity(directory)
-    assert {:ok, stat} = File.stat(Path.join(directory, "identity.key"))
-    assert Bitwise.band(stat.mode, 0o777) == 0o600
-    identity = {Path.join(directory, "identity.pem"), Path.join(directory, "identity.key")}
-
-    assert {:error, _} =
-             quietly(fn -> HeadlessTLS.v2_get(endpoint(ctx), identity, "/v2/search") end)
-
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => fingerprint
-             })
-
-    assert {:ok, 200, %{"items" => [%{"item_id" => id}]}} =
-             HeadlessTLS.v2_get(endpoint(ctx), identity, "/v2/search")
-
-    assert {:ok, 403, _headers, %{"error" => "forbidden"}} =
-             HeadlessTLS.v2_request(
-               endpoint(ctx),
-               identity,
-               "POST",
-               "/v2/items/" <> id <> "/answer",
-               [{"content-type", "application/json"}, {"idempotency-key", key(1)}],
-               JSON.encode!(%{"request_revision" => 1})
-             )
-  end
-
-  test "a concurrent device close and agent answer commit one terminal winner", ctx do
-    {person, device_key} = person_with_device(ctx)
-    assert %{"seq" => 1} = forward(ctx.relay, device_key, "app:test", "race", "race content")
-    register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
-    id = item_id(ctx, "agent", "app:test", "race")
-    parent = self()
-
-    answer_task =
-      Task.async(fn ->
-        send(parent, :answer_ready)
-
-        receive do
-          :go -> answer(ctx, "agent", id, %{"request_revision" => 1}, key(1))
-        end
-      end)
-
-    close_task =
-      Task.async(fn ->
-        send(parent, :close_ready)
-
-        receive do
-          :go ->
-            device_request(ctx.relay, device_key, %{
-              "v" => 1,
-              "type" => "lifecycle",
-              "op_id" => unique_op(),
-              "sender_id" => "app:test",
-              "message_id" => "race",
-              "state" => "cleared",
-              "at" => 1
-            })
-        end
-      end)
-
-    assert_receive :answer_ready
-    assert_receive :close_ready
-    send(answer_task.pid, :go)
-    send(close_task.pid, :go)
-    answer_result = Task.await(answer_task, 10_000)
-    close_result = Task.await(close_task, 10_000)
-
-    answered? = match?({:ok, 200, _}, answer_result)
-    closed? = match?(%{"type" => "ok", "seq" => 2}, close_result)
-    assert answered? != closed?
-
-    if answered?,
-      do: assert(%{"reason" => "closed"} = close_result),
-      else: assert({:ok, 409, %{"error" => "already_" <> _}} = answer_result)
-
-    assert {:ok, 200, %{"item" => %{"terminal" => %{"state" => state}}}} =
-             get(ctx, "agent", "/v2/items/" <> id)
-
-    assert state in ["answered", "cleared"]
-    assert :sys.get_state(ctx.relay).store.engine.persons[person] == 2
-  end
-
-  test "headless owner CLI requires explicit exact-key registration and scoped replacement",
-       ctx do
-    %{certs: certs, relay: relay, path: path} = ctx
-    {:ok, person} = Relay.operator_bootstrap(relay, TLSFixtures.certificate_der!(certs, "a1"))
-    directory = Path.join(Path.dirname(path), "cli-agent")
-    assert {:ok, fingerprint} = HeadlessAgent.create_identity(directory)
-    previous = Mix.shell()
-    Mix.shell(Mix.Shell.Process)
-    on_exit(fn -> Mix.shell(previous) end)
-
-    common = [
-      "--connect",
-      "127.0.0.1",
-      "--name",
-      "relay.test",
-      "--port",
-      Integer.to_string(Server.owner_port(ctx.server)),
-      "--ca",
-      Path.join(certs, "ca.pem"),
-      "--cert",
-      Path.join(certs, "a1.pem"),
-      "--key",
-      Path.join(certs, "a1.key"),
-      "--person",
-      person
-    ]
-
-    register =
-      ["agent-register" | common] ++
-        ["--agent-id", @agent_id, "--agent-cert", Path.join(directory, "identity.pem")]
-
-    send(self(), {:mix_shell_input, :prompt, "CANCEL"})
-    assert_raise Mix.Error, fn -> Mix.Tasks.Attention.Owner.run(register) end
-    assert {:error, :forbidden} = Relay.agent_identity(relay, fingerprint)
-    send(self(), {:mix_shell_input, :prompt, "ENROLL"})
-    assert :ok = Mix.Tasks.Attention.Owner.run(register)
-    assert {:ok, ^person, @agent_id, 1} = Relay.agent_identity(relay, fingerprint)
-
-    replace =
-      ["agent-grants-replace" | common] ++
-        [
-          "--agent-key",
-          fingerprint,
-          "--revision",
-          "1",
-          "--read",
-          "app:ops/",
-          "--respond",
-          "app:ops/questions"
-        ]
-
-    send(self(), {:mix_shell_input, :prompt, "REPLACE"})
-    assert :ok = Mix.Tasks.Attention.Owner.run(replace)
-
-    assert %{grant_revision: 2, read_grants: read, respond_grants: respond} =
-             :sys.get_state(relay).store.engine.agents[fingerprint]
-
-    assert MapSet.member?(read, "app:ops/")
-    assert MapSet.member?(respond, "app:ops/questions")
+    assert %{"state" => "answered", "answer" => %{"text" => "historical answer"}} = item["terminal"]
   end
 
   test "literal search visits JSON string values but not nested decimal or integer tokens",
        ctx do
-    {person, device_key} = person_with_device(ctx)
+    {_person, device_key} = person_with_device(ctx)
     decimal = %JSON.DecimalToken{raw: "0.123456789012345678901234567890"}
     large = 9_007_199_254_740_993
 
@@ -380,91 +99,27 @@ defmodule AttentionServer.AgentServiceTest do
       assert %{"type" => "ok"} = forward_message(ctx.relay, device_key, message(id, nested))
     end
 
-    register_agent(ctx, person, "agent", ["app:test"], [])
-
     assert {:ok, 200, %{"items" => [%{"message" => %{"message_id" => "string"}}]}} =
-             get(ctx, "agent", "/v2/search?q=" <> decimal.raw)
+             get(ctx, "a2", "/v2/search?q=" <> decimal.raw)
 
     assert {:ok, 200, %{"items" => []}} =
-             get(ctx, "agent", "/v2/search?q=" <> Integer.to_string(large))
-  end
-
-  test "the same agent UUID belongs independently to two people across restart", ctx do
-    {person_a, device_a} = person_with_device(ctx)
-    {:ok, person_b} = Relay.operator_bootstrap(ctx.relay, der(ctx, "b1"))
-    {:ok, device_b} = Relay.setup_device_certificate(ctx.relay, person_b, der(ctx, "b2"))
-    {:ok, key_a} = DeviceIdentity.from_certificate(der(ctx, "agent"))
-    {:ok, key_b} = DeviceIdentity.from_certificate(der(ctx, "other-agent"))
-    assert :ok = Relay.setup_sender(ctx.relay, device_b, "app:test")
-    assert %{"type" => "ok"} = forward(ctx.relay, device_a, "app:test", "shared", "A only")
-    assert %{"type" => "ok"} = forward(ctx.relay, device_b, "app:test", "shared", "B only")
-
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person_a, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => key_a
-             })
-
-    # A registered key remains globally exclusive even when B uses the same UUID.
-    assert %{"error" => "not_found"} =
-             owner_request(ctx, "b1", person_b, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => key_a
-             })
-
-    assert %{"ok" => true} =
-             owner_request(ctx, "b1", person_b, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => key_b
-             })
-
-    {:ok, unused_key} = DeviceIdentity.from_certificate(der(ctx, "expired"))
-
-    assert %{"error" => "not_found"} =
-             owner_request(ctx, "a1", person_a, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => unused_key
-             })
-
-    for {owner_name, person, key} <- [{"a1", person_a, key_a}, {"b1", person_b, key_b}] do
-      assert %{"ok" => true, "agents" => [%{"agent_id" => @agent_id, "key_fingerprint" => ^key}]} =
-               owner_request(ctx, owner_name, person, %{"type" => "agent_list"})
-    end
-
-    replace_grants(ctx, person_a, key_a, 1, ["app:test"], [])
-    assert only_text(ctx, "agent") == "A only"
-    assert only_text(ctx, "other-agent") == "B only"
-
-    server = restart(ctx)
-    restarted = %{ctx | server: server, relay: Server.relay(server)}
-    assert {:ok, ^person_a, @agent_id, 1} = Relay.agent_identity(restarted.relay, key_a)
-    assert {:ok, ^person_b, @agent_id, 1} = Relay.agent_identity(restarted.relay, key_b)
-    assert only_text(restarted, "agent") == "A only"
-    assert only_text(restarted, "other-agent") == "B only"
-
-    assert %{"agents" => [%{"key_fingerprint" => ^key_b}]} =
-             owner_request(restarted, "b1", person_b, %{"type" => "agent_list"})
+             get(ctx, "a2", "/v2/search?q=" <> Integer.to_string(large))
   end
 
   test "a search page continues across restart while its item's state advances and the message stays exact",
        ctx do
-    {person, device_key} = person_with_device(ctx)
+    {_person, device_key} = person_with_device(ctx)
     decimal = %JSON.DecimalToken{raw: "0.123456789012345678901234567890"}
     original = message("first", [%{"amount" => decimal, "integer" => 9_007_199_254_740_993}])
     assert %{"seq" => 1} = forward_message(ctx.relay, device_key, original)
     assert %{"seq" => 2} = forward(ctx.relay, device_key, "app:test", "second", "later")
-    register_agent(ctx, person, "agent", ["app:test"], [])
 
     assert {:ok, 200, %{"items" => [%{"message" => %{"message_id" => "second"}}]} = first} =
-             get(ctx, "agent", "/v2/search?limit=1")
+             get(ctx, "a2", "/v2/search?limit=1")
 
     page = first["next_page"]
     assert is_binary(page) and not String.contains?(page, "app:test")
-    id = item_id(ctx, "agent", "app:test", "first")
+    id = item_id(ctx, "a2", "app:test", "first")
 
     assert {:ok, 200, _} =
              answer(ctx, "a2", id, %{"request_revision" => 1, "comment" => "settled"}, key(1))
@@ -473,7 +128,7 @@ defmodule AttentionServer.AgentServiceTest do
     restarted = %{ctx | server: server, relay: Server.relay(server)}
 
     assert {:ok, 200, %{"items" => [item]} = next} =
-             get(restarted, "agent", "/v2/search?limit=1&page=" <> page)
+             get(restarted, "a2", "/v2/search?limit=1&page=" <> page)
 
     refute Map.has_key?(next, "next_page")
     assert item["item_id"] == id
@@ -481,9 +136,9 @@ defmodule AttentionServer.AgentServiceTest do
     assert item["message"] == original
   end
 
-  test "agent pages and detail preserve the immutable message beside current retracted state",
+  test "search pages and detail preserve the immutable message beside current retracted state",
        ctx do
-    {person, device_key} = person_with_device(ctx)
+    {_person, device_key} = person_with_device(ctx)
 
     original = %{
       "sender_id" => "app:test",
@@ -503,10 +158,9 @@ defmodule AttentionServer.AgentServiceTest do
              })
 
     assert %{"seq" => 2} = forward(ctx.relay, device_key, "app:test", "later", "later")
-    register_agent(ctx, person, "agent", ["app:test"], [])
 
     assert {:ok, 200, %{"items" => [%{"message" => %{"message_id" => "later"}}]} = first} =
-             get(ctx, "agent", "/v2/search?limit=1")
+             get(ctx, "a2", "/v2/search?limit=1")
 
     assert %{"type" => "ok", "state" => "retracted"} =
              device_request(ctx.relay, device_key, %{
@@ -518,13 +172,13 @@ defmodule AttentionServer.AgentServiceTest do
              })
 
     assert {:ok, 200, %{"items" => [page_item]}} =
-             get(ctx, "agent", "/v2/search?limit=1&page=" <> first["next_page"])
+             get(ctx, "a2", "/v2/search?limit=1&page=" <> first["next_page"])
 
     assert %{"state" => "retracted"} = page_item["terminal"]
     assert page_item["message"] == original
 
     assert {:ok, 200, %{"item" => detail}} =
-             get(ctx, "agent", "/v2/items/" <> page_item["item_id"])
+             get(ctx, "a2", "/v2/items/" <> page_item["item_id"])
 
     assert detail["message"] == original
     assert detail["terminal"] == page_item["terminal"]
@@ -532,34 +186,32 @@ defmodule AttentionServer.AgentServiceTest do
 
   test "non-object answer bodies are refused without restarting Relay or changing the item",
        ctx do
-    {person, device_key} = person_with_device(ctx)
+    {_person, device_key} = person_with_device(ctx)
     assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "kept", "open")
-    register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
-    id = item_id(ctx, "agent", "app:test", "kept")
+    id = item_id(ctx, "a2", "app:test", "kept")
     relay = ctx.relay
     version = :sys.get_state(relay).store.version
 
     for {body, n} <- Enum.with_index(~w(1.25 1.25e7 [] 1 "value" null false), 1) do
       assert {:ok, 400, %{"error" => "invalid_field"}} =
-               raw_answer(ctx, "agent", id, body, key(n))
+               raw_answer(ctx, "a2", id, body, key(n))
     end
 
     assert Server.relay(ctx.server) == relay
     assert Process.alive?(relay)
     assert :sys.get_state(relay).store.version == version
-    assert {:ok, 200, %{"item" => %{"terminal" => nil}}} = get(ctx, "agent", "/v2/items/" <> id)
+    assert {:ok, 200, %{"item" => %{"terminal" => nil}}} = get(ctx, "a2", "/v2/items/" <> id)
   end
 
   test "an answer whose reply is never read commits once and replays on retry", ctx do
     {person, device_key} = person_with_device(ctx)
     assert %{"type" => "ok"} = forward(ctx.relay, device_key, "app:test", "lost", "question")
-    register_agent(ctx, person, "agent", ["app:test"], ["app:test"])
-    id = item_id(ctx, "agent", "app:test", "lost")
+    id = item_id(ctx, "a2", "app:test", "lost")
     fields = %{"request_revision" => 1, "comment" => "sent once"}
     body = JSON.encode!(fields)
 
     {:ok, socket} =
-      HeadlessTLS.connect(endpoint(ctx), {cert(ctx, "agent"), private(ctx, "agent")})
+      HeadlessTLS.connect(endpoint(ctx), {cert(ctx, "a2"), private(ctx, "a2")})
 
     :ok =
       :ssl.send(socket, [
@@ -574,7 +226,7 @@ defmodule AttentionServer.AgentServiceTest do
     assert %{"state" => "answered", "answer" => %{"text" => "sent once"}} = terminal
 
     assert {:ok, 200, %{"item" => %{"terminal" => ^terminal}}, true} =
-             answer_with_replay(ctx, "agent", id, fields, key(1))
+             answer_with_replay(ctx, "a2", id, fields, key(1))
 
     assert :sys.get_state(ctx.relay).store.engine.persons[person] == 2
   end
@@ -591,6 +243,7 @@ defmodule AttentionServer.AgentServiceTest do
         port: 0,
         owner_port: 0,
         enrollment_enabled: false,
+        agent_fixture_mode: true,
         relay_name: :"agent_service_#{System.unique_integer([:positive])}"
       )
 
@@ -609,31 +262,6 @@ defmodule AttentionServer.AgentServiceTest do
     {:ok, device_key} = Relay.setup_device_certificate(ctx.relay, person, der(ctx, "a2"))
     assert :ok = Relay.setup_sender(ctx.relay, device_key, "app:test")
     {person, device_key}
-  end
-
-  defp register_agent(ctx, person, name, read, respond) do
-    {:ok, agent_key} = DeviceIdentity.from_certificate(der(ctx, name))
-
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_register",
-               "agent_id" => @agent_id,
-               "key_fingerprint" => agent_key
-             })
-
-    if read != [] or respond != [], do: replace_grants(ctx, person, agent_key, 1, read, respond)
-    agent_key
-  end
-
-  defp replace_grants(ctx, person, agent_key, revision, read, respond) do
-    assert %{"ok" => true} =
-             owner_request(ctx, "a1", person, %{
-               "type" => "agent_grants_replace",
-               "key_fingerprint" => agent_key,
-               "expected_revision" => revision,
-               "read_grants" => read,
-               "respond_grants" => respond
-             })
   end
 
   defp owner_request(ctx, identity, person, fields) do
@@ -734,13 +362,6 @@ defmodule AttentionServer.AgentServiceTest do
     id
   end
 
-  defp only_text(ctx, name) do
-    assert {:ok, 200, %{"items" => [%{"message" => %{"unknown" => %{"text" => text}}}]}} =
-             get(ctx, name, "/v2/search")
-
-    text
-  end
-
   defp await_terminal(_ctx, _id, 0), do: flunk("the unread answer was not committed")
 
   defp await_terminal(ctx, id, attempts) do
@@ -751,48 +372,6 @@ defmodule AttentionServer.AgentServiceTest do
       _ ->
         Process.sleep(20)
         await_terminal(ctx, id, attempts - 1)
-    end
-  end
-
-  defp connect(ctx, name) do
-    {certificate, key} = identity(ctx, name)
-
-    Mint.HTTP.connect(:https, "127.0.0.1", Server.port(ctx.server),
-      hostname: "relay.test",
-      protocols: [:http1],
-      mode: :passive,
-      transport_opts: [
-        versions: [:"tlsv1.3"],
-        cacertfile: Path.join(ctx.certs, "ca.pem"),
-        certfile: certificate,
-        keyfile: key,
-        server_name_indication: ~c"relay.test",
-        timeout: 5_000
-      ]
-    )
-  end
-
-  defp request(conn, method, path, headers \\ [], body \\ nil) do
-    case Mint.HTTP.request(conn, method, path, headers, body) do
-      {:ok, conn, ref} -> collect(conn, ref, %{})
-      {:error, conn, reason} -> {:error, conn, reason}
-    end
-  end
-
-  defp collect(conn, ref, acc) do
-    case Mint.HTTP.recv(conn, 0, 5_000) do
-      {:ok, conn, responses} ->
-        acc =
-          Enum.reduce(responses, acc, fn
-            {:status, ^ref, status}, acc -> Map.put(acc, :status, status)
-            {:done, ^ref}, acc -> Map.put(acc, :done, true)
-            _other, acc -> acc
-          end)
-
-        if acc[:done], do: {:ok, conn, acc}, else: collect(conn, ref, acc)
-
-      {:error, conn, reason, _responses} ->
-        {:error, conn, reason}
     end
   end
 

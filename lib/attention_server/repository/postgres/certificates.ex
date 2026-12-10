@@ -6,6 +6,7 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
 
   @scope_sql """
   SELECT principal.person_id, principal.kind, auth.body, roster.body,
+         principal.attributes,
          EXISTS (
            SELECT 1 FROM harklight.sender_grants WHERE principal_key = principal.key
          ),
@@ -21,31 +22,49 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   WHERE principal.key = $1 AND NOT principal.revoked
   """
 
-  def resolve(key, mode) when mode in [:self_hosted, :saas],
-    do: resolve_scope(key, mode, @scope_sql)
+  def resolve(key, mode), do: resolve(key, mode, false)
 
-  def lock_device(%{kind: :device, person: person, key: key}, mode)
+  def resolve(key, mode, diagnostic?) when mode in [:self_hosted, :saas] do
+    with {:ok, person, kind, _receipt_lane} <- resolve_scope(key, mode, @scope_sql, diagnostic?),
+         do: {:ok, person, kind}
+  end
+
+  def lock_device(principal, mode) do
+    with {:ok, _receipt_lane} <- lock_recipient_device(principal, mode), do: :ok
+  end
+
+  # FORMAT32 uses retained original-response receipts for eligible
+  # migration devices. Read the lane with the same authority check.
+  def lock_recipient_device(%{kind: :device, person: person, key: key}, mode)
       when mode in [:self_hosted, :saas] do
     case resolve_scope(key, mode, @scope_sql <> " FOR SHARE OF principal") do
-      {:ok, ^person, :device} -> :ok
+      {:ok, ^person, :device, receipt_lane} -> {:ok, receipt_lane}
       {:error, _} = error -> error
       _ -> {:error, :unauthorized}
     end
   end
 
-  defp resolve_scope(key, mode, sql) do
+  defp resolve_scope(key, mode, sql, diagnostic? \\ false) do
     case Transaction.query(sql, [key, Attributes.key(1), Attributes.key(key)]) do
-      {:ok, %{rows: [[person, "agent" | _]]}} ->
-        {:ok, person, :agent}
-
-      {:ok, %{rows: [[person, "device", auth, roster, sender?, native?]]}} ->
-        device(key, person, mode, auth, roster, sender?, native?)
+      {:ok, %{rows: [[person, "device", auth, roster, attributes, granted?, native?]]}} ->
+        device(key, person, mode, auth, roster, agent_connection?(attributes, granted?), native?, diagnostic?)
 
       {:ok, _} ->
         {:error, :unauthorized}
 
       {:error, _} ->
         {:error, :storage_unavailable}
+    end
+  end
+
+  # The device was approved as an agent connection. Devices imported before
+  # the explicit marker existed are recognized by the sender grants that
+  # used to mark them.
+  @doc false
+  def agent_connection?(attributes, granted?) do
+    case Attributes.decode(attributes) do
+      {:ok, %{"agent_connection" => true}} -> true
+      _ -> granted?
     end
   end
 
@@ -63,18 +82,20 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
   def migration_available?(_key, _person, _mode, _auth, _roster), do: false
 
   # FORMAT32 predates the auth generation on some stores. On those stores
-  # an enrolled device certificate needs no roster or sender grant.
-  defp device(_key, person, _mode, nil, _roster, _sender?, _native?), do: {:ok, person, :device}
+  # an enrolled device certificate needs no roster or agent marker.
+  defp device(_key, person, _mode, nil, _roster, _agent?, _native?, _diagnostic?),
+    do: {:ok, person, :device, :recent}
 
-  defp device(key, person, mode, auth, roster, sender?, native?) do
+  defp device(key, person, mode, auth, roster, agent?, native?, diagnostic?) do
     generation = AuthSchema.supported_generation()
 
     with {:ok, [1, ^generation, disabled]} when disabled in [0, 1] <- Attributes.decode(auth),
          {:ok, migration} <- roster_row(roster, key) do
-      if eligible?(migration, person, mode, disabled, sender?, native?) do
-        {:ok, person, :device}
+      if eligible?(migration, person, mode, disabled, agent?, native?) do
+        lane = if is_nil(migration), do: :recent, else: :retained
+        {:ok, person, :device, lane}
       else
-        {:error, :unauthorized}
+        {:error, if(diagnostic?, do: :certificate_disabled_by_migration, else: :unauthorized)}
       end
     else
       _ -> {:error, :storage_unavailable}
@@ -93,10 +114,10 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
     end
   end
 
-  defp eligible?(nil, _person, _mode, _disabled, sender?, native?), do: sender? and not native?
+  defp eligible?(nil, _person, _mode, _disabled, agent?, native?), do: agent? and not native?
 
-  defp eligible?({person, phase}, person, mode, disabled, _sender?, _native?),
+  defp eligible?({person, phase}, person, mode, disabled, _agent?, _native?),
     do: phase in ["legacy", "pending"] and mode == :self_hosted and disabled == 0
 
-  defp eligible?(_roster, _person, _mode, _disabled, _sender?, _native?), do: false
+  defp eligible?(_roster, _person, _mode, _disabled, _agent?, _native?), do: false
 end

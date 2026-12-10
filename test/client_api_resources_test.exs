@@ -233,15 +233,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
 
       GenServer.stop(relay)
     end
-
-    test "the validator rejects undeclared and missing members" do
-      defs = Schema.contract_defs(@contract)
-
-      assert ["Counts: undeclared extra"] ==
-               Schema.errors(defs, "Counts", %{"unresolved" => 0, "extra" => 1})
-
-      assert ["Counts: missing unresolved"] == Schema.errors(defs, "Counts", %{})
-    end
   end
 
   describe "items" do
@@ -258,7 +249,7 @@ defmodule AttentionServer.ClientAPIResourcesTest do
       for item <- Map.values(reader), do: refute(Map.has_key?(item, "_viewer"))
 
       chat = reader[key("chat")]
-      assert chat["seen"]
+      assert chat["acknowledged"]
       assert chat["chat"]["available"]
       assert chat["chat"]["started"]
       assert chat["chat"]["last_origin_reply"] == chat["chat"]["read_position"]
@@ -272,7 +263,7 @@ defmodule AttentionServer.ClientAPIResourcesTest do
       assert %{"state" => "answered", "by_this_person" => true} =
                reader[key("answered")]["terminal"]
 
-      assert reader[key("answered")]["terminal"]["answer"] == %{"kind" => "seen"}
+      assert reader[key("answered")]["terminal"]["answer"] == %{"kind" => "acknowledged"}
 
       assert %{"state" => "answered", "answer" => %{"kind" => "no_comment"}} =
                reader[key("silent")]["terminal"]
@@ -626,39 +617,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
   end
 
   describe "answer outcomes" do
-    test "an FYI answered with its Seen action shows answer kind seen", %{path: path} do
-      relay = scripted_relay(path)
-
-      forward(relay, "fyi", 70, %{
-        "message_type" => "fyi",
-        "answer_ui" => %{
-          "schema" => "attention-client.actions/1",
-          "actions" => [
-            %{
-              "id" => "seen",
-              "label" => "Seen",
-              "kind" => "value",
-              "value" => %{"acknowledgment" => "seen"}
-            }
-          ]
-        }
-      })
-
-      assert %{"type" => "ok"} =
-               request(relay, "reader", %{
-                 "type" => "answer",
-                 "op_id" => op(71),
-                 "sender_id" => "app:test",
-                 "message_id" => "fyi",
-                 "answer" => %{"acknowledgment" => "seen"}
-               })
-
-      {engine, view} = snapshot(relay)
-      item = rendered_items(engine, view, "reader")[key("fyi")]
-      assert %{"state" => "answered", "answer" => %{"kind" => "seen"}} = item["terminal"]
-      GenServer.stop(relay)
-    end
-
     test "an answer through another value action shows answer kind choice with its id and label",
          %{path: path} do
       relay = scripted_relay(path)
@@ -758,7 +716,7 @@ defmodule AttentionServer.ClientAPIResourcesTest do
       assert outcome.("on my way", "comment") == %{"kind" => "reply", "text" => "on my way"}
 
       # Before 0.2 there is no path: today's outcome, exactly (option C).
-      assert outcome.(nil, nil) == %{"kind" => "seen"}
+      assert outcome.(nil, nil) == %{"kind" => "acknowledged"}
       assert outcome.("typed", nil) == %{"kind" => "reply", "text" => "typed"}
       for value <- [%{"x" => 1}, [1, 2], 3, true], do: assert(outcome.(value, nil) == nil)
       GenServer.stop(relay)
@@ -888,27 +846,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
         assert Schema.errors(defs, "Entry", rendered) == []
         assert Schema.errors(defs, "Entry", %{rendered | "author" => "system"}) != []
       end
-
-      GenServer.stop(relay)
-    end
-  end
-
-  describe "revisions" do
-    test "every request revision reads, including the first", %{path: path} do
-      relay = scripted_relay(path)
-      {engine, _view} = snapshot(relay)
-
-      assert {:ok, %{"request_revision" => 1, "message" => first, "files" => []}} =
-               Resources.revision(engine, key("revised"), 1)
-
-      assert first["title"] == "Question revised"
-
-      assert {:ok,
-              %{"request_revision" => 2, "message" => %{"title" => "Question revised, again"}}} =
-               Resources.revision(engine, key("revised"), 2)
-
-      for n <- [0, 3, -1],
-          do: assert({:error, :not_found} = Resources.revision(engine, key("revised"), n))
 
       GenServer.stop(relay)
     end

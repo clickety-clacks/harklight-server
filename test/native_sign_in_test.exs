@@ -108,6 +108,21 @@ defmodule AttentionServer.NativeSignInTest do
     end
   end
 
+  test "Hosted sign-in methods follow the configured list", %{tmp_dir: dir} do
+    {:ok, relay} =
+      Relay.start_link(
+        store_path: Path.join(dir, "methods.sqlite3"),
+        deployment_mode: :saas,
+        sign_in_s1: true,
+        hosted_phone_configure: true,
+        hosted_sign_in_methods: ~w(apple email_code)
+      )
+
+    router = Router.init(relay: relay, auth: {:browser, nil, "https://example.test"})
+    methods = Plug.Test.conn(:get, "/v2/auth/methods") |> Router.call(router)
+    assert json(methods) == %{"methods" => ~w(apple email_code link_token)}
+  end
+
   test "Hosted phone link proof creates one account-bound device and the session survives restart",
        %{tmp_dir: dir} do
     clock = :atomics.new(1, [])
@@ -346,9 +361,24 @@ defmodule AttentionServer.NativeSignInTest do
     authenticated = fn conn -> Plug.Conn.put_req_header(conn, "authorization", "Bearer " <> new_bearer) end
     assert post("/v2/auth/sign-out", %{}) |> authenticated.() |> Router.call(router) |> Map.fetch!(:status) == 403
 
+    wrong_signature = sign(dir, DeviceProof.activation_bytes(initial_hash), replacement)
+    refused = post("/v2/auth/migration-complete", %{"signature" => wrong_signature}) |> authenticated.()
+    refused_log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:refused, Router.call(refused, router)}) end)
+    assert_receive {:refused, %{status: 401} = refused_response}
+    assert [line] = auth_log_lines(refused_log)
+    assert line =~ "cause=migration_activation_unauthorized outcome=unauthorized"
+    assert line =~ "device_key_fingerprint=#{String.slice(device, 0, 12)}"
+    assert line =~ "request_id=#{refused_response.assigns.client_api_request_id}"
+    refute refused_log =~ device
+    refute refused_log =~ new_bearer
+    refute refused_log =~ wrong_signature
+    assert {:ok, %{pending: true}} = Relay.native_session(relay, new_bearer)
+
     signature = sign(dir, DeviceProof.activation_bytes(new_hash), replacement)
     complete = post("/v2/auth/migration-complete", %{"signature" => signature}) |> authenticated.()
-    assert Router.call(complete, router).status == 204
+    complete_log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:complete, Router.call(complete, router)}) end)
+    assert_receive {:complete, %{status: 204}}
+    assert auth_log_lines(complete_log) == []
     assert Router.call(complete, router).status == 204
     assert {:ok, %{pending: false}} = Relay.native_session(relay, new_bearer)
     assert {:error, :unauthorized} = Relay.certificate_device_person(relay, device)
@@ -547,6 +577,12 @@ defmodule AttentionServer.NativeSignInTest do
   end
 
   defp post(path, body), do: Plug.Test.conn(:post, path, JSON.encode!(body))
+
+  defp auth_log_lines(log) do
+    log
+    |> String.split("\n")
+    |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+  end
 
   defp json(conn) do
     {:ok, value} = JSON.decode_line(conn.resp_body <> "\n")

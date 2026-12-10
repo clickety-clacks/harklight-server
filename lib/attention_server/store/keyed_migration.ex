@@ -212,7 +212,7 @@ defmodule AttentionServer.Store.KeyedMigration do
   # Conversion preserves the facts and feed rows. Only logs already current
   # at the legacy snapshot generation can follow its new generation.
   defp advance_current_logs(db, previous, generation) do
-    Enum.reduce_while(~w(client_change_log_state agent_change_log_state), :ok, fn table, :ok ->
+    Enum.reduce_while(~w(client_change_log_state agent_change_log_state agent_account_log_state), :ok, fn table, :ok ->
       case advance_current_log(db, table, previous, generation) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}

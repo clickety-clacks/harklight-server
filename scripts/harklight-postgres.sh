@@ -1277,7 +1277,7 @@ format32_recovery() {
 do_format32_backup() {
   local out=$1 refs
   ((!online)) || fail "a FORMAT32 backup requires the Server stopped; --online is not supported"
-  refs="$(external_refs)" || exit 1
+  refs="$(external_refs format32)" || exit 1
   printf '%s' "$refs" | python3 -I -c 'import json,sys
 print(json.dumps([line.split("\t",1)[1] for line in sys.stdin.read().splitlines() if "\t" in line]))' |
     format32_recovery backup "$out" || fail "FORMAT32 backup incomplete; keep the Server stopped and retry the same archive path"
@@ -1298,9 +1298,9 @@ sha() { sha256sum -- "$1" | cut -d' ' -f1; }
 # backup never silently lacks bytes the Server needs. Prints NAME<TAB>path.
 external_refs() {
   [[ -f "$state/server.env" ]] || return 0
-  python3 -I - "$state" "$root" "$state/server.env" <<'PY'
+  python3 -I - "$state" "$root" "$state/server.env" "${1:-postgres}" <<'PY'
 import os, subprocess, sys
-state, root, envfile = sys.argv[1:4]
+state, root, envfile, mode = sys.argv[1:5]
 def dump(cmd):
     out = subprocess.run(["env", "-i", "HOME=" + os.environ["HOME"], "PATH=" + os.environ["PATH"],
                           "bash", "-c", cmd, "x", envfile], capture_output=True).stdout
@@ -1319,7 +1319,7 @@ for name, value in sorted(new.items()):
     if "\t" in value or "\n" in value or "/../" in value + "/":
         refused.append(name + "=" + value + " (unsupported characters)"); continue
     real = os.path.realpath(value)
-    if any(real == d or real.startswith(d + "/") for d in inside):
+    if mode != "format32" and any(real == d or real.startswith(d + "/") for d in inside):
         continue
     try:
         st = os.stat(real)
@@ -1328,6 +1328,13 @@ for name, value in sorted(new.items()):
     except OSError as err:
         refused.append(name + "=" + value + " (cannot be inspected: " + err.strerror + ")"); continue
     import stat as statmod
+    if mode == "format32" and statmod.S_ISDIR(st.st_mode):
+        # The explicit state/package captures handle directory settings. File
+        # settings are never excluded here by location: the recovery planner
+        # checks both their spelling and bytes against its actual inventory.
+        directories = [os.path.realpath(state), os.path.realpath(root + "/current")]
+        if any(real == d or real.startswith(d + "/") for d in directories):
+            continue
     if statmod.S_ISREG(st.st_mode) and os.access(real, os.R_OK):
         found.append((name, value))
     else:

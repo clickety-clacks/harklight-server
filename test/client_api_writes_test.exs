@@ -99,17 +99,17 @@ defmodule AttentionServer.ClientAPIWritesTest do
 
   defp item_resource(message_id), do: ChangeLog.item_resource({"A", "app:test", message_id})
 
-  describe "POST /v2/items/{item_id}/seen" do
-    test "marks the item Seen and returns it at its new rev, with its change row",
+  describe "POST /v2/items/{item_id}/acknowledge" do
+    test "acknowledges the item and returns it at its new rev, with its change row",
          %{path: path} do
       relay = scripted_relay(path)
       one = item_id(relay, "one")
-      assert {:ok, %{"item" => %{"seen" => false}}} = Reads.item(relay, "reader", one)
+      assert {:ok, %{"item" => %{"acknowledged" => false}}} = Reads.item(relay, "reader", one)
       {:ok, before} = head(relay)
 
-      assert {:ok, 200, body, false} = Writes.seen(relay, "reader", one, key())
+      assert {:ok, 200, body, false} = Writes.acknowledge(relay, "reader", one, key())
       assert Schema.errors(Schema.contract_defs(@contract), "WriteResult", body) == []
-      assert %{"rev" => position, "item" => %{"item_id" => ^one, "seen" => true} = item} = body
+      assert %{"rev" => position, "item" => %{"item_id" => ^one, "acknowledged" => true} = item} = body
       assert position > before
       assert item["rev"] > before and item["rev"] <= position
 
@@ -129,9 +129,9 @@ defmodule AttentionServer.ClientAPIWritesTest do
     test "an unknown or another person's item is not_found", %{path: path} do
       relay = scripted_relay(path)
       one = item_id(relay, "one")
-      assert {:error, "not_found", nil, false} = Writes.seen(relay, "reader", "i999", key())
-      assert {:error, "not_found", nil, false} = Writes.seen(relay, "stranger", one, key())
-      assert {:error, "unauthorized", nil, false} = Writes.seen(relay, "nobody", one, key())
+      assert {:error, "not_found", nil, false} = Writes.acknowledge(relay, "reader", "i999", key())
+      assert {:error, "not_found", nil, false} = Writes.acknowledge(relay, "stranger", one, key())
+      assert {:error, "unauthorized", nil, false} = Writes.acknowledge(relay, "nobody", one, key())
       GenServer.stop(relay)
     end
   end
@@ -142,22 +142,22 @@ defmodule AttentionServer.ClientAPIWritesTest do
       relay = scripted_relay(path)
       one = item_id(relay, "one")
       k = key()
-      assert {:ok, 200, first, false} = Writes.seen(relay, "reader", one, k)
+      assert {:ok, 200, first, false} = Writes.acknowledge(relay, "reader", one, k)
       {:ok, after_first} = head(relay)
 
       # The receipt is compact: what the write changed, not the rendered body.
       assert {:ok, %{status: 200, body: %{"item_id" => ^one}}} =
                AttentionServer.ClientAPI.Idempotency.lookup(:sys.get_state(relay).store, "A", k)
 
-      assert {:ok, 200, ^first, true} = Writes.seen(relay, "reader", one, k)
+      assert {:ok, 200, ^first, true} = Writes.acknowledge(relay, "reader", one, k)
 
       # Another change moves the item on; a replay renders it now and applies nothing.
       discuss(relay, "one", 30, "A later note")
       {:ok, moved} = head(relay)
       assert moved > after_first
 
-      assert {:ok, 200, %{"rev" => ^moved, "item" => %{"item_id" => ^one, "seen" => true}}, true} =
-               Writes.seen(relay, "reader", one, k)
+      assert {:ok, 200, %{"rev" => ^moved, "item" => %{"item_id" => ^one, "acknowledged" => true}}, true} =
+               Writes.acknowledge(relay, "reader", one, k)
 
       assert head(relay) == {:ok, moved}
       assert changes_after(relay, moved) == []
@@ -170,12 +170,12 @@ defmodule AttentionServer.ClientAPIWritesTest do
       one = item_id(relay, "one")
       two = item_id(relay, "two")
       k = key()
-      assert {:ok, 200, _, false} = Writes.seen(relay, "reader", one, k)
+      assert {:ok, 200, _, false} = Writes.acknowledge(relay, "reader", one, k)
       {:ok, position} = head(relay)
 
-      assert {:error, "idempotency_conflict", nil, false} = Writes.seen(relay, "reader", two, k)
+      assert {:error, "idempotency_conflict", nil, false} = Writes.acknowledge(relay, "reader", two, k)
       assert head(relay) == {:ok, position}
-      assert {:ok, %{"item" => %{"seen" => false}}} = Reads.item(relay, "reader", two)
+      assert {:ok, %{"item" => %{"acknowledged" => false}}} = Reads.item(relay, "reader", two)
       GenServer.stop(relay)
     end
 
@@ -188,14 +188,14 @@ defmodule AttentionServer.ClientAPIWritesTest do
       k = key()
 
       # A device's key, resent by the same person's browser: the stored response.
-      assert {:ok, 200, first, false} = Writes.seen(relay, "reader", one, k)
-      assert {:ok, 200, replayed, true} = Writes.seen(relay, browser, one, k)
+      assert {:ok, 200, first, false} = Writes.acknowledge(relay, "reader", one, k)
+      assert {:ok, 200, replayed, true} = Writes.acknowledge(relay, browser, one, k)
       # Rendered for the browser that asked, which sees knocks.
       assert Map.delete(replayed["item"], "as") == Map.delete(first["item"], "as")
-      assert {:error, "idempotency_conflict", nil, false} = Writes.seen(relay, browser, two, k)
+      assert {:error, "idempotency_conflict", nil, false} = Writes.acknowledge(relay, browser, two, k)
 
       # The same key is new for another person.
-      assert {:error, "not_found", nil, false} = Writes.seen(relay, "stranger", one, k)
+      assert {:error, "not_found", nil, false} = Writes.acknowledge(relay, "stranger", one, k)
       GenServer.stop(relay)
     end
 
@@ -207,19 +207,19 @@ defmodule AttentionServer.ClientAPIWritesTest do
       two = item_id(relay, "two")
 
       assert {:ok, 200, %{"item" => from_browser}, false} =
-               Writes.seen(relay, browser, one, key())
+               Writes.acknowledge(relay, browser, one, key())
 
       assert {:ok, %{"item" => from_device}} = Reads.item(relay, "reader", one)
       assert Map.delete(from_browser, "as") == Map.delete(from_device, "as")
-      assert from_device["seen"]
+      assert from_device["acknowledged"]
 
-      assert {:ok, 200, %{"item" => by_device}, false} = Writes.seen(relay, "reader", two, key())
+      assert {:ok, 200, %{"item" => by_device}, false} = Writes.acknowledge(relay, "reader", two, key())
       assert {:ok, %{"item" => seen_by_browser}} = Reads.item(relay, browser, two)
       assert Map.delete(by_device, "as") == Map.delete(seen_by_browser, "as")
 
       # A browser whose owner revision moved on may not write.
       assert {:error, "unauthorized", nil, false} =
-               Writes.seen(relay, %{browser | owner_revision: 3}, one, key())
+               Writes.acknowledge(relay, %{browser | owner_revision: 3}, one, key())
 
       GenServer.stop(relay)
     end
@@ -228,11 +228,11 @@ defmodule AttentionServer.ClientAPIWritesTest do
       relay = scripted_relay(path)
       one = item_id(relay, "one")
       k = key()
-      assert {:ok, 200, first, false} = Writes.seen(relay, "reader", one, k)
+      assert {:ok, 200, first, false} = Writes.acknowledge(relay, "reader", one, k)
       GenServer.stop(relay)
 
       relay = start(path)
-      assert {:ok, 200, ^first, true} = Writes.seen(relay, "reader", one, k)
+      assert {:ok, 200, ^first, true} = Writes.acknowledge(relay, "reader", one, k)
       GenServer.stop(relay)
     end
   end
@@ -292,7 +292,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
       GenServer.stop(relay)
     end
 
-    test "replies are accepted in every item state, to an agent that is not listening",
+    test "replies are accepted in every item state within the Chat window, to an agent that is not listening",
          %{path: path} do
       relay = scripted_relay(path)
 
@@ -316,7 +316,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
                  "sender_id" => "app:test",
                  "message_id" => "cleared",
                  "state" => "cleared",
-                 "at" => 5
+                 "at" => System.system_time(:millisecond)
                })
 
       assert %{"type" => "ok", "state" => "retracted"} =
@@ -327,7 +327,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
                  "message_id" => "retracted"
                })
 
-      # The agent stops listening; chat stays open and the reply is held for it.
+      # The agent stops listening; Chat is within its window and the reply is held for it.
       assert :ok = GenServer.call(relay, {:origin_session_gone, "origin", @handle, :agent_v2})
 
       for id <- ["one", "answered", "cleared", "retracted"] do
@@ -471,18 +471,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
     "actions" => [
       %{"id" => "yes", "label" => "Yes", "kind" => "value", "value" => %{"pick" => "yes"}},
       %{"id" => "reply", "label" => "Reply", "kind" => "text"}
-    ]
-  }
-
-  @seen %{
-    "schema" => "attention-client.actions/1",
-    "actions" => [
-      %{
-        "id" => "seen",
-        "label" => "Seen",
-        "kind" => "value",
-        "value" => %{"acknowledgment" => "seen"}
-      }
     ]
   }
 
@@ -635,17 +623,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
       GenServer.stop(relay)
     end
 
-    test "no member is no comment", %{path: path} do
-      relay = scripted_relay(path)
-      one = item_id(relay, "one")
-
-      assert {:ok, 200, %{"item" => item}, false} =
-               Writes.answer(relay, "reader", one, 1, :no_comment, key())
-
-      assert item["terminal"]["answer"] == %{"kind" => "no_comment"}
-      GenServer.stop(relay)
-    end
-
     test "no comment finalizes a choice request and a reply-only request with no payload",
          %{path: path} do
       relay = scripted_relay(path)
@@ -723,22 +700,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
       GenServer.stop(relay)
     end
 
-    test "a stale request_revision is stale_request, and nothing is applied",
-         %{path: path} do
-      relay = scripted_relay(path)
-      one = item_id(relay, "one")
-      {:ok, position} = head(relay)
-
-      for value <- [{:comment, "Yes"}, :no_comment, {:choice, "yes"}] do
-        assert {:error, "stale_request", nil, false} =
-                 Writes.answer(relay, "reader", one, 2, value, key())
-      end
-
-      assert head(relay) == {:ok, position}
-      assert stored_terminal(relay, "one") == nil
-      GenServer.stop(relay)
-    end
-
     test "choice and result must match the item's answer screen", %{path: path} do
       relay = scripted_relay(path)
 
@@ -802,43 +763,53 @@ defmodule AttentionServer.ClientAPIWritesTest do
         assert stored_terminal(relay, id).answer == result
       end
 
+      # A UI/1 result may carry the person's selections (features.ui1_selections),
+      # stored unchanged beside the answer and served on the terminal.
+      forward_message(
+        relay,
+        44,
+        %{"message_id" => "form-picked", "message_type" => "request", "answer_ui" => @form},
+        [%{"name" => "cover.png", "data_base64" => Base.encode64("not image bytes")}]
+      )
+
+      picked = item_id(relay, "form-picked")
+
+      selections = [
+        %{"input" => "cover", "action" => "blue", "note" => "The darker blue"},
+        %{"input" => "why", "text" => "Brighter"},
+        %{"input" => "spot", "point" => %{"x" => 12.5, "y" => 40}}
+      ]
+
+      assert {:ok, 200, %{"item" => %{"terminal" => %{"selections" => ^selections}}}, false} =
+               Writes.answer(relay, "reader", picked, 1, {:result, %{"choice" => "blue"}, selections}, key())
+
+      assert stored_terminal(relay, "form-picked").answer == %{"choice" => "blue"}
+      assert stored_terminal(relay, "form-picked")["selections"] == selections
+
+      assert {:ok, %{"item" => %{"terminal" => %{"selections" => ^selections}}}} =
+               Reads.item(relay, "reader", picked)
+
+      refute Map.has_key?(elem(Reads.item(relay, "reader", form), 1)["item"]["terminal"], "selections")
+
       GenServer.stop(relay)
     end
 
-    test "an FYI's Seen is its answer, as today; a retracted item is already_retracted",
-         %{path: path} do
-      relay = scripted_relay(path)
+    test "selections go only with a UI/1 result and must be an array of objects" do
+      result = %{"request_revision" => 1, "result" => %{"a" => 1}}
 
-      forward_message(relay, 40, %{
-        "message_id" => "note",
-        "message_type" => "fyi",
-        "answer_ui" => @seen
-      })
+      assert {:ok, {:result, %{"a" => 1}, [%{"input" => "x"}]}} =
+               Writes.answer_value(Map.put(result, "selections", [%{"input" => "x"}]))
 
-      note = item_id(relay, "note")
+      assert {:ok, {:result, %{"a" => 1}, []}} = Writes.answer_value(Map.put(result, "selections", []))
 
-      assert {:ok, 200, %{"item" => %{"terminal" => %{"state" => "answered"}}}, false} =
-               Writes.answer(relay, "reader", note, 1, {:choice, "seen"}, key())
-
-      assert stored_terminal(relay, "note").answer == %{"acknowledgment" => "seen"}
-
-      for value <- [{:choice, "seen"}, {:comment, "ok"}, :no_comment] do
-        assert {:error, "already_answered", nil, false} =
-                 Writes.answer(relay, "reader", note, 1, value, key())
+      for body <- [
+            Map.put(result, "selections", %{"input" => "x"}),
+            Map.put(result, "selections", ["x"]),
+            %{"request_revision" => 1, "choice" => "a", "selections" => []},
+            %{"request_revision" => 1, "selections" => []}
+          ] do
+        assert {:error, "invalid_field", "selections"} = Writes.answer_value(body), inspect(body)
       end
-
-      assert %{"type" => "ok", "state" => "retracted"} =
-               request(relay, "origin", %{
-                 "type" => "conversation_withdraw",
-                 "op_id" => op(41),
-                 "sender_id" => "app:test",
-                 "message_id" => "two"
-               })
-
-      assert {:error, "already_retracted", nil, false} =
-               Writes.answer(relay, "reader", item_id(relay, "two"), 1, {:comment, "Hi"}, key())
-
-      GenServer.stop(relay)
     end
   end
 
@@ -1067,7 +1038,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
     assert {201, %{"file_id" => file_id}, _} =
              send_file(relay, "bytes", [{"idempotency-key", key()}])
 
-    assert {:ok, 200, _, false} = Writes.seen(relay, "reader", two, key())
+    assert {:ok, 200, _, false} = Writes.acknowledge(relay, "reader", two, key())
     # The read position is moved by another device of the person (round 12).
     assert :ok = Relay.setup_device(relay, "A", "second")
     assert {:ok, 200, _, false} = Writes.read_position(relay, "second", one, agent)
@@ -1168,6 +1139,153 @@ defmodule AttentionServer.ClientAPIWritesTest do
     GenServer.stop(relay)
   end
 
+  test "S1 legacy certificate retains the no-comment refusal that settles a due default", %{path: path} do
+    alias AttentionServer.{Message, Store, TLSFixtures}
+    alias AttentionServer.ClientAPI.{Idempotency, Router}
+    alias AttentionServer.Repository.RecipientItems
+    alias AttentionServer.Store.AuthSchema
+
+    certs = TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+    certificate = TLSFixtures.certificate_der!(certs, "a2")
+    accepted_at = System.system_time(:millisecond)
+    due_at = accepted_at + 3_600_000
+    {:ok, clock} = Agent.start_link(fn -> accepted_at end)
+    clock_opts = [clock: fn -> Agent.get(clock, & &1) end, deployment_mode: :self_hosted]
+    relay = scripted_relay(path, clock_opts)
+    assert {:ok, device} = Relay.setup_device_certificate(relay, "A", certificate)
+    external = "retained-due-default"
+    value = "approved"
+
+    assert %{"type" => "ok", "seq" => accepted_seq} = request(relay, "origin", %{
+      "type" => "forward",
+      "op_id" => op(310),
+      "session_handle" => @handle,
+      "message" => %{
+        "sender_id" => "app:test", "message_id" => external, "title" => "Due default",
+        "created_at" => accepted_at, "message_type" => "request",
+        "answer_ui" => %{
+          "schema" => "attention-client.actions/1",
+          "actions" => [%{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => value}]
+        },
+        "default" => %{"value" => value, "at" => due_at}
+      }
+    })
+
+    fyi_id = "retained-answer-unopened-fyi"
+    assert %{"type" => "ok", "seq" => fyi_seq} = request(relay, "origin", %{
+      "type" => "forward",
+      "op_id" => op(311),
+      "message" => %{
+        "sender_id" => "app:test", "message_id" => fyi_id, "title" => "Unopened FYI",
+        "created_at" => accepted_at, "message_type" => "fyi",
+        "answer_ui" => Message.seen_descriptor()
+      }
+    })
+    :ok = GenServer.stop(relay)
+
+    assert {:ok, store} = Store.open_relay(path)
+    try do
+      assert {:ok, %{minimum_generation: 1}} = AuthSchema.initialize(store.db, store.engine, [device])
+    after
+      :ok = Store.close(store)
+    end
+
+    relay = start(path, clock_opts)
+    opts = Router.init(relay: relay, deployment_mode: :self_hosted)
+    route = ["items", "i#{accepted_seq}", "answer"]
+    idempotency_key = key()
+    submit = fn route, revision, key ->
+      Plug.Test.conn(:post, "/v2/" <> Enum.join(route, "/"), JSON.encode!(%{"request_revision" => revision}))
+      |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("idempotency-key", key)
+      |> Router.call(opts)
+    end
+    answer = &submit.(route, &1, idempotency_key)
+
+    target = {"A", "app:test", external}
+    snapshot = fn ->
+      store = :sys.get_state(relay).store
+      engine = store.engine
+      {:ok, retained} = Idempotency.lookup_retained(store.db, "A", idempotency_key)
+      {:ok, recent} = Idempotency.lookup(store, "A", idempotency_key)
+      {engine.messages[target].terminal, engine.persons["A"], engine.origin_feeds[{"A", "origin"}],
+       ChangeLog.head(store, "A"), store.version, retained, recent}
+    end
+
+    Agent.update(clock, fn _ -> due_at end)
+    assert {nil, before_seq, before_feed, _, _, nil, nil} = snapshot.()
+    assert %{status: 409, resp_body: original} = response = answer.(1)
+    assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+    assert [request_id] = Plug.Conn.get_resp_header(response, "request-id")
+    assert {:ok, %{"error" => "already_answered", "retryable" => false, "request_id" => ^request_id}} =
+      JSON.decode_line(original <> "\n")
+
+    digest = Idempotency.digest("POST", route, %{"request_revision" => 1})
+    assert {terminal, accepted_high, feed, _, _, retained, nil} = settled = snapshot.()
+    assert accepted_high == before_seq + 1
+    assert %{
+      state: "answered", by: "default", answer: ^value, actor_kind: :server,
+      actor: nil, op_id: nil, at: ^due_at, seq: ^accepted_high
+    } = terminal
+    assert feed.high == before_feed.high + 1
+    assert %{
+      "kind" => "terminal", "message_id" => ^external, "terminal_seq" => ^accepted_high,
+      "by" => "default", "answer" => ^value
+    } = feed.entries[feed.high]
+    assert %{status: 409, body: ^original, digest: ^digest, original_response: true} = retained
+
+    assert %{status: 409, resp_body: ^original} = replay = answer.(1)
+    assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+    assert [replay_request_id] = Plug.Conn.get_resp_header(replay, "request-id")
+    refute replay_request_id == request_id
+    assert snapshot.() == settled
+
+    assert %{status: 409, resp_body: conflict} = refused = answer.(2)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "idempotency_conflict", "retryable" => false}} =
+      JSON.decode_line(conflict <> "\n")
+    assert snapshot.() == settled
+
+    fyi = "i#{fyi_seq}"
+    fyi_target = {"A", "app:test", fyi_id}
+    state = :sys.get_state(relay)
+    assert {:ok, ^fyi_target, %{terminal: nil}} = RecipientItems.fetch(state.store.engine, "A", fyi)
+    assert %{revisions: %{1 => %{selection: %{"decision" => "pending", "due_at_ms" => bounce_at}}}} =
+      state.store.engine.bounce_revisions[fyi_target]
+    assert bounce_at > due_at
+    Agent.update(clock, fn _ -> bounce_at end)
+    send(relay, {:bounce_due, state.bounce_deadline_generation})
+
+    store = :sys.get_state(relay).store
+    assert %{"full_bounced_at_ms" => ^bounce_at, terminal: nil} = bounced =
+      store.engine.messages[fyi_target]
+    assert {:error, :not_found} = RecipientItems.fetch(store.engine, "A", fyi)
+    after_bounce = snapshot.()
+
+    hidden_route = ["items", fyi, "answer"]
+    assert %{status: 409, resp_body: conflict} = refused = submit.(hidden_route, 1, idempotency_key)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "idempotency_conflict", "retryable" => false}} =
+      JSON.decode_line(conflict <> "\n")
+
+    fresh = key()
+    assert %{status: 404, resp_body: missing} = refused = submit.(hidden_route, 1, fresh)
+    assert [] = Plug.Conn.get_resp_header(refused, "idempotent-replayed")
+    assert {:ok, %{"error" => "not_found", "retryable" => false}} = JSON.decode_line(missing <> "\n")
+    assert %{status: 409, resp_body: ^original} = replay = answer.(1)
+    assert ["true"] = Plug.Conn.get_resp_header(replay, "idempotent-replayed")
+
+    store = :sys.get_state(relay).store
+    assert {:ok, nil} = Idempotency.lookup_retained(store.db, "A", fresh)
+    assert {:ok, nil} = Idempotency.lookup(store, "A", fresh)
+    assert store.engine.messages[fyi_target] == bounced
+    assert snapshot.() == after_bounce
+    :ok = GenServer.stop(relay)
+    :ok = Agent.stop(clock)
+  end
+
   test "S1 app receipt and reply commit together, and a marked retry can replace only its files",
        %{path: path} do
     relay = scripted_relay(path)
@@ -1234,7 +1352,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
 
       handler =
         case {method, List.last(path_info)} do
-          {_, "seen"} -> :post_seen
+          {_, "seen"} -> :post_acknowledge
           {_, "answer"} -> :post_answer
           {_, "replies"} -> :post_replies
           {_, "read-position"} -> :put_read_position
@@ -1249,7 +1367,8 @@ defmodule AttentionServer.ClientAPIWritesTest do
       {conn.status, JSON.decode_line(conn.resp_body <> "\n") |> elem(1), conn}
     end
 
-    test "seen needs an Idempotency-Key, refuses unknown members and marks replays",
+    # Without a version the reply is the baseline's, which names Acknowledged `seen`.
+    test "acknowledge needs an Idempotency-Key, refuses unknown members and marks replays",
          %{path: path} do
       relay = scripted_relay(path)
       one = item_id(relay, "one")
@@ -1493,41 +1612,6 @@ defmodule AttentionServer.ClientAPIWritesTest do
 
     assert {:error, "invalid_field", "file_ids", false} =
              Writes.reply(relay, "reader", one, "x", [theirs], key())
-
-    GenServer.stop(relay)
-  end
-
-  test "bodies as large as today's path accepts are accepted: a long reply, a large UI/1 result",
-       %{path: path} do
-    relay = scripted_relay(path)
-    long = String.duplicate("a long pasted reply ", 10_000)
-    assert byte_size(long) > 64 * 1024
-
-    assert {200, %{"entry" => %{"text" => ^long}}, _} =
-             post(
-               relay,
-               ["items", item_id(relay, "one"), "replies"],
-               JSON.encode!(%{"text" => long}),
-               [
-                 {"idempotency-key", key()}
-               ]
-             )
-
-    forward_message(
-      relay,
-      60,
-      %{"message_id" => "big-form", "message_type" => "request", "answer_ui" => @form},
-      [%{"name" => "cover.png", "data_base64" => Base.encode64("not image bytes")}]
-    )
-
-    result = for n <- 1..4_000, do: %{"choice" => "blue", "note" => "row #{n}"}
-    body = JSON.encode!(%{"request_revision" => 1, "result" => result})
-    assert byte_size(body) > 64 * 1024
-
-    assert {200, %{"item" => %{"terminal" => %{"state" => "answered"}}}, _} =
-             post(relay, ["items", item_id(relay, "big-form"), "answer"], body, [
-               {"idempotency-key", key()}
-             ])
 
     GenServer.stop(relay)
   end

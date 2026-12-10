@@ -90,8 +90,8 @@ defmodule AttentionServer.BrowserRelayRecipientTest do
     actor = browser_actor(c.person, @browser_session)
     assert BrowserRecipient.valid_for?(actor, c.person)
 
-    assert {:ok, 200, %{"item" => %{"seen" => true}}, false} =
-             Writes.seen(c.relay, browser, item, op(2))
+    assert {:ok, 200, %{"item" => %{"acknowledged" => true}}, false} =
+             Writes.acknowledge(c.relay, browser, item, op(2))
 
     answer_key = op(3)
 
@@ -128,7 +128,7 @@ defmodule AttentionServer.BrowserRelayRecipientTest do
     actor = browser_actor(c.person, @browser_session)
 
     # Seen stores an operation receipt under the browser actor.
-    assert {:ok, 200, _, false} = Writes.seen(c.relay, browser, item, op(2))
+    assert {:ok, 200, _, false} = Writes.acknowledge(c.relay, browser, item, op(2))
     assert {:ok, 200, _, false} = Writes.answer(c.relay, browser, item, 1, :no_comment, op(3))
 
     assert Enum.any?(:sys.get_state(c.relay).store.engine.receipts, fn

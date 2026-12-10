@@ -30,7 +30,7 @@ defmodule AttentionServer.Store.RecordTableTest do
 
     records = [{:insert, {"key", "value", "hash"}}]
     person_heads = %{"person" => 1}
-    agent_heads = %{{:agent, "person", "agent"} => 1}
+    agent_heads = %{{:agent, "person", "agent"} => 1, {:agent_account, "person"} => 1}
 
     assert {:ok, {^person_heads, ^agent_heads}} =
              RecordTable.commit(db, 9, records, appends(old, next))

@@ -101,8 +101,7 @@ Each selector and policy is a closed object. Send admits one selector only.
 Normalize duplicates to the first appearance before delivery; original body
 digest still controls idempotency. An absent recipients field selects the existing
 individual send shape; answer_policy alone is invalid. The Server stores explicit person-to-organization affiliations. The
-authenticated agent’s existing registration and send right for the sender ID
-authorize recipients when the sender and every recipient share one
+authenticated agent’s existing enrolled connection authorizes recipients when the sender and every recipient share one
 organization on that Server. Resolve and record one organization for each
 shared send, and check all affiliations in the send transaction. A send
 spanning multiple organizations is refused. If a named send omits organization_id and exactly one organization is
@@ -176,9 +175,19 @@ that requires an open room. Reply does not require a new revision
 precondition; stamp the revision at commit. The sender may explicitly close chat using
 `POST /v2/agent/messages/{id}/chat/close` with an empty body and
 `{rev,message}` result. Closure stops future chat and membership changes
-for that conversation, preserving authorized history. Retraction closes
-chat and withdraws for active recipients. Settlement alone leaves chat and
-sender delivery open. A targeted agent reply sets `notify_person_id` to
+for that conversation, preserving authorized history. Retraction
+withdraws for active recipients. Chat stays open for 10 minutes after the
+message closes (its resolved answer, clear or retraction), as on individual
+items: `Item.chat.closes_at_ms` is the shared terminal `at_ms` + 600000, and
+`Item.chat.closed` is true once that time passes or the sender closed chat.
+The sender's `SharedSentMessage.chat` carries the same `closes_at_ms` and
+`closed`.
+After that, recipient and sender Chat answers 409 `already_closed`, and
+`chat_writable` and `chat_open` are false. No change is emitted at the
+deadline. A person Chat entry written after the message closed carries
+`chat_window` `{closes_at_ms, minutes_left}` on the sender's Agent feed,
+delivery baseline and entry reads; `minutes_left` counts from the entry's
+own `at_ms`, rounded up and at least 0. A targeted agent reply sets `notify_person_id` to
 one active participant; all active participants receive the same entry and
 only the selected participant receives an alert. Standard replies use
 regular eligibility for all active recipients.
@@ -192,7 +201,8 @@ projections. Sender entry_id is the shared_entry_id. Shared answer_id,
 Seen event_id and chat shared_entry_id are distinct stable identifiers.
 Their content is attributed to `Speaker = {kind:"person"|"sender"|"server",
 id:OpaqueId,display_name:string,handle?:string|null}`, scoped by Me.server.id.
-The sender ID represents the authenticated sender scope and sender identity.
+The sender name is a friendly label the agent picks; the record's origin
+connection, projected as `via`, is the authenticated identity.
 Retain author roles person, origin and server. Use identity for authority
 and attribution; a mutable profile string confers no authority. A shared request uses null for answer_policy only on
 an FYI; shared FYIs record Seen and accept no answer mutation.
@@ -220,7 +230,7 @@ AgentAnswerTerminal = AgentTerminal + {answer_id: OpaqueId, speaker: Speaker}
 PersonAnswer = {person_id: OpaqueId, terminal: PersonAnswerTerminal}
 AgentAnswer = {person_id: OpaqueId, terminal: AgentAnswerTerminal}
 SharedAnswerConflict = Error + {terminal: PersonAnswerTerminal}
-SharedSeenChange = {rev: Rev, kind: "seen", data: {item_id: OpaqueId,
+SharedSeenChange = {rev: Rev, kind: "acknowledged" (before API version 2026-12-12: "seen"), data: {item_id: OpaqueId,
                     event_id: OpaqueId, request_revision: positive integer,
                     at_ms: TimeMs, speaker: Speaker}}
 SharedAnswerChange = {rev: Rev, kind: "answer", data: {item_id: OpaqueId,
@@ -229,6 +239,9 @@ SharedAnswerChange = {rev: Rev, kind: "answer", data: {item_id: OpaqueId,
 ```
 
 Person and Agent answer terminal extensions apply only to state answered.
+Both build on Terminal and AgentTerminal, so a UI/1 answer sent with
+`selections` (features.ui1_selections) carries them in every answer
+terminal, including each `answers[]` entry.
 Non-answer terminals use the existing schema and carry no answer identity.
 In a shared advisory add `people: Speaker[]` for the subjects of a grouped
 personal reminder. A shared send request uses the existing sender, session,
@@ -323,7 +336,9 @@ loser under first/named receives the existing 409 already_answered with
 the effective `terminal` added to the error, including the actual speaker.
 The successful write returns the existing `{rev,item}` shape. Under first
 or named, effective terminal is the shared settlement and by_this_person is
-computed per viewer. Under everyone, keep one answer per subject in `shared.answers`. Each is
+computed per viewer. Answered terminals carry `answer_author` alongside the
+answer on both views. A person-entered shared answer is `person`. Earlier stored
+answers and automatic defaults are `unknown`. Under everyone, keep one answer per subject in `shared.answers`. Each is
 `{person_id:OpaqueId,terminal:PersonAnswerTerminal}` in person projections
 and `{person_id:OpaqueId,terminal:AgentAnswerTerminal}` in Agent projections. The terminal has
 viewer-relative by_this_person on the person side and raw answer plus outcome
@@ -350,9 +365,12 @@ message, entry and advisory changes. Add two shared-only kinds for logical
 events without a unique legacy resource:
 
 ```json
-{"rev":79,"kind":"seen","data":{"item_id":"shared_a","event_id":"seen_s2",
+{"rev":79,"kind":"acknowledged","data":{"item_id":"shared_a","event_id":"seen_s2",
  "request_revision":2,"at_ms":295,"speaker":{"kind":"person","id":"person_s","display_name":"Sam","handle":"sam"}}}
 ```
+
+Clients before API version `2026-12-12` (docs/api-versions.md) receive this
+kind as `seen`.
 
 ```json
 {"rev":81,"kind":"answer","data":{"item_id":"shared_a","answer_id":"answer_a","request_revision":2,"person_id":"person_d",

@@ -34,8 +34,6 @@ defmodule AttentionServer.ClientAPI.Routes do
   - `opts`: `stream: true` exempts a long-lived response, such as the change
     feed, from the in-flight request limit. Every other request, matched or
     not, counts toward the limit from before authentication.
-    `granted_agent: true` exposes the route to owner-registered agents. The
-    answer handler enforces sender grants before writing an item.
 
   Before a handler runs, the router has set `Request-Id`, authenticated the
   principal (401 otherwise), refused a paused account (403 `account_paused`,
@@ -77,7 +75,9 @@ defmodule AttentionServer.ClientAPI.Router do
   Options:
 
   - `relay` (required)
-  - `auth`: `:device`, or `{:browser, backend, expected_origin}`
+  - `auth`: `:device`, `:connector` (the Hosted loopback listener: a
+    connector grant's agent connection, named by `Harklight-Connector-Grant`),
+    or `{:browser, backend, expected_origin}`
   - `deployment_mode`: `:self_hosted` or `:saas` for explicit PostgreSQL device reads
   - `routes`: route modules, replacing `@route_modules` (tests)
   - `max_in_flight`: concurrent non-stream requests before `503 retry_later`
@@ -90,7 +90,7 @@ defmodule AttentionServer.ClientAPI.Router do
   require Logger
 
   alias AttentionServer.ClientAPI.{AgentReads, AgentWrites, Auth, Context, Errors, Feed, GroupRoutes, Projection, Reads, SharedReads, Writes}
-  alias AttentionServer.{Diagnostics, Relay}
+  alias AttentionServer.{ApiVersions, Diagnostics, Relay}
   alias AttentionServer.Repository.Postgres.{Identities, Settings}
 
   # Components add their route module here: C3 reads, C4 writes, C5 the feed.
@@ -141,7 +141,7 @@ defmodule AttentionServer.ClientAPI.Router do
         shared_messages: Keyword.get(opts, :shared_messages) == true,
         groups: Keyword.get(opts, :groups) == true
       },
-      routes: compile_routes(modules),
+      routes: modules |> compile_routes() |> ApiVersions.route_tables(),
       max_in_flight: Keyword.get(opts, :max_in_flight, @default_max_in_flight),
       in_flight: :atomics.new(1, signed: true)
     }
@@ -156,18 +156,26 @@ defmodule AttentionServer.ClientAPI.Router do
       conn
       |> assign(:client_api_request_id, request_id)
       |> put_resp_header("request-id", request_id)
+      |> ApiVersions.resolve()
       |> register_before_send(&log_response(&1, started))
 
     case conn.path_info do
       ["v2" | segments] ->
-        route = match(opts.routes, conn.method, segments)
+        route = match(ApiVersions.routes(conn, opts.routes), conn.method, segments)
+        conn = ApiVersions.put_operation(conn, route)
 
-        # The load limit is counted before authentication, which calls the
-        # Relay, so a saturated server sheds requests instead of queueing them.
-        if stream?(route),
-          do: authenticated(conn, opts, segments, route, request_id),
-          else:
-            limited(conn, opts, fn -> authenticated(conn, opts, segments, route, request_id) end)
+        case required_ios_app_build(conn, segments) do
+          nil ->
+            # The load limit is counted before authentication, which calls the
+            # Relay, so a saturated server sheds requests instead of queueing them.
+            if stream?(route),
+              do: authenticated(conn, opts, segments, route, request_id),
+              else:
+                limited(conn, opts, fn -> authenticated(conn, opts, segments, route, request_id) end)
+
+          minimum ->
+            Errors.send_error(conn, "app_update_required", details: %{"min_ios_app_build" => minimum})
+        end
 
       _ ->
         Errors.send_error(conn, "not_found")
@@ -179,13 +187,25 @@ defmodule AttentionServer.ClientAPI.Router do
 
   defp stream?(:nomatch), do: false
 
+  defp required_ios_app_build(%Plug.Conn{method: "GET"}, ["me"]), do: nil
+
+  defp required_ios_app_build(conn, _segments) do
+    with minimum when is_integer(minimum) <- Application.get_env(:attention_server, :min_ios_app_build),
+         [value] <- get_req_header(conn, "harklight-ios-app-build"),
+         {build, ""} when build > 0 and build < minimum <- Integer.parse(value) do
+      minimum
+    else
+      _ -> nil
+    end
+  end
+
   # The isolated PostgreSQL router exposes only completed projections.
   # Each projection authorizes the request in the same database snapshot
   # as its data. Server startup still uses the normal FORMAT32 router.
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: {:browser, _, _}} = opts,
-         ["settings"],
+         _segments,
          {:ok, Reads, :get_settings, _, _},
          request_id
        ) do
@@ -209,7 +229,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
-         ["me"],
+         _segments,
          {:ok, Reads, :get_me, _, _},
          request_id
        )
@@ -222,7 +242,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: {:browser, _, _}, deployment_mode: mode} = opts,
-         ["me"],
+         _segments,
          {:ok, Reads, :get_me, _, _},
          request_id
        ) when mode in [:self_hosted, :saas] do
@@ -233,7 +253,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
-         ["groups"],
+         _segments,
          {:ok, GroupRoutes, :list, _, _},
          request_id
        )
@@ -245,7 +265,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
-         ["changes"],
+         _segments,
          {:ok, Feed, :changes, params, _},
          request_id
        )
@@ -257,7 +277,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
-         ["inbox"],
+         _segments,
          {:ok, Reads, :get_inbox, _, _},
          request_id
        )
@@ -281,7 +301,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "POST"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
-         ["agent", "messages"],
+         _segments,
          {:ok, AgentWrites, :send_message, params, _},
          request_id
        )
@@ -356,7 +376,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "PUT"} = conn,
          %{repository: :postgres, auth: {:browser, _, _}} = opts,
-         ["settings", _setting] = segments,
+         segments,
          {:ok, Writes, handler, _, _},
          request_id
        )
@@ -378,29 +398,29 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "POST"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
-         ["items", "seen"],
-         {:ok, Writes, :post_bulk_seen, _, _},
+         _segments,
+         {:ok, Writes, :post_bulk_acknowledge, _, _},
          request_id
        ) when mode in [:self_hosted, :saas] do
     ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
-    run(on_device_refusal(conn), Writes, :post_postgres_bulk_seen, ctx, opts, [{:certificate, mode}])
+    run(on_device_refusal(conn), Writes, :post_postgres_bulk_acknowledge, ctx, opts, [{:certificate, mode}])
   end
 
   defp authenticated(
          %{method: "POST"} = conn,
          %{repository: :postgres, auth: {:browser, _, _}} = opts,
-         ["items", "seen"],
-         {:ok, Writes, :post_bulk_seen, _, _},
+         _segments,
+         {:ok, Writes, :post_bulk_acknowledge, _, _},
          request_id
        ) do
     ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
-    run(conn, Writes, :post_postgres_bulk_seen, ctx, opts, [:web])
+    run(conn, Writes, :post_postgres_bulk_acknowledge, ctx, opts, [:web])
   end
 
   defp authenticated(
          %{method: "POST"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
-         ["items", _, "dismiss"],
+         _segments,
          {:ok, Writes, :post_dismiss_progress, params, _},
          request_id
        ) when mode in [:self_hosted, :saas] do
@@ -412,7 +432,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(
          %{method: "POST"} = conn,
          %{repository: :postgres, auth: {:browser, _, _}} = opts,
-         ["items", _, "dismiss"] = segments,
+         segments,
          {:ok, Writes, :post_dismiss_progress, params, _},
          request_id
        ) do
@@ -495,10 +515,12 @@ defmodule AttentionServer.ClientAPI.Router do
           not pending_allowed?(conn.method, segments, principal) ->
             Errors.send_error(conn, "forbidden")
 
-          not principal_allowed?(principal, route) or not origin_ok?(conn, opts.auth, principal) ->
+          not origin_ok?(conn, opts.auth, principal) ->
             Errors.send_error(conn, "forbidden")
 
           true ->
+            ApiVersions.note_connection(conn, opts.relay, principal)
+
             dispatch(conn, opts, route, %Context{
               principal: Map.put(principal, :request_id, request_id),
               relay: opts.relay,
@@ -510,6 +532,9 @@ defmodule AttentionServer.ClientAPI.Router do
         conn
         |> close_after_device_refusal(opts.auth)
         |> Errors.send_error("unauthorized")
+
+      {:error, :grant_revoked} ->
+        Errors.send_error(conn, "grant_revoked")
 
       {:error, :unavailable} ->
         Errors.send_error(conn, "retry_later")
@@ -524,6 +549,12 @@ defmodule AttentionServer.ClientAPI.Router do
 
   defp authenticate(conn, %{auth: :device, relay: relay}) do
     Auth.device(conn, relay)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  defp authenticate(conn, %{auth: :connector, relay: relay}) do
+    Auth.connector(conn, relay)
   catch
     :exit, _reason -> {:error, :unavailable}
   end
@@ -546,12 +577,6 @@ defmodule AttentionServer.ClientAPI.Router do
   defp pending_allowed?("POST", ["auth", "migration-complete"], _principal), do: true
   defp pending_allowed?(method, _segments, %{pending: true}), do: method in ["GET", "HEAD"]
   defp pending_allowed?(_method, _segments, _principal), do: true
-
-  defp principal_allowed?(%{kind: :agent}, {:ok, _, _, _, route_opts}),
-    do: Keyword.get(route_opts, :granted_agent, false)
-
-  defp principal_allowed?(%{kind: :agent}, :nomatch), do: false
-  defp principal_allowed?(_principal, _route), do: true
 
   defp postgres_settings_scope(%{kind: kind}) when kind in [:browser, :device], do: :ok
   defp postgres_settings_scope(_principal), do: {:error, :not_found}
@@ -678,6 +703,7 @@ defmodule AttentionServer.ClientAPI.Router do
   end
 
   defp auth_option(:device), do: :device
+  defp auth_option(:connector), do: :connector
 
   defp auth_option({:browser, backend, origin}) when is_binary(origin) or is_nil(origin),
     do: {:browser, backend, origin}

@@ -1,7 +1,7 @@
 defmodule AttentionServer.CLI do
   @moduledoc """
-  Release-compatible entry point for the existing operator, owner, device
-  enrollment and authorized-agent tools. Transport and approval rules are shared
+  Release-compatible entry point for the existing operator, owner and device
+  enrollment tools. Transport and approval rules are shared
   with the historical Mix commands.
   """
 
@@ -33,13 +33,12 @@ defmodule AttentionServer.CLI do
   def run(["enroll" | args]), do: AttentionServer.CLI.Enroll.run(args)
   def run(["owner" | args]), do: AttentionServer.CLI.Owner.run(args)
   def run(["device" | args]), do: AttentionServer.CLI.Device.run(args)
-  def run(["agent" | args]), do: AttentionServer.CLI.Agent.run(args)
   def run(["store" | args]), do: AttentionServer.CLI.StoreConversion.run(args)
 
   def run([flag]) when flag in ["help", "--help", "-h"],
-    do: IO.puts("harklight operator|enroll|owner|device|agent|store ...; see SELF_HOST.md")
+    do: IO.puts("harklight operator|enroll|owner|device|store ...; see SELF_HOST.md")
 
-  def run(_), do: error!("use harklight operator|enroll|owner|device|agent|store; see SELF_HOST.md")
+  def run(_), do: error!("use harklight operator|enroll|owner|device|store; see SELF_HOST.md")
 
   def start_application! do
     case Application.ensure_all_started(:attention_server) do

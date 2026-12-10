@@ -3,7 +3,7 @@ defmodule AttentionServer.Repository.Postgres.Operations do
 
   alias AttentionServer.JSON
   alias AttentionServer.ClientAPI.{Idempotency, Writes}
-  alias AttentionServer.Repository.Postgres.{Attributes, Repo, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, LargeText, Repo, Transaction}
 
   @retained "harklight_app_receipts"
   @recent "client_idempotency"
@@ -52,8 +52,26 @@ defmodule AttentionServer.Repository.Postgres.Operations do
     end
   end
 
+  # The caller must hold the person write lock across this lookup and any
+  # receipt-free transition that follows a miss.
+  def lookup_person_client(person, key, digest, at_ms, project) when is_function(project, 1) do
+    if Repo.in_transaction?() do
+      with {:ok, nil} <- retained(person, "", key, digest, at_ms, project) do
+        case lookup([person, "", @recent, key], digest, at_ms) do
+          {:ok, {status, evidence, false}} -> project_recent(status, evidence, true, project)
+          {:ok, nil} -> {:ok, nil}
+          {:ok, _} -> {:error, :receipt_unavailable}
+          {:error, _} = error -> error
+        end
+      end
+    else
+      {:error, :transaction_required}
+    end
+  end
+
   # Native web writes retain the original response. The caller holds the
-  # person lock across both receipt namespaces and the settings update.
+  # person lock across both receipt namespaces and the write. A callback
+  # that captured exact JSON bytes may return a verified chunk reference.
   def execute_native_client({person, key}, digest, at_ms, write, project) do
     if Repo.in_transaction?() do
       native_receipt(person, key, digest, at_ms, write, project)
@@ -63,38 +81,38 @@ defmodule AttentionServer.Repository.Postgres.Operations do
   end
 
   defp native_receipt(person, key, digest, at_ms, write, project) do
-    with {:ok, nil} <- retained(person, "", key, digest, at_ms, project) do
-      case lookup([person, "", @recent, key], digest, at_ms) do
-        {:ok, nil} ->
-          execute({person, "", @retained, key}, digest, at_ms, nil, fn ->
-            with {:ok, status, body} <- write.(),
-                 :ok <- save_original_body(person, key, digest, status, body, at_ms) do
-              {:ok, status, body}
-            end
-          end)
-
-        {:ok, {status, evidence, false}} ->
-          project_recent(status, evidence, true, project)
-
-        {:ok, _} -> {:error, :receipt_unavailable}
-        {:error, _} = error -> error
-      end
+    with {:ok, nil} <- lookup_person_client(person, key, digest, at_ms, project) do
+      execute({person, "", @retained, key}, digest, at_ms, nil, fn ->
+        with {:ok, status, body} <- write.(),
+             :ok <- save_original_body(person, key, digest, status, body, at_ms) do
+          {:ok, status, body}
+        end
+      end)
     end
   end
 
   defp save_original_body(person, key, digest, status, body, at_ms) do
     address = Attributes.key({person, key})
-    raw = [person, key, Base.encode16(digest, case: :lower), status, JSON.encode!(body), at_ms, 1]
 
-    case Transaction.query(
-           "INSERT INTO harklight.compatibility_facts (family, address, body) VALUES ($1, $2, $3)",
-           [@retained, address, Attributes.encode(raw)]
-         ) do
-      {:ok, %{num_rows: 1}} -> :ok
+    with {:ok, original} <- encode_original(body),
+         raw = [person, key, Base.encode16(digest, case: :lower), status, original, at_ms, 1],
+         {:ok, %{num_rows: 1}} <-
+           Transaction.query(
+             "INSERT INTO harklight.compatibility_facts (family, address, body) VALUES ($1, $2, $3)",
+             [@retained, address, Attributes.encode(raw)]
+           ) do
+      :ok
+    else
       {:ok, _} -> {:error, :receipt_unavailable}
       {:error, _} = error -> error
     end
   end
+
+  defp encode_original({:encoded_json_ref, %LargeText.Ref{} = ref}) do
+    with :ok <- LargeText.verify_reference(ref), do: {:ok, ref}
+  end
+
+  defp encode_original(body), do: {:ok, JSON.encode!(body)}
 
   defp recent(scope, digest, at_ms, write, project) do
     expires_at_ms = at_ms + Idempotency.retention_ms()
@@ -116,9 +134,9 @@ defmodule AttentionServer.Repository.Postgres.Operations do
 
   defp retained(person, "", key, digest, at_ms, project) do
     case lookup([person, "", @retained, key], digest, at_ms) do
-      {:ok, {status, _body, true}} ->
-        with {:ok, encoded} <- original_body(person, key, digest, status) do
-          {:ok, {status, {:encoded_json, encoded}, true}}
+      {:ok, {status, body, true}} ->
+        with {:ok, encoded} <- original_body(person, key, digest, status, body) do
+          {:ok, {status, encoded, true}}
         end
 
       {:ok, {status, evidence, false}} ->
@@ -133,7 +151,7 @@ defmodule AttentionServer.Repository.Postgres.Operations do
 
   defp retained(_person, _origin, _key, _digest, _at_ms, _project), do: {:ok, nil}
 
-  defp original_body(person, key, digest, status) do
+  defp original_body(person, key, digest, status, body) do
     address = Attributes.key({person, key})
     source_digest = Base.encode16(digest, case: :lower)
 
@@ -142,13 +160,24 @@ defmodule AttentionServer.Repository.Postgres.Operations do
              "SELECT body FROM harklight.compatibility_facts WHERE family = $1 AND address = $2",
              [@retained, address]
            ),
-         {:ok, [^person, ^key, ^source_digest, ^status, raw, _at, 1]} when is_binary(raw) <-
+         {:ok, [^person, ^key, ^source_digest, ^status, original, _at, 1]} <-
            Attributes.decode(encoded) do
-      {:ok, raw}
+      decode_original(original, body)
     else
       _ -> {:error, :receipt_unavailable}
     end
   end
+
+  defp decode_original(%LargeText.Ref{} = ref, {:encoded_json_ref, ref} = original) do
+    case LargeText.verify_reference(ref) do
+      :ok -> {:ok, original}
+      {:error, _} -> {:error, :receipt_unavailable}
+    end
+  end
+
+  defp decode_original(_original, {:encoded_json_ref, _ref}), do: {:error, :receipt_unavailable}
+  defp decode_original(raw, _body) when is_binary(raw), do: {:ok, {:encoded_json, raw}}
+  defp decode_original(_original, _body), do: {:error, :receipt_unavailable}
 
   defp execute_receipt(scope, digest, at_ms, expires_at_ms, original?, write) do
     if Repo.in_transaction?() do

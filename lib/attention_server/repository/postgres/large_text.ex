@@ -9,7 +9,7 @@ defmodule AttentionServer.Repository.Postgres.LargeText do
 
   alias __MODULE__.Ref
   alias AttentionServer.LargeData
-  alias AttentionServer.Repository.Postgres.{Transaction, Uploads}
+  alias AttentionServer.Repository.Postgres.{Repo, Transaction, Uploads}
 
   @chunk_bytes Uploads.chunk_bytes()
   @max_size 9_223_372_036_854_775_807
@@ -20,6 +20,36 @@ defmodule AttentionServer.Repository.Postgres.LargeText do
     ref = %Ref{sha256: sha256, size: size}
 
     with {:ok, _} <- address(ref), do: {:ok, ref}
+  end
+
+  # Store an already captured file on the caller's checked-out transaction
+  # so its reference and owning write can be committed together.
+  def store_file(path, digest) when is_binary(path) and byte_size(digest) == 32 do
+    with true <- Repo.in_transaction?() || {:error, :transaction_required},
+         {:ok, %File.Stat{type: :regular, size: size}} <- File.stat(path),
+         {:ok, ref} <- reference(Base.encode16(digest, case: :lower), size),
+         :ok <- stage(ref),
+         {:ok, ^size} <- copy_file(path, ref),
+         :ok <- complete(ref) do
+      {:ok, ref}
+    else
+      {:ok, _} -> {:error, :large_text_source_mismatch}
+      {:error, _} = error -> error
+    end
+  rescue
+    File.Error -> {:error, :large_text_source_read_failed}
+  end
+
+  defp copy_file(path, ref) do
+    path
+    |> File.stream!([], @chunk_bytes)
+    |> Stream.with_index()
+    |> Enum.reduce_while({:ok, 0}, fn {chunk, number}, {:ok, size} ->
+      case put_chunk(ref, number, chunk) do
+        :ok -> {:cont, {:ok, size + byte_size(chunk)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   end
 
   # Import callers can supply the query function of their checked-out
@@ -74,8 +104,8 @@ defmodule AttentionServer.Repository.Postgres.LargeText do
     end
   end
 
-  # Check immutable, already committed chunks one at a time without opening
-  # a whole-object transaction. Publication is a single statement.
+  # Verify chunks one at a time and publish with a single statement. Import
+  # can verify committed chunks without opening a whole-object transaction.
   def complete(ref, query \\ &Transaction.query/2) do
     with {:ok, hash} <- address(ref),
          {:ok, digest, total} <- verify_chunks(ref, hash, 0, :crypto.hash_init(:sha256), query),
@@ -115,24 +145,41 @@ defmodule AttentionServer.Repository.Postgres.LargeText do
   # Enumerate after the parent resource's authorization transaction returns.
   # Each fetch borrows a connection only for that chunk's indexed query.
   def escaped_stream(ref) do
+    ref |> raw_stream() |> Stream.flat_map(&LargeData.escape_json_chunks/1)
+  end
+
+  # Already encoded data needs the bytes without JSON escaping. The digest
+  # is checked at the end of the stream, before the caller sends its output.
+  def raw_stream(ref) do
     Stream.resource(
       fn -> open_stream(ref) end,
       &stream_chunk(ref, &1),
       fn _ -> :ok end
     )
-    |> Stream.flat_map(&LargeData.escape_json_chunks/1)
   end
 
-  defp open_stream(ref) do
+  def verify_reference(ref) do
+    with {:ok, _hash} <- verified_hash(ref), do: :ok
+  end
+
+  defp verified_hash(ref) do
     with {:ok, hash} <- address(ref),
          {:ok, %{rows: [[true]]}} <-
            Transaction.query(
              "SELECT verified FROM harklight.large_texts WHERE sha256 = $1 AND size_bytes = $2",
              [hash, ref.size]
            ) do
-      {hash, 0, :crypto.hash_init(:sha256)}
+      {:ok, hash}
     else
-      _ -> raise ArgumentError, "large text unavailable"
+      {:error, _} = error -> error
+      _ -> {:error, :large_text_unavailable}
+    end
+  end
+
+  defp open_stream(ref) do
+    case verified_hash(ref) do
+      {:ok, hash} -> {hash, 0, :crypto.hash_init(:sha256)}
+      {:error, _} -> raise ArgumentError, "large text unavailable"
     end
   end
 

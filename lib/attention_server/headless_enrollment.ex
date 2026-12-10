@@ -250,7 +250,7 @@ defmodule AttentionServer.HeadlessEnrollment do
 
   defp valid_expiry_pair?(deadline, status_deadline)
        when is_integer(deadline) and is_integer(status_deadline) do
-    deadline > System.system_time(:millisecond) and status_deadline == deadline + 86_400_000
+    deadline > AttentionServer.Clock.now_ms() and status_deadline == deadline + 86_400_000
   end
 
   defp valid_expiry_pair?(_deadline, _status_deadline), do: false

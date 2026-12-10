@@ -43,20 +43,6 @@ defmodule AttentionServer.ChoicesOtherTest do
   end
 
   describe "admission adds Other" do
-    test "a request with choices and no text action gets the reserved Other last" do
-      assert admitted_actions(request_message([@yes, @no])) == [@yes, @no, @other]
-    end
-
-    test "a request's single text action is its Other, keeping its id and position" do
-      assert admitted_actions(request_message([@reply, @yes])) == [
-               %{@reply | "label" => "Other"},
-               @yes
-             ]
-
-      # Sending Harklight's own Other back is unchanged.
-      assert admitted_actions(request_message([@yes, @other])) == [@yes, @other]
-    end
-
     test "an open question, an FYI, an untyped message and a UI/1 screen are unchanged" do
       open = request_message([@reply])
       assert admitted_actions(open) == [@reply]
@@ -133,29 +119,6 @@ defmodule AttentionServer.ChoicesOtherTest do
       assert :ok = Relay.setup_sender(relay, "origin", "app:test")
       on_exit(fn -> if Process.alive?(relay), do: GenServer.stop(relay) end)
       %{relay: relay}
-    end
-
-    test "a send and every revision get Other; a revision with two text actions is refused",
-         %{relay: relay} do
-      forward(relay, "pick", 1, %{"message_type" => "request", "answer_ui" => descriptor([@yes])})
-      assert stored_actions(relay, "pick") == [@yes, @other]
-
-      # A revision that replaces the choices gets Other again.
-      assert %{"type" => "ok", "revision" => 2} =
-               revise(relay, "pick", 2, 1, %{"answer_ui" => descriptor([@no])})
-
-      assert stored_actions(relay, "pick") == [@no, @other]
-
-      # A revision that keeps the stored screen keeps exactly one Other.
-      assert %{"type" => "ok", "revision" => 3} = revise(relay, "pick", 3, 2, %{"body" => "More"})
-      assert stored_actions(relay, "pick") == [@no, @other]
-
-      second = %{"id" => "why", "label" => "Why", "kind" => "text"}
-
-      assert %{"type" => "error", "code" => "request_multiple_text_actions"} =
-               revise(relay, "pick", 4, 3, %{"answer_ui" => descriptor([@no, @reply, second])})
-
-      assert stored_actions(relay, "pick") == [@no, @other]
     end
 
     test "a choice's note is stored beside its raw value and served to the origin and the person",
@@ -246,10 +209,6 @@ defmodule AttentionServer.ChoicesOtherTest do
       assert Resources.answer_outcome(record, record.terminal) ==
                %{"kind" => "choice", "id" => "yes", "label" => "Yes"}
     end
-
-    test "/v2/me advertises choice_notes", %{relay: relay} do
-      assert {:ok, %{"features" => %{"choice_notes" => true}}} = Reads.me(relay, "reader")
-    end
   end
 
   describe "shared messages" do
@@ -327,6 +286,44 @@ defmodule AttentionServer.ChoicesOtherTest do
                by_person[@second]
     end
 
+    test "a UI/1 answer's selections show on every answer terminal" do
+      engine = shared_people(Engine.new())
+
+      assert {:ok, engine} =
+               Engine.replace_hosted_organization(engine, "org", [@sender, @first, @second], @organization)
+
+      attrs = %{
+        :id => "shared-ui1",
+        :sender_person => @sender,
+        :sender_key => "sender-key",
+        :sender_id => "app:test",
+        :message => %{
+          "title" => "Pick a cover",
+          "message_type" => "request",
+          "answer_ui" => %{"schema" => "attention-client.ui/1"}
+        },
+        :answer_policy => :everyone,
+        "created_at_ms" => 1
+      }
+
+      assert {:ok, engine, record, _} = SharedMessages.create(engine, attrs, [@first, @second], nil)
+      first = engine.shared_recipients[{record.id, @first}]
+      selections = [%{"input" => "cover", "action" => "blue"}]
+
+      assert {:ok, engine, id} =
+               SharedAnswers.answer(engine, record, first, @first, 1, {:result, %{"c" => "blue"}, selections}, 10)
+
+      assert engine.shared_answers[id]["selections"] == selections
+      record = engine.shared_messages[record.id]
+
+      %{answers: [sent]} = SharedAnswers.sender_projection(engine, record)
+      assert %{"selections" => ^selections, "answer" => %{"c" => "blue"}} = sent["terminal"]
+
+      second = engine.shared_recipients[{record.id, @second}]
+      %{answers: [seen]} = SharedAnswers.person_projection(engine, record, second, @second)
+      assert %{"selections" => ^selections} = seen["terminal"]
+    end
+
     test "a note on Seen or an unknown choice is refused" do
       message = %{"answer_ui" => descriptor([@yes, @other])}
       assert Message.note_choice?(message, "yes")
@@ -387,26 +384,6 @@ defmodule AttentionServer.ChoicesOtherTest do
                    message
                  )
              })
-  end
-
-  defp revise(relay, id, n, base, changes) do
-    request(relay, "origin", %{
-      "type" => "conversation_revise",
-      "op_id" => op(100 + n),
-      "sender_id" => "app:test",
-      "message_id" => id,
-      "base_revision" => base,
-      "message" =>
-        Map.merge(
-          %{
-            "sender_id" => "app:test",
-            "message_id" => id,
-            "created_at" => n,
-            "title" => "Q #{n}"
-          },
-          changes
-        )
-    })
   end
 
   defp record(relay, id), do: :sys.get_state(relay).store.engine.messages[{"A", "app:test", id}]

@@ -7,7 +7,7 @@ installation and dashboard setup.
 The authenticated owner creates a person-bound invitation. The app keeps its
 fresh device private key and submits a public certificate. Redemption creates a
 pending request; the current owner separately approves its exact code, SPKI and
-deadline, optionally naming sender grants. Existing enrollment status and a current
+deadline, and may change the connection name. Existing enrollment status and a current
 device-port access proof complete the server side of the flow.
 
 ## Operator configuration and owner commands
@@ -33,7 +33,7 @@ Use a private destination directory. The invitation command creates a new
 private file and displays its path and expiry, keeping its bearer token out of
 terminal output. Approval and decline display the stored label, exact public-key
 fingerprint and deadline and require the deliberate `APPROVE` or `DECLINE` input.
-Guided approval accepts the owner's optional `--senders`, as manual approval does. These commands use the existing
+Approval names no senders; an older `--senders` option is accepted and ignored. These commands use the existing
 owner certificate authority boundary. The optional dashboard provides the
 same current-owner review and approval operations; see SELF_HOST.md.
 
@@ -121,8 +121,8 @@ a historical approval does not override revocation.
 
 Owner decline uses `type: "pending_decline"`, `approval_code`,
 `expected_device_id` (SPKI) and `expected_expires_at` alongside `v` and
-`person_id`. Existing `pending_approve` has the same exact binding and accepts the
-owner’s optional `sender_grants` for guided requests.
+`person_id`. Existing `pending_approve` has the same exact binding. An older
+owner’s `sender_grants` member is accepted and ignored.
 
 ## Requester cancellation and own-device removal
 
@@ -186,9 +186,9 @@ This release opens and writes FORMAT30 snapshots. See
 backup, and recovery. Keep the complete stopped state directory, including
 private files referenced by the database.
 
-Every registered, non-revoked agent can read its account's messages. Sender
-filters select search results. Answering requires both a matching read grant
-and a matching respond grant. An answer or No comment closes the request
+Every registered, non-revoked agent can read its account's messages and answer
+its open items; registration alone grants that access. Sender filters select
+search results. An answer or No comment closes the request
 while the conversation remains available for chat.
 
 Score-based priority levels can set an unseen interval for each level. When

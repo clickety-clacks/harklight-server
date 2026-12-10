@@ -70,8 +70,44 @@ defmodule AttentionServer.SignInActivationTest do
     assert {:error, :not_found} = Relay.removal_identity(denied, @overlap)
     assert {:error, :not_found} = Relay.device_remove(denied, @overlap)
     refute Relay.legacy_device_enrollment?(denied)
+    # The agent marker, not a sender grant, keeps an agent's certificate.
     assert :ok = Relay.owner_revoke_sender(denied, @person, @owner, @sender, "app:fixture")
-    assert {:error, :unauthorized} = Relay.certificate_device_person(denied, @sender)
+    assert {:ok, @person} = Relay.certificate_device_person(denied, @sender)
+  end
+
+  test "devices holding sender grants from before the agent marker are marked at startup",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "backfill.sqlite3")
+    {:ok, store} = Store.open_relay(path)
+    store = Store.track_relay_writes(store)
+    {:ok, engine} = Engine.operator_bootstrap(store.engine, @person, @owner)
+    {:ok, engine} = Engine.setup_device(engine, @person, @overlap)
+    {:ok, engine} = Engine.setup_device(engine, @person, @other)
+    {:ok, engine} = Engine.setup_device(engine, @person, @sender)
+    # A grant written before the marker existed.
+    engine = Engine.put_row(engine, :sender_grants, {@person, @sender}, MapSet.new(["app:fixture"]))
+    engine = Engine.put_row(engine, :sender_grants, {@person, @other}, MapSet.new())
+    refute Engine.agent_connection?(engine, @person, @sender)
+    {:ok, store} = Store.commit(store, engine, %{person: @person, actor: @owner, action: "fixture"})
+    :ok = Store.close(store)
+
+    options = [store_path: path, dashboard_origin: @origin]
+    enabled = options ++ [sign_in_s1: true, auth_migration_devices: [@overlap]]
+    {:ok, relay} = Relay.start_link(enabled)
+    engine = :sys.get_state(relay).store.engine
+    assert Engine.agent_connection?(engine, @person, @sender)
+    refute Engine.agent_connection?(engine, @person, @other)
+    refute Engine.agent_connection?(engine, @person, @overlap)
+    assert {:ok, @person} = Relay.certificate_device_person(relay, @sender)
+    assert {:error, :unauthorized} = Relay.certificate_device_person(relay, @other)
+    :ok = GenServer.stop(relay)
+
+    {:ok, store} = Store.open_relay(path)
+    device = store.engine.devices[@sender]
+    assert device["agent_connection"] == true
+    # A string key, so a Server that lacks the atom can still decode the row.
+    refute Map.has_key?(device, :agent_connection)
+    :ok = Store.close(store)
   end
 
   test "the in-place FORMAT31 conversion retains the auth generation and person receipts",

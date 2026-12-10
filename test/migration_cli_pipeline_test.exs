@@ -12,6 +12,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     @selected_http_person "synthetic-selected-seen"
     @selected_reader "synthetic-selected-reader"
     @selected_sender "app:fixture-selected"
+    @selected_default_at 4_000_000_000_000
     @selected_jev_endpoint "https://fixture.example.test/compose"
     @selected_jev_model "fixture-model"
     @stale_selected_person "synthetic-stale-selected-rank"
@@ -197,7 +198,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         verify_hidden_entry(hidden_entry)
         verify_mixed_seen(fixture, seen_fixture, fallback)
         verify_imported_legacy_marker(fixture, bundle, receipt, validated, advisory)
-        verify_selected_settings_change(selected, fallback)
+        {sibling, origin} = verify_selected_settings_change(selected, fallback)
+        # Commit on distinct items only after stopped-history validation and parity.
+        verify_committed_certificate_comment(sibling, origin)
+        verify_committed_certificate_no_comment(origin)
       after
         Enum.each(previous, fn {key, value} ->
           if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
@@ -321,6 +325,209 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         InstanceSettings.save(authority, {"jev-set", "", @selected_jev_model}, at + 3)
       assert {:ok, %{entries: :jev_fallback, revision: 3}} =
         with_selected_fixture_lock(fn _ -> SelectedRankView.state(person) end)
+
+      {sibling, origin}
+    end
+
+    defp verify_committed_certificate_comment(item, origin) do
+      verify_committed_certificate_answer(item, origin, "sibling", {:comment, "Synthetic committed certificate answer"})
+    end
+
+    defp verify_committed_certificate_no_comment(origin) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.Repository.Postgres.{Attributes, LargeText, Transaction}
+
+      assert {:ok, %{rows: [[item, message_id, body]]}} = Transaction.query("""
+        SELECT recipient.item_id, message.id, revision.body
+        FROM harklight.messages AS message
+        JOIN harklight.message_recipients AS recipient
+          ON recipient.person_id=message.person_id AND recipient.message_id=message.id
+        JOIN harklight.message_revisions AS revision
+          ON revision.message_id=message.id AND revision.revision=message.revision
+        WHERE message.person_id=$1 AND message.sender_id=$2 AND message.message_id='outside'
+          AND message.kind='ordinary' AND message.revision=1
+        """, [@selected_person, @selected_sender])
+
+      # Change only the disposable destination after stopped-history checks.
+      # Split one UTF-8 character across chunks and include escaped JSON text.
+      chunk_size = LargeText.chunk_bytes()
+      text = :binary.copy("x", chunk_size - 1) <> "💡\"\\\n\t"
+      <<first::binary-size(chunk_size), last::binary>> = text
+      hash = :crypto.hash(:sha256, text) |> Base.encode16(case: :lower)
+      assert {:ok, ref} = LargeText.reference(hash, byte_size(text))
+      assert :ok = LargeText.stage(ref)
+      assert :ok = LargeText.put_chunk(ref, 0, first)
+      assert :ok = LargeText.put_chunk(ref, 1, last)
+      assert :ok = LargeText.complete(ref)
+      assert {:ok, message} = Attributes.decode(body)
+      assert {:ok, %{num_rows: 1}} = Transaction.query("""
+        UPDATE harklight.message_revisions SET body=$2 WHERE message_id=$1 AND revision=1
+        """, [message_id, Attributes.encode(Map.put(message, "body", ref))])
+
+      {fresh, replay} = verify_committed_certificate_answer(item, origin, "outside", :no_comment)
+      refute Repo.in_transaction?()
+
+      resource = ChangeLog.item_resource({@selected_person, @selected_sender, "outside"})
+      head = postgres_head(@selected_person, "")
+      assert {:ok, %{rows: [[item_revision]]}} = Transaction.query("""
+        SELECT revision FROM harklight.stream_resource_revisions
+        WHERE person_id=$1 AND origin_key='' AND resource_kind='item' AND resource_id=$2
+        """, [@selected_person, resource])
+      assert {200, response, false} = fresh
+      assert %{
+        "rev" => ^head,
+        "item" => %{
+          "item_id" => ^item,
+          "rev" => ^item_revision,
+          "request_revision" => 1,
+          "message" => %{"body" => ^ref}
+        }
+      } = response
+      assert {200, ^response, true} = replay
+
+      expected_json = response |> put_in(["item", "message", "body"], text) |> JSON.encode!()
+      assert_streamed_answer_response(fresh, expected_json, [])
+      assert_streamed_answer_response(replay, expected_json, ["true"])
+    end
+
+    defp assert_streamed_answer_response({status, body, replayed?}, expected_json, replay_header) do
+      # Sent without the Router: apply the newest version as the Router would,
+      # so the bytes keep the stored shape.
+      conn = Plug.Test.conn(:post, "/fixture/answer")
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
+        |> AttentionServer.ApiVersions.resolve()
+      conn = if replayed?, do: Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true"), else: conn
+      response = AttentionServer.ClientAPI.Errors.send_streamed_json(conn, status, body)
+
+      assert %{status: 200, resp_body: ^expected_json} = response
+      assert Plug.Conn.get_resp_header(response, "content-type") == ["application/json; charset=utf-8"]
+      assert Plug.Conn.get_resp_header(response, "idempotent-replayed") == replay_header
+    end
+
+    defp verify_committed_certificate_answer(item, origin, external, intent) do
+      alias AttentionServer.ChangeLog
+      alias AttentionServer.ClientAPI.Idempotency
+      alias AttentionServer.Repository.Postgres.{Attributes, Items, SeenAnswer, Streams, Transaction}
+
+      person = @selected_person
+      reader = @selected_reader
+      actor = %{kind: :device, person: person, key: reader}
+
+      {key, at, body, original, changed, submit} =
+        case intent do
+          {:comment, text} ->
+            key = "3cc06ae5-9182-4ee4-8769-17efbab3d5a4"
+            write = fn target, comment, operation_key, at ->
+              SeenAnswer.apply_certificate_comment(actor, :self_hosted, target, 1, comment, operation_key, at)
+            end
+            {key, 2_000_000_000_010, %{"request_revision" => 1, "comment" => text}, text,
+             "Different committed intent", write}
+
+          :no_comment ->
+            key = "da9aced3-25b0-4c2e-b9fb-a0d3b6ff2901"
+            write = fn target, revision, operation_key, at ->
+              SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, target, revision, operation_key, at)
+            end
+            {key, 2_000_000_000_020, %{"request_revision" => 1}, 1, 2, write}
+        end
+
+      answer = fn target, value, operation_key, at ->
+        Transaction.run([], fn _ -> submit.(target, value, operation_key, at) end)
+      end
+
+      digest = Idempotency.digest("POST", ["items", item, "answer"], body) |> Base.decode16!(case: :lower)
+      target = {person, @selected_sender, external}
+      assert {:ok, ^target, %{origin: ^origin, revision: 1, terminal: nil}} =
+        Items.recipient_item(person, item)
+
+      person_head = postgres_head(person, "")
+      origin_head = postgres_head(person, origin)
+
+      Repo.checkout(fn ->
+        assert {:ok, %{rows: [[writer_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+        assert {:ok, {200, response, false} = fresh} = answer.(item, original, key, at)
+
+        observer = Task.async(fn ->
+          Repo.checkout(fn ->
+            assert {:ok, %{rows: [[reader_pid]]}} = Transaction.query("SELECT pg_backend_pid()", [])
+            refute reader_pid == writer_pid
+
+            assert {:ok, %{rows: [[^digest, 200, receipt, false]]}} = Transaction.query("""
+              SELECT digest,status,response,original_response FROM harklight.operation_receipts
+              WHERE person_id=$1 AND origin_key='' AND namespace='client_idempotency' AND operation_key=$2
+              """, [person, key])
+            assert {:ok, %{"item_id" => ^item}} = Attributes.decode(receipt)
+
+            assert {:ok, ^target, %{terminal: %{state: "answered", actor: ^reader, seq: seq} = terminal}} =
+              Items.recipient_item(person, item)
+            assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+              SELECT body FROM harklight.origin_feed_entries WHERE person_id=$1 AND origin_key=$2
+              ORDER BY position DESC LIMIT 1
+              """, [person, origin])
+            assert {:ok, %{"kind" => "terminal", "message_id" => ^external,
+                           "terminal_seq" => ^seq} = entry} = Attributes.decode(body)
+
+            case intent do
+              {:comment, text} ->
+                assert %{answer: ^text, op_id: ^key} = terminal
+                assert %{"answer" => ^text} = entry
+
+              :no_comment ->
+                assert %{kind: "no_comment", answer: nil, answer_present: false, op_id: nil} = terminal
+                assert %{"terminal_kind" => "no_comment", "has_answer" => false} = entry
+                refute Map.has_key?(entry, "answer")
+                assert {:ok, %{rows: []}} = Transaction.query("""
+                  SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1
+                  """, [Attributes.key({:row, :receipts, {person, reader, key}})])
+            end
+
+            assert {:ok, %{"section" => "resolved"}} =
+              JSON.decode_line(Map.fetch!(selected_settings_ranks(person, [item]), item) <> "\n")
+
+            resource = ChangeLog.item_resource(target)
+            assert {:ok, person_changes, false, person_position} = Streams.person_page(person, person_head, 20)
+            assert person_position > person_head
+            assert Enum.any?(person_changes, &match?(%{kind: "item", resource_id: ^resource}, &1))
+            assert {:ok, agent_changes, false, agent_position} =
+              Streams.agent_page({person, origin}, origin_head, 20, nil, false)
+            assert agent_position > origin_head
+            assert Enum.any?(agent_changes, &match?(%{kind: "message", resource_id: ^resource}, &1))
+
+            committed = selected_seen_rows()
+            assert {:ok, {200, ^response, true} = replay} = answer.(item, original, key, at + 1)
+            assert {:error, :idempotency_conflict} = answer.(item, changed, key, at + 1)
+
+            unavailable = "i9223372036854775807"
+            fresh_key = "93ad77ed-98eb-49cd-83a0-b1e8a2a5cc39"
+            assert {:error, :not_found} = Items.recipient_item(person, unavailable)
+            assert {:error, :idempotency_conflict} = answer.(unavailable, original, key, at + 1)
+            assert {:error, :not_found} = answer.(unavailable, original, fresh_key, at + 1)
+            assert selected_seen_rows() == committed
+
+            assert {:error, :account_paused} = Transaction.run([], fn _ ->
+              assert {:ok, %{num_rows: 1}} = Transaction.query(
+                "UPDATE harklight.people SET delivery_state='STOPPED' WHERE id=$1", [person])
+              submit.(unavailable, original, key, at + 2)
+            end)
+
+            assert {:ok, %{num_rows: 1}} = Transaction.query("""
+              UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2
+              """, [person, reader])
+            try do
+              assert {:error, :unauthorized} = answer.(item, original, key, at + 2)
+              assert {:error, :unauthorized} = answer.(unavailable, original, key, at + 2)
+              assert selected_seen_rows() == committed
+            after
+              assert {:ok, %{num_rows: 1}} = Transaction.query("""
+                UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2
+                """, [person, reader])
+            end
+            replay
+          end)
+        end)
+
+        {fresh, Task.await(observer, 30_000)}
+      end)
     end
 
     defp selected_settings_ranks(person, items) do
@@ -579,10 +786,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert :ok = Relay.setup_device(relay, person, device)
       assert :ok = Relay.setup_device(relay, person, reader)
       assert :ok = Relay.setup_sender(relay, device, sender)
-      seed_selected_items(relay, device, reader)
+      assert :ok = Relay.setup_sender(relay, reader, sender)
+      seed_selected_items(relay, device, reader, @selected_default_at)
     end
 
-    defp seed_selected_items(relay, device, reader) do
+    defp seed_selected_items(relay, device, reader, default_at \\ nil) do
       sender = @selected_sender
 
       request = fn actor, frame, suffix ->
@@ -601,6 +809,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           "answer_ui" => AttentionServer.Message.seen_descriptor()
         }
         message = if thread, do: Map.put(message, "thread", thread), else: message
+        message =
+          if id == "root" and default_at do
+            %{"actions" => [%{"value" => value}]} = message["answer_ui"]
+            Map.put(message, "default", %{"at" => default_at, "value" => value})
+          else
+            message
+          end
 
         request.(device, %{
           "type" => "forward",
@@ -788,7 +1003,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             &BaselineRanks.refresh_verified/4)
         end
         assert {:ok, :marked} = answer.()
-        assert {:ok, :already_seen} = answer.()
+        assert {:ok, :already_acknowledged} = answer.()
         assert {:ok, %{rows: [[encoded_terminal]]}} = Transaction.query("""
           SELECT terminal FROM harklight.messages
           WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
@@ -1034,7 +1249,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, :marked} = mark.(1)
           retained = expected.retained
           assert {:ok, %{revision: 2, entries: ^retained}} = SelectedRankView.read(person)
-          assert {:ok, :already_seen} = mark.(2)
+          assert {:ok, :already_acknowledged} = mark.(2)
           assert {:ok, %{keys: actual_keys, ranks: ranks}} =
             BaselineRanks.verify_selected(query, person, retained)
           assert JSON.encode!(ranks) == JSON.encode!(expected.ranks)
@@ -1044,6 +1259,10 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end)
 
         verify_selected_bounce_reply_scores(key, expected.item, replacement, expected.terminal.at)
+        verify_imported_explicit_answer(source, key, replacement, state, :comment)
+        verify_imported_explicit_answer(source, key, replacement, state, :due_default)
+        verify_imported_explicit_answer(source, key, replacement, state, :no_comment)
+        verify_imported_explicit_answer(source, key, replacement, state, :no_comment_due_default)
 
         assert {:ok, :ok} = with_selected_fixture_lock(fn ^head ->
           assert {:ok, %{revision: 1, entries: ^replacement} = view} = SelectedRankView.read(person)
@@ -1059,6 +1278,265 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           WHERE family='runtime_selected_rank_view' AND address=$1
           """, [person_address])
       end
+    end
+
+    defp verify_imported_explicit_answer(source, {person, sender, external} = key, entries, before, mode) do
+      alias AttentionServer.ClientAPI.{Resources, Writes}
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{
+        AgentMessage, Attributes, BaselineRanks, InboxCounts, Operations, OrdinarySeen, SeenAnswer,
+        SelectedRankView, Settings, Transaction
+      }
+
+      op = "b56d74ed-0747-445a-841e-d629c86ef188"
+      text = "Synthetic explicit answer"
+      answer = if mode in [:no_comment, :no_comment_due_default], do: mode, else: {mode, text}
+      expected = selected_seen_oracle(source, key, op, entries, "explicit-#{mode}", answer)
+      item = expected.item
+      at = expected.terminal.at
+      actor = %{kind: :device, person: person, key: @selected_reader, id: @selected_reader}
+
+      comment = fn revision, text, at ->
+        SeenAnswer.apply_certificate_comment(actor, :self_hosted, item, revision, text, op, at)
+      end
+
+      certificate_no_comment = fn revision, at ->
+        SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, revision, op, at)
+      end
+
+      if mode == :comment do
+        assert {:error, :stale_request} = Transaction.run([], fn _ -> comment.(2, text, at) end)
+        assert {:error, :stale_request} =
+          Transaction.run([], fn _ -> comment.(2, text, @selected_default_at) end)
+        assert selected_seen_rows() == before
+      end
+
+      if mode in [:no_comment, :no_comment_due_default] do
+        assert {:error, :stale_request} = Transaction.run([], fn _ -> certificate_no_comment.(2, at) end)
+        assert selected_seen_rows() == before
+      end
+
+      if mode == :no_comment_due_default do
+        assert {:error, :raw_default_fixture} = Transaction.run([], fn _ ->
+          assert :ok = Settings.lock_active(person)
+          future = %{"type" => "answer_no_comment", "request_id" => external, "request_revision" => 2}
+          assert {:ok, {:closed, expected.refused_terminal}} ==
+            SeenAnswer.sweep_no_comment_default(item, actor, future, at)
+          {:error, :raw_default_fixture}
+        end)
+        assert selected_seen_rows() == before
+      end
+
+      if mode in [:due_default, :no_comment_due_default] do
+        assert {:error, :certificate_receipt_conflict_fixture} = Transaction.run([], fn _ ->
+          assert :ok = Settings.lock_client_write(person)
+          other_digest = :binary.copy(<<1>>, 32)
+          assert {:ok, {200, %{}, false}} = Operations.execute_client(
+            {person, "", op}, other_digest, at - 1,
+            fn -> {:ok, 200, %{"settings" => true}} end,
+            fn %{"settings" => true} -> {:ok, %{}} end)
+          stored = selected_seen_rows()
+          conflict =
+            if mode == :due_default, do: comment.(1, text, at), else: certificate_no_comment.(2, at)
+          assert {:error, :idempotency_conflict} = conflict
+          assert selected_seen_rows() == stored
+          {:error, :certificate_receipt_conflict_fixture}
+        end)
+        assert selected_seen_rows() == before
+      end
+
+      assert {:error, :explicit_answer_fixture} = Transaction.run([], fn _ ->
+        assert :ok = Settings.lock_active(person)
+        assert {:error, :not_found} = OrdinarySeen.lock_target(@stale_selected_person, item)
+        assert {:ok, row} = OrdinarySeen.lock_target(person, item)
+        assert {:error, :stale_request} =
+          Writes.recipient_answer_frame(row.record, op, sender, external, 2, {:comment, text})
+        assert {:ok, %{"type" => "answer_no_comment"} = no_comment} =
+          Writes.recipient_answer_frame(row.record, op, sender, external, 1, :no_comment)
+        assert {:error, :unsupported} = SeenAnswer.persist_explicit(row, actor, no_comment, at)
+
+        assert {:ok, frame} =
+          Writes.recipient_answer_frame(row.record, op, sender, external, 1, {:comment, text})
+
+        case mode do
+          :comment ->
+            assert {:ok, {200, item_response, false}} = comment.(1, text, at)
+            assert {:ok, ^item_response} = RecipientItems.item(:postgres, actor, item)
+            written = selected_seen_rows()
+            assert {:ok, {200, ^item_response, true}} = comment.(1, text, at)
+            assert {:error, :idempotency_conflict} = comment.(2, "Different answer", at)
+            assert selected_seen_rows() == written
+
+            assert {:ok, %{num_rows: 1}} = Transaction.query("""
+              UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2
+              """, [person, actor.key])
+            assert {:error, :unauthorized} = comment.(1, text, at)
+            assert {:ok, %{num_rows: 1}} = Transaction.query("""
+              UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2
+              """, [person, actor.key])
+
+          :due_default ->
+            assert {:ok, :not_due} = SeenAnswer.sweep_explicit_default(row, actor, frame, at - 1)
+            assert {:error, :unsupported} = SeenAnswer.persist_explicit(row, actor, frame, at)
+            # Reject even a transient receipt reservation in this transaction.
+            assert {:ok, _} = Transaction.query("""
+              ALTER TABLE harklight.operation_receipts
+              ADD CONSTRAINT fixture_default_no_reservation CHECK (status <> 0) NOT VALID
+              """, [])
+            assert {:ok, {:closed, expected.refused_terminal}} == comment.(1, text, at)
+            verify_default_receipts_and_origin(actor, row, op, expected.origin_entry)
+
+          :no_comment_due_default ->
+            future = %{no_comment | "request_revision" => 2}
+            assert {:ok, :not_due} = SeenAnswer.sweep_no_comment_default(item, actor, future, at - 1)
+            assert {:error, {"stale_revision", "request_revision", %{"current_revision" => 1}}} =
+              SeenAnswer.persist_no_comment(item, actor, future, at - 1)
+            assert {:error, :unsupported} = SeenAnswer.persist_no_comment(item, actor, future, at)
+            assert {:error, :not_found} =
+              SeenAnswer.sweep_no_comment_default(item, actor, %{future | "request_id" => "unbound"}, at)
+
+            with_ambiguous_no_comment_id(person, external, fn id ->
+              assert {:error, :unsupported} = SeenAnswer.sweep_no_comment_default(item, actor, future, at)
+              assert {:error, :unsupported} = certificate_no_comment.(1, at)
+              assert {:ok, %{rows: [[attributes]]}} = Transaction.query("""
+                SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND message_id=$2
+                """, [person, id])
+              assert {:ok, %{visible: true} = attrs} = Attributes.decode(attributes)
+              assert {:ok, %{num_rows: 1}} = Transaction.query("""
+                UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND message_id=$2
+                """, [person, id, Attributes.encode(%{attrs | visible: false})])
+              assert {:error, :unsupported} = SeenAnswer.sweep_no_comment_default(item, actor, future, at)
+              assert {:error, :unsupported} = certificate_no_comment.(1, at)
+              assert {:ok, %{num_rows: 1}} = Transaction.query("""
+                UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND message_id=$2
+                """, [person, id, attributes])
+            end)
+
+            assert selected_seen_rows() == before
+            assert {:ok, _} = Transaction.query("""
+              ALTER TABLE harklight.operation_receipts
+              ADD CONSTRAINT fixture_default_no_reservation CHECK (status <> 0) NOT VALID
+              """, [])
+            assert {:ok, {:closed, expected.refused_terminal}} == certificate_no_comment.(1, at)
+            verify_default_receipts_and_origin(actor, row, op, expected.origin_entry)
+            settled = selected_seen_rows()
+            assert {:ok, {:closed, expected.refused_terminal}} == certificate_no_comment.(1, at)
+            assert selected_seen_rows() == settled
+
+          :no_comment ->
+            verify_no_comment_receipt(actor, item, no_comment, op, at, expected)
+        end
+        assert {:ok, %{record: %{terminal: terminal}}} = OrdinarySeen.lock_target(person, item)
+        assert terminal == expected.terminal
+        assert {:ok, %{"message" => %{"terminal" => agent_terminal}}} =
+          AgentMessage.read({person, row.record.origin}, item, :self_hosted)
+        assert agent_terminal == expected.agent_terminal
+        assert {:error, :not_found} = AgentMessage.read({person, @selected_reader}, item, :self_hosted)
+        assert {:ok, %{entries: retained}} = SelectedRankView.read(person)
+        assert retained == expected.retained
+        assert {:ok, %{ranks: ranks, keys: keys}} =
+          BaselineRanks.verify_selected(&Transaction.query/2, person, retained)
+        assert JSON.encode!(ranks) == JSON.encode!(expected.ranks)
+        assert keys == Resources.rank_unit_keys(expected.ranks)
+        assert {:ok, expected.counts} == InboxCounts.read(person)
+        {:error, :explicit_answer_fixture}
+      end)
+
+      assert selected_seen_rows() == before
+    end
+
+    defp verify_default_receipts_and_origin(actor, row, op, {position, delivery}) do
+      alias AttentionServer.Repository.Postgres.{Attributes, Transaction}
+
+      assert {:ok, %{rows: []}} = Transaction.query("""
+        SELECT 1 FROM harklight.operation_receipts WHERE person_id=$1 AND operation_key=$2
+        """, [actor.person, op])
+      assert {:ok, %{rows: []}} = Transaction.query("""
+        SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1
+        """, [Attributes.key({:row, :receipts, {actor.person, actor.key, op}})])
+      assert {:ok, %{rows: [[body]]}} = Transaction.query("""
+        SELECT body FROM harklight.origin_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND position=$3
+        """, [actor.person, row.record.origin, position])
+      assert {:ok, ^delivery} = Attributes.decode(body)
+    end
+
+    defp with_ambiguous_no_comment_id(person, request_id, check) do
+      alias AttentionServer.Repository.Postgres.Transaction
+
+      assert {:ok, %{rows: [[id]]}} = Transaction.query("""
+        UPDATE harklight.messages SET sender_id='app:ambiguous', message_id=$3
+        WHERE person_id=$1 AND sender_id=$2 AND message_id='sibling' AND kind='ordinary'
+        RETURNING id
+        """, [person, @selected_sender, request_id])
+      check.(id)
+      assert {:ok, %{num_rows: 1}} = Transaction.query("""
+        UPDATE harklight.messages SET sender_id=$2, message_id='sibling' WHERE id=$1
+        """, [id, @selected_sender])
+    end
+
+    defp verify_no_comment_receipt(actor, item, frame, op, at, expected) do
+      alias AttentionServer.Repository.RecipientItems
+      alias AttentionServer.Repository.Postgres.{Attributes, SeenAnswer, Transaction}
+
+      person = actor.person
+      assert {:error, :not_found} =
+        SeenAnswer.persist_no_comment(item, %{actor | person: @stale_selected_person}, frame, at)
+      assert {:error, :not_found} =
+        SeenAnswer.persist_no_comment(item, actor, %{frame | "request_id" => "unbound"}, at)
+      assert {:error, {"stale_revision", "request_revision", %{"current_revision" => 1}}} =
+        SeenAnswer.persist_no_comment(item, actor, %{frame | "request_revision" => 2}, at)
+
+      with_ambiguous_no_comment_id(person, frame["request_id"], fn _id ->
+        assert {:error, :not_found} = SeenAnswer.persist_no_comment(item, actor, frame, at)
+        assert {:error, :unsupported} =
+          SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 1, op, at)
+      end)
+
+      seq = expected.terminal.seq
+      assert {:ok, {200, body, false}} =
+        SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 1, op, at)
+      assert {:ok, ^body} = RecipientItems.item(:postgres, actor, item)
+      settled = selected_seen_rows()
+      assert {:ok, {200, ^body, true}} =
+        SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 1, op, at)
+      assert {:error, :idempotency_conflict} =
+        SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 2, op, at)
+      with_ambiguous_no_comment_id(person, frame["request_id"], fn _id ->
+        assert {:ok, {200, ^body, true}} =
+          SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 1, op, at)
+        assert {:error, :idempotency_conflict} =
+          SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 2, op, at)
+      end)
+      fresh_key = "27e08c9a-53ae-4be3-b207-f5c150f2b38d"
+      assert {:ok, {:closed, expected.refused_terminal}} ==
+        SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 2, fresh_key, at)
+      assert selected_seen_rows() == settled
+
+      assert {:ok, %{num_rows: 1}} = Transaction.query("""
+        UPDATE harklight.principals SET revoked=true WHERE person_id=$1 AND key=$2
+        """, [person, actor.key])
+      assert {:error, :unauthorized} =
+        SeenAnswer.apply_certificate_no_comment(actor, :self_hosted, item, 1, op, at)
+      assert {:ok, %{num_rows: 1}} = Transaction.query("""
+        UPDATE harklight.principals SET revoked=false WHERE person_id=$1 AND key=$2
+        """, [person, actor.key])
+
+      assert {:ok, %{"seq" => ^seq, "terminal_kind" => "no_comment", "duplicate" => true}} =
+        SeenAnswer.persist_no_comment(item, actor, frame, at)
+      assert {:error, {"closed", nil, terminal}} =
+        SeenAnswer.persist_no_comment(item, %{actor | key: "synthetic-selected-device"}, frame, at)
+      assert terminal == expected.refused_terminal
+      assert {:ok, %{rows: []}} = Transaction.query("""
+        SELECT 1 FROM harklight.compatibility_facts WHERE family='receipts' AND address=$1
+        """, [Attributes.key({:row, :receipts, {person, actor.key, op}})])
+
+      {position, delivery} = expected.origin_entry
+      assert {:ok, %{rows: [[stored]]}} = Transaction.query("""
+        SELECT body FROM harklight.origin_feed_entries
+        WHERE person_id=$1 AND origin_key=$2 AND position=$3
+        """, [person, "synthetic-selected-device", position])
+      assert {:ok, ^delivery} = Attributes.decode(stored)
     end
 
     defp verify_selected_cas_refusal(actor, item, operation, at, before) do
@@ -1173,7 +1651,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp selected_seen_rows do
       alias AttentionServer.Repository.Postgres.Transaction
 
-      for relation <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries
+      for relation <- ~w(people messages message_recipients answers allocation_highs origin_feed_entries operation_receipts
                          compatibility_facts stream_heads stream_changes stream_resource_revisions) do
         assert {:ok, %{rows: [[rows]]}} = Transaction.query(
           "SELECT jsonb_agg(to_jsonb(fact) ORDER BY to_jsonb(fact)) FROM harklight." <> relation <> " AS fact", [])
@@ -1181,9 +1659,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
     end
 
-    defp selected_seen_oracle(source, {person, sender, external} = key, operation, entries, label) do
+    defp selected_seen_oracle(source, {person, sender, external} = key, operation, entries, label, answer \\ :seen) do
       alias AttentionServer.{ChangeLog, Engine, Message, Placement, Store}
-      alias AttentionServer.ClientAPI.{BulkSeen, Resources}
+      alias AttentionServer.ClientAPI.{AgentResources, BulkSeen, Resources, Writes}
 
       copy = Path.join(Path.dirname(source), "selected-seen-#{label}.sqlite3")
       File.cp!(source, copy)
@@ -1211,17 +1689,72 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, ^keys} = ChangeLog.rank_keys(store, person)
         assert {:ok, ^before, false} = ChangeLog.rank_page(store, person, nil, 10)
 
-        %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
-        command = %{"type" => "answer", "sender_id" => sender, "message_id" => external,
-          "request_revision" => 1, "answer" => value, "answer_path" => "choice", "op_id" => operation}
-        {engine, {:ok, _}, touched} = Engine.with_touches(store.engine, fn engine ->
-          Engine.request_command(engine, @selected_reader, command, record.accepted_at + 1_000)
+        {command, value} =
+          case answer do
+            mode when mode in [:no_comment, :no_comment_due_default] ->
+              revision = if mode == :no_comment_due_default, do: 2, else: 1
+              {%{"type" => "answer_no_comment", "request_id" => external, "request_revision" => revision}, nil}
+
+            :seen ->
+              %{"actions" => [%{"value" => value}]} = Message.seen_descriptor()
+              {%{"type" => "answer", "sender_id" => sender, "message_id" => external,
+                "request_revision" => 1, "answer" => value, "answer_path" => "choice", "op_id" => operation}, value}
+
+            {mode, text} when mode in [:comment, :due_default] ->
+              {%{"type" => "answer", "sender_id" => sender, "message_id" => external,
+                "request_revision" => 1, "answer" => text, "answer_path" => "comment", "op_id" => operation}, text}
+          end
+
+        due_default? = answer == :no_comment_due_default or match?({:due_default, _}, answer)
+        at = if due_default?, do: @selected_default_at, else: record.accepted_at + 1_000
+        if answer == :no_comment_due_default do
+          assert {unchanged, {:error, "stale_revision", "request_revision", %{"current_revision" => 1}}} =
+            Engine.request_command(store.engine, @selected_reader, command, at - 1)
+          assert unchanged.messages[key].terminal == nil
+        end
+        {engine, response, touched} = Engine.with_touches(store.engine, fn engine ->
+          Engine.request_command(engine, @selected_reader, command, at)
         end)
+        if answer in [:no_comment, :no_comment_due_default] do
+          assert {:error, :stale_request} =
+            Writes.recipient_answer_frame(record, operation, sender, external, 2, :no_comment)
+          assert {:ok, %{"type" => "answer_no_comment"} = planned} =
+            Writes.recipient_answer_frame(record, operation, sender, external, 1, :no_comment)
+          assert {^engine, ^response, ^touched} = Engine.with_touches(store.engine, fn engine ->
+            Engine.request_command(engine, @selected_reader, planned, at)
+          end)
+        end
         assert {:ok, answered} = Store.commit(store, {engine, touched},
           %{person: person, actor: @selected_reader, action: "fixture_seen"})
         assert answered.version > store.version
         terminal = answered.engine.messages[key].terminal
-        assert %{state: "answered", answer: ^value} = terminal
+        refused_terminal =
+          case answer do
+            _ when due_default? ->
+              assert {:error, "closed", nil, snapshot} = response
+              assert %{state: "answered", by: "default", actor_kind: :server, op_id: nil} = terminal
+              refute Map.has_key?(answered.engine.receipts, {person, @selected_reader, operation})
+              snapshot
+
+            :no_comment ->
+              assert {:ok, %{"seq" => seq, "terminal_kind" => "no_comment"}} = response
+              assert %{seq: ^seq, kind: "no_comment", answer_present: false, op_id: nil} = terminal
+              assert {^engine, {:ok, %{"seq" => ^seq, "duplicate" => true}}} =
+                Engine.request_command(engine, @selected_reader, command, at)
+              assert {^engine, {:error, "closed", nil, snapshot}} =
+                Engine.request_command(engine, "synthetic-selected-device", command, at)
+              fresh_key = "27e08c9a-53ae-4be3-b207-f5c150f2b38d"
+              assert {:ok, %{"type" => "answer", "answer" => nil} = settled_command} =
+                Writes.recipient_answer_frame(engine.messages[key], fresh_key, sender, external, 2, :no_comment)
+              assert {^engine, {:error, "closed", nil, ^snapshot}} =
+                Engine.request_command(engine, @selected_reader, settled_command, at)
+              snapshot
+
+            _ ->
+              assert {:ok, _} = response
+              assert %{state: "answered", answer: ^value} = terminal
+              nil
+          end
 
         {items, replies} = Placement.ranking_projection(answered.engine, person)
         retained = Placement.place("jev-set", items, entries, nil)
@@ -1236,8 +1769,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert order == if(label == "original", do: [outside, sibling, item], else: [sibling, outside, item])
         assert ranks[item]["section"] == "resolved"
 
-        %{item: item, terminal: terminal, retained: retained, ranks: ranks, order: order,
-          before: {head, before, keys}, counts: Resources.counts(answered.engine, person)}
+        result = %{item: item, terminal: terminal, retained: retained, ranks: ranks, order: order,
+          before: {head, before, keys}, counts: Resources.counts(answered.engine, person),
+          refused_terminal: refused_terminal}
+
+        case answer do
+          :seen -> result
+
+          _ ->
+            assert {:ok, %{"terminal" => terminal}} =
+              AgentResources.message(%{store: answered}, {person, record.origin}, key)
+            %{high: position, entries: feed} = answered.engine.origin_feeds[{person, record.origin}]
+            Map.merge(result, %{agent_terminal: terminal, origin_entry: {position, Map.fetch!(feed, position)}})
+        end
       after
         Store.close(store)
       end
@@ -2352,6 +2896,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
         |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
         |> Plug.Conn.put_req_header("harklight-features", "progress_kind")
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
         |> Router.call(opts)
       end
       try do
@@ -2366,6 +2911,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         # the legacy wire kind without changing any other response field.
         legacy = browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
           |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+          |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
           |> Router.call(opts)
         assert group_view(legacy).body == put_in(changed, ["item", "message", "message_type"], "fyi")
         assert Plug.Conn.get_resp_header(legacy, "idempotent-replayed") == ["true"]

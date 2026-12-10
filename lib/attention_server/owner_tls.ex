@@ -338,16 +338,16 @@ defmodule AttentionServer.OwnerTLS do
           invalid()
         end
 
+      # Older owner CLIs still send sender_grants. They are accepted and ignored.
       %{
         "type" => "pending_approve",
         "approval_code" => code,
         "expected_device_id" => expected_key,
-        "expected_expires_at" => expected_expires_at,
-        "sender_grants" => grants
+        "expected_expires_at" => expected_expires_at
       } ->
         if fields?(
-             request,
-             ~w(v type person_id approval_code expected_device_id expected_expires_at sender_grants)
+             Map.delete(request, "sender_grants"),
+             ~w(v type person_id approval_code expected_device_id expected_expires_at)
            ) do
           case owner_result(
                  request,
@@ -358,7 +358,7 @@ defmodule AttentionServer.OwnerTLS do
                    code,
                    expected_key,
                    expected_expires_at,
-                   grants
+                   []
                  )
                ) do
             {:ok, device} -> %{"ok" => true, "device_id" => device}
@@ -428,49 +428,6 @@ defmodule AttentionServer.OwnerTLS do
 
       %{"type" => "maintainer_use"} ->
         %{"error" => "not_supported"}
-
-      %{"type" => "agent_register", "agent_id" => id, "key_fingerprint" => agent_key} ->
-        mutation(request, ~w(v type person_id agent_id key_fingerprint), fn ->
-          Relay.owner_register_agent(relay, person, key, id, agent_key)
-        end)
-
-      %{
-        "type" => "agent_grants_replace",
-        "key_fingerprint" => agent_key,
-        "expected_revision" => revision,
-        "read_grants" => read,
-        "respond_grants" => respond
-      } ->
-        mutation(
-          request,
-          ~w(v type person_id key_fingerprint expected_revision read_grants respond_grants),
-          fn ->
-            Relay.owner_replace_agent_grants(
-              relay,
-              person,
-              key,
-              agent_key,
-              revision,
-              read,
-              respond
-            )
-          end
-        )
-
-      %{"type" => "agent_revoke", "key_fingerprint" => agent_key} ->
-        mutation(request, ~w(v type person_id key_fingerprint), fn ->
-          Relay.owner_revoke_agent(relay, person, key, agent_key)
-        end)
-
-      %{"type" => "agent_list"} ->
-        if fields?(request, ~w(v type person_id)) do
-          case owner_result(request, Relay.owner_list_agents(relay, person, key)) do
-            {:ok, agents} -> %{"ok" => true, "agents" => agents}
-            _ -> not_found()
-          end
-        else
-          invalid()
-        end
 
       _ ->
         invalid()

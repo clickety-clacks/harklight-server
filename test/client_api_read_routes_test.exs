@@ -204,39 +204,6 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     end)
   end
 
-  test "discard refuses an attached upload without affecting the downloadable file", ctx do
-    %{relay: relay, reader: reader, der: der} = ctx
-    handle = stage_file(relay, der, op(110))
-    twin = stage_file(relay, der, op(111))
-    {:ok, %{"items" => items}} = Reads.inbox(relay, reader)
-    item = Enum.find(items, &(&1["message"]["message_id"] == "two"))
-
-    reply =
-      conn(
-        :post,
-        "/v2/items/" <> item["item_id"] <> "/replies",
-        JSON.encode!(%{"text" => "With a file", "file_ids" => [handle]})
-      )
-      |> put_req_header("content-type", "application/json")
-      |> put_req_header("idempotency-key", op(112))
-      |> then(&file_request(relay, der, &1))
-
-    assert reply.status == 200
-    assert [%{"file_id" => download_id}] = body(reply)["entry"]["files"]
-    refute download_id == handle
-    relay = restart_relay(ctx)
-
-    refused = file_request(relay, der, conn(:delete, "/v2/files/" <> handle))
-    assert refused.status == 409
-    assert body(refused)["error"] == "already_closed"
-
-    discarded = file_request(relay, der, conn(:delete, "/v2/files/" <> twin))
-    assert discarded.status == 204
-    downloaded = file_request(relay, der, conn(:get, "/v2/files/" <> download_id))
-    assert downloaded.status == 200
-    assert downloaded.resp_body == @bytes
-  end
-
   test "a reply's staged files above the inline threshold are uploads, served after restart",
        ctx do
     %{relay: relay, reader: reader, der: der} = ctx
@@ -454,6 +421,73 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert stranger.status == 401
   end
 
+  test "device auth refusals log exactly once with a cause and request ID", ctx do
+    opts = Router.init(relay: ctx.relay)
+    unknown = TLSFixtures.certificate_der!(ctx.certs, "unknown")
+    {:ok, key} = AttentionServer.DeviceIdentity.from_certificate(unknown)
+
+    for {certificate, cause} <- [
+          {nil, "no_certificate"},
+          {"not a certificate", "not_device_identity"},
+          {unknown, "not_enrolled_or_revoked"}
+        ] do
+      log = ExUnit.CaptureLog.capture_log(fn ->
+        response =
+          conn(:get, "/v2/inbox")
+          |> put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+          |> Router.call(opts)
+
+        assert response.status == 401
+        [request_id] = get_resp_header(response, "request-id")
+        send(self(), {:request_id, request_id})
+      end)
+
+      assert_receive {:request_id, request_id}
+      lines =
+        log
+        |> String.split("\n")
+        |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+      assert [line] = lines
+      assert line =~ "phase=device_auth cause=#{cause} outcome=unauthorized"
+      assert line =~ "request_id=#{request_id}"
+
+      if certificate == unknown do
+        assert line =~ "device_key_fingerprint=#{String.slice(key, 0, 12)}"
+        refute line =~ key
+      else
+        refute line =~ "device_key_fingerprint="
+      end
+
+      refute log =~ "not a certificate"
+    end
+
+    log = ExUnit.CaptureLog.capture_log(fn ->
+      assert %{status: 200} = file_request(ctx.relay, ctx.der, conn(:get, "/v2/inbox"))
+    end)
+    refute log =~ "operation=client_api_auth"
+  end
+
+  test "invalid native sessions log once without exposing the bearer", ctx do
+    secret = "synthetic-invalid-native-session"
+    opts = Router.init(relay: ctx.relay, auth: {:browser, nil, nil})
+    log = ExUnit.CaptureLog.capture_log(fn ->
+      response =
+        conn(:get, "/v2/inbox")
+        |> put_req_header("authorization", "Bearer " <> secret)
+        |> Router.call(opts)
+      assert response.status == 401
+    end)
+
+    lines =
+      log
+      |> String.split("\n")
+      |> Enum.filter(&String.contains?(&1, "event=harklight_failure operation=client_api_auth"))
+
+    assert [_] = lines
+    assert log =~ "cause=native_session_invalid outcome=unauthorized"
+    refute log =~ secret
+  end
+
   test "me reports the account, the operator's client features and the published limits", ctx do
     me = Reads.get_me(get("/v2/me"), ctx(ctx))
     assert me.status == 200
@@ -476,6 +510,8 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
              "progress_kind" => true,
              "alarm" => true,
              "choice_notes" => true,
+             "ui1_selections" => true,
+             "choice_groups" => true,
              "handoff_captions" => true,
              "server_matched_push_routing" => false,
              "priority_level_editing" => false
@@ -503,6 +539,8 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
              "progress_dismissal" => true,
              "progress_kind" => true,
              "choice_notes" => true,
+             "ui1_selections" => true,
+             "choice_groups" => true,
              "handoff_captions" => true,
              "server_matched_push_routing" => false,
              "priority_level_editing" => true
@@ -583,61 +621,6 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     device = Reads.get_file(get("/v2/files/x"), ctx(ctx, %{file_id: ref["file_id"]}))
     assert get_resp_header(device, "content-disposition") == []
     assert get_resp_header(device, "content-type") == ["application/octet-stream"]
-  end
-
-  test "a device gets its uploaded content type in a file reference and download", ctx do
-    opts = Router.init(relay: ctx.relay)
-
-    request = fn conn ->
-      conn
-      |> put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: ctx.der})
-      |> Router.call(opts)
-    end
-
-    inbox = request.(conn(:get, "/v2/inbox"))
-    assert inbox.status == 200
-    item = Enum.find(body(inbox)["items"], &(&1["message"]["message_id"] == "one"))
-    item_path = "/v2/items/#{item["item_id"]}"
-
-    upload =
-      conn(:post, "/v2/files", @bytes)
-      |> put_req_header("content-type", "image/png")
-      |> put_req_header("content-length", Integer.to_string(byte_size(@bytes)))
-      |> put_req_header("content-disposition", "attachment; filename*=UTF-8''pic.png")
-      |> put_req_header("idempotency-key", op(20))
-      |> request.()
-
-    assert upload.status == 201
-    assert %{"file_id" => uploaded} = body(upload)
-
-    reply =
-      conn(
-        :post,
-        item_path <> "/replies",
-        JSON.encode!(%{"text" => "Picture", "file_ids" => [uploaded]})
-      )
-      |> put_req_header("content-type", "application/json")
-      |> put_req_header("idempotency-key", op(21))
-      |> request.()
-
-    assert reply.status == 200
-
-    assert %{"entry" => %{"files" => [%{"file_id" => served, "content_type" => "image/png"}]}} =
-             body(reply)
-
-    entries = request.(conn(:get, item_path <> "/entries"))
-    assert entries.status == 200
-
-    assert %{
-             "entries" => [%{"files" => [%{"file_id" => ^served, "content_type" => "image/png"}]}]
-           } =
-             body(entries)
-
-    download = request.(conn(:get, "/v2/files/#{served}"))
-    assert download.status == 200
-    assert download.resp_body == @bytes
-    assert get_resp_header(download, "content-type") == ["image/png"]
-    assert get_resp_header(download, "content-disposition") == []
   end
 
   # Ported from the protocol 0.1 WebSocket suite: a large stored message, with

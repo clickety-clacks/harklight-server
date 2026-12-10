@@ -160,47 +160,11 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "device records are unavailable before sign-in", %{opts: opts} do
-    for path <- ["/devices", "/components", "/agent-skills", "/levels"] do
+    for path <- ["/connections", "/devices", "/components", "/agent-skills", "/levels"] do
       response = path |> secure_get() |> DashboardReadHTTP.call(opts)
       assert response.status == 401
       refute response.resp_body =~ "Mike's iPad"
       assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store"]
-    end
-  end
-
-  test "owner and setup pages contain the packaged logo and tab icon", %{opts: opts} do
-    brand = Path.join(List.to_string(:code.priv_dir(:attention_server)), "dashboard/brand")
-    lockup = brand |> Path.join("harklight-navy.svg") |> File.read!() |> Base.encode64()
-    favicon = brand |> Path.join("favicon.svg") |> File.read!() |> Base.encode64()
-
-    hosted =
-      DashboardReadHTTP.init(
-        backend: Backend,
-        skill_path: opts.skill_path,
-        skill_path_saas: opts.skill_path_saas,
-        skill_path_core: opts.skill_path_core,
-        hosted: true
-      )
-
-    for {mode, path, session, status, alt} <- [
-          {opts, "/devices", "member-session", 200, "Harklight"},
-          {hosted, "/components", "member-session", 200, "Harklight"},
-          {opts, "/devices", nil, 401, ""},
-          {opts, "/sign-in", nil, 200, ""},
-          {hosted, "/sign-in", nil, 200, ""},
-          {opts, "/join", nil, 200, ""},
-          {hosted, "/join", nil, 200, ""}
-        ] do
-      response = path |> secure_get(session) |> DashboardReadHTTP.call(mode)
-
-      assert response.status == status
-      assert response.resp_body =~ ~s(<img src="data:image/svg+xml;base64,#{lockup}" alt="#{alt}")
-
-      assert response.resp_body =~
-               ~s(<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,#{favicon}">)
-
-      [policy] = Plug.Conn.get_resp_header(response, "content-security-policy")
-      assert "img-src data:" in String.split(policy, "; ")
     end
   end
 
@@ -276,11 +240,12 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "a resolved person sees only backend-authorized device records", %{opts: opts} do
-    response = "/devices" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
+    response = "/connections" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
 
     assert response.status == 200
-    assert response.resp_body =~ "Mike&#39;s iPad"
-    assert response.resp_body =~ "Enrolled</td><td>Unknown"
+    assert response.resp_body =~ "<b>Mike&#39;s iPad</b>"
+    assert response.resp_body =~ ~s(<span class="pill ok">Active</span>)
+    refute response.resp_body =~ "Unknown"
     refute response.resp_body =~ "Connected now"
   end
 
@@ -382,9 +347,8 @@ defmodule AttentionServer.DashboardReadHTTPTest do
               %{
                 "install_command" => "brew install clickety-clacks/tap/harklight-agent",
                 "releases_url" => "https://github.com/clickety-clacks/harklight-agent/releases/latest",
-                "devices_url" => "/devices",
+                "devices_url" => "/connections",
                 "invitation_label" => "Create Agent invitation",
-                "sender_prefix" => "app:agent/",
                 "enrollment_mode" => "agent_only",
                 "agent_connected" => nil,
                 "skills" => [
@@ -415,7 +379,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     assert DashboardReadHTTP.call(secure_get(path, "member-session"), opts).status == 404
   end
 
-  test "Hosted Connect an agent reports the same device-mode invitation action as Devices", %{
+  test "Hosted Connect an agent reports its invitation action; Hosted Connections offers no device invitation", %{
     opts: opts
   } do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
@@ -433,7 +397,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
         |> DashboardReadHTTP.call(hosted)
 
       devices =
-        "/devices"
+        "/connections"
         |> secure_get()
         |> Plug.Conn.put_req_header("cookie", cookie)
         |> DashboardReadHTTP.call(hosted)
@@ -444,24 +408,10 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       assert {:ok, %{"enrollment_mode" => "device_and_agent", "invitation_label" => ^expected_label}} =
                JSON.decode_line(response.resp_body <> "\n")
 
-      assert devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+      refute devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+      refute devices.resp_body =~ "Add a device without signing in"
+      assert devices.resp_body =~ "Add your iPhone"
     end
-  end
-
-  test "hosted sign-in lands on the web client inbox", %{opts: opts} do
-    hosted =
-      DashboardReadHTTP.init(
-        backend: Backend,
-        skill_path: opts.skill_path,
-        skill_path_saas: opts.skill_path_saas,
-        hosted: true
-      )
-
-    script = "/sign-in.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
-
-    assert script.status == 200
-    assert script.resp_body =~ ~s|location.replace("/inbox")|
-    refute script.resp_body =~ ~s|location.replace("/devices")|
   end
 
   test "the prioritization form accepts a full configured endpoint", %{opts: opts} do
@@ -518,35 +468,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
              "---\nname: harklight-agent\nversion: \"0.1.0\"\n---\n\n# Operate Harklight\n"
   end
 
-  test "components show invitation setup for Hosted and configured self-hosted servers", %{
-    opts: opts
-  } do
-    for options <- [[hosted: true], [invitations_configured: true]] do
-      configured =
-        DashboardReadHTTP.init([backend: Backend, skill_path: opts.skill_path] ++ options)
-
-      page = "/components" |> secure_get("member-session") |> DashboardReadHTTP.call(configured)
-
-      assert page.status == 200
-      assert page.resp_body =~ "brew install"
-      assert page.resp_body =~ "Copy setup command"
-      assert page.resp_body =~ "Connected."
-
-      assert page.resp_body =~
-               ~s(<a href="/devices">Devices</a>, choose <strong>Create invitation</strong>)
-
-      refute page.resp_body =~ "--origin-port"
-      refute page.resp_body =~ "Download the public CA certificate"
-    end
-
-    page = "/components" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    assert page.status == 200
-    assert page.resp_body =~ "brew install"
-    assert page.resp_body =~ "harklight-agent setup FILE"
-    refute page.resp_body =~ "Copy setup command"
-  end
-
   test "hosted components show the account label and ordered guide links only after sign-in", %{
     opts: opts
   } do
@@ -570,9 +491,9 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       |> DashboardReadHTTP.call(hosted)
 
     assert page.status == 200
-    assert page.resp_body =~ ~s(<div class="account">Test account)
+    assert page.resp_body =~ "<span>Signed in as Test account</span>"
     refute page.resp_body =~ "00000000-0000-4000-8000-000000000001"
-    assert page.resp_body =~ ~s(href="/devices")
+    assert page.resp_body =~ ~s(href="/connections")
 
     assert Regex.scan(~r{href="(/agent-skills/[^"]+)"}, page.resp_body, capture: :all_but_first) ==
              [
@@ -581,16 +502,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
                ["/agent-skills/harklight-agent-saas/SKILL.md"],
                ["/agent-skills/core.md"]
              ]
-  end
-
-  test "self-hosted components retain the person identifier when no display label exists", %{
-    opts: opts
-  } do
-    page = "/components" |> secure_get("fallback-session") |> DashboardReadHTTP.call(opts)
-
-    assert page.status == 200
-    assert page.resp_body =~ ~s(<div class="account">self-hosted-owner)
-    assert page.resp_body =~ ~s(href="/devices")
   end
 
   test "the components page tolerates a skill file with no version field", %{opts: opts} do
@@ -628,7 +539,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "an invitation failure is an actionable page and never invents a link", %{opts: opts} do
-    devices = "/devices" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
+    devices = "/connections" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
     assert Plug.Conn.get_resp_header(devices, "set-cookie") == []
     [_, request_id] = Regex.run(~r/name="request_id" value="([^"]+)"/, devices.resp_body)
 
@@ -646,8 +557,11 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       |> DashboardReadHTTP.call(opts)
 
     assert response.status == 503
-    assert response.resp_body =~ "Invitation unavailable"
-    assert response.resp_body =~ "server could not create an invitation"
+    # The modal opens over Connections.
+    assert response.resp_body =~ "<h1>Connections</h1>"
+    assert response.resp_body =~ ~s(<div class="scrim" data-refusal>)
+    assert response.resp_body =~ "The invitation was not created"
+    assert response.resp_body =~ "Harklight couldn’t create it just now."
     assert response.resp_body =~ "Try again"
     assert [invite_cookie] = Plug.Conn.get_resp_header(response, "set-cookie")
     assert invite_cookie =~ "__Host-harklight-invite=#{request_id}"
@@ -655,10 +569,10 @@ defmodule AttentionServer.DashboardReadHTTPTest do
   end
 
   test "plain HTTP and an invalid browser session disclose no device list", %{opts: opts} do
-    plain = Plug.Test.conn(:get, "/devices")
+    plain = Plug.Test.conn(:get, "/connections")
     assert DashboardReadHTTP.call(plain, opts).status == 403
 
-    invalid = "/devices" |> secure_get("unknown") |> DashboardReadHTTP.call(opts)
+    invalid = "/connections" |> secure_get("unknown") |> DashboardReadHTTP.call(opts)
     assert invalid.status == 401
     refute invalid.resp_body =~ "Mike's iPad"
   end

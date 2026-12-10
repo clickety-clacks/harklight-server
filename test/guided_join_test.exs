@@ -119,69 +119,7 @@ defmodule AttentionServer.GuidedJoinTest do
     assert Enum.all?(recovered.join_invitations, fn {_, item} -> item.person != @person end)
   end
 
-  test "approval requires current intended owner, exact key/deadline and empty sender grants",
-       c do
-    {:ok, engine, _} = create(c)
-    {:ok, pending, reply} = redeem(c, engine, c.config)
-    deadline = reply["expires_at"]
-    assert deadline == nil
-    assert {:error, :not_found} = Engine.pending_lookup(pending, @other, c.other_key, @code)
-
-    assert {:error, :not_found} =
-             Engine.pending_approve(
-               pending,
-               @other,
-               c.other_key,
-               @code,
-               c.device_key,
-               deadline,
-               [],
-               2
-             )
-
-    assert {:error, :not_found} =
-             Engine.pending_approve(
-               pending,
-               @person,
-               c.owner_key,
-               @code,
-               c.owner_key,
-               deadline,
-               [],
-               2
-             )
-
-    assert {:error, :not_found} =
-             Engine.pending_approve(
-               pending,
-               @person,
-               c.owner_key,
-               @code,
-               c.device_key,
-               1,
-               [],
-               2
-             )
-
-    assert {:ok, approved, key} =
-             Engine.pending_approve(
-               pending,
-               @person,
-               c.owner_key,
-               @code,
-               c.device_key,
-               deadline,
-               [],
-               2
-             )
-
-    assert key == c.device_key
-    assert approved.devices[key].person == @person
-    assert MapSet.size(Map.get(approved.sender_grants, {@person, key}, MapSet.new())) == 0
-    assert {:ok, %{"state" => "approved"}} = Engine.pending_status(approved, c.secret_hash)
-  end
-
-  test "owner may name sender grants when approving a guided request", c do
+  test "sender IDs named on approval are accepted and ignored", c do
     {:ok, engine, _} = create(c)
     {:ok, pending, reply} = redeem(c, engine, c.config)
 
@@ -197,53 +135,8 @@ defmodule AttentionServer.GuidedJoinTest do
                2
              )
 
-    assert MapSet.to_list(Map.fetch!(approved.sender_grants, {@person, key})) == [
-             "app:chosen-by-owner"
-           ]
-  end
-
-  test "exact owner decline is terminal and truthfully visible without enrolling a device", c do
-    {:ok, engine, _} = create(c)
-    {:ok, pending, reply} = redeem(c, engine, c.config)
-    deadline = reply["expires_at"]
-
-    assert {:error, :not_found} =
-             Engine.pending_decline(
-               pending,
-               @other,
-               c.other_key,
-               @code,
-               c.device_key,
-               deadline
-             )
-
-    assert {:ok, declined} =
-             Engine.pending_decline(
-               pending,
-               @person,
-               c.owner_key,
-               @code,
-               c.device_key,
-               deadline
-             )
-
-    assert {:ok, %{"state" => "declined"}} = Engine.pending_status(declined, c.secret_hash)
-    assert {:ok, ^declined, %{"state" => "declined"}} = redeem(c, declined, c.config)
-
-    assert {:error, :declined} =
-             Engine.pending_approve(
-               declined,
-               @person,
-               c.owner_key,
-               @code,
-               c.device_key,
-               deadline,
-               [],
-               3
-             )
-
-    assert declined.devices == %{}
-    assert declined.sender_grants == %{}
+    refute Map.has_key?(approved.sender_grants, {@person, key})
+    assert Engine.agent_connection?(approved, @person, key)
   end
 
   test "concurrent same-binding replay and lost reply survive atomic SQLite restart", c do
@@ -430,56 +323,6 @@ defmodule AttentionServer.GuidedJoinTest do
     end
 
     Store.close(store)
-  end
-
-  test "requester cancellation is exact and whichever approval/cancellation commits first wins",
-       c do
-    {:ok, engine, _} = create(c)
-    {:ok, pending, reply} = redeem(c, engine, c.config)
-    deadline = reply["expires_at"]
-
-    for {secret, key} <- [
-          {c.token_hash, c.device_key},
-          {c.secret_hash, c.owner_key}
-        ] do
-      assert {:error, :not_found} = Engine.pending_cancel(pending, secret, @code, key, deadline)
-    end
-
-    assert {:error, :stale_request, %{"approval_code" => @code, "expires_at" => ^deadline}} =
-             Engine.pending_cancel(pending, c.secret_hash, @code, c.device_key, 1)
-
-    {:ok, cancelled, status} =
-      Engine.pending_cancel(pending, c.secret_hash, @code, c.device_key, deadline)
-
-    assert status == %{"state" => "cancelled"}
-    assert cancelled.devices == %{}
-    assert cancelled.sender_grants == %{}
-
-    assert {:ok, ^cancelled, ^status} =
-             Engine.pending_cancel(cancelled, c.secret_hash, @code, c.device_key, deadline)
-
-    assert {:error, :cancelled} =
-             Engine.pending_approve(
-               cancelled,
-               @person,
-               c.owner_key,
-               @code,
-               c.device_key,
-               deadline,
-               [],
-               3
-             )
-
-    assert {:ok, ^cancelled, %{"state" => "cancelled"}} = redeem(c, cancelled, c.config)
-
-    {:ok, approved, key} =
-      Engine.pending_approve(pending, @person, c.owner_key, @code, c.device_key, deadline, [], 2)
-
-    assert {:ok, ^approved, %{"state" => "approved"}} =
-             Engine.pending_cancel(approved, c.secret_hash, @code, key, deadline)
-
-    assert {:ok, ^cancelled, %{"state" => "cancelled"}} =
-             Engine.pending_resume(cancelled, c.secret_hash, c.device)
   end
 
   test "invitation v2 names the device listener origin and no relay URL", c do

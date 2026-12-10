@@ -188,8 +188,12 @@ defmodule AttentionServer.ClientAPIFeedBatchTest do
 
   # Reads every batch from `after` until `more` is false: the changes, and the
   # position the last batch reported.
+  # They are read at the version whose shape the snapshot's direct reads have.
   defp all_changes(ctx, after_rev, limit) do
-    {200, page} = batch(ctx, "?after=#{after_rev}&limit=#{limit}")
+    {200, page} =
+      batch(ctx, "?after=#{after_rev}&limit=#{limit}", [
+        {"harklight-api-version", AttentionServer.ApiVersions.SeenAcknowledgedSplit.version()}
+      ])
 
     if page["more"] do
       {rest, rev} = all_changes(ctx, page["rev"], limit)

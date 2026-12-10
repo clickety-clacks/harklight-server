@@ -9,6 +9,7 @@ defmodule AttentionServer.Application do
   def start(_type, _args) do
     # Change-log subscribers (client API v2 feeds) register here per person.
     registry = {Registry, keys: :duplicate, name: AttentionServer.ChangeLog.Registry}
+    :ok = AttentionServer.ApiVersions.Connections.init_cache()
 
     children =
       if Application.get_env(:attention_server, :postgres_server, false) do

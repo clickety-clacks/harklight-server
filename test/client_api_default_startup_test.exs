@@ -181,6 +181,54 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
     end
   end
 
+  describe "minimum iOS app build" do
+    test "an old build works with the setting unset", ctx do
+      set_runtime_minimum(nil)
+      ctx = start_flagged_server(ctx, nil)
+      old_build = [{"harklight-ios-app-build", "599"}]
+
+      for headers <- [[], old_build] do
+        assert %{status: 200} = response = get(ctx, "b1", "/v2/me", headers)
+        assert %{"min_ios_app_build" => nil} = decode(response)
+        assert %{status: 200} = get(ctx, "b1", "/v2/inbox", headers)
+      end
+    end
+
+    test "an old build can discover the minimum but cannot read or open a feed", ctx do
+      set_runtime_minimum("600")
+      ctx = start_flagged_server(ctx, nil)
+      old_build = [{"harklight-ios-app-build", "599"}]
+
+      for headers <- [[], old_build] do
+        assert %{status: 200} = response = get(ctx, "b1", "/v2/me", headers)
+        assert %{"min_ios_app_build" => 600} = decode(response)
+      end
+
+      for {path, headers} <- [
+            {"/v2/inbox", old_build},
+            {"/v2/changes?after=0", [{"accept", "text/event-stream"} | old_build]}
+          ] do
+        assert %{status: 426} = response = get(ctx, "b1", path, headers)
+        assert [request_id] = header(response, "request-id")
+        assert request_id != ""
+
+        assert decode(response) == %{
+                 "error" => "app_update_required",
+                 "retryable" => false,
+                 "request_id" => request_id,
+                 "min_ios_app_build" => 600
+               }
+      end
+
+      assert %{status: 200} = get(ctx, "b1", "/v2/inbox")
+
+      for value <- ["0", "-1", "599.1", "invalid", "600", "601"] do
+        assert %{status: 200} =
+                 get(ctx, "b1", "/v2/inbox", [{"harklight-ios-app-build", value}])
+      end
+    end
+  end
+
   describe "a feature-flags file" do
     test "with client_api_v2 false still starts /v2 only, with no /relay", ctx do
       flags = Path.join(ctx.dir, "flags.json")
@@ -233,6 +281,8 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
              "progress_kind" => true,
                  "alarm" => true,
                  "choice_notes" => true,
+                 "ui1_selections" => true,
+                 "choice_groups" => true,
                  "handoff_captions" => true,
                  "server_matched_push_routing" => false,
                  "priority_level_editing" => false
@@ -242,13 +292,6 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
         Supervisor.stop(ctx.server)
       end
     end
-  end
-
-  test "the protocol 0.1 device adapters and the flag query are gone" do
-    refute Code.ensure_loaded?(AttentionServer.WebSocketRelay)
-    refute Code.ensure_loaded?(AttentionServer.TLSRelay)
-    assert Code.ensure_loaded?(Server)
-    refute function_exported?(Server, :client_api_v2?, 1)
   end
 
   describe "a Relay started directly" do
@@ -285,6 +328,37 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
   end
 
   # -- helpers ----------------------------------------------------------------
+
+  defp set_runtime_minimum(value) do
+    variable = "ATTENTION_SERVER_MIN_IOS_APP_BUILD"
+    previous_value = System.get_env(variable)
+    config_key = :min_ios_app_build
+    previous_config = Application.fetch_env(:attention_server, config_key)
+
+    minimum =
+      try do
+        if value, do: System.put_env(variable, value), else: System.delete_env(variable)
+
+        "../config/runtime.exs"
+        |> Path.expand(__DIR__)
+        |> Config.Reader.read!(env: :test)
+        |> Keyword.fetch!(:attention_server)
+        |> Keyword.fetch!(config_key)
+      after
+        if previous_value,
+          do: System.put_env(variable, previous_value),
+          else: System.delete_env(variable)
+      end
+
+    Application.put_env(:attention_server, config_key, minimum)
+
+    on_exit(fn ->
+      case previous_config do
+        {:ok, minimum} -> Application.put_env(:attention_server, config_key, minimum)
+        :error -> Application.delete_env(:attention_server, config_key)
+      end
+    end)
+  end
 
   defp start_server(opts) do
     {:ok, server} = Server.start_link(opts)

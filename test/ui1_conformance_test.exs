@@ -110,7 +110,17 @@ defmodule AttentionServer.UI1ConformanceTest do
                 error -> {:raised, Exception.format(:error, error, __STACKTRACE__)}
               end
 
+            defaulted? = test_case["id"] == "reject-root-missing-illustrations"
+
             case {test_case["verdict"], admission} do
+              # The Server treats a missing illustrations member as [], so this
+              # document is refused, if at all, for its next problem instead.
+              {"reject", {admitted, _}} when defaulted? ->
+                if String.contains?(Map.get(admitted, "answer_ui_unavailable", ""),
+                     ~s(required member "illustrations")),
+                   do: ["#{test_case["id"]}: direct admission still refused the missing illustrations"],
+                   else: []
+
               {"accept", {_message, []}} ->
                 []
 

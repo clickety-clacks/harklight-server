@@ -34,6 +34,7 @@ defmodule AttentionServer.ConversationFeedTest do
     terminal = Engine.terminal_record(frame, true, actor, "op", 8, 500)
 
     assert terminal == %{
+      "answer_author" => "person",
       state: "answered", at: 500, by: "answer", answer_present: true,
       answer: answer, answer_path: "choice", actor: actor.key, actor_id: actor.id,
       actor_kind: :device, op_id: "op", seq: 8

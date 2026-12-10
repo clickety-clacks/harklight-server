@@ -5,7 +5,7 @@ trap 'printf "Installer fixture assertion failed at line %s\n" "$LINENO" >&2' ER
 installer="${1:?pass the install-release.sh path}"
 mode="${2:-upgrade-failure}"
 [[ -f "$installer" ]] || { printf 'installer is missing\n' >&2; exit 1; }
-[[ "$mode" == upgrade-failure || "$mode" == optional-route || "$mode" == conversion-failure ||
+[[ "$mode" == upgrade-failure || "$mode" == upgrade-success || "$mode" == conversion-failure ||
    "$mode" == interrupted-conversion || "$mode" == interrupted-switch ||
    "$mode" == auth-start-failure ]] || {
   printf 'unknown test mode: %s\n' "$mode" >&2
@@ -154,7 +154,7 @@ case "$action" in
         fi
         printf 'candidate-only\n' > "$HARKLIGHT_TEST_ROOT/state/candidate-write.txt"
         printf 'start:v0.2.21\n' >> "$HARKLIGHT_TEST_ACTIONS"
-        if [[ "$HARKLIGHT_TEST_MODE" != optional-route ]]; then
+        if [[ "$HARKLIGHT_TEST_MODE" != upgrade-success ]]; then
           printf 'inactive\n' > "$HARKLIGHT_TEST_STATUS"
           exit 0
         fi
@@ -303,7 +303,7 @@ REPAIR_HARKLIGHT
   [[ "$(sha256sum "$original_backup/private-root.tar" | cut -d ' ' -f 1)" == "$backup_sha" ]]
   ! grep -Fqx 'start:v0.2.20' "$HARKLIGHT_TEST_ACTIONS"
   printf 'PASS: compatible repair release preserved candidate writes and the original backup\n'
-elif [[ "$mode" != optional-route ]]; then
+elif [[ "$mode" != upgrade-success ]]; then
   [[ "$status" == 1 ]] || { printf 'expected installer exit 1, got %s\n%s\n' "$status" "$output" >&2; exit 1; }
   if [[ "$mode" == conversion-failure ]]; then
     expected_failure='upgrade failed: stopped-store row conversion failed'
@@ -345,10 +345,7 @@ elif [[ "$mode" != optional-route ]]; then
   printf 'PASS: previous release files and candidate package remain; the candidate is no longer selected\n'
   printf 'PASS: inherited HOME and RUNNER_TEMP reached the service control calls unchanged\n'
 else
-  [[ "$status" == 0 ]] || { printf 'expected optional-route warning to continue, got %s\n%s\n' "$status" "$output" >&2; exit 1; }
-  [[ "$output" == *'Warning: the authenticated owner agent-list route is unavailable'* ]] || {
-    printf 'missing optional-route warning\n%s\n' "$output" >&2; exit 1;
-  }
+  [[ "$status" == 0 ]] || { printf 'expected successful upgrade to exit 0, got %s\n%s\n' "$status" "$output" >&2; exit 1; }
   [[ "$output" == *'is running under the selected package'* ]]
   [[ "$("$real_readlink" -f -- "$root/current")" == "$root/releases/v0.2.21" ]]
   [[ "$(< "$scratch/service-state")" == active ]]
@@ -362,7 +359,6 @@ else
   ! grep -Fq 'start:v0.2.20' "$HARKLIGHT_TEST_ACTIONS"
   grep -Fq "|$home|$runner_temp" "$HARKLIGHT_TEST_LOG"
 
-  printf 'PASS: unavailable owner agent-list route is reported without blocking other server functionality\n'
-  printf 'PASS: the candidate remains selected and its migrated state remains intact\n'
+  printf 'PASS: successful upgrade keeps the candidate selected and its migrated state intact\n'
   printf 'PASS: inherited HOME and RUNNER_TEMP reached the service control calls unchanged\n'
 fi

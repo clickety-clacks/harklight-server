@@ -247,6 +247,7 @@ defmodule AttentionServer.ChangeLog do
       [
         Enum.filter(changed.messages, &person_message_changed?(old, next, &1)),
         changed_keys(old.chat_read_positions, next.chat_read_positions),
+        changed_keys(old.viewed_revisions, next.viewed_revisions),
         changed_keys(
           old.route_b_index.conversation_summary_by_item,
           next.route_b_index.conversation_summary_by_item
@@ -263,6 +264,10 @@ defmodule AttentionServer.ChangeLog do
         old.route_b_index.unresolved_count_by_person,
         next.route_b_index.unresolved_count_by_person
       )
+      |> Enum.concat(
+        unseen_persons(old, next, changed.messages ++ changed_keys(old.viewed_revisions, next.viewed_revisions))
+      )
+      |> Enum.uniq()
 
     settings =
       [
@@ -278,10 +283,13 @@ defmodule AttentionServer.ChangeLog do
     log_rows(old, next, item_keys, changed.entries, counts, settings)
   end
 
-  # Item-associated sender advisories are absent from the person projection.
+  # Item-associated sender advisories and the Progress reminder cycle are
+  # absent from the person projection.
+  @agent_only ["item_advisories", "progress_reminder_cycle"]
+
   defp person_message_changed?(old, next, key) do
-    Map.delete(Map.get(old.messages, key, %{}), "item_advisories") !=
-      Map.delete(Map.get(next.messages, key, %{}), "item_advisories")
+    Map.drop(Map.get(old.messages, key, %{}), @agent_only) !=
+      Map.drop(Map.get(next.messages, key, %{}), @agent_only)
   end
 
   defp log_rows(old, next, item_keys, entry_keys, counts, settings) do
@@ -389,20 +397,26 @@ defmodule AttentionServer.ChangeLog do
   # `changes/3` from touched addresses. Each derived resource expands from the
   # records it depends on:
   #
-  #   * chat read positions: the touched position's item;
+  #   * chat read positions and viewed revisions: the touched row's item;
   #   * conversation summaries (latest entry, chat start, availability after a
   #     session ends, file use): the item of each touched conversation event,
   #     the only writer of `conversation_summary_by_item`;
   #   * subscriptions: every item of the subscribing person, read through the
   #     route index instead of a scan of all messages;
   #   * counts: the person of each changed message, the only writer of
-  #     `unresolved_count_by_person`;
+  #     `unresolved_count_by_person`, and of each changed message or viewed
+  #     revision that moves an item in or out of `Counts.unseen`;
   #   * settings: the person of each touched bounce level or push binding.
   def changes_touched(%Engine{} = old, %Engine{} = next, %{touched: grouped} = changed) do
     read_positions =
       grouped
       |> touched_rows(:chat_read_positions)
       |> touched_changes(old.chat_read_positions, next.chat_read_positions)
+
+    viewed =
+      grouped
+      |> touched_rows(:viewed_revisions)
+      |> touched_changes(old.viewed_revisions, next.viewed_revisions)
 
     summaries =
       for(
@@ -430,6 +444,7 @@ defmodule AttentionServer.ChangeLog do
       [
         Enum.filter(changed.messages, &person_message_changed?(old, next, &1)),
         read_positions,
+        viewed,
         summaries,
         changed.bounce,
         changed.opened,
@@ -448,6 +463,8 @@ defmodule AttentionServer.ChangeLog do
         old.route_b_index.unresolved_count_by_person,
         next.route_b_index.unresolved_count_by_person
       )
+      |> Enum.concat(unseen_persons(old, next, changed.messages ++ viewed))
+      |> Enum.uniq()
 
     settings =
       [
@@ -466,6 +483,23 @@ defmodule AttentionServer.ChangeLog do
       |> Enum.uniq()
 
     log_rows(old, next, item_keys, changed.entries, counts, settings)
+  end
+
+  # `Counts.unseen` follows each item's open state, revision and Seen
+  # revision, so a person gets a counts change when one of these items moved
+  # in or out of unseen, even when the unresolved count is unchanged.
+  defp unseen_persons(old, next, keys) do
+    for {person, _, _} = key <- keys,
+        unseen_item?(old, key) != unseen_item?(next, key),
+        uniq: true,
+        do: person
+  end
+
+  defp unseen_item?(engine, key) do
+    case Map.get(engine.messages, key) do
+      %{} = record -> Engine.unseen?(engine, key, record)
+      _ -> false
+    end
   end
 
   # The route index lists a person's items once keyed lookups are on, which a
@@ -573,15 +607,6 @@ defmodule AttentionServer.ChangeLog do
             do: {{:device, key}, :revoked}
       end
 
-    agents =
-      if old.agents === next.agents do
-        []
-      else
-        for {key, %{revoked: false}} <- old.agents,
-            not match?(%{revoked: false}, Map.get(next.agents, key)),
-            do: {{:agent, key}, :revoked}
-      end
-
     paused =
       if old.delivery_states === next.delivery_states do
         []
@@ -603,11 +628,11 @@ defmodule AttentionServer.ChangeLog do
             do: {{:owner, person}, :revoked}
       end
 
-    devices ++ agents ++ paused ++ owners
+    devices ++ paused ++ owners
   end
 
   @doc false
-  # `closings/2` from the touched device, agent, delivery state and owner rows.
+  # `closings/2` from the touched device, delivery state and owner rows.
   # Each group is in key order; `closings/2` follows map order, which is the
   # same for maps of up to 32 keys. Closing order carries no meaning.
   def closings_touched(%Engine{} = old, %Engine{} = next, %{touched: grouped}) do
@@ -618,12 +643,6 @@ defmodule AttentionServer.ChangeLog do
           match?(nil, Map.get(next.devices, key)) or
             Map.get(Map.get(next.devices, key, %{}), :revoked, false),
           do: {{:device, key}, :revoked}
-
-    agents =
-      for key <- Enum.sort(touched_rows(grouped, :agents)),
-          match?(%{revoked: false}, Map.get(old.agents, key)),
-          not match?(%{revoked: false}, Map.get(next.agents, key)),
-          do: {{:agent, key}, :revoked}
 
     paused =
       for person <- Enum.sort(touched_rows(grouped, :delivery_states)),
@@ -637,7 +656,7 @@ defmodule AttentionServer.ChangeLog do
           Map.get(next.owners, person) != owner,
           do: {{:owner, person}, :revoked}
 
-    devices ++ agents ++ paused ++ owners
+    devices ++ paused ++ owners
   end
 
   @doc """
@@ -664,9 +683,6 @@ defmodule AttentionServer.ChangeLog do
   def subscribe_closing(%{kind: :device, key: key, person: person} = principal),
     do: register_closing(device_closing_scopes(principal, key, person))
 
-  def subscribe_closing(%{kind: :agent, key: key, person: person}),
-    do: register_closing([{:agent, key}, {:person, person}])
-
   def subscribe_closing(%{kind: :browser, session_id: session_id, person: person} = principal) do
     owner_key = Map.get(principal, :key)
     device = if is_binary(owner_key), do: [{:device, owner_key}], else: []
@@ -687,9 +703,6 @@ defmodule AttentionServer.ChangeLog do
   """
   def unsubscribe_closing(%{kind: :device, key: key, person: person} = principal),
     do: unregister_closing(device_closing_scopes(principal, key, person))
-
-  def unsubscribe_closing(%{kind: :agent, key: key, person: person}),
-    do: unregister_closing([{:agent, key}, {:person, person}])
 
   def unsubscribe_closing(%{kind: :browser, session_id: session_id, person: person} = principal) do
     owner_key = Map.get(principal, :key)
@@ -900,7 +913,7 @@ defmodule AttentionServer.ChangeLog do
   @spec append(term(), pending, %{person => boolean()}, non_neg_integer(), map()) ::
           {:ok, %{person => position}} | {:error, term()}
   def append(db, pending, seeded, store_version, created \\ %{}) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     result =
       Enum.reduce_while(pending, {:ok, %{}}, fn {person, rows}, {:ok, heads} ->
@@ -1193,7 +1206,7 @@ defmodule AttentionServer.ChangeLog do
   def append_ranks(%AttentionServer.Store{}, _person, _keys, _item_of), do: {:error, :disabled}
 
   defp write_ranks(db, engine, person, keys, items, dropped) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     result =
       with :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE"),
@@ -1479,7 +1492,7 @@ defmodule AttentionServer.ChangeLog do
   end
 
   defp write_stored_ranks(db, engine, person, change) do
-    now = System.system_time(:millisecond)
+    now = AttentionServer.Clock.now_ms()
 
     result =
       with :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE"),

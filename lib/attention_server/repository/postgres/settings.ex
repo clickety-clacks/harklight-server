@@ -31,7 +31,7 @@ defmodule AttentionServer.Repository.Postgres.Settings do
   """
 
   def browser(cookie) do
-    params = [BrowserAuth.hash(cookie), System.system_time(:millisecond)]
+    params = [BrowserAuth.hash(cookie), AttentionServer.Clock.now_ms()]
 
     with {:ok, view} <- read_view(Identities.browser_scope_sql(), params) do
       {:ok, render(view)}
@@ -56,6 +56,10 @@ defmodule AttentionServer.Repository.Postgres.Settings do
   def check_active(person), do: check_active(person, @account_state_sql)
 
   def lock_active(person), do: check_active(person, @account_state_sql <> " FOR SHARE")
+
+  # Serialize person-wide client receipt lookup with writers such as settings
+  # and dismissal that also take a write lock on this account.
+  def lock_client_write(person), do: check_active(person, @account_state_sql <> " FOR NO KEY UPDATE")
 
   defp check_active(person, sql) do
     case Transaction.query(sql, [person]) do

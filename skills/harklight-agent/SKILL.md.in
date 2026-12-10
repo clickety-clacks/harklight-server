@@ -1,23 +1,23 @@
 ---
 name: harklight-agent
 version: "0.2.3"
-description: "Send and receive Harklight conversations on a self-hosted server, enroll a device when authorized, use separately granted agent search and response tools, or construct supported web-client entry links."
+description: "Send and receive Harklight conversations on a self-hosted server, enroll a device when authorized, search and answer the person's items, or construct supported web-client entry links."
 ---
 
 # Harklight for self-hosted agents
 
 Use this skill with a self-hosted Harklight Server. Ask its operator for the
 server address, certificate hostname, public CA certificate, person account,
-existing enrolled device directory and allowed sender ID. Verify the CA through
-the operator's trusted channel; network reachability alone establishes no
-account trust. Resolve missing configuration with that operator rather than
-copying private keys, inventing endpoint ports or changing grants to make a
-send succeed. Installing this skill grants no credentials or messaging authority.
+and existing enrolled device directory. Verify the CA through the operator's
+trusted channel; network reachability alone establishes no account trust.
+Resolve missing configuration with that operator rather than copying private
+keys or inventing endpoint ports. Pick your own sender name for `--sender-id`,
+such as `Claude Code`; it is a friendly label, not a permission. Installing this skill grants no credentials or messaging authority.
 
 Agent conversations use the separately released `harklight-agent` CLI described
-below. The server package does not bundle that executable. For enrollment and
-registered-agent tools, set `PACKAGE` to the extracted package directory and
-`HARKLIGHT_SERVER_CLI` to its `bin/harklight`; these tools do not start a second server. The package's
+below. The server package does not bundle that executable. For enrollment
+tools, set `PACKAGE` to the extracted package directory; its `bin/harklight`
+does not start a second server. The package's
 `SELF_HOST.md` explains server setup and port exposure. A self-hosted Server may
 publish `none` as its file upload cap in `GET /v2/me`; use its published limits.
 
@@ -81,10 +81,9 @@ custody or start a listener.
 Use an existing enrollment for ordinary sends. If asked to enroll a new device,
 the server package's headless CLI creates its identity locally. The person owner
 approves the displayed code and public-key fingerprint for the intended person
-and label. The owner can grant a sender pattern during approval with `--senders`
-or later with `owner grant-sender --device FINGERPRINT --sender PATTERN`.
-Omit sender grants for a read/respond-only device. Approval does not make the
-device an owner. Sender-pattern matching is defined in the shared core below.
+and connection name. Approval names no senders: each agent using the
+connection picks its own sender name on its messages. Approval does not make
+the device an owner.
 
 For example, on the agent's machine, with values supplied by the operator:
 
@@ -95,8 +94,8 @@ For example, on the agent's machine, with values supplied by the operator:
 ```
 
 Give the approval code to the authenticated owner. The owner checks the
-intended person, label and key fingerprint before running `bin/harklight owner
-approve` with `--senders app:example` for this sender. For an explicitly
+intended person, connection name and key fingerprint before running
+`bin/harklight owner approve`. For an explicitly
 authorized enrollment, check the saved request with the installed enrollment
 command. For an approved request it proves current key access with one
 authenticated `GET /v2/inbox` request on the device port. This does not prove

@@ -267,10 +267,14 @@ defmodule AttentionServer.DeliveryAcksTest do
       assert %{"error" => "not_found"} = ack2(c.relay, bad_entry, "handed", n)
     end
 
-    assert %{"error" => "not_found"} = ack2(c.relay, entry, "handed", 30, %{}, "person", "phone")
     assert %{"error" => _} = ack2(c.relay, entry, "handed", 31, %{}, "other", "stranger")
     assert %{"error" => _} = ack2(c.relay, entry, "handed", 32, %{}, "person", "unknown")
     assert delivery_facts(c.relay) == []
+
+    # Another connection of the same account records the receipt for the
+    # conversation, as its own connection would.
+    assert %{"entry" => %{"delivery" => %{"outcome" => "handed"}}} =
+             ack2(c.relay, entry, "handed", 30, %{}, "person", "phone")
   end
 
   test "answer and No comment ACKs retain exact terminal identity", c do

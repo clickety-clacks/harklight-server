@@ -6,8 +6,6 @@ defmodule AttentionServer.ClientAPI.Principal do
     native bearer. For a bearer, `session_id` is the lowercase hexadecimal
     session hash, and `pending` records whether certificate migration is
     awaiting activation.
-  - `kind: :agent` — an owner-registered agent on the device listener.
-    `key` is the enrolled agent key.
   - `kind: :browser` — a signed-in browser session on the web origin. `key` is
     the owner key the session was issued for, `session_id` the session's id
     (the raw session hash, as the Relay and the change log's closing notices
@@ -23,7 +21,7 @@ defmodule AttentionServer.ClientAPI.Principal do
 
   @type t :: %__MODULE__{
           person: String.t(),
-          kind: :device | :browser | :agent,
+          kind: :device | :browser,
           key: String.t(),
           session_id: binary() | nil,
           owner_revision: term(),
@@ -35,15 +33,18 @@ defmodule AttentionServer.ClientAPI.Auth do
   @moduledoc """
   The two client API authenticators. Both resolve to a `ClientAPI.Principal`.
 
-  - **Device listener**: enrolled device and owner-registered agent
-    certificates. Each request checks enrollment again.
+  - **Device listener**: enrolled device certificates. Each request checks
+    enrollment again.
   - **Browser**: the existing sign-in cookie session on the web origin. A
     missing, ended or expired session is refused. Writes also require the exact
     web origin, as the existing browser routes do.
   """
 
+  require Logger
+
   alias AttentionServer.{BrowserOrigin, DeviceIdentity, Relay}
-  alias AttentionServer.ClientAPI.Principal
+
+  alias AttentionServer.ClientAPI.{Errors, Principal}
   alias AttentionServer.Repository.Postgres.NativeSessions
 
   @cookie "__Host-harklight"
@@ -53,35 +54,65 @@ defmodule AttentionServer.ClientAPI.Auth do
   @spec device(Plug.Conn.t(), GenServer.server() | {:postgres, :self_hosted | :saas}) ::
           {:ok, Principal.t()} | {:error, :unauthorized | :unavailable}
   def device(conn, relay) do
-    with %{ssl_cert: der} when is_binary(der) <- Plug.Conn.get_peer_data(conn),
-         {:ok, key} <- DeviceIdentity.from_certificate(der) do
-      enrolled_principal(relay, key)
-    else
-      _ -> {:error, :unauthorized}
+    case Plug.Conn.get_peer_data(conn) do
+      %{ssl_cert: der} when is_binary(der) ->
+        case DeviceIdentity.from_certificate(der) do
+          {:ok, key} ->
+            case enrolled_principal(relay, key) do
+              {:error, :unauthorized} -> refused(conn, :not_enrolled_or_revoked, key)
+              {:error, :certificate_disabled_by_migration} ->
+                refused(conn, :certificate_disabled_by_migration, key)
+              result -> result
+            end
+
+          _ ->
+            refused(conn, :not_device_identity)
+        end
+
+      _ ->
+        refused(conn, :no_certificate)
     end
   end
 
   defp enrolled_principal({:postgres, mode}, key) do
-    case AttentionServer.Repository.Postgres.Certificates.resolve(key, mode) do
+    case AttentionServer.Repository.Postgres.Certificates.resolve(key, mode, true) do
       {:ok, person, kind} -> {:ok, %Principal{person: person, kind: kind, key: key}}
       {:error, :storage_unavailable} -> {:error, :unavailable}
       {:error, :unauthorized} -> {:error, :unauthorized}
+      {:error, :certificate_disabled_by_migration} = error -> error
     end
   end
 
   defp enrolled_principal(relay, key) do
-    case Relay.certificate_device_person(relay, key) do
+    case Relay.certificate_device_auth(relay, key) do
       {:ok, person} when is_binary(person) ->
         {:ok, %Principal{person: person, kind: :device, key: key}}
 
-      _ ->
-        case Relay.agent_identity(relay, key) do
-          {:ok, person, _id, _revision} ->
-            {:ok, %Principal{person: person, kind: :agent, key: key}}
+      {:error, :certificate_disabled_by_migration} = error ->
+        error
 
-          _ ->
-            {:error, :unauthorized}
-        end
+      _ ->
+        {:error, :unauthorized}
+    end
+  end
+
+  @doc """
+  The agent connection of a Hosted connector grant, named by the
+  `Harklight-Connector-Grant` header. Only the Hosted loopback listener
+  authenticates this way; it carries the grant id Hosted provisioned.
+  """
+  @spec connector(Plug.Conn.t(), GenServer.server()) ::
+          {:ok, Principal.t()} | {:error, :unauthorized | :unavailable | :grant_revoked}
+  def connector(conn, relay) do
+    with [grant] <- Plug.Conn.get_req_header(conn, "harklight-connector-grant"),
+         {:ok, person, key} <- Relay.connector_principal(relay, grant) do
+      {:ok, %Principal{person: person, kind: :device, key: key}}
+    else
+      {:error, reason} when reason in [:grant_revoked, :storage_unavailable] ->
+        if reason == :grant_revoked, do: {:error, :grant_revoked}, else: {:error, :unavailable}
+
+      _ ->
+        {:error, :unauthorized}
     end
   end
 
@@ -124,12 +155,34 @@ defmodule AttentionServer.ClientAPI.Auth do
           {:ok, %Principal{kind: :device, key: device, person: person, session_id: hash, pending: pending}}
         else
           {:error, :storage_unavailable} -> {:error, :unavailable}
-          _ -> {:error, :unauthorized}
+          _ -> refused(conn, :native_session_invalid)
         end
 
       :missing ->
-        {:error, :unauthorized}
+        missing_web_credential(conn)
     end
+  end
+
+  @doc false
+  def missing_web_credential(conn) do
+    if Enum.any?(Plug.Conn.get_req_header(conn, "authorization"), &String.starts_with?(&1, "Bearer ")) do
+      refused(conn, :native_session_invalid)
+    else
+      {:error, :unauthorized}
+    end
+  end
+
+  @doc false
+  def refused(conn, cause, key \\ nil) do
+    fingerprint = if is_binary(key), do: " device_key_fingerprint=#{String.slice(key, 0, 12)}", else: ""
+    request = if id = Errors.request_id(conn), do: " request_id=#{id}", else: ""
+
+    Logger.warning(
+      "event=harklight_failure operation=client_api_auth phase=device_auth cause=#{cause} outcome=unauthorized" <>
+        fingerprint <> request
+    )
+
+    {:error, :unauthorized}
   end
 
   @doc false

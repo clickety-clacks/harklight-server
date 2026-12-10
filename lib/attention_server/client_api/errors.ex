@@ -4,8 +4,10 @@ defmodule AttentionServer.ClientAPI.Errors do
 
   An error body is `{error, field?, retryable, request_id}` (docs/client-api-v2.md
   §7). Tokens, statuses and `retryable` come only from the table below. Bodies
-  never carry free-form text, message content, tokens or identities. Every `503`
-  carries `Retry-After`.
+  never carry message content or credentials. A refusal may add a specific
+  `reason` with a fixed plain `message`; a sender-not-granted refusal also
+  names the sender tried and the connection's own grants. Every `503` carries
+  `Retry-After`.
 
   Handlers answer errors with `send_error/3` and successes with `send_json/3`.
   `token_for_reason/1` maps today's engine reasons to tokens.
@@ -15,6 +17,7 @@ defmodule AttentionServer.ClientAPI.Errors do
 
   alias AttentionServer.JSON
   alias AttentionServer.ClientAPI.Projection
+  alias AttentionServer.Repository.Postgres.LargeText
 
   # token => {status, retryable}
   @tokens %{
@@ -39,8 +42,10 @@ defmodule AttentionServer.ClientAPI.Errors do
     "group_name_conflict" => {409, false},
     "already_member" => {409, false},
     "cursor_expired" => {410, false},
+    "grant_revoked" => {410, false},
     "precondition_failed" => {412, false},
     "payload_too_large" => {413, false},
+    "app_update_required" => {426, false},
     "no_recipients" => {422, false},
     "decider_unreachable" => {422, false},
     "internal_error" => {500, false},
@@ -59,6 +64,7 @@ defmodule AttentionServer.ClientAPI.Errors do
     not_found: "not_found",
     stale_revision: "stale_request",
     closed: "already_answered",
+    chat_closed: "already_closed",
     retracted: "already_retracted",
     operation_conflict: "idempotency_conflict",
     stale_push_binding: "precondition_failed",
@@ -99,12 +105,7 @@ defmodule AttentionServer.ClientAPI.Errors do
   """
   @spec send_error(Plug.Conn.t(), token(), keyword()) :: Plug.Conn.t()
   def send_error(conn, token, opts \\ []) do
-    {status, retryable} = Map.fetch!(@tokens, token)
-
-    body =
-      %{"error" => token, "retryable" => retryable, "request_id" => request_id(conn)}
-      |> maybe_put("field", Keyword.get(opts, :field))
-      |> Map.merge(Map.take(Keyword.get(opts, :details, %{}), ~w(organization_ids recipients terminal)))
+    {status, body} = error_response(conn, token, opts)
 
     conn =
       if status == 503 do
@@ -116,13 +117,35 @@ defmodule AttentionServer.ClientAPI.Errors do
 
     conn
     |> assign(:client_api_error, token)
-    |> send_encoded_json(status, JSON.encode!(body))
+    |> send_encoded_json(status, JSON.encode!(AttentionServer.ApiVersions.reply(conn, body)))
+  end
+
+  @doc false
+  def error_response(conn, token, opts \\ []) do
+    {status, retryable} = Map.fetch!(@tokens, token)
+
+    body =
+      %{"error" => token, "retryable" => retryable, "request_id" => request_id(conn)}
+      |> maybe_put("field", Keyword.get(opts, :field))
+      |> Map.merge(
+        Map.take(
+          Keyword.get(opts, :details, %{}),
+          ~w(organization_ids recipients terminal reason message sender_id granted_senders min_ios_app_build)
+        )
+      )
+
+    {status, body}
   end
 
   @doc "Send a JSON body with `status`."
   @spec send_json(Plug.Conn.t(), pos_integer(), map()) :: Plug.Conn.t()
-  def send_json(conn, status, body) when is_map(body) do
-    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
+  def send_json(conn, status, body) when is_map(body),
+    do: send_replied_json(conn, status, AttentionServer.ApiVersions.reply(conn, body))
+
+  @doc false
+  # Send a body that has already been through `ApiVersions.reply/2`, for a
+  # caller that needed the client's shape first (an ETag over the sent bytes).
+  def send_replied_json(conn, status, body) when is_map(body) do
     encoded = Projection.run(Projection.response_key(body), fn -> JSON.encode!(body) end)
     send_encoded_json(conn, status, encoded)
   end
@@ -133,41 +156,109 @@ defmodule AttentionServer.ClientAPI.Errors do
   # chunk follows the normal projection error path.
   def send_streamed_json(conn, status, body, prepare \\ fn conn, _digest -> {:send, conn} end)
       when is_map(body) do
-    body = AttentionServer.ClientAPI.ProgressKind.render(conn, body)
+    with_streamed_json(conn, body, fn path, digest ->
+      case prepare.(conn, digest) do
+        {:send, conn} ->
+          send_json_file(conn, status, path)
+
+        {:not_modified, conn} ->
+          send_resp(conn, 304, "")
+      end
+    end)
+  end
+
+  @doc false
+  # A stored reply to a repeated write. It is replayed byte for byte unless
+  # `ApiVersions.reply/2` (the request's version or the Progress projector)
+  # changes it; bytes that are not a JSON object are sent as stored.
+  def send_stored_json(conn, status, encoded) when is_binary(encoded) do
+    case replied(conn, encoded) do
+      {:changed, body} -> send_replied_json(conn, status, body)
+      :unchanged -> send_encoded_json(conn, status, encoded)
+    end
+  end
+
+  @doc false
+  # The same for a stored reply kept as large text. It is read as the original
+  # sender reads it, so a fault in the stored text is a projection fault.
+  def send_stored_json_ref(conn, status, ref) do
+    encoded =
+      Projection.run(:response, fn ->
+        ref |> LargeText.raw_stream() |> Enum.to_list() |> IO.iodata_to_binary()
+      end)
+
+    case replied(conn, encoded) do
+      {:changed, body} -> send_streamed_json(conn, status, body)
+      :unchanged -> send_encoded_json_ref(conn, status, ref)
+    end
+  end
+
+  # A stored reply is sent as its stored bytes unless the request's version or
+  # the Progress projector changes it.
+  defp replied(conn, encoded) do
+    with {:ok, body} when is_map(body) and not is_struct(body) <- JSON.decode_line(encoded <> "\n"),
+         replied when replied != body <- AttentionServer.ApiVersions.reply(conn, body) do
+      {:changed, replied}
+    else
+      _ -> :unchanged
+    end
+  end
+
+  @doc false
+  def send_encoded_json_ref(conn, status, ref) do
+    write = fn file ->
+      ref
+      |> LargeText.raw_stream()
+      |> Enum.each(fn chunk -> :ok = IO.binwrite(file, chunk) end)
+    end
+
+    with_json_file(:response, write, fn path, :ok -> send_json_file(conn, status, path) end)
+  end
+
+  @doc false
+  # Offer verified wire bytes without sending a response. The private file
+  # exists only while the caller's callback runs.
+  def with_streamed_json(conn, body, use_file)
+      when is_map(body) and is_function(use_file, 2) do
+    body = AttentionServer.ApiVersions.reply(conn, body)
     key = Projection.response_key(body)
+
+    write = fn file ->
+      body
+      |> JSON.encode_stream()
+      |> Enum.reduce(:crypto.hash_init(:sha256), fn chunk, hash ->
+        :ok = IO.binwrite(file, chunk)
+        :crypto.hash_update(hash, chunk)
+      end)
+      |> :crypto.hash_final()
+    end
+
+    with_json_file(key, write, use_file)
+  end
+
+  defp with_json_file(key, write, use_file) do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
     directory = Path.join(System.tmp_dir!(), "harklight-json-response-" <> suffix)
     path = Path.join(directory, "response.json")
     Projection.run(key, fn -> File.mkdir!(directory) end)
 
     try do
-      digest = Projection.run(key, fn ->
+      result = Projection.run(key, fn ->
         File.chmod!(directory, 0o700)
-
-        File.open!(path, [:write, :binary, :exclusive], fn file ->
-          body
-          |> JSON.encode_stream()
-          |> Enum.reduce(:crypto.hash_init(:sha256), fn chunk, hash ->
-            :ok = IO.binwrite(file, chunk)
-            :crypto.hash_update(hash, chunk)
-          end)
-          |> :crypto.hash_final()
-        end)
+        File.open!(path, [:write, :binary, :exclusive], write)
       end)
 
-      case prepare.(conn, digest) do
-        {:send, conn} ->
-          conn
-          |> put_resp_content_type("application/json", "utf-8")
-          |> send_file(status, path)
-
-        {:not_modified, conn} ->
-          send_resp(conn, 304, "")
-      end
+      use_file.(path, result)
     after
       _ = File.rm(path)
       _ = File.rmdir(directory)
     end
+  end
+
+  defp send_json_file(conn, status, path) do
+    conn
+    |> put_resp_content_type("application/json", "utf-8")
+    |> send_file(status, path)
   end
 
   @doc false

@@ -1,6 +1,6 @@
 # Harklight Server self-hosted installation
 
-Version: **0.2.39**. Package target: **Linux x86_64, glibc 2.39 or newer**, with OpenSSL 3 shared libraries and libstdc++6 (built on Ubuntu 24.04). The package bundles
+Version: **0.2.53**. Package target: **Linux x86_64, glibc 2.39 or newer**, with OpenSSL 3 shared libraries and libstdc++6 (built on Ubuntu 24.04). The package bundles
 Erlang/OTP and Elixir bytecode; users need no Mix, Hex, source checkout or
 Erlang installation. It needs Bash, OpenSSL CLI, tar and the platform libraries
 listed in BUILD_INFO. This is a single-process self-hosted server cut.
@@ -25,9 +25,9 @@ the request; a valid current-revision answer commits a payload-free
 
 ## Download and verify
 
-After publication, download the v0.2.39 release from
-clickety-clacks/harklight-server, tag v0.2.39. Get
-harklight-server-0.2.39-linux-x86_64.tar.gz, SHA256SUMS and SELF_HOST.md from
+After publication, download the v0.2.53 release from
+clickety-clacks/harklight-server, tag v0.2.53. Get
+harklight-server-0.2.53-linux-x86_64.tar.gz, SHA256SUMS and SELF_HOST.md from
 that release. Run sha256sum -c SHA256SUMS and extract into an operator-owned
 versioned directory. BUILD_INFO identifies the source commit, build host,
 toolchain, source status and native dependencies.
@@ -40,7 +40,7 @@ runtime/dependency notices remain in their shipped distribution files.
 Choose the DNS hostname clients will validate. For a same-machine preview,
 localhost works. Install into a directory you own and run:
 
-    PACKAGE="$PWD/harklight-server-0.2.39-linux-x86_64"
+    PACKAGE="$PWD/harklight-server-0.2.53-linux-x86_64"
     STATE="$HOME/.local/share/harklight-server"
     "$PACKAGE/bin/harklight-bootstrap" "$STATE" localhost
     cat "$STATE/person-id"
@@ -68,11 +68,18 @@ commands or upgrade. Historical binary name attention_server, Mix application
 meaning.
 
 Three listeners default to loopback: device HTTPS 18443, enrollment HTTPS 18444
-and owner TLS 18445. Devices and registered agents share the device port. For
+and owner TLS 18445. For
 another machine to connect, set each required ATTENTION_SERVER_*_BIND explicitly
 in server.env and arrange routing and firewall access. Use the DNS hostname
 embedded in the certificate.
 No service, boot autostart, DNS or firewall change is performed by the package.
+
+To require a minimum iOS app build, set the positive integer
+`ATTENTION_SERVER_MIN_IOS_APP_BUILD` in `state/server.env` (for example,
+`ATTENTION_SERVER_MIN_IOS_APP_BUILD=600`) and restart the Server. Use the
+iOS build number (`CFBundleVersion`). An unset or empty value disables the
+minimum. An invalid value also disables it and logs a warning at startup.
+Clients that omit the build header continue to work.
 
 State is external to the package; SQLite, certificates, owner identity and person
 persist across restart. Run one active server per database. Enrollment and owner
@@ -87,13 +94,14 @@ On each device machine keep a separate private identity directory:
     "$PACKAGE/bin/harklight" enroll start       --directory "$HOME/.local/share/harklight-sender"       --connect 127.0.0.1 --name localhost --port 18444       --ca "$STATE/tls/ca.pem" --label "Reference sender"
 
 Give the code to the authenticated owner. On the owner machine inspect the
-shown account, label and key fingerprint before typing APPROVE:
+shown account, connection name and key fingerprint before typing APPROVE:
 
     PERSON="$(cat "$STATE/person-id")"
-    "$PACKAGE/bin/harklight" owner approve       --connect 127.0.0.1 --name localhost --port 18445       --ca "$STATE/tls/ca.pem" --cert "$STATE/owner/identity.pem"       --key "$STATE/owner/identity.key" --person "$PERSON"       --code CODE --senders app:reference
+    "$PACKAGE/bin/harklight" owner approve       --connect 127.0.0.1 --name localhost --port 18445       --ca "$STATE/tls/ca.pem" --cert "$STATE/owner/identity.pem"       --key "$STATE/owner/identity.key" --person "$PERSON"       --code CODE
 
-Sender scope is explicit and independent of enrollment. For a receiver use its
-own directory and label and omit --senders unless it also needs origin rights.
+Approval names no senders. Each agent picks its own sender name, a friendly
+label, on its messages; the person sees it next to the connection's name. For a
+receiver use its own directory and label.
 
     "$PACKAGE/bin/harklight" enroll status       --directory "$HOME/.local/share/harklight-sender"       --connect 127.0.0.1 --name localhost --port 18444 --device-port 18443       --ca "$STATE/tls/ca.pem"
 
@@ -115,8 +123,8 @@ invitation from the dashboard below: it carries the configured destination and p
 its own private device key; never transfer an owner or CA private key to it.
 For headless commands use the tailnet IP in --connect and the exact
 certificate hostname in --name. Enrollment uses 18444, owner management 18445,
-and the device client API https://HOSTNAME:18443/v2. Headless senders and
-registered agents use mutual TLS on that port. The app uses it before S1 and
+and the device client API https://HOSTNAME:18443/v2. Headless senders
+use mutual TLS on that port. The app uses it before S1 and
 on designated devices during the S1 overlap. After S1 sign-in, the app uses
 a bearer session on the trusted HTTPS origin. Legacy invitations carry the
 device port's address as `device_url`.
@@ -129,8 +137,8 @@ assembled `skills/harklight-agent` directory may be copied manually
 into an agent harness's configured skill directory; installation does not copy
 it there.
 
-The CLI uses an existing separately enrolled device identity and its sender grant,
-not the server owner's private key. Set `HARKLIGHT_IDENTITY_DIR` and
+The CLI uses an existing separately enrolled device identity, not the server
+owner's private key. Set `HARKLIGHT_IDENTITY_DIR` and
 `HARKLIGHT_CA_FILE` to that device's existing private identity directory and
 trusted public CA. Its local journal is separate from server state; retain it
 for uncertain actions and exact retries. The package does not migrate or reset
@@ -156,6 +164,28 @@ server starts uncapped and logs one startup notice; with it, uploads over the
 configured value are refused individually. The package elects no production
 SaaS cap. These settings need deliberate configuration; installation leaves the
 protected environment unchanged.
+`ATTENTION_SERVER_CHAT_WINDOW_MS` is a test setting: how long, in milliseconds,
+Chat stays open after a message closes. It is read at start-up and defaults to
+600000 (10 minutes). Leave it unset in production; tests set it to exercise
+Chat closing without waiting 10 minutes. A value that is not an integer is
+ignored with a warning and the default is used.
+`ATTENTION_SERVER_TEST_CLOCK_OFFSET_MS` is a test setting: a whole number of
+milliseconds, possibly negative, added to the Server's clock for everything it
+decides by time, such as ranking, bounce deadlines, Chat closing, grace
+periods, retention and recorded times. It is read at start-up. Leave it unset
+in production; tests set it to run a packaged Server later than real time and
+restart it with a larger value to move time forward. TLS and the Apple push
+provider token keep real time. A value that is not an integer is ignored with
+a warning.
+`ATTENTION_SERVER_TEST_APNS_URL` is a test setting: an `https://host:port`
+address that receives direct Apple push requests instead of Apple, so tests
+can capture the exact push payloads. It takes effect only with the Apple push
+key settings configured, and `ATTENTION_SERVER_TEST_APNS_CA_FILE` names the
+PEM certificates the Server trusts for that address. Leave both unset in
+production. An address that is not `https` with a host is ignored with a
+warning. To capture pushes in relay mode instead, set
+`ATTENTION_SERVER_PUSH_RELAY_URL` to a local `http://` address that answers
+the [push relay contract](docs/push-relay.md).
 
 ### Hosted loopback interface
 
@@ -175,9 +205,10 @@ same key and content for the same person returns the original item ID with
 existing key returns `409`. Invalid input returns `400`, oversized requests
 return `413`, and an unknown person returns `404`. Delivery uses the normal
 attention-based delivery and push behavior for an FYI. An unopened notice can
-full-bounce without producing a sender advisory. The system sender is reserved
-and its notices are visible to the recipient's clients. Agents cannot read
-these notices or receive grants for the system sender.
+full-bounce without producing a sender advisory. Its notices are visible to
+the recipient's clients and carry `via.kind: "harklight"`, which only the
+Server produces; an agent that uses the same sender label still shows its own
+connection. Agents cannot read these notices.
 
 **FORMAT31 rollback.** Once this Server writes a hosted notice, earlier
 FORMAT31 builds cannot open the store. Rolling back to one of those builds
@@ -246,28 +277,30 @@ S1 is off by default. Before the first activation on a self-hosted Server:
 Use the existing owner TLS connection to run `harklight owner sign-in-code`
 with the owner connection options and the target person's ID. Give the
 person only the displayed code. It works once within ten minutes. An owner
-can also issue a code from the signed-in **Devices** page. The person enters
+can also issue a code from the signed-in **Connections** page. The person enters
 it on the selected Server or in the app. A signed-in browser can set up a
-passkey from **Devices**. App passkey availability follows real-device
+passkey from **Connections**. App passkey availability follows real-device
 acceptance.
 
 An S1 sign-in session survives Server restart. The browser's own cookie
 retention determines how long it survives browser close and reopen.
 Browser sign-out ends that browser session. Removing a phone from
-**Devices** ends that phone's sessions and delivery binding.
+**Connections** ends that phone's sessions and delivery binding.
 
 To add an Agent while S1 is active, use **Create Agent invitation** in
-**Devices**, then run `harklight-agent setup` with the full invitation.
-Approve the exact waiting key and give it at least one sender ID. Self-hosted
-owners can also use `harklight owner invite` and `harklight owner approve`
-with `--senders`. A Hosted account owner uses the signed-in dashboard.
+**Connections**, then run the setup command for the app using the full
+invitation. See [Connect an agent app](#connect-an-agent-app).
+Check the **Connection name** and approve the exact waiting key with
+**Approve this connection**. Self-hosted owners can also use
+`harklight owner invite` and `harklight owner approve`. A Hosted account
+owner uses the signed-in dashboard.
 A pending request has no device access before approval. New phones and iPads
 use the shared sign-in form.
 
 For the overlap, the existing people-device certificate transport is
 available only to the designated self-hosted installations. The rest use
-the S1 HTTPS sign-in door. Owner and registered agent certificate
-connections continue on their existing endpoints.
+the S1 HTTPS sign-in door. Owner certificate
+connections continue on their existing endpoint.
 
 The managed installer and launcher check the package's relay format and auth
 generation before startup. A direct launch of v0.2.31 can open an upgraded
@@ -333,8 +366,8 @@ The signed-in owner opens **Add a device** to create the full invitation link,
 then **Waiting for approval** to compare the current code and exact key with
 the joining device. The waiting request does not expire; the app keeps its
 key and can start again with it to get the same request and code. Denial,
-cancellation and revocation remain terminal. The owner may name sender grants
-when approving.
+cancellation and revocation remain terminal. When approving, the owner can
+change the **Connection name**, which starts as the name the device sent.
 
 The self-hosted dashboard also has a **Prioritization** page. It sets the
 dashboard owner's waiting-item order to the deterministic baseline or a
@@ -364,21 +397,108 @@ appended again while they remain in the applied set during the same server run.
 ## Connect Claude Code or Codex
 
 Set `ATTENTION_SERVER_JOIN_NAME` to the Server DNS name clients validate. Use
-an Agent CLI release that includes `setup`. On the computer running Claude Code
+Harklight Agent 0.2.18 or later. On the computer running Claude Code
 or Codex, install the CLI with `brew install clickety-clacks/tap/harklight-agent`.
 
-1. In the dashboard, open **Devices** and choose **Create invitation**. Copy
-   the **On a computer** command and run it on the agent’s computer.
-2. In **Devices**, review the pending request, match the approval code printed
-   by `setup`, and enter `app:agent/` in **Sender IDs** before approving.
+### Connect an agent app
+
+Give each app on the computer its own connection and invitation. All of that
+app's agents use its connection. Use your own app's connection and keep
+Tightbeam's Harklight folders for Tightbeam.
+
+1. In the dashboard, open **Connections** and choose **Create invitation**.
+   Run the command for your app with the full invitation on that computer.
+
+   ```sh
+   harklight-agent setup --account claude-code --label 'Claude Code on <computer>' '<invitation link>'
+   harklight-agent setup --account codex --label 'Codex on <computer>' '<invitation link>'
+   ```
+2. In **Connections**, review the pending request, match the approval code printed
+   by `setup`, check the **Connection name** and choose **Approve this
+   connection**.
 3. Open Harklight and answer the test question. Then ask Claude Code or Codex
    to send you a question through Harklight.
 
 With the owner CLI, use `harklight owner invite --output FILE` with your usual
 owner connection options and transfer the private invitation file to the
-agent’s computer. Run `harklight-agent setup FILE` there. Approve the displayed
-code with `harklight owner approve --code CODE --senders app:agent/`, using the
-same owner connection options.
+agent’s computer. Use the setup command above for your app, with `FILE` in
+place of the invitation link. Approve the displayed
+code with `harklight owner approve --code CODE`, using the same owner
+connection options.
+
+### Wake the agent when a reply arrives
+
+An agent passes its app’s `--account <name>` on every command. It sends with
+`harklight-agent --account <name> send`, saves the returned session handle and
+waits with `harklight-agent --account <name> listen --next --session <session>`.
+The command exits as soon as a reply arrives and prints it as JSON lines. The wake runs on the agent's
+computer, so it works the same with a self-hosted Server and with Hosted.
+
+| App | Wake on reply | How |
+| --- | --- | --- |
+| Claude Code | Supported | The agent runs `listen --next` as a background Bash command. Claude Code starts a new turn when it exits. |
+| Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
+| Codex CLI | Supported, with a wake loop | A loop outside the session runs `codex queue` when `listen --next` exits. Codex starts a turn with that message. |
+
+**Claude Code and Antigravity** need no extra setup. The installed skill tells
+the agent to arm the background command after each send and to arm it again
+after handling a reply. The session must stay open: an interactive terminal,
+`claude --bg`, or `agy` with the conversation open. Antigravity reads skills
+from `~/.agents/skills`, where `setup` installs the skill when Codex is
+present. Otherwise, copy `~/.claude/skills/harklight` there.
+
+In Claude Code, the Monitor tool can instead stream
+`harklight-agent --account claude-code listen --follow --session <session>` into the session for a
+short wait; Monitor stops after 30 minutes at most. To continue a Claude Code
+session that isn't open anywhere, run
+`claude -p --resume <session-id> "Read the Harklight reply"`. Claude Code
+channels, a research preview, can also push events into a running session, but
+Harklight has no channel server.
+
+**Codex** can't wake itself, so you run a small loop next to the session. Get
+the session ID from `/status` in Codex (or ask the agent for
+`$CODEX_THREAD_ID`) and the Harklight session handle from the agent's send,
+then run this in another terminal:
+
+```sh
+THREAD=<codex session id>
+HARKLIGHT_SESSION=<session handle>
+while out=$(harklight-agent --account codex listen --next --session "$HARKLIGHT_SESSION"); do
+  codex queue --thread "$THREAD" --resume --message "Harklight update for session $HARKLIGHT_SESSION:
+$out"
+done
+```
+
+If the session is idle, the reply starts a turn at once. If it is busy, the
+reply runs when the current turn ends. If it isn't open, `--resume` loads it on
+Codex's shared background server. This needs that shared server, which Codex
+uses by default, so don't start the session with `--no-daemon`. A turn the
+person cancelled isn't restarted by a queued message. Codex's default sandbox
+blocks network access, so approve `harklight-agent` when asked or enable
+network access for the session. Stop the loop with Ctrl+C when the conversation
+is done. For a headless Codex run, the loop can call
+`codex exec resume "$THREAD" "<prompt with $out>"` instead of `codex queue`.
+Use that only for a session that isn't open in a terminal.
+
+**Without a wake**, the agent sees replies only while it runs. It catches up
+with `harklight-agent --account <name> read --session <session>` when its work resumes.
+Desktop agents connected through `harklight-agent mcp` (below) aren't woken.
+While the agent is running, it waits by calling the `listen` tool, which returns
+on a reply or after `timeout_seconds`.
+
+### Desktop agents
+
+Set up a connection for the desktop app as above. Use `claude-desktop` with
+the label `Claude Desktop on <computer>`, or `cursor` with the label
+`Cursor on <computer>`. Add this entry to the app's configuration
+(`claude_desktop_config.json` for Claude Desktop or `~/.cursor/mcp.json` for
+Cursor). Use the full path from `command -v harklight-agent` and the account
+name you chose.
+
+    {"mcpServers": {"harklight": {"command": "/full/path/to/harklight-agent", "args": ["--account", "claude-desktop", "mcp"]}}}
+
+The desktop agent then has the same tools as Hosted's MCP connector. The Server needs no
+extra process or setting.
 
 ## iPhone notifications via the Harklight push relay
 
@@ -499,9 +619,7 @@ explicit FYI type during migration. For old Chat
 turns with no recorded handoff expectation or outcome, updated clients omit
 the delivery caption until the turn receives qualifying evidence.
 Preserve the database, referenced files, trust root, owner and person.
-Messages, accounts, grants, enrolled devices and registered agents carry over.
-Every registered, non-revoked agent can read its account's messages.
-Answering requires both a matching read grant and a matching respond grant.
+Messages, accounts, grants and enrolled devices carry over.
 
 Starting a server with APNs configured can send pending notifications. The
 release installer does not inspect, clear, or mark provider work delivered. It
@@ -555,20 +673,32 @@ terminal; it does not execute a source action or authorize external operations.
 Use a supported answer UI when reading through the native app. Unknown UI
 remains unsupported.
 
-## Authorized-agent tools remain available
+## Person-side search and answer
 
-bin/harklight agent exposes keygen, search, get and answer (also spelled
-respond) on the device port over client API v2: `GET /v2/search`,
-`GET /v2/items/{item_id}` with its entries, and
-`POST /v2/items/{item_id}/answer`. Owner agent-register, agent-grants-replace,
-agent-list and agent-revoke remain available. Register the exact public key and
-grant read/respond separately; reading needs no read grant, and answering needs
-both grants for the item's sender. An answer names its item (`--item-id`, or an
-exact `--sender` and `--message`) and `--request-revision`, and its answer file
-is an AnswerBody object. Its exact body and Idempotency-Key are saved in the
-agent directory before it is sent, it needs a deliberate ANSWER confirmation,
-and rerunning the same command replays a committed answer instead of writing a
-second one. It carries no source ruling authority.
+The package no longer includes an agent command. To search, read and answer
+the account's items from an agent, use the separately released
+[`harklight-agent`](https://github.com/clickety-clacks/harklight-agent) CLI,
+connected with `harklight-agent setup`. Its person-side commands use client
+API v2 on the device port:
+
+| Task | Command |
+| --- | --- |
+| Search the account's items (`GET /v2/search`) | `harklight-agent search` |
+| Read an item and its entries (`GET /v2/items/{item_id}`) | `harklight-agent item-get [--entries]` |
+| Answer an item (`POST /v2/items/{item_id}/answer`) | `harklight-agent answer` |
+| List the inbox, mark Seen, dismiss Progress or reply in Chat as the person | `harklight-agent inbox`, `seen`, `bulk-seen`, `dismiss`, `person-reply` |
+
+An answer names its item by `--item-id`, or by an exact `--sender-id` and
+`--message-id`, and gives `--request-revision`. `--choice`, `--comment` or
+`--result-json` carry the answer; with none of them it is "no comment". The
+CLI saves the exact request under an operation ID before sending it, and
+`harklight-agent retry --op-id KEY` resends it with the same key, so the
+Server replays a committed answer instead of writing a second one. An answer
+carries no source ruling authority.
+
+`harklight-agent` connects through the connection that `harklight-agent setup`
+has the owner approve; the legacy owner-registered agent feature (`owner
+agent-register`, `agent-list`, `agent-revoke`) has been removed.
 
 ## Optional PostgreSQL storage (opt-in preparation)
 
@@ -895,10 +1025,7 @@ backup is retained under the private `backups/` directory.
 
 If the backup cannot be restored, or the prior release cannot start and become
 active, the installer reports that recovery did not complete and may leave the
-service stopped. Preserve the backup and state for recovery. The optional
-authenticated owner agent-list readiness probe reports a warning when that
-route is unavailable; that route does not block other server functionality or
-trigger a whole-release rollback.
+service stopped. Preserve the backup and state for recovery.
 
 Restoring the pre-install backup discards every write made after its capture,
 including any writes made by the candidate during its failed start. The backup's
@@ -907,8 +1034,7 @@ mutable-root backup while the service is stopped, restoration or prior-release
 startup can fail; do not assume recovery or a recovery time.
 
 The installer attempts backup restoration only when candidate start or
-process-readiness fails. After readiness, it does not automatically roll back;
-the optional owner agent-list probe is warning-only.
+process-readiness fails. After readiness, it does not automatically roll back.
 
 For a manual rollback, stop the server, restore the complete backup taken
 with the prior release stopped, and run that release against the restored

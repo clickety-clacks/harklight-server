@@ -59,7 +59,7 @@ defmodule AttentionServer.HeadlessTLSWaitTest do
                endpoint,
                Path.join(certs, "a1.pem"),
                Path.join(certs, "a1.key"),
-               %{"type" => "agent_list"}
+               %{"type" => "pending_lookup", "approval_code" => "AAAAAAAAAA"}
              )
 
     Task.await(server, @delay_ms + 10_000)
