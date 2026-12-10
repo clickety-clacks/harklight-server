@@ -124,7 +124,10 @@ defmodule AttentionServer.DashboardBackend do
     if is_binary(origin) and String.starts_with?(origin, "https://") do
       case Relay.owner_invite_create(relay, person, key, request_id) do
         {:ok, %{"invite_token" => token} = invitation} ->
-          {:ok, Map.put(invitation, "tappable_url", GuidedJoin.bridge_link(origin, token))}
+          {:ok,
+           invitation
+           |> Map.put("tappable_url", GuidedJoin.bridge_link(origin, token))
+           |> Map.put("connections_url", String.trim_trailing(origin, "/") <> "/connections")}
 
         error ->
           error

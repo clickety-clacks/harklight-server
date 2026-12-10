@@ -42,7 +42,7 @@ defmodule AttentionServer.DashboardView do
 
   @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
 
-  @connections_intro "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
+  @connections_intro "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked. Create an invitation, copy it into your agent, and let it complete normal setup to create a pending connection request. Then return to Connections to review and approve it. Name connections clearly, for example Claude Code on MacBook or Codex on MacBook."
 
   @kinds %{
     "device" => {"Device", "phone"},
@@ -136,7 +136,7 @@ defmodule AttentionServer.DashboardView do
       "Create an invitation for the agent, then approve it here.",
       [
         ~s(Follow <a href="/components">Agent Install</a> on the computer where your agent runs.),
-        ~s(Create an invitation for the agent. On <strong>Invitation ready</strong>, copy the setup command and run it on that computer.<div>#{invitation_action}</div>),
+        ~s(Create an invitation for the agent. On <strong>Invitation ready</strong>, choose the instructions for Claude Code or Codex, or for Tightbeam, then use <strong>Copy this into your agent</strong>. The agent completes normal setup and creates a pending connection request.<div>#{invitation_action}</div>),
         ~s(Back on this page, the agent appears under <strong>Waiting for your approval</strong>. Choose <strong>Review and approve</strong>, match the code shown by setup, check the connection name, then approve the connection.),
         ~s(Check that the agent appears in the list as <strong>Active</strong>. Answer <strong>Harklight is connected</strong> in your Harklight client and check that setup prints <strong>Connected.</strong>)
       ]
@@ -626,7 +626,30 @@ defmodule AttentionServer.DashboardView do
   def invitation(person, invitation, new_request_id, chrome \\ []) do
     join_url = invitation["join_url"] || ""
     link = escape(join_url)
-    setup_command = escape("harklight-agent setup '#{join_url}'")
+    return_url = invitation["connections_url"] || ""
+
+    external =
+      escape("""
+      Connect this agent app to my Harklight account using this invitation:
+      #{join_url}
+
+      For Claude Code or Codex, follow normal Harklight Agent setup using the guide at https://github.com/clickety-clacks/harklight-agent. Install the supported Agent CLI if needed, then run harklight-agent setup with the invitation above. Use a separate connection for each app, named for example Claude Code on MacBook or Codex on MacBook.
+
+      Complete setup to create a pending connection request. Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
+      #{return_url}
+      """)
+
+    bundled =
+      escape("""
+      Connect Tightbeam to my Harklight account using this invitation:
+      #{join_url}
+
+      Use Tightbeam’s bundled native setup: run tightbeam harklight-agent setup with the invitation above and --label 'Tightbeam on MacBook' to create a pending connection request. Follow the bundled Harklight guidance. Use one connection for Tightbeam covering its agents, named for example Tightbeam on MacBook.
+
+      Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
+      #{return_url}
+      """)
+
     tappable = escape(invitation["tappable_url"] || "")
     deadline = escape(expiry(invitation["expires_at"]))
     server = escape(invitation["server_name"] || "unknown server")
@@ -634,7 +657,7 @@ defmodule AttentionServer.DashboardView do
 
     instructions =
       if Keyword.get(chrome, :agent_enrollment_only, false) do
-        ~s(<p>This invitation connects an Agent. Share or copy the invitation, then use the setup command below.</p>)
+        ~s(<h2 class="h">Native invitation link</h2><p>This account currently supports Agent enrollment. The link opens the native join page, but does not enable iPhone enrollment for this account. Use the agent instructions above.</p>)
       else
         ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Connections. The account owner must approve that request separately.</p>)
       end
@@ -642,13 +665,17 @@ defmodule AttentionServer.DashboardView do
     body =
       back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>Invitation ready</h1>) <>
-        ~s(<h2 class="h">Destination</h2><p>This invitation configures the Harklight server and account for you. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>#{instructions}) <>
+        ~s(<h2 class="h">Destination</h2><p>This invitation configures the Harklight server and account for you. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>) <>
+        ~s(<h2 class="h">Claude Code or Codex</h2><pre class="wrapped-command agent-instructions" id="agent-setup-command"><code>#{external}</code></pre><div class="actions"><button class="btn btn-primary" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy this into your agent</button></div>) <>
+        ~s(<h2 class="h">Tightbeam</h2><pre class="wrapped-command agent-instructions" id="tightbeam-setup-command"><code>#{bundled}</code></pre><div class="actions"><button class="btn btn-primary" id="copy-tightbeam-setup" type="button" aria-controls="tightbeam-setup-command">Copy this into your agent</button></div><p>These are two ways to use the same invitation. Create a separate invitation and connection for each app.</p>#{instructions}) <>
         ~s(<div class="field"><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" type="text" readonly value="#{tappable}"></div><div class="actions"><button class="btn btn-primary" id="share-invitation" type="button">Share invitation</button><button class="btn btn-secondary" id="copy-invitation" type="button">Copy tappable link</button></div>) <>
         ~s(<div class="field"><label for="join-link">Full invitation for Paste</label><input id="join-link" type="text" readonly value="#{link}"></div><div class="actions"><button class="btn btn-secondary" id="copy-full-invitation" type="button">Copy full link</button></div><p class="muted small" id="share-status" role="status" aria-live="polite"></p>) <>
-        ~s(<h2 class="h">Agent CLI setup</h2><p id="agent-setup-label"><strong>On a computer</strong></p><pre class="wrapped-command" aria-labelledby="agent-setup-label" id="agent-setup-command"><code>#{setup_command}</code></pre><div class="actions"><button class="btn btn-secondary" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy setup command</button></div>) <>
         ~s(<div class="actions">#{new_invitation_form(new_request_id)}</div></section><script src="/invitation-share.js" defer></script>)
 
-    layout(person, "Invitation ready", body, chrome, page: "narrow devices-page", current: "/connections")
+    layout(person, "Invitation ready", body, chrome,
+      page: "narrow devices-page",
+      current: "/connections"
+    )
   end
 
   def review_pending(person, code, request, chrome \\ [], page \\ []) do
@@ -860,6 +887,7 @@ defmodule AttentionServer.DashboardView do
       ".hk .dialog-card pre{margin:8px 0 0}" <>
       ".hk .invitation-destination{overflow-wrap:anywhere}" <>
       ".hk .wrapped-command,.hk .install-command pre{box-sizing:border-box;width:100%;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:14px;margin:0}" <>
+      ".hk .agent-instructions{line-height:20px;max-height:328px;overflow-y:auto}.hk .agent-instructions code{line-height:20px}" <>
       ".hk .wrapped-command code,.hk .install-command code{font:14px ui-monospace,SFMono-Regular,monospace}" <>
       ".install-command code .brew-namespace{white-space:nowrap}" <>
       ".install-command{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:8px}" <>
