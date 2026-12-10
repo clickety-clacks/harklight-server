@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real disposable PostgreSQL setup cases; service observations are controlled."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -259,9 +260,38 @@ esac
         self.assertIn("use setup --resume", result.stderr)
         self.assertEqual(self.journal.read_bytes(), journal_bytes)
         self.assertFalse((self.root / "postgres").exists())
+
+        # Fresh remote setup must respect this same successor boundary even
+        # without --resume. Observe its first database probe independently of
+        # the expected refusal, and keep remote credentials outside the root.
+        password = self.base / "remote-password"
+        password.write_text("fixture-password\n")
+        password.chmod(0o600)
+        def preserved_inventory():
+            return {str(p.relative_to(previous[0])): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in previous[0].rglob("*") if p.is_file()}
+        preserved_bytes = preserved_inventory()
+        probe = self.base / "remote-probe"
+        self.env["TEST_REMOTE_PROBE"] = str(probe)
+        first_probe = "  num=\"$(psql_mg -c 'show server_version_num')\""
+        remote_tool = self.fault_tool(first_probe,
+                                      '  touch "$TEST_REMOTE_PROBE"\n  exit 99 # remote probe reached\n' + first_probe)
+        result = self.setup(remote_tool, extra=[
+            "--remote-url", "postgres://harklight@127.0.0.1:1/harklight?sslmode=disable",
+            "--password-file", str(password),
+            "--migrator-url", "postgres://harklight_migrator@127.0.0.1:1/harklight?sslmode=disable",
+            "--migrator-password-file", str(password)], success=False)
+        self.assertIn("a local setup journal exists; use setup --resume", result.stderr)
+        self.assertFalse(probe.exists())
+        self.assertEqual(self.journal.read_bytes(), journal_bytes)
+        self.assertFalse((self.root / "postgres").exists())
+        self.assertFalse((self.root / "state/postgres.env").exists())
+        self.assertEqual(preserved_inventory(), preserved_bytes)
+        self.assertTrue((previous[0] / "data/PG_VERSION").exists())
         self.setup(resume=True)
         self.assertEqual(json.loads(self.journal.read_text())["phase"], "complete")
         self.assertTrue((previous[0] / "data/PG_VERSION").exists())
+        self.setup(resume=True)
 
     def test_resume_after_unit_unlinked_keeps_dropin_recoverable(self):
         self.fake_manager()

@@ -810,6 +810,7 @@ PY
 }
 
 do_setup_remote() {
+  [[ ! -e "$setup_journal" ]] || fail "a local setup journal exists; use setup --resume before changing the destination"
   [[ "$password_file" = /* && "${migrator_password_file:-/}" = /* ]] || fail "password files must be absolute paths"
   [[ -n "$password_file" && -f "$password_file" ]] || fail "--password-file must name the runtime role's password file"
   [[ -n "$migrator_url" && -n "$migrator_password_file" && -f "$migrator_password_file" ]] ||
