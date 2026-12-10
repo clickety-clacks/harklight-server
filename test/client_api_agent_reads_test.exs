@@ -415,6 +415,40 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                next_delivery_page(ctx, path, token, [])
     end
 
+    test "a stored answer predating answer authorship reads as unknown after restart", ctx do
+      item = forward(ctx, "a1", 1, @first_session)
+      assert request(
+               ctx,
+               "a2",
+               "POST",
+               "/v2/items/#{item}/answer",
+               %{"request_revision" => 1, "comment" => "Legacy answer"},
+               2
+             ).status == 200
+
+      :sys.replace_state(ctx.relay, fn state ->
+        key = {"A", "app:test", "item-1"}
+        record = state.store.engine.messages[key]
+        record = update_in(record.terminal, &Map.delete(&1, "answer_author"))
+        engine = AttentionServer.Engine.put_message(state.store.engine, key, record)
+
+        assert {:ok, store} =
+                 AttentionServer.Store.commit(state.store, engine, %{
+                   person: "A", actor: "fixture", action: "legacy_answer"
+                 })
+
+        %{state | store: store}
+      end)
+
+      assert :ok = stop_supervised(Server)
+      server = start_supervised!({Server, ctx.server_opts})
+      ctx = %{ctx | port: Server.port(server)}
+
+      assert %{"message" => %{"terminal" => %{
+                 "state" => "answered", "answer" => "Legacy answer", "answer_author" => "unknown"
+               }}} = decode_response(get(ctx, "a1", "/v2/agent/messages/#{item}"))
+    end
+
     test "a person answer lost at the stream write is pending after the cursor expires", ctx do
       item = forward(ctx, "a1", 1, @first_session)
       path = @baseline <> "?session=#{@first_session}"
@@ -433,6 +467,9 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert_receive :stream_write_dropped, 2_000
       assert %{status: 200} = Task.await(stream)
 
+      assert %{"message" => %{"terminal" => %{"state" => "answered", "answer_author" => "person"}}} =
+               decode_response(get(ctx, "a1", "/v2/agent/messages/#{item}"))
+
       assert {:ok, _} =
                ClientAPIFeedClient.prune_changes(ctx.relay, System.system_time(:millisecond) + 1)
 
@@ -448,7 +485,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                     "kind" => "message",
                     "data" => %{
                       "item_id" => ^item,
-                      "terminal" => %{"state" => "answered"}
+                      "terminal" => %{"state" => "answered", "answer_author" => "person"}
                     }
                   }
                 ]
@@ -1544,7 +1581,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       end
     end
 
-    test "after a historical registered agent's answer the sender's receipt and result are unsupported",
+    test "a registered agent answer identifies the author and leaves receipt and result unsupported",
          ctx do
       der = fn name -> TLSFixtures.certificate_der!(ctx.certs, name) end
 
@@ -1590,10 +1627,13 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                  "sender_id" => "app:test",
                  "message_id" => "granted-answer",
                  "acceptance_seq" => seq,
-                 "answer" => "Historical agent answer"
+                 "answer" => "Agent answer"
                })
 
       path = "/v2/agent/messages/" <> id
+
+      assert %{"message" => %{"terminal" => %{"state" => "answered", "answer_author" => "agent"}}} =
+               decode_response(get(ctx, "ga-sender", path))
 
       # The item is answered, so not_answered does not apply; a receipt and a
       # result follow only a person's answer (contract addendum 8).

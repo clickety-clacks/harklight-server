@@ -10,6 +10,7 @@ defmodule AttentionServer.SharedAnswers do
       id = answer_id(record.id, person, revision)
       answer =
         %{
+          "answer_author" => "person",
           id: id, shared_id: record.id, person: person, request_revision: revision,
           at_ms: at, speaker: PeopleProfiles.speaker(engine, person), raw: raw, outcome: outcome
         }
@@ -166,6 +167,7 @@ defmodule AttentionServer.SharedAnswers do
       "speaker" => answer.speaker, "answer" => wire_outcome(answer.outcome),
       "by_this_person" => answer.speaker["kind"] == "person" and answer.person == viewer
     }
+    |> Map.put("answer_author", Map.get(answer, "answer_author", "unknown"))
     |> with_selections(answer)
   end
 
@@ -187,6 +189,7 @@ defmodule AttentionServer.SharedAnswers do
       "state" => "answered", "at_ms" => answer.at_ms, "answer_id" => answer.id,
       "speaker" => answer.speaker, "outcome" => wire_outcome(answer.outcome), "delivery" => delivery
     }
+    |> Map.put("answer_author", Map.get(answer, "answer_author", "unknown"))
     |> with_selections(answer)
 
     case answer.raw do
