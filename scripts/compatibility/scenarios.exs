@@ -68,7 +68,7 @@ defmodule AttentionServer.CompatibilityScenarios do
     %{person: person, other: other}
   end
 
-  def run(relay, fixture) do
+  def run(relay, fixture, opts \\ []) do
     %{person: person, other: other} = provision(relay, fixture)
     ctx = {relay, fixture}
 
@@ -162,8 +162,27 @@ defmodule AttentionServer.CompatibilityScenarios do
 
     check!(revised["message"]["revision"] == 2, "revision incremented")
 
-    person_reply =
-      write(ctx, :phone, :post, "/v2/items/#{item}/replies", %{"text" => "Please explain"}, 21)
+    reply_body = %{"text" => "Please explain"}
+
+    reply_body =
+      if opts[:file_reports] do
+        handles = for op_id <- [31, 32] do
+          request(ctx, :phone, :post, "/v2/files", @attachment, [
+            {"content-type", "text/plain"},
+            {"content-length", to_string(byte_size(@attachment))},
+            {"content-disposition", "attachment; filename*=UTF-8''person-#{op_id}.txt"},
+            {"idempotency-key", op(op_id)}
+          ])
+          |> body!(201)
+          |> Map.fetch!("file_id")
+        end
+
+        Map.put(reply_body, "file_ids", handles)
+      else
+        reply_body
+      end
+
+    person_reply = write(ctx, :phone, :post, "/v2/items/#{item}/replies", reply_body, 21)
 
     entry = person_reply["entry"]["entry_id"]
     check!(is_binary(entry), "reply assigned an entry ID")
@@ -186,6 +205,14 @@ defmodule AttentionServer.CompatibilityScenarios do
       receipt["status"] == "recorded" and receipt["stage_outcome"] == "handed",
       "handoff recorded"
     )
+
+    if opts[:file_reports] do
+      [reported, _unreported] = person_reply["entry"]["files"]
+      path = "/v2/agent/messages/#{item}/entries/#{entry}/file-use"
+      write(ctx, :agent, :post, path,
+        %{"file_id" => reported["file_id"], "transfer" => "not_transferred", "reason" => "Fixture"}, 33)
+      write(ctx, :agent, :post, path, %{"file_id" => reported["file_id"], "use" => "used"}, 34)
+    end
 
     write(
       ctx,

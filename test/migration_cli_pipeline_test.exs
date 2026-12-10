@@ -41,7 +41,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       {:ok, relay} = CompatibilityScenarios.start(schema_fixture)
       {history, shared_profiles, group_views, device_views, hidden_item, hidden_key, seen_fixture,
        fallback, legacy_origin} = try do
-        history = CompatibilityScenarios.run(relay, schema_fixture)
+        history = CompatibilityScenarios.run(relay, schema_fixture, file_reports: true)
         opts = Router.init(relay: relay, auth: :device)
 
         # Keep both original Schema 2 accounts intact, including the empty
@@ -148,7 +148,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert imported["validation_sha256"] == nil
         assert {:ok, ^imported} = CLI.run(["import" | args])
         assert {:ok, %{"phase" => "loading"}} = CLI.run(["status", "--receipt", receipt])
-        stable_digest = verify_optional_extensions(bundle, receipt, hd(history["people"]), selected, fallback.person)
+        stable_digest = verify_optional_extensions(bundle, receipt, history, selected, fallback.person)
         assert Bitwise.band(File.stat!(receipt).mode, 0o777) == 0o600
         staged = Path.join([ImportPipeline.material_root(receipt), "files", "owner", "identity.key"])
         bytes = File.read!(staged)
@@ -1882,10 +1882,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert {:ok, ^entry} = Attributes.decode(body)
     end
 
-    defp verify_optional_extensions(bundle, receipt, person, selected, fallback_person) do
+    defp verify_optional_extensions(bundle, receipt, history, selected, fallback_person) do
       alias AttentionServer.Migration.{Bundle, Connection, ImportEntryViews, ImportInboxCounts, ImportInboxRanks, ImportReceipt, ImportSession, ValidationReport}
       alias AttentionServer.Repository.Postgres.{Attributes, EntryViews, InboxCounts, InboxRanks}
 
+      person = hd(history["people"])
       assert {:ok, identity} = ImportReceipt.open(receipt, bundle)
       assert {:ok, options} = Connection.options(System.get_env())
       staging = ImportPipeline.material_root(receipt)
@@ -1964,10 +1965,21 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
         assert {:ok, manifest, _} = Bundle.verify(bundle)
         assert {:error, :synthetic_entry_corruption} = Postgrex.transaction(db, fn tx ->
-          assert {:ok, %{num_rows: count}} = ImportSession.query(tx,
-            "UPDATE harklight.compatibility_facts SET body='{}'::jsonb WHERE family='ordinary_entry_views'",
-            [])
-          assert count > 0
+          item = history["item_id"]
+          entry_id = history["entry_id"]
+          path = "/v2/items/#{item}/entries"
+          source = Enum.find(history["observations"], &(&1["path"] == path))
+          entry = Enum.find(source["body"]["entries"], &(&1["entry_id"] == entry_id))
+          [{family, address, _}, _] = EntryViews.facts(person, item, [entry])
+
+          assert {:ok, %{rows: [[body]]}} = ImportSession.query(tx,
+            "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+            [family, address])
+          assert {:ok, %{"delivery" => %{"file_uses" => [_]}} = stored} = Attributes.decode(body)
+          stale = update_in(stored["delivery"], &Map.delete(&1, "file_uses"))
+          assert {:ok, %{num_rows: 1}} = ImportSession.query(tx,
+            "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2",
+            [family, address, Attributes.encode(stale)])
           assert {:error, :entry_view_fact_mismatch} =
                    ImportEntryViews.verify(tx, identity, bundle, manifest)
           Postgrex.rollback(tx, :synthetic_entry_corruption)
@@ -2612,6 +2624,15 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       path = "/v2/items/#{history["item_id"]}/entries"
       source = Enum.find(history["observations"], &(&1["role"] == "phone" and &1["path"] == path))
       entries = source["body"]["entries"]
+      entry_id = history["entry_id"]
+      assert %{"files" => [%{"file_id" => file}, %{}], "delivery" => %{"file_uses" => reports}} =
+               Enum.find(entries, &(&1["entry_id"] == entry_id))
+      assert reports == [%{"file_id" => file, "transfer" => "not_transferred",
+                           "transfer_reason" => "Fixture", "use" => "used"}]
+
+      assert %{"data" => %{"delivery" => %{"file_uses" => ^reports}}} =
+               Enum.find(history["catchup"]["changes"], &(get_in(&1, ["data", "entry_id"]) == entry_id))
+
       first = hd(entries)["entry_id"]
       last = List.last(entries)["entry_id"]
       missing = "/v2/items/i999999/entries?limit=0"

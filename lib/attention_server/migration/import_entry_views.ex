@@ -61,10 +61,11 @@ defmodule AttentionServer.Migration.ImportEntryViews do
     with {:ok, events, stamps} <- events(db, ImportMessages.id(key, record), person),
          {:ok, origin} <- origin_events(db, person, record.origin, events),
          {:ok, uploads} <- upload_metadata(db, person, record, events),
+         {:ok, receipts} <- origin_receipts(db, person, record.origin, events),
          {:ok, groups} <- reply_scores(db, key),
          engine = %Engine{messages: %{key => record}, uploads: uploads,
            origin_feeds: %{{person, record.origin} => %{entries: origin}},
-           reply_group_history: groups},
+           origin_receipts: receipts, reply_group_history: groups},
          {:ok, public} <- render(engine, key, events, stamps) do
       case projection do
         :page -> {:ok, EntryViews.facts(person, item, Enum.map(public, &elem(&1, 0)))}
@@ -122,6 +123,27 @@ defmodule AttentionServer.Migration.ImportEntryViews do
     source_map(db, uploads, """
       SELECT id,attributes FROM harklight.uploads WHERE person_id=$1 AND id=ANY($2::text[])
       """, [person, uploads])
+  end
+
+  defp origin_receipts(db, person, origin, events) do
+    addresses =
+      for {_, %{"kind" => kind, "event_id" => id, "files" => [_ | _]} = payload} <- events,
+          kind == "discussion" or (kind == "reply" and payload["author"] == "person"),
+          is_binary(id),
+          {position, ""} <- [Integer.parse(id)],
+          scope = {person, origin, position},
+          into: %{} do
+        {Attributes.key({:row, :origin_receipts, scope}), scope}
+      end
+
+    keys = Map.keys(addresses)
+
+    with {:ok, receipts} <- source_map(db, keys, """
+           SELECT address,body FROM harklight.compatibility_facts
+           WHERE family='origin_receipts' AND address=ANY($1::bytea[])
+           """, [keys]) do
+      {:ok, Map.new(receipts, fn {address, receipt} -> {Map.fetch!(addresses, address), receipt} end)}
+    end
   end
 
   defp source_map(_db, [], _sql, _params), do: {:ok, %{}}
