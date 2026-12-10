@@ -449,19 +449,23 @@ write_migrator_env() {
 created_pgroot=0
 unit_created=0
 work=""
+verified_setup_operation=""
 
 setup_record() {
-  python3 -I - "$setup_journal" "$1" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" <<'PY_SETUP'
+  python3 -I - "$setup_journal" "$1" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" "$verified_setup_operation" <<'PY_SETUP'
 import json, os, sys, uuid
-path, phase, root, state, pg_bin, port, service, unit_dir = sys.argv[1:]
+path, phase, root, state, pg_bin, port, service, unit_dir, verified_operation = sys.argv[1:]
 if phase == 'planned':
+    expected = dict(version=1, root=root, state=state, pg_bin=os.path.realpath(pg_bin),
+                    port=int(port), service=int(service), unit_dir=unit_dir,
+                    uid=os.getuid(), gid=os.getgid())
     if os.path.exists(path):
         previous = json.load(open(path))
-        if previous.get('phase') != 'recreating':
+        if (previous.get('phase') != 'recreating' or not verified_operation
+                or previous.get('operation_id') != verified_operation
+                or any(previous.get(key) != value for key, value in expected.items())):
             raise SystemExit('setup journal already exists; use setup --resume')
-    value = dict(version=1, operation_id=str(uuid.uuid4()), root=root, state=state,
-                 pg_bin=os.path.realpath(pg_bin), port=int(port), service=int(service),
-                 unit_dir=unit_dir, uid=os.getuid(), gid=os.getgid())
+    value = dict(expected, operation_id=str(uuid.uuid4()))
 else:
     with open(path) as f: value = json.load(f)
 value['phase'] = phase
@@ -548,11 +552,12 @@ try:
                     raise ValueError()
             elif v['phase'] == 'complete':
                 raise ValueError()
-    print(v['phase'])
+    print(v['phase'], v['operation_id'])
 except (OSError, ValueError, KeyError, TypeError):
     raise SystemExit('local setup ownership or pinned options cannot be established; preserve it')
 PY_RESUME
 )" || fail "local setup identity check refused; nothing was removed"
+  read -r phase verified_setup_operation <<< "$phase"
   if [[ "$phase" == complete ]]; then
     [[ -f "$env_file" && -f "$migrator_env" ]] || fail "completed setup is missing configuration; preserve it for repair"
     [[ "$(read_env_var "$env_file" ATTENTION_SERVER_POSTGRES_URL)" == "postgres://$ROLE@127.0.0.1:$port/$DBNAME?sslmode=disable" &&
@@ -589,6 +594,8 @@ PY_RESUME
     [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "partial setup connects to another cluster"
     [[ "$(psql_admin postgres -c "select count(*) from pg_database where datname not in ('template0','template1','postgres','$DBNAME')")" == 0 ]] ||
       fail "partial cluster has unexpected databases; preserving it"
+    [[ "$(psql_admin postgres -c "select count(*) from pg_roles where rolname not in ('$ADMIN_ROLE','$ROLE','$MIGRATOR') and left(rolname, 3) <> 'pg_'")" == 0 ]] ||
+      fail "partial cluster has application roles or cannot inspect roles; preserving it"
     local db count exists
     for db in postgres template1 "$DBNAME"; do
       exists="$(psql_admin postgres -c "select count(*) from pg_database where datname='$db'")" ||
@@ -605,6 +612,7 @@ select
    (select oid from pg_namespace where nspname in ('pg_catalog','information_schema') or nspname like 'pg_toast%')) +
  (select count(*) from pg_namespace where nspname not in ('pg_catalog','information_schema','public') and nspname not like 'pg_toast%') +
  (select count(*) from pg_largeobject_metadata) +
+ (select count(*) from pg_default_acl) +
  (select count(*) from pg_extension where extname <> 'plpgsql') +
  (select count(*) from pg_foreign_server) +
  (select count(*) from pg_foreign_data_wrapper) +
@@ -636,7 +644,12 @@ SQL_OBJECTS
   local preserved="$root/postgres.previous-$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["operation_id"])' "$setup_journal")"
   if ((unit_created)); then
     systemctl_user disable "$UNIT" >/dev/null
-    rm -f -- "$unit_dir/$UNIT" "$unit_dir/$SERVER_UNIT.d/postgres.conf"
+  fi
+  if ((use_service)); then
+    # Each remaining file was verified against its recorded digest. An
+    # interrupted unlink of the unit must not strand the owned drop-in.
+    rm -f -- "$unit_dir/$UNIT"
+    rm -f -- "$unit_dir/$SERVER_UNIT.d/postgres.conf"
     systemctl_user daemon-reload
   fi
   if [[ -e "$pgroot" ]]; then

@@ -109,6 +109,27 @@ class SetupRecoveryTest(unittest.TestCase):
         self.start()
         self.assertEqual(self.sql("select system_identifier from pg_control_system()"), identity)
 
+    def test_role_and_default_grants_without_relations_preserve_same_cluster(self):
+        self.setup()
+        identity = self.sql("select system_identifier from pg_control_system()")
+        self.sql("create role pgapplication_login login")
+        self.phase("started")
+        result = self.setup(resume=True, success=False)
+        self.assertIn("application roles", result.stderr)
+        self.start()
+        self.assertEqual(self.sql("select system_identifier from pg_control_system()"), identity)
+        self.assertEqual(self.sql("select rolcanlogin from pg_roles where rolname='pgapplication_login'"), "t")
+        self.sql("drop role pgapplication_login")
+        self.sql("alter default privileges for role harklight_migrator grant select on tables to public", "harklight")
+        grants = self.sql("select defaclrole, defaclnamespace, defaclobjtype, defaclacl from pg_default_acl", "harklight")
+        self.assertTrue(grants)
+        result = self.setup(resume=True, success=False)
+        self.assertIn("contains application objects", result.stderr)
+        self.start()
+        self.assertEqual(self.sql("select system_identifier from pg_control_system()"), identity)
+        self.assertEqual(self.sql("select defaclrole, defaclnamespace, defaclobjtype, defaclacl from pg_default_acl", "harklight"), grants)
+        self.assertEqual(list(self.root.glob("postgres.previous-*")), [])
+
     def test_unreadable_application_database_refuses(self):
         self.setup()
         self.sql("alter database harklight allow_connections false")
@@ -230,9 +251,32 @@ esac
         previous = list(self.root.glob("postgres.previous-*"))
         self.assertEqual(len(previous), 1)
         self.assertTrue((previous[0] / "data/PG_VERSION").exists())
+        journal_bytes = self.journal.read_bytes()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            different_port = sock.getsockname()[1]
+        result = self.setup(extra=["--port", str(different_port)], success=False)
+        self.assertIn("use setup --resume", result.stderr)
+        self.assertEqual(self.journal.read_bytes(), journal_bytes)
+        self.assertFalse((self.root / "postgres").exists())
         self.setup(resume=True)
         self.assertEqual(json.loads(self.journal.read_text())["phase"], "complete")
         self.assertTrue((previous[0] / "data/PG_VERSION").exists())
+
+    def test_resume_after_unit_unlinked_keeps_dropin_recoverable(self):
+        self.fake_manager()
+        self.setup(service=True)
+        self.phase("started")
+        tool = self.fault_tool('    rm -f -- "$unit_dir/$UNIT"',
+                               '    rm -f -- "$unit_dir/$UNIT"\n    exit 99 # between owned unlinks')
+        self.setup(tool, resume=True, service=True, success=False)
+        self.assertFalse((self.units / "harklight-postgres.service").exists())
+        self.assertTrue((self.units / "harklight-server.service.d/postgres.conf").exists())
+        self.setup(resume=True, service=True)
+        self.assertEqual(json.loads(self.journal.read_text())["phase"], "complete")
+        self.assertTrue((self.units / "harklight-postgres.service").exists())
+        self.assertTrue((self.units / "harklight-server.service.d/postgres.conf").exists())
+        self.setup(resume=True, service=True)
 
     def test_remote_options_cannot_bypass_local_resume(self):
         tool = self.fault_tool('  mkdir -m 700 -- "$pgroot"', '  exit 99 # interruption after planned journal\n  mkdir -m 700 -- "$pgroot"')
