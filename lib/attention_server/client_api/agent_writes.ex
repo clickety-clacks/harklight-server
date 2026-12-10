@@ -5,7 +5,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   import Plug.Conn, only: [get_req_header: 2, put_resp_header: 3, read_body: 1]
 
-  alias AttentionServer.{AgentChangeLog, ConversationFiles, Engine, Groups, JSON, Message, Relay, SharedMessages}
+  alias AttentionServer.{AgentChangeLog, ApiVersions, ChoiceGroups, ConversationFiles, Engine, Groups, JSON, Message, Relay, SharedMessages}
+  alias AttentionServer.ApiVersions.Connections
 
   alias AttentionServer.AgentAPI.{Advisories, RecipientReach}
   alias AttentionServer.Repository.AgentItems
@@ -739,6 +740,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
     with {:ok, people, org, group} <- shared_recipients(state, person, body["recipients"]),
          {:ok, message} <- content(body),
+         :ok <- grouped_choices_shown(state, people, message, :shared),
          :ok <- session(body),
          {:ok, policy} <- shared_answer_policy(message, body),
          id <- shared_id(scope, key),
@@ -838,6 +840,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          :ok <- files(body),
          :ok <- if_match(match, record.revision),
          {:ok, message} <- content(body),
+         :ok <- grouped_choices_shown(state, shared_people(state, record), message, :shared),
          true <- (is_nil(record.answer_policy) == (message["message_type"] in ["fyi", "progress"])) ||
                    {:error, "invalid_field", "message_type"},
          message <- Map.merge(message, %{"sender_id" => record.sender_id, "message_id" => record.id}),
@@ -1096,6 +1099,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          :ok <- session(body),
          :ok <- files(body),
          {:ok, due} <- progress_due(state, body),
+         :ok <- grouped_choices_shown(state, [person], message, :person),
          {:ok, targets, warnings} <- supersedes(state, scope, sender, body) do
       id =
         :crypto.hash(:sha256, :erlang.term_to_binary({agent, op_id}))
@@ -1143,10 +1147,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp authorize_correlation(_scope, _record, _operation, _body), do: :ok
 
-  defp item_frame(state, {_, sender, id} = key, record, :revise, match, body) do
+  defp item_frame(state, {person, sender, id} = key, record, :revise, match, body) do
     with :ok <- open_revision(record),
          :ok <- if_match(match, record.revision),
          {:ok, message} <- content(body),
+         :ok <- grouped_choices_shown(state, [person], message, :person),
          :ok <- files(body),
          {:ok, due} <- progress_due(state, body),
          {:ok, correlation, position} <- correlation(state, key, record, body) do
@@ -1509,6 +1514,29 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp save(state, scope, key, digest, receipt),
     do: Idempotency.save(state.store, scope, key, digest, 200, receipt)
+
+  # Grouped choices (docs/grouped-choices.md section 4): a grouped request is
+  # refused when a device or browser a recipient used recently cannot show it.
+  defp grouped_choices_shown(state, people, message, audience) do
+    if ChoiceGroups.grouped?(message) and
+         not Enum.all?(people, &Connections.recent_support?(state.store.db, &1, ApiVersions.ChoiceGroups, state.clock.())) do
+      {:error,
+       {"unsupported", %{"reason" => "grouped_choices_unsupported", "message" => grouped_choices_message(audience)}},
+       "answer_ui"}
+    else
+      :ok
+    end
+  end
+
+  defp grouped_choices_message(:person),
+    do: "A device or browser this person has used recently cannot show grouped questions. Send each question as its own request message instead."
+
+  defp grouped_choices_message(:shared),
+    do: "A device or browser that someone this message goes to has used recently cannot show grouped questions. Send each question as its own request message instead."
+
+  # A revision reaches only the people who still receive the message.
+  defp shared_people(state, record),
+    do: SharedMessages.live_recipients(state.store.engine, record.id)
 
   # A UI/1 answer screen that cannot be shown is refused with its exact problem.
   defp answer_ui_invalid(detail, field),
