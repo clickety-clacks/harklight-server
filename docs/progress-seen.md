@@ -1,12 +1,13 @@
 # Seen, Acknowledged and Progress reminders: wire contract
 
 Status: revision 3. The Seen/Acknowledged names follow the approved Harklight API
-versioning design (section 5.2): they belong to API version `2026-12-16`
+versioning design (section 5.2): they belong to API version `2026-12-12`
 (working date; the final date is the day the Server change merges, and this
 document is updated then). The Progress parts are additive and
 version-independent. Until the feature flag `ATTENTION_SERVER_PROGRESS_SEEN`
 ([feature-flags.md](feature-flags.md)) defaults on, a Server advertises the
-Progress parts in `GET /v2/me` `features` only when they are available.
+Progress parts and Seen in `GET /v2/me` `features` only when they are
+available.
 
 The product change has two parts:
 
@@ -21,13 +22,13 @@ The product change has two parts:
 ## Versions
 
 A client declares the version it was built against on every request:
-`Harklight-Api-Version: 2026-12-16` (query `?api_version=` where a header
+`Harklight-Api-Version: 2026-12-12` (query `?api_version=` where a header
 cannot be set, such as `EventSource`). Every `/v2` reply carries the version
 applied; `GET /v2/me` carries `api.version`. A reply without the header comes
 from a Server that predates versioning: use today's (baseline) names and
 behavior. Details: the versioning design, sections 3 and 5.
 
-| | Baseline (no version, or before `2026-12-16`) | `2026-12-16` |
+| | Baseline (no version, or before `2026-12-12`) | `2026-12-12` |
 |---|---|---|
 | **Person API** | | |
 | Acknowledge one item | `POST /v2/items/{id}/seen` `{}` | `POST /v2/items/{id}/acknowledge` `{}` |
@@ -49,11 +50,11 @@ behavior. Details: the versioning design, sections 3 and 5.
 | Shared items: change kind | `seen` | `acknowledged` |
 | Seen (viewed) | never sent | never sent |
 
-Product labels: Seen (eye) is `seen` in `2026-12-16`; Acknowledged
+Product labels: Seen (eye) is `seen` in `2026-12-12`; Acknowledged
 (checkmark) is `acknowledged`. Cleared is `progress_dismissed` in every version.
 
 A client supports the range from today's baseline up to its pin and speaks
-`min(its pin, the Server's newest)`. Against a Server without `2026-12-16`,
+`min(its pin, the Server's newest)`. Against a Server without `2026-12-12`,
 there is no Seen state: keep today's behavior.
 
 ## Discovery of the additive Progress parts
@@ -69,7 +70,7 @@ there is no Seen state: keep today's behavior.
 Absent or false: send none of the new members or routes. An older Server
 refuses unknown body members and routes.
 
-## Seen (version `2026-12-16`)
+## Seen (version `2026-12-12`)
 
 ### State
 
@@ -86,6 +87,12 @@ results, the change feed and SSE. A change to it is an item change at a new
 
 Shared (`shared_…`) items are outside this version: their Seen writes return
 `ineligible` / `400 unsupported` and they never read as Seen.
+
+Discovery: `GET /v2/me` `features.seen: true` on device and browser
+connections. Absent or false (the flag is off, or the PostgreSQL backend):
+Items carry no `seen`, `Counts` no `unseen`, and the Seen writes answer
+`404 not_found` as unknown routes do. Acknowledged keeps its `2026-12-12`
+names either way.
 
 ### Writes
 
@@ -135,9 +142,9 @@ are never acknowledged by new clients.
 - `Counts.unseen` (every version): the person's open (not terminal, not
   bounced), unseen, non-Progress items. Shared items count as in `unresolved`.
 - Push badge: a push binding registered (`PUT /v2/devices/me/push`) with version
-  `2026-12-16` gets `Counts.unseen` as its badge; a binding registered without
+  `2026-12-12` gets `Counts.unseen` as its badge; a binding registered without
   it keeps today's number. The binding keeps the version until the next `PUT`.
-- When a Seen write changes a `2026-12-16` binding's badge, the Server sends
+- When a Seen write changes a `2026-12-12` binding's badge, the Server sends
   that binding a badge-only push with the new number, so the app icon follows
   Seen on other clients.
 
@@ -147,7 +154,7 @@ In-app badges are drawn by clients from the items they hold (`seen`,
 ## Acknowledged
 
 Acknowledged is today's Seen action with today's semantics, under the names in
-the table above. Agents are told as today; in version `2026-12-16` agents read
+the table above. Agents are told as today; in version `2026-12-12` agents read
 `acknowledged` names, and agents on an earlier version (every Agent CLI and
 Tightbeam release so far) receive today's `seen` names byte-for-byte.
 
@@ -255,7 +262,7 @@ One result per row, in order: `dismissed`, `already_dismissed`, `stale`
 this person can read), `retryable`. No `Idempotency-Key`; rows are pinned to
 their revision, so retries converge. Malformed is `400` before any write.
 
-Mark all seen on the Progress page uses `POST /v2/items/seen` (version `2026-12-16`) with the
+Mark all seen on the Progress page uses `POST /v2/items/seen` (version `2026-12-12`) with the
 displayed bars.
 
 ### Segments

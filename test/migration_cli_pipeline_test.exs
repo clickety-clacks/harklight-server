@@ -391,7 +391,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp assert_streamed_answer_response({status, body, replayed?}, expected_json, replay_header) do
+      # Sent without the Router: apply the newest version as the Router would,
+      # so the bytes keep the stored shape.
       conn = Plug.Test.conn(:post, "/fixture/answer")
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
+        |> AttentionServer.ApiVersions.resolve()
       conn = if replayed?, do: Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true"), else: conn
       response = AttentionServer.ClientAPI.Errors.send_streamed_json(conn, status, body)
 
@@ -999,7 +1003,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             &BaselineRanks.refresh_verified/4)
         end
         assert {:ok, :marked} = answer.()
-        assert {:ok, :already_seen} = answer.()
+        assert {:ok, :already_acknowledged} = answer.()
         assert {:ok, %{rows: [[encoded_terminal]]}} = Transaction.query("""
           SELECT terminal FROM harklight.messages
           WHERE person_id=$1 AND sender_id=$2 AND message_id=$3 AND kind='ordinary'
@@ -1245,7 +1249,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, :marked} = mark.(1)
           retained = expected.retained
           assert {:ok, %{revision: 2, entries: ^retained}} = SelectedRankView.read(person)
-          assert {:ok, :already_seen} = mark.(2)
+          assert {:ok, :already_acknowledged} = mark.(2)
           assert {:ok, %{keys: actual_keys, ranks: ranks}} =
             BaselineRanks.verify_selected(query, person, retained)
           assert JSON.encode!(ranks) == JSON.encode!(expected.ranks)
@@ -2892,6 +2896,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
         |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
         |> Plug.Conn.put_req_header("harklight-features", "progress_kind")
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
         |> Router.call(opts)
       end
       try do
@@ -2906,6 +2911,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         # the legacy wire kind without changing any other response field.
         legacy = browser_dismiss_request("/v2/items/" <> item <> "/dismiss", nil, nil, "8")
           |> Plug.Conn.put_req_header("authorization", "Bearer " <> secret)
+          |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
           |> Router.call(opts)
         assert group_view(legacy).body == put_in(changed, ["item", "message", "message_type"], "fyi")
         assert Plug.Conn.get_resp_header(legacy, "idempotent-replayed") == ["true"]

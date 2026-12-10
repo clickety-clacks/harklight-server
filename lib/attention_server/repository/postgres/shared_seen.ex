@@ -19,7 +19,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSeen do
         persist(person, record, recipient, revision, at)
       else
         :stale -> {:ok, :stale}
-        :already_seen -> {:ok, :already_seen}
+        :already_acknowledged -> {:ok, :already_acknowledged}
         {:error, token} when token in [:unsupported, :not_found] -> {:ok, :ineligible}
         {:error, _} = error -> error
         _ -> {:ok, :ineligible}
@@ -31,7 +31,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSeen do
 
   def mark(_person, _item, _revision, _capability, _flags, _at), do: {:ok, :ineligible}
 
-  defp unseen(%{seen_revision: revision}, revision), do: :already_seen
+  defp unseen(%{seen_revision: revision}, revision), do: :already_acknowledged
   defp unseen(_recipient, _revision), do: :ok
 
   defp target(person, item) do

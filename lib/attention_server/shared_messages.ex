@@ -560,8 +560,10 @@ defmodule AttentionServer.SharedMessages do
         do: {record, recipient}
   end
 
-  def counts(engine, person, capability \\ %{}) do
-    %{"unresolved" => individual} = AttentionServer.ClientAPI.Resources.counts(engine, person)
+  # Shared items count in `unseen` as they do in `unresolved`
+  # (docs/progress-seen.md "Badges and counts").
+  def counts(engine, person, capability \\ %{}, unseen? \\ false) do
+    individual = AttentionServer.ClientAPI.Resources.counts(engine, person, unseen?)
     affiliations = organizations(engine, person)
 
     shared =
@@ -571,7 +573,7 @@ defmodule AttentionServer.SharedMessages do
           not SharedReminders.bounced?(recipient) and SharedAnswers.available?(engine, message, recipient, person)
       end)
 
-    %{"unresolved" => individual + shared}
+    Map.new(individual, fn {name, count} -> {name, count + shared} end)
   end
 
   def badge_count(engine, person, capability \\ %{}) do
@@ -628,7 +630,7 @@ defmodule AttentionServer.SharedMessages do
       "request_revision" => record.revision,
       "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
-      "seen" => recipient.seen_revision == record.revision,
+      "acknowledged" => recipient.seen_revision == record.revision,
       "chat" =>
         engine
         |> chat_state(record, recipient, person)
@@ -721,7 +723,7 @@ defmodule AttentionServer.SharedMessages do
       "revision" => record.revision,
       "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
-      "seen" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),
+      "acknowledged" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),
       "chat" => ChatWindow.sent_chat(chat_closes_at(engine, record), not record.chat_open, ChatWindow.now()),
       "shared" => %{
         "shared_id" => record.id,

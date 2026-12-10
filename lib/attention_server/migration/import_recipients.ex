@@ -14,7 +14,7 @@ defmodule AttentionServer.Migration.ImportRecipients do
     end
   end
 
-  # Match Resources.seen? exactly: this is membership, never a high-water mark.
+  # Match Resources.acknowledged? exactly: this is membership, never a high-water mark.
   def substantive(record, state) do
     raw = Map.get(record, :revision, 1)
     value = case state do

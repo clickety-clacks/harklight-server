@@ -264,6 +264,10 @@ defmodule AttentionServer.ChangeLog do
         old.route_b_index.unresolved_count_by_person,
         next.route_b_index.unresolved_count_by_person
       )
+      |> Enum.concat(
+        unseen_persons(old, next, changed.messages ++ changed_keys(old.viewed_revisions, next.viewed_revisions))
+      )
+      |> Enum.uniq()
 
     settings =
       [
@@ -400,7 +404,8 @@ defmodule AttentionServer.ChangeLog do
   #   * subscriptions: every item of the subscribing person, read through the
   #     route index instead of a scan of all messages;
   #   * counts: the person of each changed message, the only writer of
-  #     `unresolved_count_by_person`;
+  #     `unresolved_count_by_person`, and of each changed message or viewed
+  #     revision that moves an item in or out of `Counts.unseen`;
   #   * settings: the person of each touched bounce level or push binding.
   def changes_touched(%Engine{} = old, %Engine{} = next, %{touched: grouped} = changed) do
     read_positions =
@@ -458,6 +463,8 @@ defmodule AttentionServer.ChangeLog do
         old.route_b_index.unresolved_count_by_person,
         next.route_b_index.unresolved_count_by_person
       )
+      |> Enum.concat(unseen_persons(old, next, changed.messages ++ viewed))
+      |> Enum.uniq()
 
     settings =
       [
@@ -476,6 +483,23 @@ defmodule AttentionServer.ChangeLog do
       |> Enum.uniq()
 
     log_rows(old, next, item_keys, changed.entries, counts, settings)
+  end
+
+  # `Counts.unseen` follows each item's open state, revision and Seen
+  # revision, so a person gets a counts change when one of these items moved
+  # in or out of unseen, even when the unresolved count is unchanged.
+  defp unseen_persons(old, next, keys) do
+    for {person, _, _} = key <- keys,
+        unseen_item?(old, key) != unseen_item?(next, key),
+        uniq: true,
+        do: person
+  end
+
+  defp unseen_item?(engine, key) do
+    case Map.get(engine.messages, key) do
+      %{} = record -> Engine.unseen?(engine, key, record)
+      _ -> false
+    end
   end
 
   # The route index lists a person's items once keyed lookups are on, which a

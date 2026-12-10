@@ -212,7 +212,7 @@ single-question outcome: `choice` with `id`, `label` and any `note`, or
   "$defs": {
     "AnswerOutcome": {
       "properties": {
-        "kind": { "enum": ["seen", "choice", "reply", "result", "default", "no_comment", "groups"] },
+        "kind": { "enum": ["acknowledged", "seen", "choice", "reply", "result", "default", "no_comment", "groups"] },
         "groups": {
           "type": "array",
           "description": "kind groups: one entry per group, in the item's group order",

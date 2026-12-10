@@ -36,7 +36,7 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
       match?(%{"state" => "retracted"}, terminal) -> :ineligible
       record.revision != revision -> :stale
       is_nil(terminal) -> :eligible
-      seen_answer?(record) -> :already_seen
+      acknowledged_answer?(record) -> :already_acknowledged
       true -> :ineligible
     end
   end
@@ -47,10 +47,10 @@ defmodule AttentionServer.ClientAPI.BulkSeen do
       else: :seen
   end
 
-  defp seen_answer?(%{terminal: %{state: "answered"} = terminal} = record),
-    do: match?(%{"kind" => "seen"}, Resources.answer_outcome(record, terminal))
+  defp acknowledged_answer?(%{terminal: %{state: "answered"} = terminal} = record),
+    do: match?(%{"kind" => "acknowledged"}, Resources.answer_outcome(record, terminal))
 
-  defp seen_answer?(_record), do: false
+  defp acknowledged_answer?(_record), do: false
 
   def outcome({:ok, _}), do: :marked
   def outcome({:error, reason, _, _}) when reason in ["storage_unavailable", "retry_later"],

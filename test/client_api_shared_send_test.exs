@@ -1344,7 +1344,49 @@ defmodule AttentionServer.ClientAPISharedSendTest do
 
     assert Enum.sort(for %{"kind" => "seen", "data" => data} <- changes, do: data["request_revision"]) ==
              [1, 2]
+
+    # At API version 2026-12-12 the same changes are kind `acknowledged`, and
+    # the bytes differ from the baseline's only in the Acknowledged names.
+    split = [{"harklight-api-version", "2026-12-12"}]
+    feed_headers = [{"harklight-continuation", continuation} | headers]
+    path = "/v2/agent/changes?after=#{feed_before}"
+    baseline = raw_request(ctx, server, "a1", "GET", path, feed_headers, nil)
+    renamed = raw_request(ctx, server, "a1", "GET", path, split ++ feed_headers, nil)
+    assert {:ok, %{"changes" => split_changes} = split_body} = JSON.decode_line(renamed.body <> "\n")
+    assert Enum.count(split_changes, &(&1["kind"] == "acknowledged")) == 2
+    refute Enum.any?(split_changes, &(&1["kind"] == "seen"))
+
+    assert baseline.body == JSON.encode!(%{split_body | "changes" => unsplit(split_changes)})
+
+    # A shared item's checkmark is `acknowledged` at 2026-12-12 and `seen`
+    # before it; shared items are outside the viewed Seen in every version.
+    assert {200, %{"item" => %{"acknowledged" => true} = item}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> other, split ++ headers)
+    refute Map.has_key?(item, "seen")
+    assert {200, %{"item" => %{"seen" => true} = old_item}, _} =
+             get_request(ctx, server, "a2", "/v2/items/" <> other, headers)
+    refute Map.has_key?(old_item, "acknowledged")
+
+    assert %{status: 200} = repeated =
+             raw_request(ctx, server, "a2", "POST", "/v2/items/acknowledge",
+               [{"content-type", "application/json"} | split ++ headers],
+               JSON.encode!(%{"items" => [seen_row(other, 2)]}))
+    assert {:ok, %{"results" => [%{"outcome" => "already_acknowledged"}]}} =
+             JSON.decode_line(repeated.body <> "\n")
   end
+
+  # Renames 2026-12-12's Acknowledged names back to the earlier `seen`.
+  defp unsplit(list) when is_list(list), do: Enum.map(list, &unsplit/1)
+
+  defp unsplit(map) when is_map(map),
+    do:
+      Map.new(map, fn
+        {"acknowledged", value} -> {"seen", value}
+        {"kind", "acknowledged"} -> {"kind", "seen"}
+        {key, value} -> {key, unsplit(value)}
+      end)
+
+  defp unsplit(value), do: value
 
   defp bulk_seen_effects(relay, person) do
     store = :sys.get_state(relay).store

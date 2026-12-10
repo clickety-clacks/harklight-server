@@ -29,7 +29,8 @@ proven connection the message came through, for example
 handle grants access.
 
 The `harklight-agent` CLI's person-side commands (`inbox`, `search`,
-`item-get`, `answer`, `seen`, `bulk-seen`, `dismiss` and `person-reply`) act
+`item-get`, `answer`, `acknowledge`, `bulk-acknowledge`, `dismiss` and
+`person-reply`) act
 as the person on items they received, through the same enrolled device
 identity and device port.
 
@@ -76,9 +77,19 @@ one or a date before the first version (`2026-12-09`) means that first
 version, which is the API as Servers served it before versioning; a date later
 than the Server knows means its newest. Every reply carries the applied
 version in a `Harklight-Api-Version` header, and `GET /v2/me` reports
-`"api": {"version", "oldest", "newest"}`. The `harklight-agent` CLI declares no
-version, so it gets the first version. Feature tokens (`Harklight-Features`)
-are unchanged.
+`"api": {"version", "oldest", "newest"}`. The `harklight-agent` CLI declares
+its pinned version (`2026-12-12`) on every request; `HARKLIGHT_API_VERSION`
+overrides it. Against an older Server, the CLI maps the replies to its pinned
+version's shape. Feature tokens (`Harklight-Features`) are unchanged.
+
+From version `2026-12-12`, the person's Seen checkmark is named Acknowledged
+on the Agent API: a sent message carries `acknowledged` instead of `seen`, the
+answer outcome kind is `acknowledged` instead of `seen`, and a shared item's
+change kind is `acknowledged` instead of `seen`. Bulk acknowledgement reports
+`already_acknowledged` instead of `already_seen`, and its feature is
+`bulk_acknowledge` instead of `bulk_seen`. The raw answer value
+`{"acknowledgment":"seen"}` and the `unseen_interval_elapsed` advisory keep
+their names. Whether the person has viewed an item is never sent to agents.
 
 ## Choose the displayed sender name
 
@@ -114,7 +125,7 @@ not evidence that a particular app version or notification displayed the name.
 - **Progress:** An ongoing activity with in-place updates. Progress is its own
   message kind; use it to report how work is advancing.
 - **FYI (`--type fyi`):** Information only, with nothing for the person to
-  decide. Seen acknowledges it.
+  decide. The person acknowledges it.
 - **Request with choices (`--type request` with `--choice` or `--choices-json`):**
   Whenever you offer options, including yes/no or approve/defer, list every
   option as a choice. Never write the options only in the body text; keep the
@@ -161,7 +172,7 @@ Harklight adds Other automatically on Servers that support it. On an older
 Server, add `--reply` if a free-text answer is useful. The CLI keeps sending
 `--reply` and only warns on Servers that add Other.
 
-Opening a message is never Seen or an answer. For example, offer a decision
+Opening a message is never an acknowledgement or an answer. For example, offer a decision
 with choices:
 
 ```sh
@@ -202,7 +213,7 @@ with its own choices. Sending the groups again is refused the same way.
 Every other send carries a valid
 `attention-client.actions/1` descriptor: text actions return the entered JSON
 string; value actions return their exact JSON value, and a note never changes
-that value. The Seen action is:
+that value. The Acknowledge action (its id and value keep the name `seen`) is:
 
 ```json
 {"schema":"attention-client.actions/1","actions":[{"id":"seen","label":"Seen","kind":"value","value":{"acknowledgment":"seen"}}]}
@@ -330,7 +341,7 @@ harklight-agent message-get --item-id "$HARKLIGHT_ITEM" --revision N
 
 Omit `--revision` to read the latest version, returned as `{rev,message}`; use
 it to select a retained revision, returned as `{rev,revision}`. This read does
-not mark the message Seen. `not_found` for a selected revision means the
+not acknowledge the message. `not_found` for a selected revision means the
 requested revision is no longer retained; it is gone.
 
 ## Handle events and outcomes
@@ -366,7 +377,7 @@ harklight-agent reply --item-id "$HARKLIGHT_ITEM" \
 
 Discussion is not a terminal answer or an expansion of task authority. A chat
 entry can arrive after the request has ended: chat stays open for 10 minutes
-after an answer, Seen, Progress done or retraction, then closes. An entry sent
+after an answer, an acknowledgement, Progress done or retraction, then closes. An entry sent
 in that window carries `chat_window` with the minutes left; to continue after
 it closes, send a new Harklight. Receiving or replying to that entry does not
 reopen the request. For a

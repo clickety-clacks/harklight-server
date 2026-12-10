@@ -1279,6 +1279,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert %{status: 200, resp_body: ^body} =
         Plug.Test.conn(:get, "/v2/items/#{item}")
         |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
+        |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
         |> Router.call(opts)
       assert {:ok, %{"rev" => current_head, "item" => %{"item_id" => ^item, "request_revision" => 1,
           "terminal" => %{"state" => "answered", "answer" => %{"kind" => "no_comment"}}} = current}} =
@@ -1564,6 +1565,11 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.phone})
       |> Plug.Conn.put_req_header("content-type", "application/json")
       |> Plug.Conn.put_req_header("idempotency-key", key)
+      # Stored replies keep the newest shape; asking for it keeps the sent
+      # bytes identical to the retained bytes. Some replays are called without
+      # the Router, so the version is applied here as the Router would.
+      |> Plug.Conn.put_req_header("harklight-api-version", AttentionServer.ApiVersions.newest())
+      |> AttentionServer.ApiVersions.resolve()
     end
 
     defp original_answer_rows(person, key) do
@@ -1970,7 +1976,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         state = Map.get(store.engine.bounce_revisions, key, %{})
         substantive = Map.get(Map.get(state, :raw_to_substantive, %{}), raw,
           Map.get(state, :current_substantive_revision, raw))
-        seen = AttentionServer.ClientAPI.Resources.seen?(store.engine, key, record)
+        seen = AttentionServer.ClientAPI.Resources.acknowledged?(store.engine, key, record)
         {ImportMessages.id(key, record), person, if(seen, do: substantive),
           %{visible: AttentionServer.BounceDecision.person_visible?(record),
             substantive_revision: substantive, origin_result: Map.get(record, :origin_result)}}

@@ -304,7 +304,7 @@ defmodule AttentionServer.ClientAPI.Reads do
           response =
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
-            |> me_postgres_bulk_seen(principal)
+            |> me_postgres_bulk_acknowledge(principal)
             # PostgreSQL recipient writes use the persistent item change stream.
             |> me_progress_dismissal(principal, %{change_log: true})
             |> me_organization_features(organizations, ctx.shared_features.groups)
@@ -642,7 +642,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       body = %{
         "rev" => position,
         "items" => items,
-        "counts" => SharedMessages.counts(engine, person, capability),
+        "counts" => SharedMessages.counts(engine, person, capability, viewed_available?(state)),
         "continuation" =>
           SharedContinuation.issue(engine.agent_cursor_key, who, :person_changes, SharedCapability.scope(capability, %{}), position, state.clock.())
       }
@@ -684,7 +684,7 @@ defmodule AttentionServer.ClientAPI.Reads do
             end)
 
           next_key = if more?, do: elem(List.last(shown), 1)["key"]
-          {:ok, inbox_body(position, items, Resources.counts(engine, person), next_key)}
+          {:ok, inbox_body(position, items, Resources.counts(engine, person, viewed_available?(state)), next_key)}
 
         _ ->
           {:error, :storage_unavailable}
@@ -809,9 +809,9 @@ defmodule AttentionServer.ClientAPI.Reads do
       response =
         principal
         |> me_base(engine.relay_instance_id, Engine.delivery_stopped?(engine, person), flags, state.upload_cap)
-        |> me_bulk_seen(principal)
+        |> me_bulk_acknowledge(principal)
         |> me_progress_dismissal(principal, state.store)
-        |> me_viewed(principal, state)
+        |> me_seen(principal, state)
         |> me_progress_seen(state)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
@@ -829,7 +829,7 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, position} <- head(state, principal.person) do
       settings =
         engine
-        |> Resources.settings(principal.person, viewed_available?(state))
+        |> Resources.settings(principal.person)
         |> Resources.stamp(rev(state, principal.person, "settings"))
         |> then(&Resources.render(:settings, &1, principal))
 
@@ -953,16 +953,16 @@ defmodule AttentionServer.ClientAPI.Reads do
     }
   end
 
-  defp me_bulk_seen(response, %{kind: :device}),
-    do: put_in(response, ["features", "bulk_seen"], true)
+  defp me_bulk_acknowledge(response, %{kind: :device}),
+    do: put_in(response, ["features", "bulk_acknowledge"], true)
 
-  defp me_bulk_seen(response, _principal), do: response
+  defp me_bulk_acknowledge(response, _principal), do: response
 
-  defp me_postgres_bulk_seen(response, %{kind: :device, person: person} = principal) do
-    if PrepareBulkSeen.available?(person), do: me_bulk_seen(response, principal), else: response
+  defp me_postgres_bulk_acknowledge(response, %{kind: :device, person: person} = principal) do
+    if PrepareBulkSeen.available?(person), do: me_bulk_acknowledge(response, principal), else: response
   end
 
-  defp me_postgres_bulk_seen(response, _principal), do: response
+  defp me_postgres_bulk_acknowledge(response, _principal), do: response
 
   defp me_progress_dismissal(response, %{kind: kind}, %{change_log: true})
        when kind in [:device, :browser],
@@ -970,19 +970,19 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp me_progress_dismissal(response, _principal, _store), do: response
 
-  # Seen (viewed), its writes, Item.viewed and the unviewed push badge
+  # Seen: its writes, `Item.seen`, `Counts.unseen` and the unseen push badge
   # (docs/progress-seen.md). The PostgreSQL path does not advertise it.
-  defp me_viewed(response, %{kind: kind}, state) when kind in [:device, :browser] do
+  defp me_seen(response, %{kind: kind}, state) when kind in [:device, :browser] do
     if viewed_available?(state),
-      do: put_in(response, ["features", "viewed"], true),
+      do: put_in(response, ["features", "seen"], true),
       else: response
   end
 
-  defp me_viewed(response, _principal, _state), do: response
+  defp me_seen(response, _principal, _state), do: response
 
   @doc """
-  Whether this Relay serves Seen (viewed): the `progress_seen` flag is on and
-  the store keeps the change log its item changes travel through.
+  Whether this Relay serves Seen: the `progress_seen` flag is on and the store
+  keeps the change log its item changes travel through.
   """
   def viewed_available?(state),
     do: Map.get(state, :progress_seen, false) == true and match?(%{change_log: true}, Map.get(state, :store))

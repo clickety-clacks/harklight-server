@@ -163,7 +163,7 @@ defmodule AttentionServer.SharedAnswers do
   def person_terminal(answer, viewer) do
     %{
       "state" => "answered", "at_ms" => answer.at_ms, "answer_id" => answer.id,
-      "speaker" => answer.speaker, "answer" => answer.outcome,
+      "speaker" => answer.speaker, "answer" => wire_outcome(answer.outcome),
       "by_this_person" => answer.speaker["kind"] == "person" and answer.person == viewer
     }
     |> with_selections(answer)
@@ -185,7 +185,7 @@ defmodule AttentionServer.SharedAnswers do
     delivery = Map.merge(%{"delivered" => Map.get(answer, :served, false)}, Map.get(answer, :handoff, %{}))
     result = %{
       "state" => "answered", "at_ms" => answer.at_ms, "answer_id" => answer.id,
-      "speaker" => answer.speaker, "outcome" => answer.outcome, "delivery" => delivery
+      "speaker" => answer.speaker, "outcome" => wire_outcome(answer.outcome), "delivery" => delivery
     }
     |> with_selections(answer)
 
@@ -194,6 +194,11 @@ defmodule AttentionServer.SharedAnswers do
       {:stored, value} -> Map.put(result, "answer", value)
     end
   end
+
+  # The Seen action's outcome is stored as kind "seen", as Servers before the
+  # rename stored it, and is sent as "acknowledged".
+  defp wire_outcome(%{"kind" => "seen"} = outcome), do: %{outcome | "kind" => "acknowledged"}
+  defp wire_outcome(outcome), do: outcome
 
   def event(answer) do
     %{
