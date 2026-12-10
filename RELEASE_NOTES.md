@@ -18,6 +18,9 @@
   Packaged FORMAT32 Servers enable synced Seen and Progress by default.
   Set `ATTENTION_SERVER_PROGRESS_SEEN=0` to opt out.
 
+- The package adds offline backup and early restore support for the
+  FORMAT32-to-PostgreSQL migration tooling. PostgreSQL migration stays disabled.
+
 **Compatibility.** Protocol 0.2, FORMAT32 and auth generation 1. The Server
 continues to serve API versions 2026-12-09, 2026-12-10 and 2026-12-11, and adds
 2026-12-12. Bundled Web remains 0.2.27. Requests without a valid iOS build
