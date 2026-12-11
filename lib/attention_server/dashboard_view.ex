@@ -11,6 +11,7 @@ defmodule AttentionServer.DashboardView do
   @agent_namespace "clickety-clacks"
   @agent_install_command "brew install #{@agent_namespace}/tap/harklight-agent"
   @agent_releases_url "https://github.com/clickety-clacks/harklight-agent/releases/latest"
+  @standalone_guide_url "/agent-skills/SKILL.md"
   @coding_skill_url "/agent-skills/harklight/SKILL.md"
   @hosted_guide_url "/agent-skills/harklight-agent-saas/SKILL.md"
   @shared_core_url "/agent-skills/core.md"
@@ -41,6 +42,7 @@ defmodule AttentionServer.DashboardView do
   defp invitation_label(false, false), do: "Create invitation"
 
   @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
+  @standalone_approval_help "Choose a name you’ll recognize. Each independent agent app or supported connector needs its own named approval. Agents within one Tightbeam installation share that installation’s connection."
 
   @connections_intro "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked. Create an invitation, copy it into your agent, and let it complete normal setup to create a pending connection request. Then return to Connections to review and approve it. Setup suggests a name for each connection, such as Claude Code on MacBook or Codex on MacBook; you can change it when you approve and any time later."
 
@@ -384,6 +386,7 @@ defmodule AttentionServer.DashboardView do
     setup_section = """
     <section>
       <h2>Agent Install</h2>
+      #{standalone_picker(chrome)}
       <p>#{starting_point} If you only use the Harklight client, you can skip Agent Install.</p>
       <ol class="setup-steps">
         <li>Install the Harklight Agent CLI on the computer that runs the coding agent or script.
@@ -407,7 +410,7 @@ defmodule AttentionServer.DashboardView do
         "Connect to your own Harklight Server and send and receive messages.",
         "harklight-agent",
         skill_version,
-        "/agent-skills/SKILL.md"
+        @standalone_guide_url
       )
 
     skill_section_saas =
@@ -440,6 +443,61 @@ defmodule AttentionServer.DashboardView do
         ~s(<script src="/components.js" defer></script>)
 
     layout(person_name, "Setup", body, chrome)
+  end
+
+  defp standalone_picker(chrome) do
+    case Keyword.fetch(chrome, :standalone_setup_origin) do
+      {:ok, origin} ->
+        handoff =
+          if Keyword.get(chrome, :invitations_configured) do
+            "I’ll give you a fresh Agent invitation privately from #{origin}/connections. Show me the setup code and the connection name so I can match them and approve on that Server."
+          else
+            "I’ll give you a fresh private Agent invitation file from the Server owner. Show me the setup code and the connection name so the owner can match them and approve on that Server."
+          end
+
+        """
+        <div class="agent-picker" aria-labelledby="agent-picker-heading">
+          <h3 id="agent-picker-heading">Where does your agent run?</h3>
+          <p class="invitation-destination">Server: #{escape(origin)}</p>
+          #{harness_option("claude-code", "Claude Code", origin, handoff)}
+          #{harness_option("codex", "Codex", origin, handoff)}
+          #{harness_option("tightbeam", "Tightbeam", origin, handoff)}
+        </div>
+        """
+
+      :error ->
+        ""
+    end
+  end
+
+  defp harness_option(id, label, origin, handoff) do
+    setup =
+      if id == "tightbeam" do
+        "Use the Tightbeam Harklight setup command for this invitation. Set up one connection for this Tightbeam installation. If gateway activation is needed, tell me what the gateway operator needs to do."
+      else
+        "Use Harklight Agent setup to install the Harklight skill for #{label}."
+      end
+
+    instructions = """
+    Connect #{label} to my Harklight account on #{origin}.
+
+    Setup guide: #{origin}#{@standalone_guide_url}
+    Harklight skill: #{origin}#{@coding_skill_url}
+
+    #{setup} #{handoff}
+
+    Read the installed skill. Once connected, send me a sample message and wait for my reply in #{label}.
+    """
+
+    """
+    <details name="agent-harness" class="agent-option">
+      <summary>#{label}</summary>
+      <p>Paste these instructions into #{label}.</p>
+      <pre class="wrapped-command" id="instructions-#{id}">#{escape(String.trim(instructions))}</pre>
+      <button class="btn btn-primary" type="button" data-copy-instructions aria-controls="instructions-#{id}">Copy instructions</button>
+      <p class="copy-status" role="status"></p>
+    </details>
+    """
   end
 
   defp app_section(nil),
@@ -683,6 +741,7 @@ defmodule AttentionServer.DashboardView do
     deadline = request[:expires_at]
     escaped_code = escape(code)
     name = request[:label]
+    help = if Keyword.get(chrome, :hosted, false), do: @help, else: @standalone_approval_help
 
     asking =
       if is_binary(name) and name != "",
@@ -695,7 +754,7 @@ defmodule AttentionServer.DashboardView do
         ~s(<p>#{asking} asking to connect to your Harklight account, #{escape(person)}.</p>) <>
         ~s(<div class="codebox"><span class="eyebrow">Code on the device</span><p class="code">#{escaped_code}</p><p class="muted small">Approve only if the device or its setup shows this same code.</p></div>) <>
         ~s(<form action="/devices/waiting/#{escaped_code}/approve" method="post">#{decision_fields(key, deadline)}) <>
-        ~s(<div class="field"><label for="label">Connection name</label><input id="label" name="label" type="text" autocomplete="off" maxlength="200" value="#{escape(name || "")}" aria-describedby="label-hint"><span class="hint" id="label-hint">#{@help}</span></div>) <>
+        ~s(<div class="field"><label for="label">Connection name</label><input id="label" name="label" type="text" autocomplete="off" maxlength="200" value="#{escape(name || "")}" aria-describedby="label-hint"><span class="hint" id="label-hint">#{help}</span></div>) <>
         ~s(<div class="actions"><button class="btn btn-primary" type="submit">Approve this connection</button><button class="btn btn-secondary" type="submit" form="decline-form">Decline</button></div></form>) <>
         ~s(<form id="decline-form" action="/devices/waiting/#{escaped_code}/decline" method="post" hidden>#{decision_fields(key, deadline)}</form>) <>
         closes(deadline) <>
@@ -892,6 +951,10 @@ defmodule AttentionServer.DashboardView do
       ".install-command code .brew-namespace{white-space:nowrap}" <>
       ".install-command{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:8px}" <>
       ".install-command .button{justify-self:start;margin:0}" <>
+      ".agent-picker{margin:0 0 20px}.agent-picker h3{margin:0;font:500 1rem/1.4 var(--sans)}" <>
+      ".agent-option{margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:8px 12px}" <>
+      ".agent-option summary{cursor:pointer;padding:4px 0;font-weight:600}" <>
+      ".agent-option .wrapped-command{margin:8px 0}.agent-option .copy-status:empty{min-height:0}" <>
       ".copy-status{min-height:1.25em;color:var(--muted);font-size:14px;margin:0}" <>
       ".status.version{text-transform:none;letter-spacing:normal}" <>
       ".hk .legacy section{margin-top:16px;padding:18px 22px 20px;border:1px solid var(--line);border-radius:12px;background:var(--raised)}" <>

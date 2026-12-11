@@ -184,6 +184,15 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     components = get("/components", "active", opts)
     assert components.status == 200
     assert components.resp_body =~ "Agent Install"
+    for harness <- ["claude-code", "codex", "tightbeam"] do
+      assert components.resp_body =~ ~s(aria-controls="instructions-#{harness}")
+    end
+
+    assert components.resp_body =~ "Setup guide: #{@origin}/agent-skills/SKILL.md"
+    assert components.resp_body =~ "Harklight skill: #{@origin}/agent-skills/harklight/SKILL.md"
+    assert components.resp_body =~ "private Agent invitation file from the Server owner"
+    assert components.resp_body =~ "send me a sample message and wait for my reply"
+    refute components.resp_body =~ "MCP for web-based agents"
 
     alias_response = get("/agent-skills", "active", opts)
     assert alias_response.status == 303
