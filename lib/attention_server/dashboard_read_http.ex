@@ -846,18 +846,26 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(%{method: "GET", request_path: "/components"} = conn, opts, principal) do
+    {guide_version, guide_available?} = skill_info(opts.skill_path)
+    {coding_version, coding_available?} = skill_info(opts.skill_path_harklight)
     page_chrome = chrome(opts)
+
     page_chrome =
       if opts.hosted,
         do: page_chrome,
-        else: Keyword.put(page_chrome, :standalone_setup_origin, expected_origin(conn, opts))
+        else:
+          Keyword.put(page_chrome, :standalone_setup, %{
+            origin: expected_origin(conn, opts),
+            guide_available?: guide_available?,
+            coding_available?: coding_available?
+          })
 
     html =
       DashboardView.components(
         display_name(principal),
-        skill_version(opts.skill_path),
+        guide_version,
         skill_version(opts.skill_path_saas),
-        skill_version(opts.skill_path_harklight),
+        coding_version,
         page_chrome
       )
 
@@ -1113,11 +1121,20 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp skill_version(skill_path) do
-    with {:ok, contents} <- File.read(skill_path),
-         [_, version] <- Regex.run(~r/^version:\s*"([^"]+)"/m, contents) do
-      {:ok, version}
-    else
-      _ -> :error
+    {version, _available?} = skill_info(skill_path)
+    version
+  end
+
+  defp skill_info(skill_path) do
+    case File.read(skill_path) do
+      {:ok, contents} ->
+        case Regex.run(~r/^version:\s*"([^"]+)"/m, contents) do
+          [_, version] -> {{:ok, version}, true}
+          nil -> {:error, true}
+        end
+
+      {:error, _reason} ->
+        {:error, false}
     end
   end
 
