@@ -190,9 +190,18 @@ defmodule AttentionServer.HostedAgentConnect do
 
   defp eligible(engine, person, item) do
     cond do
-      item.person not in [nil, person] -> {:error, :conflict}
-      Engine.delivery_stopped?(engine, person) -> {:error, :unauthorized}
-      true -> :ok
+      item.person not in [nil, person] ->
+        {:error, :conflict}
+
+      item.state == :approved and
+          not match?(%{person: ^person, revoked: false}, engine.devices[item.key]) ->
+        {:error, :not_found}
+
+      Engine.delivery_stopped?(engine, person) ->
+        {:error, :unauthorized}
+
+      true ->
+        :ok
     end
   end
 

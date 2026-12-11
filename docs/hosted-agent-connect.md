@@ -49,6 +49,8 @@ Each request contains exactly `browser_attempt_ref` and `person_id`.
   `{"state":"approved","connection_id":"<connection>"}` on approval. Repeating
   approval for the same account returns the same connection ID. A different
   account cannot adopt a bound attempt. Terminal refusal returns its state.
+  Inspect and approval replay return `404 not_found` after Connections revokes
+  the enrolled connection.
 - `/agent-connect/decline` returns the resulting state, such as
   `{"state":"declined"}`. It acts only on a pending attempt.
 

@@ -151,16 +151,20 @@ defmodule AttentionServer.HostedAgentConnectTest do
     owner = Engine.hosted_owner_key(:sys.get_state(relay).store.engine, person)
     assert :ok = Relay.owner_revoke_device(relay, person, owner, key)
 
-    assert {404, %{"error" => "not_found"}} =
-             public(server, ctx, "POST", @public <> "status", proof)
-
-    assert {:error, :unauthorized} = Relay.certificate_device_person(relay, key)
+    assert_revoked(server, ctx, browser, proof, key)
 
     assert {200, %{"principal" => %{"person_id" => ^person, "device_id" => ^second_key}}} =
              device_me(server, ctx, "a2")
 
     assert :ok = Supervisor.stop(server)
     server = start_server(ctx)
+    assert_revoked(server, ctx, browser, proof, key)
+
+    assert {200, %{"state" => "approved", "connection_id" => ^second_key}} =
+             management(server, "POST", @private <> "approve", second_browser)
+
+    assert {200, %{"principal" => %{"person_id" => ^person, "device_id" => ^second_key}}} =
+             device_me(server, ctx, "a2")
 
     second_proof = %{
       "attempt_id" => second_attempt["attempt_id"],
@@ -227,6 +231,18 @@ defmodule AttentionServer.HostedAgentConnectTest do
 
     assert {200, ^started_one} = public(server, ctx, "POST", @public <> "start", one)
     assert {200, ^started_two} = public(server, ctx, "POST", @public <> "start", two)
+  end
+
+  defp assert_revoked(server, ctx, browser, proof, key) do
+    for operation <- ["inspect", "approve", "approve"] do
+      assert {404, %{"error" => "not_found"}} =
+               management(server, "POST", @private <> operation, browser)
+    end
+
+    assert {404, %{"error" => "not_found"}} =
+             public(server, ctx, "POST", @public <> "status", proof)
+
+    assert {:error, :unauthorized} = Relay.certificate_device_person(Server.relay(server), key)
   end
 
   defp start_request(ctx, name, label) do
