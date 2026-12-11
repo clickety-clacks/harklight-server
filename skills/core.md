@@ -156,14 +156,13 @@ Use optional `--note` on the progress update for accompanying text. The current
 the legacy transport representation. Describe the activity as Progress, and
 revise it in place rather than sending a new message for every update.
 
-Use `--steps-json '["Import","Verify"]'` to supply the plan and
-`--current-step "Verify"` to say which step is current. Use either on send or
-on the existing `progress` command. On an update, omit `--percent` and
-`--stage` to edit just the plan or current step. A plan-only edit preserves
-the reported progress, notes, blocked reason and existing deadline unless
-you set a new deadline. Omit either plan field to leave it as it is. Use
-`--steps-json null` to clear the steps and `--clear-current-step` to clear
-the current step. The Server advertises support as `progress_plan`.
+Use `--progress-plan-json '{"steps":["Import","Verify"],"current_step":"Verify"}'`
+on send or on the existing `progress` command. On an update, omit
+`--percent` and `--stage` to edit just the plan or current step. A plan-only
+edit preserves the reported progress, notes, blocked reason and existing
+deadline unless you set a new deadline. Omit either plan member to leave it
+as it is, or set it to `null` to clear it. The Server advertises support as
+`progress_plan`.
 
 Say when you expect to send the next update with `--next-update-due` on the
 send or on any `progress` update: an RFC 3339 time or a duration from now such
