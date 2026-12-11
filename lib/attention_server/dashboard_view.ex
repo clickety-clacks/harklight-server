@@ -154,11 +154,19 @@ defmodule AttentionServer.DashboardView do
     ~s(<section class="card" aria-labelledby="connect-heading"><div class="card-h"><h2 id="connect-heading">Connect an iPhone</h2></div><div class="card-b"><p class="muted">Add this Server’s account to Harklight on your iPhone.</p><ol class="steps">) <>
       steps([
         ~s(Create a fresh invitation for this phone.<div>#{phone_action}</div>),
-        ~s(On <strong>Invitation ready</strong>, copy the full link. In the iPhone app, open <strong>Add account</strong>, choose <strong>Sign in with an invite</strong>, paste the invitation and choose <strong>Check invitation</strong>.),
-        ~s(Check the invited Server and account. Choose <strong>Add account</strong> to keep your current account and add this one, then tap <strong>Join</strong>.),
+        ~s(On <strong>Invitation ready</strong>, copy the full link. #{phone_check_invitation_step()}),
+        phone_join_step(),
         phone_approval_step()
       ]) <>
       ~s(</ol></div></section><section class="card" aria-labelledby="agent-connect-heading"><div class="card-h"><h2 id="agent-connect-heading">Connect an agent</h2></div><div class="card-b"><p>For a coding agent, see <a href="/components">Agent Install</a>. Create a separate invitation for each agent app.</p>#{invitation_action}</div></section>)
+  end
+
+  defp phone_check_invitation_step do
+    ~s(In the iPhone app, open <strong>Add account</strong> if you already have a connected account. Choose <strong>Sign in with an invite</strong>, paste the invitation and choose <strong>Check invitation</strong>.)
+  end
+
+  defp phone_join_step do
+    ~s(Check the invited Server and account. If the app asks <strong>Add an account?</strong>, choose <strong>Add account</strong> to keep your current account. Then tap <strong>Join</strong>.)
   end
 
   defp phone_approval_step do
@@ -728,7 +736,7 @@ defmodule AttentionServer.DashboardView do
         if Keyword.get(chrome, :hosted, false) do
           ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Connections. The account owner must approve that request separately.</p>)
         else
-          ~s(<h2 class="h">Connect on iPhone</h2><p>Use a fresh invitation for this phone. If Harklight already has an account, choose <strong>Copy full link</strong> below, then open <strong>Add account</strong> in the app, choose <strong>Sign in with an invite</strong>, paste the full invitation and choose <strong>Check invitation</strong>.</p><p>Check the invited Server and account. Choose <strong>Add account</strong> to keep your current account and add this one, then tap <strong>Join</strong>. You can also open the tappable link on the iPhone and choose <strong>Open in Harklight</strong>.</p><p>#{phone_approval_step()}</p>)
+          ~s(<h2 class="h">Connect on iPhone</h2><p>Use a fresh invitation for this phone and choose <strong>Copy full link</strong> below. #{phone_check_invitation_step()}</p><p>#{phone_join_step()} You can also open the tappable link on the iPhone and choose <strong>Open in Harklight</strong>.</p><p>#{phone_approval_step()}</p>)
         end
       end
 
