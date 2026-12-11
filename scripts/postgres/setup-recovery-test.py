@@ -203,6 +203,66 @@ esac
             file.write_bytes(content)
         self.setup(resume=True, service=True)
 
+    def operation_only_supervised_setup(self):
+        self.fake_manager()
+        # Use the actual landed writer, not a current journal with a field
+        # removed after the fact. Stop immediately after it writes both records.
+        writer = (Path(__file__).parent / "fixtures/setup-record-operation-only.sh").read_text()
+        source = TOOL.read_text()
+        start = source.index("setup_record() {\n")
+        end = source.index("setup_stop_proven() {\n", start)
+        source = source[:start] + writer + "\n" + source[end:]
+        boundary = "  setup_record owned\n"
+        self.assertEqual(source.count(boundary), 1)
+        path = self.base / "old-writer-tool"
+        path.write_text(source.replace(boundary, boundary + "  exit 99 # old writer interrupted\n"))
+        path.chmod(0o700)
+        result = self.setup(path, service=True, success=False)
+        self.assertEqual(result.returncode, 99)
+        journal = json.loads(self.journal.read_text())
+        marker = self.root / "postgres/.setup-owner.json"
+        self.assertEqual(json.loads(marker.read_text()), journal)
+        self.assertEqual(journal["phase"], "owned")
+        self.assertEqual(journal["service"], 1)
+        self.assertNotIn("attempt_id", journal)
+        self.assertTrue(journal["operation_id"])
+        self.assertEqual(list(self.units.rglob(".harklight-setup-*")), [])
+        return journal, marker.read_bytes()
+
+    def assert_operation_only_resume_and_repeat(self, original, marker_bytes):
+        self.setup(resume=True, service=True)
+        self.assertEqual(json.loads(self.journal.read_text())["phase"], "complete")
+        preserved = self.root / ("postgres.previous-" + original["operation_id"])
+        self.assertEqual((preserved / ".setup-owner.json").read_bytes(), marker_bytes)
+        self.assertEqual(list(self.root.glob("postgres.previous-*")), [preserved])
+        identity = self.sql("select system_identifier from pg_control_system()")
+        journal_bytes = self.journal.read_bytes()
+        self.setup(resume=True, service=True)
+        self.assertEqual(self.sql("select system_identifier from pg_control_system()"), identity)
+        self.assertEqual(self.journal.read_bytes(), journal_bytes)
+        self.assertEqual((preserved / ".setup-owner.json").read_bytes(), marker_bytes)
+
+    def test_landed_operation_only_supervised_setup_resumes_and_repeats(self):
+        original, marker = self.operation_only_supervised_setup()
+        self.assert_operation_only_resume_and_repeat(original, marker)
+
+    def test_operation_only_setup_refuses_unexpected_preservation_artifacts(self):
+        original, marker = self.operation_only_supervised_setup()
+        for name in ("publication-pending", "publication-dropin-pending.copy"):
+            with self.subTest(name=name):
+                unexpected = self.root / "postgres" / name
+                unexpected.mkdir(mode=0o700)
+                content = unexpected / "unrelated"
+                content.write_bytes(b"must remain unchanged")
+                result = self.setup(resume=True, service=True, success=False)
+                self.assertIn("publication preservation differs", result.stderr)
+                self.assertEqual(content.read_bytes(), b"must remain unchanged")
+                self.assertEqual((self.root / "postgres/.setup-owner.json").read_bytes(), marker)
+                self.assertEqual(json.loads(self.journal.read_text())["operation_id"], original["operation_id"])
+                self.assertEqual(list(self.root.glob("postgres.previous-*")), [])
+                shutil.rmtree(unexpected)
+        self.assert_operation_only_resume_and_repeat(original, marker)
+
     def test_initdb_before_port_publication_can_resume(self):
         tool = self.fault_tool('  cat > "$data_dir/pg_hba.conf" <<EOF', '  exit 99 # interruption after real initdb\n  cat > "$data_dir/pg_hba.conf" <<EOF')
         self.setup(tool, success=False)

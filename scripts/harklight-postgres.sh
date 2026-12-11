@@ -536,7 +536,8 @@ setup = json.loads(Path(sys.argv[1]).read_text())
 source, destination = map(Path, sys.argv[2:])
 temporary = destination.with_name(destination.name + '.copy')
 record = destination.with_name(destination.name + '.inventory.json')
-identity = {k: setup[k] for k in ('operation_id', 'attempt_id', 'uid')}
+identity = dict(operation_id=setup['operation_id'],
+                attempt_id=setup.get('attempt_id') or setup['operation_id'], uid=setup['uid'])
 identity.update(source=str(source), destination=str(destination))
 
 def refuse():
