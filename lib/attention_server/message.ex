@@ -112,7 +112,8 @@ defmodule AttentionServer.Message do
 
   @doc false
   def validate_typed_message(message) when is_map(message) and not is_struct(message) do
-    with :ok <- validate_present_message_type(message) do
+    with :ok <- validate_present_message_type(message),
+         :ok <- validate_progress_blocked(message) do
       case Map.fetch(message, "message_type") do
         :error -> if ChoiceGroups.grouped?(message), do: validate_request(message), else: :ok
         {:ok, "fyi"} -> validate_fyi(message)
@@ -123,6 +124,13 @@ defmodule AttentionServer.Message do
   end
 
   def validate_typed_message(_), do: :ok
+
+  defp validate_progress_blocked(%{"progress" => %{"blocked" => reason}} = message)
+       when not is_binary(reason) do
+    if progress_message?(type_seen_only(message)), do: {:error, "progress.blocked"}, else: :ok
+  end
+
+  defp validate_progress_blocked(_), do: :ok
 
   @doc false
   def request_for_alert?(%{"message_type" => "request"}), do: true

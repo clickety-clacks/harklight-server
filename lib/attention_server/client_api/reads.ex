@@ -953,7 +953,8 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.put("choice_groups", true)
         |> Map.put("progress_plan", true)
         |> Map.put("ui1_selections", true)
-        |> Map.put("progress_kind", true),
+        |> Map.put("progress_kind", true)
+        |> Map.put("progress_blocked", true),
       "limits" => %{
         "upload_cap_bytes_per_file" => if(upload_cap == :none, do: "none", else: upload_cap),
         "inline_decoded_bytes_per_entry" => ConversationFiles.inline_limit(),
