@@ -2112,6 +2112,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
         features = json(me)["features"]
         refute Map.has_key?(features, "seen")
         refute Map.has_key?(features, "viewed")
+        refute Map.has_key?(features, "unseen")
         refute Map.has_key?(features, "bulk_seen")
         assert Map.get(features, "bulk_acknowledge") == if(surface == :device, do: true)
 
@@ -2133,7 +2134,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
         assert %{status: 404} = unknown =
                  seen_write(ctx, surface, "/v2/items/#{id}/unknown", %{"request_revision" => 1})
 
-        for path <- ["/v2/items/#{id}/seen", "/v2/items/seen", "/v2/items/#{id}/viewed", "/v2/items/viewed"] do
+        for path <- ["/v2/items/#{id}/unseen", "/v2/items/#{id}/seen", "/v2/items/seen", "/v2/items/#{id}/viewed", "/v2/items/viewed"] do
           # Even a malformed body: the route is unknown, as it is today.
           assert %{status: 404} = refused = seen_write(ctx, surface, path, %{"x" => 1})
           assert Map.delete(json(refused), "request_id") == Map.delete(json(unknown), "request_id")
@@ -2260,6 +2261,101 @@ defmodule AttentionServer.ClientAPIListenerTest do
       end
     end
 
+    for surface <- [:device, :browser], kind <- [:request, :digest_fyi] do
+      @tag surface: surface, unseen_kind: kind
+      test "#{surface} reverses Seen for #{kind} without changing sender or acknowledgment", ctx do
+        message = if ctx.unseen_kind == :request, do: seen_request(),
+          else: progress_message() |> Map.delete("progress") |> Map.put("title", "Digest")
+        id = send_progress(ctx, message)
+        path = "/v2/items/#{id}"
+        assert %{status: 200} = me = split_request(ctx, ctx.surface, "GET", "/v2/me")
+        assert json(me)["features"]["unseen"] == true
+        assert %{status: 200} = initial = split_request(ctx, :device, "GET", path)
+        # Already Unseen is a no-op, including the projection revision.
+        assert %{status: 200} = repeat = mark_unseen(ctx, ctx.surface, id, 1)
+        assert json(repeat) == json(initial)
+        assert %{status: 200} = mark_seen(ctx, ctx.surface, id, 1)
+        assert %{status: 200} = before = split_request(ctx, :device, "GET", path)
+        sent_before = agent_reads(ctx, id)
+        agent_changes = agent_feed_after(ctx)
+        changes = "/v2/changes?after=#{json(before)["rev"]}"
+        {conn, feed} = open_progress_feed(ctx, :second_device, changes, [{"harklight-api-version", @split}])
+        assert %{status: 200} = unseen = mark_unseen(ctx, ctx.surface, id, 1)
+        assert %{"item" => %{"seen" => false, "acknowledged" => false} = item} = json(unseen)
+        assert Map.drop(item, ["seen", "rev", "availability"]) == Map.drop(json(before)["item"], ["seen", "rev", "availability"])
+        rev = item["rev"]
+        {conn, event} = progress_change_at(conn, feed, rev)
+        assert %{event: "item", id: ^rev, data: ^item} = event
+        for client <- [:device, :browser, :second_device] do
+          assert %{status: 200} = batch = split_request(ctx, client, "GET", changes)
+          assert [%{"kind" => "item", "data" => ^item}, %{"kind" => "counts", "data" => counts}] = json(batch)["changes"]
+          assert counts == %{"unresolved" => 1, "unseen" => 1}
+          assert %{status: 200} = inbox = split_request(ctx, client, "GET", "/v2/inbox")
+          assert json(inbox)["counts"] == counts
+        end
+        assert %{status: 200} = repeat = mark_unseen(ctx, :second_device, id, 1)
+        assert json(repeat) == json(unseen)
+        assert %{status: 200} = batch = split_request(ctx, :device, "GET", "/v2/changes?after=#{json(unseen)["rev"]}")
+        assert json(batch)["changes"] == []
+        Mint.HTTP.close(conn)
+        assert agent_reads(ctx, id) == sent_before
+        assert agent_feed_after(ctx, agent_changes) == []
+        assert %{status: 409} = stale = mark_unseen(ctx, ctx.surface, id, 2)
+        assert %{"error" => "stale_request", "field" => "request_revision"} = json(stale)
+        assert %{status: 200} = mark_seen(ctx, :second_device, id, 1)
+        assert %{status: 200} = mark_unseen(ctx, ctx.surface, id, 1)
+        assert %{status: 404} = progress_request(ctx, ctx.surface, "POST", path <> "/unseen",
+          [{"origin", ctx.origin}, {"content-type", "application/json"}], ~s({"request_revision":1}))
+        assert %{status: 400} = shared = mark_unseen(ctx, ctx.surface, "shared_abc", 1)
+        assert json(shared)["error"] == "unsupported"
+        assert %{status: 404} = mark_unseen(ctx, ctx.surface, "i999", 1)
+      end
+    end
+
+    test "Unseen preserves acknowledgment and is isolated from another person", ctx do
+      id = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      assert %{status: 200} = acknowledge(ctx, :device, id, [{"harklight-api-version", @split}])
+      sent_before = agent_reads(ctx, id)
+      agent_changes = agent_feed_after(ctx)
+      assert :ok = Relay.setup_person(ctx.relay, "other-unseen-person")
+      assert {:ok, stranger} = Relay.setup_device_certificate(ctx.relay, "other-unseen-person",
+        TLSFixtures.certificate_der!(ctx.certs, "future"))
+      assert {:error, :not_found} = GenServer.call(ctx.relay, {:client_api, ClientAPI.Writes, {:unviewed, stranger, id, 1}})
+      assert %{status: 200} = still = split_request(ctx, :device, "GET", "/v2/items/#{id}")
+      assert %{"seen" => true, "acknowledged" => true} = json(still)["item"]
+      assert %{status: 200} = unseen = mark_unseen(ctx, :browser, id, 1)
+      assert %{"seen" => false, "acknowledged" => true} = item = json(unseen)["item"]
+      assert item["terminal"] == json(still)["item"]["terminal"]
+      assert agent_reads(ctx, id) == sent_before
+      assert agent_feed_after(ctx, agent_changes) == []
+      # A fresh acknowledgment still sets Seen on its own operation.
+      fresh = send_progress(ctx, Map.delete(progress_message(), "progress"))
+      assert %{status: 200} = acknowledged = acknowledge(ctx, :device, fresh, [{"harklight-api-version", @split}])
+      assert %{"seen" => true, "acknowledged" => true} = json(acknowledged)["item"]
+    end
+
+    test "Unseen retains browser origin, body and revision boundaries", ctx do
+      id = send_progress(ctx, seen_request())
+      path = "/v2/items/#{id}/unseen"
+      for origin <- [[], [{"origin", "https://other.test"}]] do
+        assert %{status: 403} = split_request(ctx, :browser, "POST", path,
+          [{"content-type", "application/json"} | origin], ~s({"request_revision":1}))
+      end
+      conn = ClientAPIFeedClient.connect(ctx.web_port, ctx.certs)
+      assert {:ok, conn, response} = request(conn, "POST", path,
+        [{"origin", ctx.origin}, {"harklight-api-version", @split}], ~s({"request_revision":1}))
+      assert response.status == 401
+      Mint.HTTP.close(conn)
+      for body <- [%{}, %{"request_revision" => 0}, %{"request_revision" => "1"}, %{"request_revision" => 1, "extra" => true}] do
+        assert %{status: 400} = seen_write(ctx, :device, path, body)
+      end
+      assert %{status: 200} = mark_seen(ctx, :device, id, 1)
+      assert %{status: 200} = revise_progress(ctx, id, 1, Map.put(seen_request(), "title", "Revision two"))
+      assert %{status: 409} = mark_unseen(ctx, :browser, id, 1)
+      assert %{status: 200} = current = mark_unseen(ctx, :browser, id, 2)
+      assert %{"seen" => false, "request_revision" => 2} = json(current)["item"]
+    end
+
     test "bulk Seen reports one outcome per row in order", ctx do
       request = send_progress(ctx, seen_request())
       fyi = send_progress(ctx, progress_message())
@@ -2334,6 +2430,13 @@ defmodule AttentionServer.ClientAPIListenerTest do
 
       assert {:ok, %{"item" => %{"item_id" => ^id, "seen" => true, "acknowledged" => false}}} =
                ClientAPI.Reads.item(relay, ctx.device, id)
+      assert {:ok, 200, %{"item" => %{"seen" => false}}} =
+        GenServer.call(relay, {:client_api, ClientAPI.Writes, {:unviewed, ctx.device, id, 1}})
+      stop_supervised!(:restarted_relay)
+      restored = start_supervised!({Relay, store_path: Path.join(ctx.dir, "web.sqlite3"),
+        enrollment_fixture_mode: true, progress_seen: true}, id: :unseen_restarted_relay)
+      assert {:ok, %{"item" => %{"seen" => false, "acknowledged" => false}}} =
+        ClientAPI.Reads.item(restored, ctx.device, id)
     end
 
     test "an old app's Seen acknowledges and also marks Seen; each version reads its own names",
@@ -2714,6 +2817,9 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp mark_seen(ctx, surface, id, revision),
     do: seen_write(ctx, surface, "/v2/items/#{id}/seen", %{"request_revision" => revision})
 
+  defp mark_unseen(ctx, surface, id, revision),
+    do: seen_write(ctx, surface, "/v2/items/#{id}/unseen", %{"request_revision" => revision})
+
   defp seen_write(ctx, surface, path, body) do
     headers = [{"content-type", "application/json"}, {"origin", ctx.origin}]
     split_request(ctx, surface, "POST", path, headers, JSON.encode!(body))
@@ -2756,6 +2862,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
   defp baseline_features(features) do
     features
     |> Map.delete("seen")
+    |> Map.delete("unseen")
     |> then(fn f ->
       case Map.pop(f, "bulk_acknowledge") do
         {nil, f} -> f

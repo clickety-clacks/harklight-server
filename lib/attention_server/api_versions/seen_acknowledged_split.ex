@@ -68,7 +68,7 @@ defmodule AttentionServer.ApiVersions.SeenAcknowledgedSplit do
         {value, features} -> Map.put(features, "bulk_seen", value)
       end
 
-    %{me | "features" => Map.delete(features, "seen")}
+    %{me | "features" => features |> Map.delete("seen") |> Map.delete("unseen")}
   end
 
   def older(kind, %{"terminal" => %{} = terminal} = body) when kind in [:answer_result, :error] do

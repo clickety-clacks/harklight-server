@@ -1249,7 +1249,8 @@ defmodule AttentionServer.Store do
   defp rank_change_persons(touched, _heads, %{item_refresh: _}), do: touched
   defp rank_change_persons(touched, _heads, %{progress_dismissal: _}), do: touched
   # Viewed never changes ranking (docs/progress-seen.md).
-  defp rank_change_persons(touched, _heads, %{action: "item_viewed"}), do: touched
+  defp rank_change_persons(touched, _heads, %{action: action})
+       when action in ["item_viewed", "item_unviewed"], do: touched
 
   defp rank_change_persons(touched, heads, _audit),
     do: MapSet.union(touched, MapSet.new(Map.keys(heads)))

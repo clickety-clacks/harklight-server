@@ -78,6 +78,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       {"POST", ["items", :item_id, "dismiss"], :post_dismiss_progress},
       {"POST", ["items", "seen"], :post_bulk_seen},
       {"POST", ["items", :item_id, "seen"], :post_seen},
+      {"POST", ["items", :item_id, "unseen"], :post_unseen},
       {"POST", ["items", "dismiss"], :post_bulk_dismiss_progress},
       {"PUT", ["items", :item_id, "read-position"], :put_read_position},
       {"POST", ["items", :item_id, "replies"], :post_replies},
@@ -197,6 +198,22 @@ defmodule AttentionServer.ClientAPI.Writes do
          {:ok, revision} <- request_revision(body) do
       respond(conn, result(call(ctx.relay, {:viewed, ctx.principal, ctx.params.item_id, revision}), false))
     else
+      {:error, :not_found} -> Errors.send_error(conn, "not_found")
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
+  @doc false
+  def post_unseen(conn, %Context{} = ctx) do
+    with true <- AttentionServer.ApiVersions.version(conn) >= "2026-12-12",
+         :ok <- viewed_route(ctx),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision"]),
+         {:ok, revision} <- request_revision(body) do
+      respond(conn, result(call(ctx.relay, {:unviewed, ctx.principal, ctx.params.item_id, revision}), false))
+    else
+      false -> Errors.send_error(conn, "not_found")
       {:error, :not_found} -> Errors.send_error(conn, "not_found")
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
@@ -974,6 +991,16 @@ defmodule AttentionServer.ClientAPI.Writes do
     end
   end
 
+  def handle_call({:unviewed, who, item, revision}, from, state) do
+    case unview_item(state, who, item, revision) do
+      {:unviewed, next} ->
+        {:reply, Projection.capture(fn -> render_item(item, who, from, next) end), next}
+      :already_unviewed ->
+        {:reply, Projection.capture(fn -> render_item(item, who, from, state) end), state}
+      error -> {:reply, error, state}
+    end
+  end
+
   def handle_call({:bulk_viewed, who, item, revision}, _from, state) do
     case view_item(state, who, item, revision) do
       {:viewed, _person, next} -> {:reply, :seen, next}
@@ -1293,6 +1320,29 @@ defmodule AttentionServer.ClientAPI.Writes do
       end
     else
       true -> :already_viewed
+      error -> error
+    end
+  end
+
+  defp unview_item(_state, _who, "shared_" <> _, _revision), do: {:error, :unsupported}
+
+  defp unview_item(state, who, item, revision) do
+    engine = state.store.engine
+
+    with {:ok, %{person: person, engine_key: actor}} <- principal(engine, who),
+         true <- not Engine.delivery_stopped?(engine, person) || {:error, :account_paused},
+         {:ok, key, record} <- RecipientItems.fetch(engine, person, item),
+         true <- Map.get(record, :revision, 1) == revision || {:error, :stale_request, "request_revision"},
+         true <- Engine.viewed?(engine, key, record) do
+      next = Engine.delete_viewed(engine, key, AttentionServer.Clock.now_ms())
+      audit = %{person: person, actor: actor, action: "item_unviewed"}
+
+      case Store.commit(state.store, next, audit) do
+        {:ok, store} -> {:unviewed, %{state | store: store}}
+        {:error, _reason, _store} -> {:error, :storage_unavailable}
+      end
+    else
+      false -> :already_unviewed
       error -> error
     end
   end
