@@ -4,9 +4,9 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   alias AttentionServer.{DashboardReadHTTP, JSON}
 
   @origin "https://server.example.test:9443"
-  @web_commit "31462052f211e6e82d2d6aa29f294246d3aed0ae"
-  @web_archive "harklight-web-31462052f211e6e82d2d6aa29f294246d3aed0ae.tar.gz"
-  @web_archive_sha256 "e43b2500543f73eedd2e8fe28324c6a27686448e55ab5cc5598b31acfaedbcf5"
+  @web_commit "eb4c2ff408c84375d890d553070c4972d6cc22a2"
+  @web_archive "harklight-web-eb4c2ff408c84375d890d553070c4972d6cc22a2.tar.gz"
+  @web_archive_sha256 "7848a365b0ef49976129598b76659156fb1d4b0cff0e6d4961cc655152a06c9d"
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
 
   @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; base-uri 'none'; frame-ancestors 'none'"
@@ -24,6 +24,8 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
       Agent.update(state, &Map.update!(&1, :ended, fn ended -> [cookie | ended] end))
       :ok
     end
+
+    def progress_seen?(state, _principal), do: Agent.get(state, &Map.get(&1, :progress_seen, true))
 
     def list_devices(_state, _principal),
       do: {:ok, %{person_name: "Local owner", devices: [], waiting: []}}
@@ -79,10 +81,16 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
               "repository" => "clickety-clacks/harklight-web",
               "source_commit" => @web_commit,
               "archive" => @web_archive,
-              "archive_sha256" => @web_archive_sha256
+              "archive_sha256" => @web_archive_sha256,
+              "api_version" => "2026-12-12"
             }} = manifest
 
     assert {:ok, entries} = :erl_tar.extract({:binary, archive}, [:compressed, :memory])
+
+    assert Enum.any?(entries, fn {path, bytes} ->
+             Path.extname(archive_path(path)) == ".js" and
+               is_binary(bytes) and String.contains?(bytes, "2026-12-12")
+           end)
 
     entries
     |> Enum.filter(fn {path, bytes} ->
@@ -153,8 +161,21 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
               %{
                 "accountUrl" => "",
                 "sessionEndedPath" => "/sign-in?signed_out=1",
-                "flags" => %{"webClient" => true, "attachments" => true, "answerForms" => true}
+                "flags" => %{"webClient" => true, "attachments" => true, "answerForms" => true, "progressSeen" => true}
               }}
+  end
+
+  test "a bundle predating the split keeps browser Progress unavailable", %{opts: opts} do
+    response = get("/app/config.json", "active", %{opts | web_progress_supported: false})
+    assert {:ok, %{"flags" => %{"progressSeen" => false}}} =
+             JSON.decode_line(response.resp_body <> "\n")
+  end
+
+  test "an effective Server hold keeps browser Progress unavailable", %{opts: opts, state: state} do
+    Agent.update(state, &Map.put(&1, :progress_seen, false))
+    response = get("/app/config.json", "active", %{opts | web_progress_supported: true})
+    assert {:ok, %{"flags" => %{"progressSeen" => false}}} =
+             JSON.decode_line(response.resp_body <> "\n")
   end
 
   test "self-hosted setup keeps the direct routes and leaves Hosted onboarding unserved", %{
