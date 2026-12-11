@@ -31,7 +31,8 @@ usage: harklight-postgres COMMAND [options]
   apply-grants           give the runtime role its privileges on the migrated schema
   verify-roles           check the runtime role cannot own, alter or truncate anything
   status                 report the configured database, service and connection
-  migrate [--resume DIR] copy the stopped FORMAT32 store into the empty PostgreSQL database,
+  migrate --backup FILE  verify the original backup, create local PostgreSQL, copy the stopped store,
+  migrate --resume DIR   resume the same owned destination and original backup,
                          validate, prepare ranks and stage identity material; never activates
   backup ARCHIVE         write one archive: stopped FORMAT32 installation, or configured PostgreSQL
   restore ARCHIVE        restore that archive (add --replace to overwrite existing data)
@@ -49,6 +50,7 @@ options:
   --online               backup or restore while Harklight Server is running (not advised)
   --replace              restore over a database that already holds data
   --resume PATH          with migrate: its work directory; with setup: its setup journal
+  --backup FILE          with migrate: verified stopped FORMAT32 archive made before setup
   --migration-bin PATH   with migrate: the importer executable (default: harklight-migration beside this command)
 EOF
   exit 2
@@ -81,6 +83,7 @@ online=0
 replace=0
 resume_dir=""
 migration_bin=""
+original_backup=""
 positional=()
 while (($#)); do
   case "$1" in
@@ -99,6 +102,7 @@ while (($#)); do
     --online) online=1; shift ;;
     --replace) replace=1; shift ;;
     --resume) resume_dir=${2:?}; shift 2 ;;
+    --backup) original_backup=${2:?}; shift 2 ;;
     --migration-bin) migration_bin=${2:?}; shift 2 ;;
     -h|--help) usage ;;
     --*) fail "unknown option $1" ;;
@@ -450,22 +454,28 @@ created_pgroot=0
 unit_created=0
 work=""
 verified_setup_operation=""
+migration_setup_operation=""
 
 setup_record() {
-  python3 -I - "$setup_journal" "$1" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" "$verified_setup_operation" <<'PY_SETUP'
+  python3 -I - "$setup_journal" "$1" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" "$verified_setup_operation" "$migration_setup_operation" <<'PY_SETUP'
 import json, os, sys, uuid
-path, phase, root, state, pg_bin, port, service, unit_dir, verified_operation = sys.argv[1:]
+path, phase, root, state, pg_bin, port, service, unit_dir, verified_operation, migration_operation = sys.argv[1:]
 if phase == 'planned':
     expected = dict(version=1, root=root, state=state, pg_bin=os.path.realpath(pg_bin),
                     port=int(port), service=int(service), unit_dir=unit_dir,
                     uid=os.getuid(), gid=os.getgid())
+    previous = {}
     if os.path.exists(path):
         previous = json.load(open(path))
         if (previous.get('phase') != 'recreating' or not verified_operation
                 or previous.get('operation_id') != verified_operation
                 or any(previous.get(key) != value for key, value in expected.items())):
             raise SystemExit('setup journal already exists; use setup --resume')
-    value = dict(expected, operation_id=str(uuid.uuid4()))
+    migration_operation = migration_operation or previous.get('migration_operation_id', '')
+    value = dict(expected, operation_id=migration_operation or str(uuid.uuid4()),
+                 attempt_id=str(uuid.uuid4()))
+    if migration_operation:
+        value['migration_operation_id'] = migration_operation
 else:
     with open(path) as f: value = json.load(f)
 value['phase'] = phase
@@ -518,6 +528,99 @@ setup_cleanup() {
   fi
 }
 
+preserve_setup_publication() {
+  python3 -I - "$setup_journal" "$1" "$2" <<'PY_PRESERVE'
+import hashlib, json, os, stat, sys
+from pathlib import Path
+setup = json.loads(Path(sys.argv[1]).read_text())
+source, destination = map(Path, sys.argv[2:])
+temporary = destination.with_name(destination.name + '.copy')
+record = destination.with_name(destination.name + '.inventory.json')
+identity = dict(operation_id=setup['operation_id'],
+                attempt_id=setup.get('attempt_id') or setup['operation_id'], uid=setup['uid'])
+identity.update(source=str(source), destination=str(destination))
+
+def refuse():
+    raise SystemExit('publication preservation differs; retain source and destination for repair')
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+def files(path):
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != setup['uid'] or stat.S_IMODE(st.st_mode) & 0o077:
+        refuse()
+    result = {}
+    for entry in path.iterdir():
+        st = entry.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid'] or stat.S_IMODE(st.st_mode) & 0o077:
+            refuse()
+        data = entry.read_bytes()
+        result[entry.name] = dict(size=len(data), sha256=hashlib.sha256(data).hexdigest(), mode=stat.S_IMODE(st.st_mode))
+    return result
+
+def save(value):
+    pending = record.with_name(record.name + '.tmp')
+    data = json.dumps(value, sort_keys=True).encode()
+    if os.path.lexists(pending):
+        st = pending.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid']
+                or not data.startswith(pending.read_bytes())): refuse()
+    with pending.open('wb') as out:
+        out.write(data); out.flush(); os.fsync(out.fileno())
+    os.replace(pending, record); sync(record.parent)
+
+if not os.path.lexists(source) and not os.path.lexists(record):
+    if os.path.lexists(destination) or os.path.lexists(temporary): refuse()
+    sys.exit(0)
+if os.path.lexists(record):
+    if record.is_symlink(): refuse()
+    receipt = json.loads(record.read_text())
+    if any(receipt.get(k) != v for k, v in identity.items()): refuse()
+else:
+    if os.path.lexists(destination) or os.path.lexists(temporary): refuse()
+    receipt = dict(identity, phase='copying', inventory=files(source))
+    save(receipt)
+expected = receipt['inventory']
+if receipt['phase'] not in ('copying', 'published'): refuse()
+remaining = files(source) if os.path.lexists(source) else {}
+if receipt['phase'] == 'copying':
+    if not os.path.lexists(source) or remaining != expected: refuse()
+elif any(expected.get(k) != v for k, v in remaining.items()):
+    refuse()
+if not os.path.lexists(destination):
+    if receipt['phase'] != 'copying': refuse()
+    if not os.path.lexists(temporary):
+        temporary.mkdir(mode=0o700)
+        sync(temporary.parent)
+    copied = files(temporary)
+    if not copied.keys() <= expected.keys(): refuse()
+    for name in copied:
+        if not (source / name).read_bytes().startswith((temporary / name).read_bytes()): refuse()
+    for name, metadata in expected.items():
+        copy_path = temporary / name
+        with copy_path.open('wb') as out:
+            out.write((source / name).read_bytes()); out.flush(); os.fsync(out.fileno())
+        os.chmod(copy_path, metadata['mode'])
+    if files(temporary) != expected: refuse()
+    sync(temporary)
+    os.replace(temporary, destination)
+    sync(destination.parent)
+if files(destination) != expected or os.path.lexists(temporary): refuse()
+# A durable verified-copy receipt makes source-removal interruptions resumable.
+receipt['phase'] = 'published'
+save(receipt)
+if os.path.lexists(source):
+    remaining = files(source)
+    if any(expected.get(k) != v for k, v in remaining.items()): refuse()
+    for name in sorted(remaining, key=lambda n: n == '.owner.json'):
+        (source / name).unlink()
+    source.rmdir(); sync(source.parent)
+PY_PRESERVE
+}
+
 resume_local_setup() {
   [[ "$resume_dir" == "$setup_journal" ]] || fail "setup resume must name this install's $setup_journal"
   find_pg_bin
@@ -526,6 +629,46 @@ resume_local_setup() {
   phase="$(python3 -I - "$setup_journal" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" <<'PY_RESUME'
 import hashlib, json, os, sys
 path, root, state, pg_bin, port, service, unit_dir = sys.argv[1:]
+def verify_setup_publication(root, unit_dir, setup):
+    from pathlib import Path
+    import hashlib, json, os, stat
+    attempt = setup.get('attempt_id') or setup.get('operation_id')
+    if not attempt: return
+    for parent, name, source, digest in [
+            (Path(unit_dir), 'harklight-postgres.service.partial', 'intended-unit', 'unit_sha256'),
+            (Path(unit_dir) / 'harklight-server.service.d', 'postgres.conf.partial', 'intended-dropin', 'dropin_sha256')]:
+        stage = parent / ('.harklight-setup-' + attempt)
+        if not os.path.lexists(stage): continue
+        st = stage.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid != setup['uid']
+                or stat.S_IMODE(st.st_mode) & 0o077 or setup['phase'] == 'complete'):
+            raise ValueError('unowned publication stage')
+        names = {p.name for p in stage.iterdir()}
+        owner = stage / '.owner.json'
+        identity = {k: setup[k] for k in ('operation_id', 'attempt_id', 'uid')}
+        if not os.path.lexists(owner):
+            if setup['phase'] not in ('unit-intent', 'recreating') or not names <= {'.owner.json.partial'}:
+                raise ValueError('publication ownership missing')
+            partial = stage / '.owner.json.partial'
+            if os.path.lexists(partial):
+                st = partial.lstat()
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid']
+                        or stat.S_IMODE(st.st_mode) & 0o077
+                        or not json.dumps(identity).encode().startswith(partial.read_bytes())):
+                    raise ValueError('publication ownership partial differs')
+            continue
+        if owner.is_symlink() or json.loads(owner.read_text()) != identity:
+            raise ValueError('publication ownership differs')
+        if not names <= {'.owner.json', name}: raise ValueError('unknown publication file')
+        pending = stage / name
+        if not os.path.lexists(pending): continue
+        st = pending.lstat()
+        intended = (Path(root) / 'postgres' / source).read_bytes()
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid'] or stat.S_IMODE(st.st_mode) & 0o077
+                or hashlib.sha256(intended).hexdigest() != setup.get(digest)
+                or not intended.startswith(pending.read_bytes())):
+            raise ValueError('publication partial differs from owned intent')
+
 try:
     v = json.load(open(path))
     expected = dict(version=1, root=root, state=state, pg_bin=os.path.realpath(pg_bin),
@@ -536,7 +679,8 @@ try:
         marker = pgroot + '/.setup-owner.json'
         if os.path.exists(marker):
             owner = json.load(open(marker))
-            if owner.get('operation_id') != v['operation_id']: raise ValueError()
+            if (owner.get('operation_id') != v['operation_id']
+                    or owner.get('attempt_id') != v.get('attempt_id')): raise ValueError()
         elif v['phase'] not in ('planned', 'owned') or os.listdir(pgroot):
             raise ValueError()
         for parent, dirs, files in os.walk(pgroot):
@@ -544,6 +688,7 @@ try:
             for name in dirs + files:
                 if os.lstat(parent + '/' + name).st_uid != v['uid']: raise ValueError()
     if int(service):
+        verify_setup_publication(root, unit_dir, v)
         for filename, field in [('harklight-postgres.service', 'unit_sha256'),
                                 ('harklight-server.service.d/postgres.conf', 'dropin_sha256')]:
             filename = unit_dir + '/' + filename
@@ -552,6 +697,11 @@ try:
                     raise ValueError()
             elif v['phase'] == 'complete':
                 raise ValueError()
+            partial = filename + '.partial'
+            if os.path.lexists(partial):
+                if (v['phase'] == 'complete' or os.path.islink(partial)
+                        or hashlib.sha256(open(partial, 'rb').read()).hexdigest() != v.get(field)):
+                    raise ValueError()
     print(v['phase'], v['operation_id'])
 except (OSError, ValueError, KeyError, TypeError):
     raise SystemExit('local setup ownership or pinned options cannot be established; preserve it')
@@ -641,7 +791,7 @@ SQL_OBJECTS
   do_preflight resume
   setup_record recreating
   # Preserve the stopped cluster, even after the empty-catalog check.
-  local preserved="$root/postgres.previous-$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["operation_id"])' "$setup_journal")"
+  local preserved="$root/postgres.previous-$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("attempt_id", v["operation_id"]))' "$setup_journal")"
   if ((unit_created)); then
     systemctl_user disable "$UNIT" >/dev/null
   fi
@@ -650,13 +800,19 @@ SQL_OBJECTS
     # interrupted unlink of the unit must not strand the owned drop-in.
     rm -f -- "$unit_dir/$UNIT"
     rm -f -- "$unit_dir/$SERVER_UNIT.d/postgres.conf"
+    rm -f -- "$unit_dir/$UNIT.partial" "$unit_dir/$SERVER_UNIT.d/postgres.conf.partial"
     systemctl_user daemon-reload
+    local publication_stage="$unit_dir/.harklight-setup-$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("attempt_id", v["operation_id"]))' "$setup_journal")"
+    preserve_setup_publication "$publication_stage" "$pgroot/publication-pending"
+    publication_stage="$unit_dir/$SERVER_UNIT.d/${publication_stage##*/}"
+    preserve_setup_publication "$publication_stage" "$pgroot/publication-dropin-pending"
   fi
   if [[ -e "$pgroot" ]]; then
     [[ ! -e "$preserved" ]] || fail "preserved cluster already exists; keep both for repair"
     mv -- "$pgroot" "$preserved"
   fi
   if [[ -e "$env_file" ]]; then mv -- "$env_file" "$preserved/previous-postgres.env"; fi
+  if [[ -e "$env_file.tmp" ]]; then mv -- "$env_file.tmp" "$preserved/previous-postgres.env.tmp"; fi
   trap - EXIT
   created_pgroot=0 unit_created=0
   resume_dir=""
@@ -731,16 +887,33 @@ Wants=$UNIT
 After=$UNIT
 EOF
     setup_record unit-intent
-    python3 -I - "$pgroot" "$unit_dir" <<'PY_UNITS'
-import os, sys
+    python3 -I - "$pgroot" "$unit_dir" "$setup_journal" <<'PY_UNITS'
+import json, os, sys
 from pathlib import Path
-root, units = map(Path, sys.argv[1:])
+root, units, journal = map(Path, sys.argv[1:])
+setup = json.loads(journal.read_text())
 for source, dest in [(root / 'intended-unit', units / 'harklight-postgres.service'),
                      (root / 'intended-dropin', units / 'harklight-server.service.d/postgres.conf')]:
-    pending = dest.with_name(dest.name + '.partial')
-    with pending.open('wb') as f:
+    # Stage on the destination mount so publication remains an atomic rename.
+    stage = dest.parent / ('.harklight-setup-' + setup['attempt_id'])
+    stage.mkdir(mode=0o700)
+    owner = stage / '.owner.json'
+    with (stage / '.owner.json.partial').open('x') as f:
+        json.dump({k: setup[k] for k in ('operation_id', 'attempt_id', 'uid')}, f)
+        f.flush(); os.fsync(f.fileno())
+    os.replace(stage / '.owner.json.partial', owner)
+    for directory in (stage, dest.parent):
+        fd = os.open(directory, os.O_RDONLY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
+    pending = stage / (dest.name + '.partial')
+    with pending.open('xb') as f:
         f.write(source.read_bytes()); f.flush(); os.fsync(f.fileno())
     os.replace(pending, dest)
+    fd = os.open(dest.parent, os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+    owner.unlink(); stage.rmdir()
     fd = os.open(dest.parent, os.O_RDONLY)
     try: os.fsync(fd)
     finally: os.close(fd)
@@ -761,6 +934,7 @@ CREATE DATABASE $DBNAME OWNER $MIGRATOR ENCODING 'UTF8' TEMPLATE template0;
 REVOKE ALL ON DATABASE $DBNAME FROM PUBLIC;
 GRANT CONNECT ON DATABASE $DBNAME TO $ROLE;
 EOF
+  setup_record env-intent
   write_env_file "postgres://$ROLE@127.0.0.1:$port/$DBNAME?sslmode=disable" "$local_password_file"
   write_migrator_env "postgres://$MIGRATOR@127.0.0.1:$port/$DBNAME?sslmode=disable" "$migrator_password"
   load_config
@@ -899,7 +1073,7 @@ do_status() {
 json_field() {
   printf '%s' "$1" | python3 -I -c 'import json,sys
 d = json.load(sys.stdin); v = d.get(sys.argv[1])
-print("" if v is None else v)' "$2"
+print(json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else "" if v is None else v)' "$2"
 }
 
 migrate_failed() {
@@ -907,7 +1081,7 @@ migrate_failed() {
   cat >&2 <<EOF
 harklight-postgres: migration step "$step" failed.
 Nothing was activated and no backend setting was changed. Keep the old Server stopped.
-Do not delete the destination, rerun bootstrap, or touch the backup in $work_dir/backup.
+Do not delete the destination, rerun bootstrap, or touch the original archive recorded in $work_dir/migration.json.
 Check progress: run the importer's status command with receipt $work_dir/receipt.json.
 Fix the reported problem and continue with: harklight-postgres migrate --resume $work_dir
 Or abandon this unpublished destination and restore the original backup; that rollback
@@ -1114,28 +1288,52 @@ PY
 # Persist only entries created here, including the existing parent receiving the
 # first new directory. Unchanged ancestors need only be traversable, not readable.
 migration_create_work_directory() {
-  python3 -I - "$root/migration" <<'PY_SYNC'
-import datetime, os, sys, tempfile
+  python3 -I - "$root/migration" "$1" "$2" "$3" "$4" <<'PY_SYNC'
+import json, os, sys, uuid
+from pathlib import Path
 
 def sync(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try: os.fsync(fd)
     finally: os.close(fd)
 
-parent = os.path.abspath(sys.argv[1])
+def save(path, value):
+    with open(str(path) + '.partial', 'w') as f:
+        os.chmod(f.name, 0o600)
+        json.dump(value, f, sort_keys=True); f.write('\n'); f.flush(); os.fsync(f.fileno())
+    os.replace(str(path) + '.partial', path)
+    sync(path.parent)
+
+parent, work = Path(sys.argv[1]), Path(sys.argv[2])
+assert work.parent == parent
+expected = dict(contract_version=2, backup=json.loads(sys.argv[3]),
+                source_fingerprint=sys.argv[4], setup_options=json.loads(sys.argv[5]))
 missing = []
 path = parent
-while not os.path.isdir(path):
-    missing.append(path)
-    path = os.path.dirname(path)
+while not path.is_dir():
+    missing.append(path); path = path.parent
 for path in reversed(missing):
-    os.mkdir(path, 0o700)
-    sync(path)
-    sync(os.path.dirname(path))
-work = tempfile.mkdtemp(prefix=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ."), dir=parent)
-sync(work)
-sync(parent)
-print(work)
+    path.mkdir(mode=0o700); sync(path); sync(path.parent)
+intent = work.with_name(work.name + '.intent.json')
+if intent.exists():
+    binding = json.load(open(intent))
+    assert all(binding.get(k) == v for k, v in expected.items()), 'migration binding or setup options differ'
+    uuid.UUID(binding['setup_operation_id'])
+else:
+    assert not work.exists(), 'migration directory has no published intent'
+    binding = dict(expected, setup_operation_id=str(uuid.uuid4()))
+    save(intent, binding)
+if not work.exists():
+    work.mkdir(mode=0o700); sync(work); sync(parent)
+record = work / 'migration.json'
+if record.exists():
+    assert json.load(open(record)) == binding, 'migration journal differs from intent'
+else:
+    assert not work.is_symlink() and work.stat().st_uid == os.getuid()
+    assert not work.stat().st_mode & 0o077
+    assert {p.name for p in work.iterdir()} <= {'migration.json.partial'}, 'unattributed migration contents'
+    save(record, binding)
+print(json.dumps(binding, sort_keys=True))
 PY_SYNC
 }
 
@@ -1146,7 +1344,7 @@ require_stopped() {
   local active pid load
   load="$(systemctl_user show --property=LoadState --value "$SERVER_UNIT" 2>/dev/null)" ||
     fail "cannot read the load state of $SERVER_UNIT; refusing to migrate"
-  [[ "$load" == loaded ]] || fail "$SERVER_UNIT is not a loaded unit (load state: $load), so its stopped state proves nothing; refusing to migrate"
+  [[ "$load" == loaded || "$load" == masked ]] || fail "$SERVER_UNIT is not a loaded unit (load state: $load), so its stopped state proves nothing; refusing to migrate"
   active="$(systemctl_user show --property=ActiveState --value "$SERVER_UNIT" 2>/dev/null)" ||
     fail "cannot read the state of $SERVER_UNIT; refusing to migrate"
   pid="$(systemctl_user show --property=MainPID --value "$SERVER_UNIT" 2>/dev/null)" ||
@@ -1228,14 +1426,20 @@ confirm_source() {
 }
 
 migrate_setup() {
-  find_pg_bin
-  load_config
   local self_dir
   self_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
   migration_bin="${migration_bin:-$self_dir/harklight-migration}"
   require_importer
   [[ -f "$state/relay.sqlite3" ]] || fail "no FORMAT32 store at $state/relay.sqlite3"
   require_stopped
+}
+
+migrate_connect() {
+  find_pg_bin
+  load_config
+  [[ "$rt_name" == "$ROLE" && "$mg_name" == "$MIGRATOR" ]] || fail "migration destination roles differ from the owned local setup"
+  [[ "$(psql_admin postgres -c 'show data_directory')" == "$data_dir" ]] || fail "migration destination is not the owned local cluster"
+  check_roles
   export HARKLIGHT_MIGRATOR_URL="$mg_url" HARKLIGHT_MIGRATOR_PASSWORD_FILE="$mg_pwfile"
   if [[ -n "${pg_ca:-}" ]]; then export HARKLIGHT_MIGRATOR_CA_FILE="$pg_ca"; fi
 }
@@ -1254,31 +1458,74 @@ do_migrate() {
   if [[ -s "$state/relay.sqlite3-wal" || -s "$state/relay.sqlite3-journal" ]]; then
     fail "the stopped store is not checkpointed; start the current release once and stop it cleanly, then retry"
   fi
+  local admission prior setup_out fp binding options
+  local backup_args=()
   if [[ -n "$resume_dir" ]]; then
     work_dir="$resume_dir"
-    [[ -d "$work_dir/backup" ]] || fail "$work_dir is not a migration work directory"
+    local binding_file="$work_dir/migration.json"
+    [[ -f "$binding_file" ]] || binding_file="$work_dir.intent.json"
+    [[ -f "$binding_file" ]] || fail "this work directory lacks a backup-before-setup identity; do not adopt an older or unrelated destination"
+    binding="$(cat "$binding_file")"
+    prior="$(json_field "$binding" backup)"
+    [[ -z "$original_backup" || "$original_backup" == "$(json_field "$prior" archive)" ]] || fail "--backup differs from the archive pinned by this migration"
+    original_backup="$(json_field "$prior" archive)"
+    [[ -f "$work_dir/done.export" ]] || backup_args+=(--pre-export)
   else
-    [[ "$(user_table_count)" == 0 ]] || fail "the PostgreSQL database already holds objects; a migration needs an empty, unpublished destination"
-    work_dir="$(migration_create_work_directory)" || fail "could not create durable migration work directory"
+    [[ -n "$original_backup" && "$original_backup" = /* ]] || fail "migrate requires --backup with the absolute path of the original stopped FORMAT32 archive; run backup before setup"
+    [[ ! -e "$pgroot" && ! -e "$env_file" && ! -e "$setup_journal" ]] || fail "migration requires an empty, unpublished destination with no existing setup; preserve this destination"
+    backup_args+=(--pristine)
   fi
+  admission="$(format32_recovery verify-backup "$original_backup" "${backup_args[@]}")" || fail "the original backup, stopped source, package or persistent hold could not be verified"
+  find_pg_bin
+  options="$(python3 -I -c 'import json,sys
+print(json.dumps(dict(zip(("pg_bin","port","service","min_free_mb"),sys.argv[1:]))))' "$pg_bin" "$port" "$use_service" "$min_free_mb")"
+  fp="$(source_fingerprint)" || fail "cannot fingerprint stopped source"
+  if [[ -z "$resume_dir" ]]; then
+    work_dir="$root/migration/convert-$(json_field "$admission" operation_id)"
+  else
+    [[ "$work_dir" == "$root/migration/convert-$(json_field "$admission" operation_id)" ]] || fail "migration work directory differs from the original backup binding"
+  fi
+  binding="$(migration_create_work_directory "$work_dir" "$admission" "$fp" "$options")" || fail "migration binding or setup options differ; preserve the original operation"
+  if [[ ! -f "$work_dir/source.manifest" ]]; then migration_save "$work_dir/source.manifest" "$fp"; fi
+  confirm_source >/dev/null
   note "migration work directory: $work_dir"
   local bundle="$work_dir/bundle" receipt="$work_dir/receipt.json" out validation_sha externals
-
-  local fp
-  fp="$(confirm_source)"
-  if [[ ! -f "$work_dir/done.backup" ]]; then
-    mkdir -m 700 -p -- "$work_dir/backup"
-    tar --exclude=./releases --exclude=./backups --exclude=./postgres --exclude=./migration \
-      --exclude=./.release-install.lock -cf "$work_dir/backup/private-root.tar" -C "$root" . || migrate_failed backup "$work_dir"
-    chmod 600 "$work_dir/backup/private-root.tar"
-    sha "$work_dir/backup/private-root.tar" > "$work_dir/backup/SHA256"
-    [[ "$(source_fingerprint)" == "$fp" ]] || migrate_failed "backup (the source changed while it was being copied)" "$work_dir"
-    printf '%s' "$fp" > "$work_dir/source.manifest"; chmod 600 "$work_dir/source.manifest"
-    : > "$work_dir/done.backup"
-    note "immutable backup written: $work_dir/backup/private-root.tar"
+  migration_setup_operation="$(json_field "$binding" setup_operation_id)"
+  if [[ ! -f "$setup_journal" ]]; then
+    [[ ! -e "$pgroot" && ! -e "$env_file" && ! -e "$work_dir/setup.json" && ! -e "$work_dir/done.setup" ]] || fail "migration setup journal missing; preserve this destination"
+    setup_record "planned"
   fi
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$migration_setup_operation" "$pgroot/.setup-owner.json" <<'PY_SETUP_BOUND' || fail "destination setup identity differs from this migration; preserve it"
+import json, os, sys
+receipt, journal, expected, marker = sys.argv[1:]
+current = json.load(open(journal))
+assert current['operation_id'] == expected and current.get('migration_operation_id') == expected
+if os.path.exists(marker):
+    owner = json.load(open(marker))
+    assert owner['operation_id'] == expected and owner.get('attempt_id') == current.get('attempt_id')
+if os.path.exists(receipt):
+    assert json.load(open(receipt)) == current, 'existing setup receipt differs'
+PY_SETUP_BOUND
+  # Completed setup performs the same pinned local endpoint checks on every
+  # migration invocation, including when the local done marker already exists.
+  local setup_args=(setup --root "$root" --state "$state" --pg-bin "$pg_bin" --port "$port" --resume "$setup_journal")
+  ((use_service)) || setup_args+=(--no-service)
+  [[ -z "$min_free_mb" ]] || setup_args+=(--min-free-mb "$min_free_mb")
+  "$0" "${setup_args[@]}" >/dev/null || migrate_failed "local setup (original backup remains held)" "$work_dir"
+  setup_out="$(cat "$setup_journal")"
+  if [[ ! -f "$work_dir/setup.json" ]]; then migration_save "$work_dir/setup.json" "$setup_out"; fi
+  python3 -I - "$work_dir/setup.json" "$setup_journal" "$pgroot/.setup-owner.json" "$migration_setup_operation" <<'PY_SETUP_ID' || fail "destination setup identity differs from this migration; preserve it"
+import json,sys
+saved,current,marker=[json.load(open(p)) for p in sys.argv[1:4]]
+assert saved == current and current["phase"] == "complete"
+assert marker["operation_id"] == current["operation_id"] == sys.argv[4]
+PY_SETUP_ID
+  migration_save "$work_dir/done.setup" setup
+  migrate_connect
+  confirm_source >/dev/null
 
   if [[ ! -f "$work_dir/done.export" ]]; then
+    format32_recovery verify-backup "$original_backup" --pre-export >/dev/null || migrate_failed "backup-bound export inputs" "$work_dir"
     externals="$(external_refs)" || migrate_failed "material map (an external path cannot be captured)" "$work_dir"
     # The applied-score record is Server output, not migration material: it is
     # left untouched and stays covered by the single backup/restore command.
@@ -1310,6 +1557,7 @@ with open(out, "w") as fh:
     json.dump(m, fh, indent=1, sort_keys=True)
 os.chmod(out, 0o600)
 PY
+    format32_recovery verify-backup "$original_backup" --pre-export --material-map "$work_dir/material-map.json" >/dev/null || migrate_failed "backup-bound selected material" "$work_dir"
     rm -rf -- "$bundle"
     migration_step export export --source "$state/relay.sqlite3" --output "$bundle" --unit "$SERVER_UNIT" --material-map "$work_dir/material-map.json" >/dev/null
     migration_step verify verify "$bundle" >/dev/null

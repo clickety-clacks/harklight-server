@@ -118,7 +118,7 @@ jobs:
       - name: Migration orchestration test (contract test double)
         run: |
           sudo apt-get install -y strace
-          timeout --signal=TERM --kill-after=30s 8m bash scripts/postgres/migrate-test.sh
+          timeout --signal=TERM --kill-after=30s 8m sudo -n bash scripts/postgres/migrate-fixture-test.sh
 
   postgres-schema:
     needs: changes
