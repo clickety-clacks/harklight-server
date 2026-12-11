@@ -8,16 +8,16 @@ defmodule AttentionServer.ClientAPI.Focus do
     a lapse with no renewal ends its focus as today's disconnect does. A
     renewal with unchanged fields is liveness only.
   - A held show stays in relay memory, as today, and is never a change-log
-    row. It reaches the device in the response to its next focus write and,
-    if the device holds an open feed, as an ephemeral `show` event. Both carry
+    row. It reaches the recipient in the response to its next focus write and,
+    if the recipient holds an open feed, as an ephemeral `show` event. Both carry
     the same `show_id`, so the client applies it once.
 
   Shows are `{show_id, device_id, item_id, target, held_ms}`, where `held_ms`
   is the show's age when it is written.
 
-  The feed (C5) calls `subscribe_shows/1` for a device principal. An agent's
+  The feed (C5) calls `subscribe_shows/1` for a device or browser principal. An agent's
   show is offered to one subscribed feed as
-  `{:client_api_show, device_key, show_id, result_ref}`; the feed reads the
+  `{:client_api_show, recipient_key, show_id, result_ref}`; the feed reads the
   current held show from the relay just before writing the event, when it
   computes the show's age (round 11 r4 §4).
   """
@@ -26,29 +26,44 @@ defmodule AttentionServer.ClientAPI.Focus do
 
   @registry AttentionServer.ChangeLog.Registry
 
-  @doc "Subscribes the calling feed process to shows held for `device_key`."
-  @spec subscribe_shows(String.t()) :: :ok
-  def subscribe_shows(device_key) when is_binary(device_key) do
-    case Registry.register(@registry, {:client_api_show, device_key}, nil) do
+  @doc false
+  def recipient_key(%{kind: :browser, session_id: id}) when is_binary(id), do: {:browser, id}
+  def recipient_key(%{kind: :device, key: key}), do: key
+  def recipient_key(key) when is_binary(key), do: key
+  def recipient_key(_principal), do: nil
+
+  @doc false
+  def device_id({:browser, session_id}),
+    do: "browser-" <> Base.url_encode64(:crypto.hash(:sha256, session_id), padding: false)
+
+  def device_id(key) when is_binary(key), do: key
+
+  @doc false
+  def valid_device_id?(id) when is_binary(id),
+    do: Regex.match?(~r/\A(?:[0-9a-f]{64}|browser-[A-Za-z0-9_-]{43})\z/, id)
+
+  def valid_device_id?(_id), do: false
+
+  @doc "Subscribes the calling feed process to shows held for the recipient."
+  def subscribe_shows(key) do
+    case Registry.register(@registry, {:client_api_show, key}, nil) do
       {:ok, _} -> :ok
       {:error, {:already_registered, _}} -> :ok
     end
   end
 
   @doc """
-  Ends the calling process's show subscription for `device_key`, for a feed
+  Ends the calling process's show subscription for the recipient, for a feed
   that closes in a process that lives on (HTTP/1.1 connection reuse).
   """
-  @spec unsubscribe_shows(String.t()) :: :ok
-  def unsubscribe_shows(device_key) when is_binary(device_key),
-    do: Registry.unregister(@registry, {:client_api_show, device_key})
+  def unsubscribe_shows(key), do: Registry.unregister(@registry, {:client_api_show, key})
 
   @doc false
   # Offer the exact held show to one writer. The HTTP request owns the wait.
-  def offer_show(device_key, show_id, result_ref) do
-    case Enum.find(show_writers(device_key), fn {pid, _} -> Process.alive?(pid) end) do
+  def offer_show(recipient_key, show_id, result_ref) do
+    case Enum.find(show_writers(recipient_key), fn {pid, _} -> Process.alive?(pid) end) do
       {pid, _} ->
-        send(pid, {:client_api_show, device_key, show_id, result_ref})
+        send(pid, {:client_api_show, recipient_key, show_id, result_ref})
         pid
 
       nil ->
@@ -71,34 +86,32 @@ defmodule AttentionServer.ClientAPI.Focus do
     engine = state.store.engine
 
     data =
-      case Reads.client_principal(engine, principal) do
-        {:ok, %{kind: :device, key: key}} ->
-          # Ending focus stops live delivery while leaving the show held for
-          # the device's next accepted focus report.
-          with %{client_api_token: _} <- Map.get(state.focus_clients, key),
-               %{} = held <- Map.get(state.held_shows, key) do
-            Projection.capture(fn ->
-              show(key, held, state.clock.())
-            end)
-          else
-            _ -> nil
-          end
-
-        _ ->
-          {:error, :unauthorized}
+      with {:ok, verified} <- Reads.client_principal(engine, principal),
+           key when not is_nil(key) <- recipient_key(principal) do
+        # Ending focus stops live delivery while leaving the held fallback
+        # for the recipient's next accepted focus report.
+        with %{client_api_token: _, person: person} when person == verified.person <-
+               Map.get(state.focus_clients, key),
+             %{} = held <- Map.get(state.held_shows, key) do
+          Projection.capture(fn -> show(key, held, state.clock.()) end)
+        else
+          _ -> nil
+        end
+      else
+        _ -> {:error, :unauthorized}
       end
 
     {:reply, data, state}
   end
 
   @doc "The wire form of an accepted show, even if its item has been removed."
-  def show(device_key, %{"accepted_at" => accepted_at, "item_id" => item_id} = held, now) do
+  def show(key, %{"accepted_at" => accepted_at, "item_id" => item_id} = held, now) do
     Projection.run({:item, item_id}, fn ->
       Projection.probe({:show_projection, item_id})
 
       %{
         "show_id" => Map.fetch!(held, "show_id"),
-        "device_id" => device_key,
+        "device_id" => device_id(key),
         "item_id" => item_id,
         "target" => held["target"],
         "held_ms" => max(now - accepted_at, 0)

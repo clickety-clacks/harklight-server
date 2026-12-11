@@ -2693,7 +2693,9 @@ defmodule AttentionServer.Relay do
     case result do
       :ok ->
         AttentionServer.ChangeLog.notify_closing([{{:browser_session, browser_session_id}, :revoked}])
-        {:reply, :ok, end_focus(state, {:browser, browser_session_id})}
+        key = {:browser, browser_session_id}
+        next = end_focus(state, key)
+        {:reply, :ok, %{next | held_shows: Map.delete(next.held_shows, key)}}
 
       _ ->
         {:reply, {:error, :storage_unavailable}, state}
@@ -5250,24 +5252,20 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp focus_list(state, person) do
+  defp focus_list(state, person),
+    do: Enum.map(focus_entries(state, person), fn {_key, client} -> client end)
+
+  defp focus_entries(state, person) do
     client_keys =
       state.focus_clients_by_person
       |> Map.get(person, MapSet.new())
       |> MapSet.to_list()
 
-    focus_list(
-      state.store.engine,
-      Map.take(state.focus_clients, client_keys),
-      person
-    )
-  end
-
-  defp focus_list(engine, focus_clients, person) do
-    focus_clients
+    state.focus_clients
+    |> Map.take(client_keys)
     |> Enum.flat_map(fn {key, focus} ->
       with true <- focus.connected,
-           {id, label, kind} <- focus_client_identity(engine, person, key, focus) do
+           {id, label, kind} <- focus_client_identity(state.store.engine, person, key, focus) do
         client =
           %{
             "client_id" => id,
@@ -5281,12 +5279,13 @@ defmodule AttentionServer.Relay do
           |> maybe_focus_field(focus, :message_id, "message_id")
           |> maybe_focus_field(focus, :visible_event_id, "visible_event_id")
 
-        [if(kind == :browser, do: Map.put(client, "kind", "browser"), else: client)]
+        client = if kind == :browser, do: Map.put(client, "kind", "browser"), else: client
+        [{key, client}]
       else
         _ -> []
       end
     end)
-    |> Enum.sort_by(fn client -> {-client["reported_at"], client["client_id"]} end)
+    |> Enum.sort_by(fn {_key, client} -> {-client["reported_at"], client["client_id"]} end)
   end
 
   defp focus_client_identity(engine, person, {:browser, session_id}, %{
@@ -5294,8 +5293,7 @@ defmodule AttentionServer.Relay do
          person: person
        }) do
     if Engine.owner_revision(engine, person, owner) == {:ok, revision} do
-      id = "browser-" <> Base.url_encode64(:crypto.hash(:sha256, session_id), padding: false)
-      {id, label, :browser}
+      {AttentionServer.ClientAPI.Focus.device_id({:browser, session_id}), label, :browser}
     end
   end
 
@@ -5545,8 +5543,7 @@ defmodule AttentionServer.Relay do
         {{:error, {:invalid_field, "target_client"}}, state}
 
       Map.has_key?(request, "target_client") and
-          not (is_binary(request["target_client"]) and
-                   Regex.match?(~r/\A[0-9a-f]{64}\z/, request["target_client"])) ->
+          not AttentionServer.ClientAPI.Focus.valid_device_id?(request["target_client"]) ->
         {{:error, {:invalid_field, "target_client"}}, state}
 
       Map.has_key?(request, "target_device_name") and
@@ -5560,35 +5557,38 @@ defmodule AttentionServer.Relay do
         {{:error, {:not_found, "message_id"}}, state}
 
       true ->
-        clients = Enum.reject(focus_list(state, person), &(&1["kind"] == "browser"))
-
-        target =
-          cond do
-            is_binary(request["target_client"]) ->
-              Enum.find(clients, &(&1["client_id"] == request["target_client"]))
-
-            is_binary(request["target_device_name"]) ->
-              wanted = normalized_device_name(request["target_device_name"])
-              Enum.find(clients, &(normalized_device_name(&1["device_name"]) == wanted))
-
-            true ->
-              List.first(clients)
-          end
+        target = show_target(focus_entries(state, person), request)
 
         case target do
           nil ->
             {{:error, {:not_found, "target_client"}}, state}
 
-          client ->
-            hold_show(state, client, request)
+          {key, client} ->
+            hold_show(state, key, client, request)
         end
+    end
+  end
+
+  defp show_target(entries, %{"target_client" => id}),
+    do: Enum.find(entries, fn {_key, client} -> client["client_id"] == id end)
+
+  defp show_target(entries, request) do
+    native = Enum.reject(entries, fn {_key, client} -> client["kind"] == "browser" end)
+
+    case request do
+      %{"target_device_name" => name} ->
+        wanted = normalized_device_name(name)
+        Enum.find(native, fn {_key, client} -> normalized_device_name(client["device_name"]) == wanted end)
+
+      _ ->
+        List.first(native)
     end
   end
 
   defp normalized_device_name(name),
     do: name |> String.replace("’", "'") |> String.downcase()
 
-  defp hold_show(state, client, request) do
+  defp hold_show(state, key, client, request) do
     held = %{
       "item_id" => request["item_id"],
       "target" => request["target"],
@@ -5596,9 +5596,9 @@ defmodule AttentionServer.Relay do
       "accepted_at" => state.clock.()
     }
 
-    next = %{state | held_shows: Map.put(state.held_shows, client["client_id"], held)}
+    next = %{state | held_shows: Map.put(state.held_shows, key, held)}
 
-    {{:ok,
+    {{:ok, key,
       %{
         "client_id" => client["client_id"],
         "device_name" => client["device_name"],

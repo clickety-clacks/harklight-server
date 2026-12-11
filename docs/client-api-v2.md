@@ -996,8 +996,8 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 ## 5.1 Focus and held shows
 
 Enrolled devices and signed-in browsers can report focus. Enrolled devices
-can read their account's focus and send a Show to an enrolled viewer on that
-account.
+can read their account's focus and send a Show to an enrolled viewer or one
+explicitly addressed browser session on that account.
 
 - **`PUT /v2/devices/me/focus`** takes today's report fields:
   - `screen`: `inbox`, `fyi`, `message`, `chat`, `settings`, `signed_out` or
@@ -1012,7 +1012,7 @@ account.
   Each browser sign-in session has one focus reporter. Multiple tabs on the
   same sign-in update that reporter. Its opaque focus ID is stable for the
   session. Signing out, an ended session or a lapse of the report removes it.
-  Browser viewers do not receive Shows. A browser focus write returns `rev`.
+  A browser focus write can carry a Show addressed to that session.
 
   Report screen changes and send `not_in_front` on backgrounding. Debounce
   changes within a screen by one second and renew within `ttl_s` while in
@@ -1031,16 +1031,17 @@ account.
   nothing about focus or shows is stored. A show is
   `{show_id, device_id, item_id, target: "message" | "chat", held_ms}`, where
   `held_ms` is its age when the Server writes it. Each show addresses exactly
-  one device. An accepted show survives a `ttl_s` lapse without expiring.
+  one device or browser session. An accepted show survives a `ttl_s` lapse
+  without expiring.
   The server holds the latest show until consumption, replacement, device
-  removal or revocation, or server restart. If the item becomes unavailable
+  removal or revocation, browser session end, or server restart. If the item becomes unavailable
   after acceptance, the device still receives the standard Show envelope
   with the original `item_id`. The envelope carries no item details. The
   client can use the item lookup result to present an unavailable view.
 
-  The device receives it in `WriteResult.show` on its next focus write, or
+  The recipient receives it in `WriteResult.show` on its next focus write, or
   while it holds an open SSE feed, as an id-less `event: show` with a `Show`
-  payload. The server uses the same `show_id` on both paths, and the client
+  payload. For browsers, both paths are scoped to the same sign-in session. The server uses the same `show_id` on both paths, and the client
   applies it once. SSE shows never appear in a JSON batch or replay.
 
   The server recomputes `held_ms` on every delivery. The client subtracts it
@@ -1599,7 +1600,7 @@ agents with existing data. Clients apply newer versions of each resource.
   `visible_event_id` to `visible_entry_id`. Clients should ignore screen
   values they do not recognize. Browser records carry `kind: "browser"`,
   a session-scoped opaque `device_id`, and the browser's reported name.
-  The browser ID cannot be used as a Show target.
+  Pass that exact opaque ID as the Show request’s explicit `device_id`.
 
 An authenticated device `GET /v2/me` advertises Alarm support with
 `features.alarm: true`. Agents verify this capability before writing an
@@ -2001,8 +2002,10 @@ send replay. It leaves the acceptance of the write and the Agent reply
   key. Otherwise it marks the session gone for the person. The affected
   messages change availability on the feed and keep their conversations.
 - **Show.** An enrolled device can show an item from its account on one
-  viewer device in that account. Supply at most one of `device_id` and
-  `device_name`. Name matching is case-insensitive and maps curly apostrophes
+  viewer device or browser session in that account. Supply at most one of
+  `device_id` and `device_name`. A browser requires the exact opaque
+  `device_id` from Focus. Name matching and default selection use enrolled
+  native devices. Name matching is case-insensitive and maps curly apostrophes
   to straight apostrophes (`Relay.normalized_device_name`). With neither
   selector, the server chooses the most
   recently active listed device when the request is made. An unknown item
@@ -2010,7 +2013,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
   the resolved device name and delivery state. The state is `sent` when
   the resolved target device is listed, its feed writer hands
   the ephemeral `show` frame to the device's open SSE stream, and
-  `Plug.Conn.chunk` returns success. The handler waits for the writer's
+  `Plug.Conn.chunk` returns success. This does not confirm navigation. The handler waits for the writer's
   result up to the shared request timeout. Otherwise the state is `held`,
   including when the write fails or is skipped, the show has already been
   consumed, or the wait times out. A single transport send failure can

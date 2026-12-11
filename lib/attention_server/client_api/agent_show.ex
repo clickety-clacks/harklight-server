@@ -175,7 +175,7 @@ defmodule AttentionServer.ClientAPI.AgentShow do
            "target" => body["target"]
          },
          frame = device_selector(frame, body),
-         {{:ok, resolved}, next} <- Relay.apply_agent_show(state, agent, frame, show_id) do
+         {{:ok, target_key, resolved}, next} <- Relay.apply_agent_show(state, agent, frame, show_id) do
       response = %{
         "show_id" => show_id,
         "device_id" => resolved["client_id"],
@@ -185,7 +185,7 @@ defmodule AttentionServer.ClientAPI.AgentShow do
 
       receipt = %{digest: digest, status: 200, body: response, at_ms: next.clock.()}
 
-      case Focus.offer_show(resolved["client_id"], show_id, result_ref) do
+      case Focus.offer_show(target_key, show_id, result_ref) do
         nil ->
           next = put_in(next.agent_show_receipts[receipt_key], receipt)
           {:reply, {:ok, 200, response, false}, next}
@@ -223,9 +223,7 @@ defmodule AttentionServer.ClientAPI.AgentShow do
         {:error, "invalid_field", "target"}
 
       Map.has_key?(body, "device_id") and
-          (not is_binary(body["device_id"]) or
-             not Regex.match?(~r/\A[0-9a-f]{64}\z/, body["device_id"]) or
-             Map.has_key?(body, "device_name")) ->
+          (not Focus.valid_device_id?(body["device_id"]) or Map.has_key?(body, "device_name")) ->
         {:error, "invalid_field", "device_id"}
 
       Map.has_key?(body, "device_name") and
