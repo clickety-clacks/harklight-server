@@ -7,10 +7,10 @@ defmodule AttentionServer.ConnectionsSignInPage do
   @external_resource @font_path
   @font_uri "data:font/woff2;base64," <> Base.encode64(File.read!(@font_path))
 
-  def link_html(owner_guidance) do
+  def link_html(owner_guidance, return_path \\ "/connections") do
     html(
       """
-      <form id="browser-sign-in-link" method="post">
+      <form id="browser-sign-in-link" data-return-path="#{Plug.HTML.html_escape(return_path)}" method="post">
         <label class="caption" for="link">One-use browser sign-in link</label>
         <input id="link" type="url" placeholder="Paste the full link" autocomplete="off" spellcheck="false" required>
         <button class="primary" type="submit">Sign in</button>
@@ -23,7 +23,7 @@ defmodule AttentionServer.ConnectionsSignInPage do
     )
   end
 
-  def html(content, scripts) do
+  def html(content, scripts, heading \\ "Sign in") do
     """
     <!doctype html>
     <html lang="en">
@@ -89,7 +89,7 @@ defmodule AttentionServer.ConnectionsSignInPage do
     <body>
       <header>#{DashboardBrand.picture()}</header>
       <main>
-        <h1>Sign in</h1>
+        <h1>#{Plug.HTML.html_escape(heading)}</h1>
         #{content}
       </main>
       #{scripts}
@@ -146,7 +146,7 @@ defmodule AttentionServer.ConnectionsSignInPage do
         input.value = "";
         submit.disabled = true;
         status.textContent = "Checking your one-use link…";
-        await redeem(token, "/connections");
+        await redeem(token, form.dataset.returnPath);
         submit.disabled = false;
       });
     } else {

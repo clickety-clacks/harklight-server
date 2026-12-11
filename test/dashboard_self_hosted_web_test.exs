@@ -209,7 +209,8 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     script = get("/sign-in.js", nil, opts)
     assert script.status == 200
     assert script.resp_body =~ ~s|redeem(token, "/inbox")|
-    assert script.resp_body =~ ~s|redeem(token, "/connections")|
+    assert script.resp_body =~ "redeem(token, form.dataset.returnPath)"
+    assert get("/connections", nil, opts).resp_body =~ ~s(data-return-path="/connections")
     refute script.resp_body =~ ~s|redeem(token, "/devices")|
 
     # After a sign-out the landing says so; a bad or missing link without that

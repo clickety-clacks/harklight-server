@@ -161,11 +161,16 @@ defmodule AttentionServer.ClientAPI.Router do
       |> register_before_send(&log_response(&1, started))
 
     case conn.path_info do
-      ["v2", "agent-connect", operation] when opts.agent_connect ->
+      ["v2", "agent-connect", operation] when opts.agent_connect in [true, :standalone] ->
         case {conn.method, operation} do
           {"POST", operation} when operation in ["start", "status", "cancel"] ->
             limited(conn, opts, fn ->
-              AttentionServer.HostedAgentConnect.public_request(conn, opts.relay, String.to_existing_atom(operation))
+              AttentionServer.HostedAgentConnect.public_request(
+                conn,
+                opts.relay,
+                String.to_existing_atom(operation),
+                opts.agent_connect
+              )
             end)
 
           _ ->
