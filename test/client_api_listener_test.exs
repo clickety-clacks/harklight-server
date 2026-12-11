@@ -1629,6 +1629,53 @@ defmodule AttentionServer.ClientAPIListenerTest do
       refute Map.has_key?(sent_message(ctx, fyi), "next_update_due_at_ms")
     end
 
+    test "blocked Progress keeps its reason per revision and still sends due reminders", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+
+      for surface <- [:agent, :device, :browser] do
+        assert %{status: 200} = me = progress_request(ctx, surface, "GET", "/v2/me")
+        assert json(me)["features"]["progress_blocked"]
+      end
+
+      progress = %{"percent" => 40, "stage" => "Import", "segments" => [%{"reported_percent" => 40}]}
+      blocked = Map.put(progress, "blocked", "Waiting for the export")
+      message = %{progress_message() | "progress" => progress}
+      due = t0 + 3_600_000
+      id = send_progress(ctx, %{message | "progress" => blocked}, %{"next_update_due_at_ms" => due})
+
+      assert %{"message" => %{"progress" => ^blocked}, "next_update_due_at_ms" => ^due} =
+               sent_message(ctx, id)
+
+      updated = Map.put(blocked, "blocked", "Waiting for review")
+      later_due = due + 1_800_000
+      assert %{status: 200} =
+               revise_progress(ctx, id, 1, %{message | "progress" => updated},
+                 %{"next_update_due_at_ms" => later_due})
+
+      for surface <- [:device, :browser] do
+        assert %{"message" => %{"progress" => ^updated}, "next_update_due_at_ms" => ^later_due} =
+                 person_item(ctx, surface, id)
+      end
+
+      assert next_reminder(ctx) == later_due
+      sweep_at(ctx, later_due)
+      assert [%{"request_revision" => 2, "due_at_ms" => ^later_due, "reminder" => 1}] =
+               reminders(ctx, id)
+
+      assert %{status: 400} =
+               revise_progress(ctx, id, 2, %{message | "progress" => Map.put(progress, "blocked", nil)})
+
+      assert %{status: 200} = revise_progress(ctx, id, 2, message)
+      assert %{"message" => %{"progress" => ^progress}, "request_revision" => 3} =
+               person_item(ctx, :browser, id)
+      assert %{"message" => %{"progress" => ^progress}} = sent_message(ctx, id)
+
+      assert %{status: 200} =
+               prior = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/1")
+      assert %{"message" => %{"progress" => ^blocked}} = json(prior)
+    end
+
     test "reminders come at max(due, update + 30 minutes) and 24 hours later, reach only the agent, and reset on update",
          ctx do
       t0 = @progress_t0
