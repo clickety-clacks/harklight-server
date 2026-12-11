@@ -159,6 +159,8 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert view =~ "Create a new invitation"
     assert view =~ "Connect an iPhone"
     assert view =~ "Create phone invitation"
+    assert view =~ ~s(open <strong>Add account</strong> if you already have a connected account)
+    assert view =~ ~s(If the app asks <strong>Add an account?</strong>)
     assert view =~ "Waiting for your approval"
     assert view =~ "Review and approve"
     refute view =~ "Set-Cookie: __Host-harklight-invite="
@@ -314,7 +316,9 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert invitation =~ "Codex on MacBook"
     assert invitation =~ "tightbeam harklight-agent setup"
     assert invitation =~ "Copy this into your agent"
-    assert invitation =~ ~s(<strong>Add account</strong>)
+    assert invitation =~ ~s(open <strong>Add account</strong> if you already have a connected account)
+    assert invitation =~ ~s(If the app asks <strong>Add an account?</strong>)
+    assert invitation =~ ~s(Then tap <strong>Join</strong>)
     assert invitation =~ ~s(<strong>Check invitation</strong>)
 
     {phone_start, _length} = :binary.match(invitation, "Connect on iPhone")
