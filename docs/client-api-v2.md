@@ -1069,6 +1069,25 @@ Removal by the owner or through account removal has the same revocation
 signals. The app offers re-enrolment when it learns that the device was
 revoked elsewhere.
 
+## 5.3 Hosted first-agent onboarding
+
+On Hosted deployments configured for native onboarding, only a current native
+app bearer session can use `/v2/onboarding/first-agent`. The Server derives
+the Hosted account and person from that session. The requests take no query
+parameters or account, person, or device selectors.
+
+- `GET /v2/onboarding/first-agent` returns `200 {"eligible": boolean}` with
+  `Cache-Control: no-store`. Unknown history returns `eligible: false`.
+- `POST /v2/onboarding/first-agent` takes exactly `{"action":"opened"}` or
+  `{"action":"dismissed"}` and returns an empty `204`. Retrying the same
+  action preserves its first timestamp, including after eligibility changes.
+
+The ordinary v2 error envelope applies. Missing or invalid authentication is
+`401`. A signed-in browser, Agent, connector, certificate-only client, or
+invalid Hosted binding cannot use the native operation. Unsupported or
+disabled deployments return `404` and an unavailable authoritative service
+returns `503`. Existing manual setup remains available from Settings.
+
 ## 6. The change feed
 
 `GET /v2/changes?after=<rev>&limit=<n>`

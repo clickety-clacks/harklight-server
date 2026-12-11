@@ -107,6 +107,7 @@ defmodule AttentionServer.Server do
         hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
         native_passkeys: Keyword.get(opts, :native_passkeys, false),
         hosted_sign_in_methods: Keyword.get(opts, :hosted_sign_in_methods),
+        first_agent_socket: Keyword.get(opts, :first_agent_socket),
         auth_migration_devices: Keyword.get(opts, :auth_migration_devices, []),
         jev_endpoint: Keyword.get(opts, :jev_endpoint),
         jev_model: Keyword.get(opts, :jev_model),

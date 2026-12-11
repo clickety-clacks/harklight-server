@@ -8,6 +8,218 @@ defmodule AttentionServer.NativeSignInTest do
 
   @moduletag :tmp_dir
 
+  @first_agent "/v2/onboarding/first-agent"
+
+  test "Hosted first-agent binds a current native bearer and exchanges exact DTOs outside Relay",
+       %{tmp_dir: dir} do
+    socket_dir = Path.join(System.tmp_dir!(), "hl-first-agent-#{System.unique_integer([:positive])}")
+    File.mkdir!(socket_dir)
+    on_exit(fn -> File.rm_rf!(socket_dir) end)
+    socket_path = Path.join(socket_dir, "receiver.sock")
+    certs = AttentionServer.TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+    {:ok, join} =
+      AttentionServer.GuidedJoin.configuration("relay.test", 18444, 18443, File.read!(Path.join(certs, "ca.pem")))
+
+    {:ok, relay} =
+      Relay.start_link(
+        store_path: Path.join(dir, "first-agent.sqlite3"),
+        deployment_mode: :saas,
+        sign_in_s1: true,
+        dashboard_origin: "https://example.test",
+        join_configuration: join,
+        first_agent_socket: socket_path
+      )
+
+    {:ok, person} = Relay.hosted_account_create(relay, "fixture-account")
+    {:ok, other} = Relay.hosted_account_create(relay, "other-fixture")
+    origin = "https://example.test"
+    {_browser, _dashboard, router} = local_routes(relay, nil, origin)
+    issuer = HostedRequests.init(relay: relay)
+    {bearer, device} = first_agent_bearer(dir, relay, person, router)
+    {other_bearer, _} = first_agent_bearer(dir, relay, other, router)
+
+    assert %{status: 401} = Router.call(Plug.Test.conn(:get, @first_agent), router)
+    assert %{status: 401} = first_agent_request(router, :get, @first_agent, BrowserAuth.new_secret())
+    assert %{status: 503} = first_agent_request(router, :get, @first_agent, bearer)
+
+    for {method, path, body} <- [
+          {:get, @first_agent <> "?account_ref=another", ""},
+          {:get, @first_agent, ~s({"person_id":"other"})},
+          {:post, @first_agent, ~s({"action":"dismissed","person_id":"other"})},
+          {:post, @first_agent, ~s({"action":"opened","device_id":"other"})},
+          {:post, @first_agent, ~s({"action":"opened","account_ref":"other"})},
+          {:post, @first_agent, ~s({"action":"opened","action":"dismissed"})},
+          {:post, @first_agent, ~s({"action":"ignored"})},
+          {:post, @first_agent <> "?account_ref=other", ~s({"action":"opened"})}
+        ] do
+      assert %{status: 400} = first_agent_request(router, method, path, bearer, body)
+    end
+
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, active: false, packet: :http_bin, ifaddr: {:local, socket_path}])
+
+    read_binding = %{"operation" => "read", "account_ref" => "fixture-account", "person_id" => person}
+    other_binding = %{read_binding | "account_ref" => "other-fixture", "person_id" => other}
+
+    for {method, token, body, request, {private_status, response}, public_status} <- [
+          {:get, bearer, "", read_binding, {200, ~s({"eligible":true})}, 200},
+          {:get, other_bearer, "", other_binding, {200, ~s({"eligible":false})}, 200},
+          {:post, bearer, ~s({"action":"opened"}),
+           %{read_binding | "operation" => "record"} |> Map.put("action", "opened"), {204, ""}, 204},
+          {:post, bearer, ~s({"action":"dismissed"}),
+           %{read_binding | "operation" => "record"} |> Map.put("action", "dismissed"), {204, ""}, 204},
+          {:get, bearer, "", read_binding, {403, ~s({"error":"forbidden"})}, 403},
+          {:get, bearer, "", read_binding, {404, ~s({"error":"unsupported"})}, 404},
+          {:get, bearer, "", read_binding, {503, ~s({"error":"unavailable"})}, 503},
+          {:get, bearer, "", read_binding, {200, ~s({"eligible":"unknown"})}, 503},
+          {:get, bearer, "", read_binding, {200, ~s({"eligible":true,"person_id":"extra"})}, 503}
+        ] do
+      receiver = Task.async(fn -> first_agent_receiver(listener, issuer, request, private_status, response) end)
+      reply = first_agent_request(router, method, @first_agent, token, body)
+      Task.await(receiver)
+      assert reply.status == public_status
+      assert Plug.Conn.get_resp_header(reply, "cache-control") == ["no-store"]
+      if public_status in [200, 204], do: assert(reply.resp_body == response)
+    end
+
+    grant = post("/session-grants", %{
+      "person_id" => person, "purpose" => "browser", "transaction" => "browser-transaction", "method" => "apple"
+    }) |> HostedRequests.call(issuer)
+    redeemed = post("/session-grants/redeem", Map.put(json(grant), "transaction", "browser-transaction"))
+               |> HostedRequests.call(issuer)
+    assert redeemed.status == 200
+    [cookie_header] = Plug.Conn.get_resp_header(redeemed, "set-cookie")
+    ["__Host-harklight=" <> cookie | _] = String.split(cookie_header, ";")
+
+    assert %{status: 403} =
+             Plug.Test.conn(:get, @first_agent)
+             |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
+             |> Router.call(router)
+
+    ambiguous = AttentionServer.TLSFixtures.certificate_der!(certs, "a1")
+    agent = AttentionServer.TLSFixtures.certificate_der!(certs, "a2")
+    assert {:ok, _} = Relay.setup_device_certificate(relay, person, ambiguous)
+    owner = :sys.get_state(relay).store.engine.owners[person]
+    assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner.key)
+    secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+    assert {:ok, %{"approval_code" => code, "device_id" => key, "expires_at" => deadline}} =
+             Relay.invited_enroll(relay, invite, agent, "Fixture Agent", secret, "agent")
+    assert {:ok, ^key} = Relay.owner_pending_approve(relay, person, owner.key, code, key, deadline, [])
+    device_router = Router.init(relay: relay)
+
+    for {der, status} <- [{ambiguous, 401}, {agent, 403}] do
+      assert %{status: ^status} =
+        Plug.Test.conn(:get, @first_agent)
+        |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: der})
+        |> Router.call(device_router)
+    end
+
+    grant = "00000000-0000-4000-8000-000000000001"
+    provisioned = post("/connector-grants", %{"account_ref" => "fixture-account", "grant_id" => grant,
+      "label" => "Fixture Connector"}) |> HostedRequests.call(issuer)
+    assert provisioned.status == 200
+
+    assert %{status: 403} =
+             Plug.Test.conn(:get, @first_agent)
+             |> Plug.Conn.put_req_header("harklight-connector-grant", grant)
+             |> HostedRequests.call(issuer)
+
+    assert :ok = Relay.revoke_device(relay, device)
+    assert %{status: 401} = first_agent_request(router, :get, @first_agent, bearer)
+    assert {:error, :timeout} = :gen_tcp.accept(listener, 0)
+    :gen_tcp.close(listener)
+  end
+
+  test "standalone and unconfigured Hosted leave the first-agent route unsupported", %{tmp_dir: dir} do
+    for mode <- [:self_hosted, :saas] do
+      socket = if mode == :self_hosted, do: "/unused/first-agent.sock"
+      {:ok, relay} =
+        Relay.start_link(
+          store_path: Path.join(dir, "#{mode}.sqlite3"),
+          deployment_mode: mode,
+          first_agent_socket: socket
+        )
+
+      certs = AttentionServer.TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      der = AttentionServer.TLSFixtures.certificate_der!(certs, "a1")
+      {:ok, person} = Relay.operator_bootstrap(relay, AttentionServer.TLSFixtures.certificate_der!(certs, "a2"))
+      assert {:ok, _} = Relay.setup_device_certificate(relay, person, der)
+
+      assert %{status: 404} =
+               Plug.Test.conn(:get, @first_agent)
+               |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: der})
+               |> Router.call(Router.init(relay: relay))
+    end
+  end
+
+  defp first_agent_bearer(dir, relay, person, router) do
+    verifier = BrowserAuth.new_secret()
+    bearer = BrowserAuth.new_secret()
+    session_hash = DeviceProof.digest(bearer)
+    assert {:ok, transaction} = Relay.create_native_transaction(relay, DeviceProof.digest(verifier))
+    assert {:ok, _} = Relay.authorize_hosted_native_transaction(relay, person, transaction, "google")
+    {key, signature} = proof(dir, DeviceProof.sign_in_bytes(transaction, session_hash), transaction)
+
+    signed_in =
+      post("/v2/auth/sign-in", %{"transaction" => transaction, "verifier" => verifier,
+        "public_key" => key, "session_hash" => session_hash, "signature" => signature, "label" => "Fixture phone"})
+      |> Router.call(router)
+
+    assert signed_in.status == 200
+    assert %{"device_id" => device, "person_id" => ^person} = json(signed_in)
+    {bearer, device}
+  end
+
+  defp first_agent_request(router, method, path, bearer, body \\ "") do
+    Plug.Test.conn(method, path, body)
+    |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
+    |> Plug.Conn.put_req_header("content-type", "application/json")
+    |> Router.call(router)
+  end
+
+  defp first_agent_receiver(listener, issuer, binding, status, response) do
+    {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+    assert {:ok, {:http_request, :POST, {:abs_path, "/internal/first-agent/v1"}, {1, 1}}} =
+             :gen_tcp.recv(socket, 0, 2_000)
+    headers = first_agent_headers(socket, %{})
+    assert %{"host" => "localhost", "content-type" => "application/json", "connection" => "close",
+             "content-length" => length} = headers
+    assert map_size(headers) == 5 and Map.has_key?(headers, "user-agent")
+    :ok = :inet.setopts(socket, packet: :raw)
+    assert {:ok, raw} = :gen_tcp.recv(socket, String.to_integer(length), 2_000)
+    assert {:ok, ^binding} = JSON.decode_line(raw <> "\n")
+
+    # Exercise the same Relay read that the Hosted receiver can call while
+    # handling the native request. Doing the socket call in Relay would hang.
+    history = Plug.Test.conn(:get, "/persons/#{binding["person_id"]}/agent-connected")
+              |> HostedRequests.call(issuer)
+    assert history.status == 200
+    payload =
+      if status == 204 do
+        "HTTP/1.0 204 No Content\r\nConnection: close\r\n\r\n"
+      else
+        [
+          "HTTP/1.0 #{status} Reply\r\nContent-Type: application/json\r\n",
+          "Content-Length: #{byte_size(response)}\r\nConnection: close\r\n\r\n", response
+        ]
+      end
+
+    assert :ok = :gen_tcp.send(socket, payload)
+    :gen_tcp.close(socket)
+  end
+
+  defp first_agent_headers(socket, headers) do
+    case :gen_tcp.recv(socket, 0, 2_000) do
+      {:ok, {:http_header, _, name, _, value}} ->
+        first_agent_headers(socket, Map.put(headers, String.downcase(to_string(name)), value))
+
+      {:ok, :http_eoh} ->
+        headers
+    end
+  end
+
   test "active self-hosted sign-in displays the signed-out status only on the signed-out landing",
        %{tmp_dir: dir} do
     origin = "https://local.example.test"

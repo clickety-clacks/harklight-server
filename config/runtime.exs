@@ -309,6 +309,15 @@ if server_enabled? and backend == "sqlite" do
 
   hosted_port = parse_optional_port.("ATTENTION_SERVER_HOSTED_PORT")
 
+  server_opts =
+    case {deployment_mode, System.get_env("ATTENTION_SERVER_FIRST_AGENT_SOCKET")} do
+      {:saas, "/" <> path} when path != "" ->
+        Keyword.put(server_opts, :first_agent_socket, "/" <> path)
+
+      _ ->
+        server_opts
+    end
+
   hosted_address_vars = [
     hosted_sign_in_url: "ATTENTION_SERVER_HOSTED_SIGN_IN_URL",
     hosted_sign_out_url: "ATTENTION_SERVER_HOSTED_SIGN_OUT_URL",
