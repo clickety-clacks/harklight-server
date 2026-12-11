@@ -34,11 +34,12 @@ applies to the planned fields. An ordinary Progress update that omits
 an older sender to know about them. All writes use the existing idempotency
 and revision preconditions.
 
-`next_update_due_at_ms` remains an independent top-level member. A plan edit
-is a revision and follows the existing timeout rule: provide the due time, or
-omit it for the one-day default when reminders are enabled. Plan content does
-not change reminder eligibility or delivery. An ordinary Progress replacement
-retains the blocked contract: omit `message.progress.blocked` to resume.
+`next_update_due_at_ms` remains an independent top-level member. A plan-only
+or current-step-only revision that omits the deadline preserves the current
+deadline, update timestamp and reminder cycle, including on a blocked bar.
+An explicitly supplied deadline follows the existing update rule. A normal
+Progress replacement still sets the deadline afresh, defaulting to one day
+if omitted, and clears blocked status if it omits `message.progress.blocked`.
 
 ## Reads and compatibility
 
