@@ -157,6 +157,10 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert view =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute view =~ ~s(<form action="/devices/add" method="post">)
     assert view =~ "Create a new invitation"
+    assert view =~ "Connect an iPhone"
+    assert view =~ "Create phone invitation"
+    assert view =~ "Waiting for your approval"
+    assert view =~ "Review and approve"
     refute view =~ "Set-Cookie: __Host-harklight-invite="
 
     components =
@@ -310,6 +314,12 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert invitation =~ "Codex on MacBook"
     assert invitation =~ "tightbeam harklight-agent setup"
     assert invitation =~ "Copy this into your agent"
+    assert invitation =~ ~s(<strong>Add account</strong>)
+    assert invitation =~ ~s(<strong>Check invitation</strong>)
+
+    {phone_start, _length} = :binary.match(invitation, "Connect on iPhone")
+    {agent_start, _length} = :binary.match(invitation, ~s(id="tightbeam-setup-command"))
+    assert agent_start < phone_start
 
     "harklight://join#" <> encoded = link
 
