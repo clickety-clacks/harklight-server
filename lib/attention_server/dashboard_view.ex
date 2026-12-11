@@ -701,6 +701,7 @@ defmodule AttentionServer.DashboardView do
     join_url = invitation["join_url"] || ""
     link = escape(join_url)
     return_url = invitation["connections_url"] || ""
+    approval = standalone_approval_prompt(chrome)
 
     external =
       escape("""
@@ -710,7 +711,7 @@ defmodule AttentionServer.DashboardView do
       For Claude Code or Codex, follow normal Harklight Agent setup using the guide at https://github.com/clickety-clacks/harklight-agent. Install the supported Agent CLI if needed, then run harklight-agent setup with the invitation above. Use a separate connection for each app. Setup names each one for the app and computer, for example Claude Code on MacBook or Codex on MacBook; accept that name unless I tell you another.
 
       Complete setup to create a pending connection request. Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
-      #{return_url}
+      #{return_url}#{approval}
       """)
 
     bundled =
@@ -721,7 +722,7 @@ defmodule AttentionServer.DashboardView do
       Use Tightbeam’s bundled native setup: run tightbeam harklight-agent setup with the invitation above to create a pending connection request. Follow the bundled Harklight guidance. Use one connection for Tightbeam covering its agents. Setup names it for Tightbeam and this computer, for example Tightbeam on MacBook; accept that name unless I tell you another.
 
       Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
-      #{return_url}
+      #{return_url}#{approval}
       """)
 
     tappable = escape(invitation["tappable_url"] || "")
@@ -754,6 +755,19 @@ defmodule AttentionServer.DashboardView do
       page: "narrow devices-page",
       current: "/connections"
     )
+  end
+
+  defp standalone_approval_prompt(chrome) do
+    if Keyword.get(chrome, :hosted, false) do
+      ""
+    else
+      credential =
+        if Keyword.get(chrome, :local_sign_in_code, false),
+          do: "an owner-issued one-time code or my existing browser passkey",
+          else: "the one-use owner sign-in link on that page, following the packaged SELF_HOST.md"
+
+      "\n\nIf my browser is signed out, tell me to sign in with #{credential} and return to that same Connections page. Under Waiting for your approval, ask me to choose Review and approve, verify the connection name and match the code shown by setup before approving."
+    end
   end
 
   def review_pending(person, code, request, chrome \\ [], page \\ []) do
