@@ -20,7 +20,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   import Plug.Conn
 
-  alias AttentionServer.{BrowserAuth, DashboardBrand, DashboardConnections, DashboardView, DeviceProof, Diagnostics, JSON, LocalSignInPage, Message}
+  alias AttentionServer.{BrowserAuth, ConnectionsSignInPage, DashboardBrand, DashboardConnections, DashboardView, DeviceProof, Diagnostics, JSON, LocalSignInPage, Message}
 
   @cookie "__Host-harklight"
   @invite_cookie "__Host-harklight-invite"
@@ -270,6 +270,16 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp no_session(conn, %{hosted: false} = opts) do
     cond do
+      conn.method == "GET" and conn.request_path == "/connections" ->
+        if local_code_available?(opts) do
+          conn |> put_resp_header("location", "/sign-in?return=connections") |> send_resp(303, "")
+        else
+          conn
+          |> connections_sign_in_csp()
+          |> put_resp_content_type("text/html", "utf-8")
+          |> send_resp(401, ConnectionsSignInPage.link_html(self_hosted_sign_in_help_copy()))
+        end
+
       conn.method == "GET" and self_hosted_page_request?(conn.request_path) and
           local_code_available?(opts) ->
         conn |> put_resp_header("location", "/sign-in") |> send_resp(303, "")
@@ -289,6 +299,10 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp self_hosted_page_request?(path) do
     path in ["/connections", "/devices", "/components", "/prioritization", "/inbox", "/settings"] or
       String.starts_with?(path, "/app/")
+  end
+
+  defp connections_sign_in_csp(conn) do
+    put_resp_header(conn, "content-security-policy", @dashboard_csp <> "; font-src data:")
   end
 
   defp self_hosted_sign_in_help_page do
@@ -1384,9 +1398,12 @@ defmodule AttentionServer.DashboardReadHTTP do
       conn = fetch_query_params(conn)
       signed_out? = conn.query_params["signed_out"] == "1"
 
+      connections? = conn.query_params["return"] == "connections"
+      conn = if connections?, do: connections_sign_in_csp(conn), else: conn
+
       conn
       |> put_resp_content_type("text/html", "utf-8")
-      |> send_resp(200, LocalSignInPage.html("passkey" in methods, signed_out?))
+      |> send_resp(200, LocalSignInPage.html("passkey" in methods, signed_out?, connections?))
     else
       sign_in_page(conn, opts)
     end
@@ -1421,7 +1438,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp sign_in_script(conn, _opts) do
     script =
-      ~S|const status=document.getElementById("status");const token=location.hash.slice(1);const signedOut=new URLSearchParams(location.search).has("signed_out");history.replaceState(null,"",location.pathname+location.search);if(!/^hbs1_[0-9a-f]{64}$/.test(token)){status.textContent=signedOut&&token===""?"You are signed out.":"This sign-in link is invalid. Ask the owner for a new one."}else{fetch("/sign-in",{method:"POST",headers:{"content-type":"text/plain"},credentials:"same-origin",body:token}).then(r=>{if(r.status===204){location.replace("/inbox")}else{status.textContent="This sign-in link is expired or already used. Ask the owner for a new one."}}).catch(()=>{status.textContent="The server could not be reached. Ask the owner for a new link if this one was used."})}|
+      ConnectionsSignInPage.link_script()
 
     conn |> put_resp_content_type("text/javascript", "utf-8") |> send_resp(200, script)
   end

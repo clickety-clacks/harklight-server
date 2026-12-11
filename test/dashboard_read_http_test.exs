@@ -17,6 +17,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
     def resolve_session(:agent_only, session), do: resolve_session(session)
     def local_methods(:agent_only, nil), do: {:ok, ["email_code"]}
+    def local_methods(:standalone_s1, nil), do: {:ok, ["owner_code", "passkey"]}
 
     def resolve_invitation("a" <> _ = token) when byte_size(token) == 64,
       do: {:error, :reissue_required}
@@ -165,6 +166,36 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       assert response.status == 401
       refute response.resp_body =~ "Mike's iPad"
       assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store"]
+    end
+  end
+
+  test "signed-out standalone Connections offers the correct credential and scoped return", %{
+    opts: opts
+  } do
+    link_page = "/connections" |> secure_get() |> DashboardReadHTTP.call(opts)
+    assert link_page.status == 401
+    assert link_page.resp_body =~ "One-use browser sign-in link"
+    assert link_page.resp_body =~ "bin/harklight owner browser-sign-in"
+    refute link_page.resp_body =~ "One-time code"
+
+    opts = %{opts | backend: {Backend, :standalone_s1}}
+    connections = "/connections" |> secure_get() |> DashboardReadHTTP.call(opts)
+    assert connections.status == 303
+    assert Plug.Conn.get_resp_header(connections, "location") == ["/sign-in?return=connections"]
+
+    page = "/sign-in?return=connections" |> secure_get() |> DashboardReadHTTP.call(opts)
+    assert page.status == 200
+    assert page.resp_body =~ "One-time code"
+    assert page.resp_body =~ "Use a passkey"
+    assert page.resp_body =~ ~s(data-connections="true")
+
+    inbox = "/inbox" |> secure_get() |> DashboardReadHTTP.call(opts)
+    assert Plug.Conn.get_resp_header(inbox, "location") == ["/sign-in"]
+
+    for path <- ["/sign-in", "/sign-in?return=https://example.test"] do
+      page = path |> secure_get() |> DashboardReadHTTP.call(opts)
+      assert page.status == 200
+      assert page.resp_body =~ ~s(data-connections="false")
     end
   end
 

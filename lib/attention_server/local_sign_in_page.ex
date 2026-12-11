@@ -1,11 +1,39 @@
 defmodule AttentionServer.LocalSignInPage do
   @moduledoc false
 
-  alias AttentionServer.DashboardBrand
+  alias AttentionServer.{ConnectionsSignInPage, DashboardBrand}
 
-  def html(native_passkeys?, signed_out?) do
+  def html(native_passkeys?, signed_out?, connections?) do
     status = if signed_out?, do: "You are signed out.", else: ""
 
+    form = """
+    <form id="owner-code" data-connections="#{connections?}" action="/sign-in/code" method="post">
+      <label class="caption" for="code">One-time code <span id="last-used" hidden>Last used</span></label>
+      <input id="code" name="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="32" required>
+      <button class="primary" type="submit">Sign in</button>
+      <button type="button" id="use-passkey" data-native="#{native_passkeys?}">Use a passkey <span id="passkey-last-used" hidden>Last used</span></button>
+      <div class="preferences">
+        <label><input type="checkbox" id="remember-method"> Remember my sign-in preference on this device</label>
+        <button type="button" id="use-preference">Use my remembered preference</button>
+      </div>
+    </form>
+    <p id="sign-in-status" role="status">#{status}</p>
+    <noscript>Enable JavaScript to sign in.</noscript>
+    """
+
+    scripts = """
+    <script src="/sign-in/code.js" defer></script>
+    <script src="/sign-in/passkey.js" defer></script>
+    """
+
+    if connections? do
+      ConnectionsSignInPage.html(form, scripts)
+    else
+      default_html(form, scripts)
+    end
+  end
+
+  defp default_html(form, scripts) do
     """
     <!doctype html>
     <html lang="en">
@@ -31,21 +59,9 @@ defmodule AttentionServer.LocalSignInPage do
       <main>
         #{DashboardBrand.lockup(decorative: true)}
         <h1>Sign in to Harklight</h1>
-        <form id="owner-code" action="/sign-in/code" method="post">
-          <label for="code">One-time code <span id="last-used" hidden>Last used</span></label>
-          <input id="code" name="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="32" required>
-          <button type="submit">Sign in</button>
-          <button type="button" id="use-passkey" data-native="#{native_passkeys?}">Use a passkey <span id="passkey-last-used" hidden>Last used</span></button>
-          <div class="preferences">
-            <label><input type="checkbox" id="remember-method"> Remember my sign-in preference on this device</label>
-            <button type="button" id="use-preference">Use my remembered preference</button>
-          </div>
-        </form>
-        <p id="sign-in-status" role="status">#{status}</p>
-        <noscript>Enable JavaScript to sign in.</noscript>
+        #{form}
       </main>
-      <script src="/sign-in/code.js" defer></script>
-      <script src="/sign-in/passkey.js" defer></script>
+      #{scripts}
     </body>
     </html>
     """
@@ -91,7 +107,7 @@ defmodule AttentionServer.LocalSignInPage do
       } catch (_) {
         // The preference is optional in a profile with storage disabled.
       }
-      location.replace("/inbox");
+      location.replace(form.dataset.connections === "true" ? "/connections" : "/inbox");
     };
 
     passkey.addEventListener("harklight-passkey-complete", () => complete("passkey"));
