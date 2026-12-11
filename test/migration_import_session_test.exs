@@ -1396,7 +1396,6 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     end
 
     defp verify_imported_compact_answer(fixture, receipt) do
-      alias AttentionServer.ClientAPI.Errors
       alias AttentionServer.Repository.RecipientItems
       alias AttentionServer.Repository.Postgres.SeenAnswer
 
@@ -1425,35 +1424,20 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         {:ok, {actor, current, after_recent_expiry}}
       end)
 
-      assert {:error, :restore_compact_visibility} = Transaction.run([], fn _ ->
-        assert {:ok, {200, ^current, true}} =
-          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 1, key, after_recent_expiry)
-
-        assert {:ok, %{rows: [[encoded]]}} = Transaction.query(
-          "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2",
-          [person, item])
-        assert {:ok, %{visible: true} = attrs} = Attributes.decode(encoded)
-        assert {:ok, %{num_rows: 1}} = Transaction.query(
-          "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2",
-          [person, item, Attributes.encode(%{attrs | visible: false})])
-
-        assert {:ok, {202, ^fallback, true}} =
-          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 1, key, after_recent_expiry)
-        assert {:error, :idempotency_conflict} =
-          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 2, key, after_recent_expiry)
-        {:error, :restore_compact_visibility}
-      end)
-
       attempted_send = make_ref()
       observer = self()
-      compact_conn =
+      observe = fn conn ->
         Plug.Conn.register_before_send(conn, fn response ->
           send(observer, {attempted_send, response.status, Repo.in_transaction?()})
           response
         end)
+      end
 
-      assert %{status: 200, resp_body: json} = response =
-        Writes.replay_postgres_certificate_no_comment(compact_conn, :self_hosted, after_recent_expiry)
+      replay = fn conn ->
+        conn |> observe.() |> Writes.replay_postgres_certificate_no_comment(:self_hosted, after_recent_expiry)
+      end
+
+      assert %{status: 200, resp_body: json} = response = replay.(conn)
       assert_receive {^attempted_send, 200, false}, 0
       refute_receive {^attempted_send, _, _}, 0
       assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
@@ -1464,10 +1448,56 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       # rank can advance, while the answered item's content and terminal stay fixed.
       assert Map.take(projected, Map.keys(source_item)) == source_item
 
-      fallback_conn = Plug.Conn.put_resp_header(conn, "idempotent-replayed", "true")
-      assert %{status: 202, resp_body: json} = response = Errors.send_streamed_json(fallback_conn, 202, fallback)
-      assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
-      assert {:ok, ^fallback} = JSON.decode_line(json <> "\n")
+      update_visibility =
+        "UPDATE harklight.message_recipients SET attributes=$3 WHERE person_id=$1 AND item_id=$2"
+
+      # This target database is disposable. The staged entrypoint owns its
+      # transaction, so hide the fixture item before invoking it and restore
+      # the exact attributes even if an assertion fails.
+      assert {:ok, encoded} = Transaction.run([], fn _ ->
+        assert {:ok, {200, ^current, true}} =
+          SeenAnswer.lookup_retained_certificate_no_comment(actor, :self_hosted, item, 1, key, after_recent_expiry)
+
+        assert {:ok, %{rows: [[encoded]]}} = Transaction.query(
+          "SELECT attributes FROM harklight.message_recipients WHERE person_id=$1 AND item_id=$2",
+          [person, item])
+        assert {:ok, %{visible: true} = attrs} = Attributes.decode(encoded)
+        assert {:ok, %{num_rows: 1}} =
+          Transaction.query(update_visibility, [person, item, Attributes.encode(%{attrs | visible: false})])
+        {:ok, encoded}
+      end)
+
+      try do
+        hidden = original_answer_rows(person, key)
+        assert {:error, :not_found} =
+          Transaction.snapshot(fn -> RecipientItems.item(:postgres, actor, item) end)
+        assert %{status: 202, resp_body: json} = response =
+          fixture |> original_answer_request(item, key) |> replay.()
+        assert_receive {^attempted_send, 202, false}, 0
+        assert ["true"] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+        assert ["application/json; charset=utf-8"] = Plug.Conn.get_resp_header(response, "content-type")
+        assert json == JSON.encode!(fallback)
+
+        assert %{status: 409, resp_body: json} = response =
+          fixture |> original_answer_request(item, key, 2) |> replay.()
+        assert_receive {^attempted_send, 409, false}, 0
+        assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+        assert {:ok, %{"error" => "idempotency_conflict"}} = JSON.decode_line(json <> "\n")
+
+        assert %{status: 401, resp_body: json} = response =
+          fixture
+          |> original_answer_request(item, key)
+          |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: nil})
+          |> replay.()
+        assert_receive {^attempted_send, 401, false}, 0
+        assert [] = Plug.Conn.get_resp_header(response, "idempotent-replayed")
+        assert {:ok, %{"error" => "unauthorized"}} = JSON.decode_line(json <> "\n")
+        refute_receive {^attempted_send, _, _}, 0
+        assert original_answer_rows(person, key) == hidden
+      after
+        assert {:ok, %{num_rows: 1}} = Transaction.query(update_visibility, [person, item, encoded])
+      end
+
       assert original_answer_rows(person, key) == before
     end
 
