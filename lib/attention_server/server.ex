@@ -101,6 +101,7 @@ defmodule AttentionServer.Server do
         name: relay_name,
         store_path: store_path,
         push_enabled: false,
+        browser_push_fixture: Keyword.get(opts, :browser_push_fixture),
         deployment_mode: deployment_mode,
         hosted_agent_connect_origin: if(deployment_mode == :saas, do: public_origin),
         sign_in_s1: Keyword.get(opts, :sign_in_s1, false),

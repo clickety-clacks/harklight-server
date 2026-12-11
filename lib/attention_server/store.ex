@@ -59,6 +59,7 @@ defmodule AttentionServer.Store do
     :large_index,
     :auth_schema,
     mode: :snapshot,
+    browser_push_fixture: false,
     source_bindings: %{},
     upload_links: %{},
     authority_index: %{},
@@ -1302,7 +1303,8 @@ defmodule AttentionServer.Store do
         |> shared_chat_log(next, audit)
         |> shared_reminder_log(next, audit)
       derived = DerivedIndex.changes(old, next, touched)
-      transaction = KeyedTransaction.prepare(store, next, prepared, derived, log, audit)
+      transaction = KeyedTransaction.prepare(store, next, prepared, derived, log, audit,
+        AttentionServer.BrowserPush.Intents.prepare(store, next, touched))
       result = KeyedTransaction.commit(transaction)
 
       case result do
@@ -1333,6 +1335,7 @@ defmodule AttentionServer.Store do
               change_log_touched: rank_change_persons(store.change_log_touched, heads, audit)
           }
 
+          if store.browser_push_fixture, do: send(self(), :browser_push_dispatch)
           Persistence.committed(committed.engine)
           {:ok, committed}
 
@@ -2333,6 +2336,7 @@ defmodule AttentionServer.Store do
          projected_entries \\ []
        ) do
     generation = Map.take(store, [:db, :version, :progress_version])
+      |> Map.put(:browser_push, AttentionServer.BrowserPush.Intents.prepare_snapshot(store, next))
 
     # The change log's rows are found here, against the engine this process
     # already holds, and written in the snapshot's transaction.
@@ -2368,6 +2372,7 @@ defmodule AttentionServer.Store do
         AttentionServer.ChangeLog.notify(heads)
         AttentionServer.ChangeLog.notify(agent_heads)
         if log, do: AttentionServer.ChangeLog.notify_closing(log.closings)
+        if store.browser_push_fixture, do: send(self(), :browser_push_dispatch)
 
         {:ok,
          %{
@@ -2469,6 +2474,7 @@ defmodule AttentionServer.Store do
            ),
          {:ok, heads, agent_heads} <- KeyedTransaction.append_change_logs(db, log, version + 1),
          :ok <- KeyedTransaction.write_progress_dismissal_receipt(db, audit),
+         :ok <- AttentionServer.BrowserPush.Intents.write(db, Map.get(store, :browser_push, [])),
          :ok <- record_committed_migration(db, audit),
          :ok <- KeyedTransaction.write_auth_changes(db, audit),
          :ok <- Sqlite3.execute(db, "COMMIT") do

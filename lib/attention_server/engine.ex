@@ -5634,7 +5634,8 @@ defmodule AttentionServer.Engine do
   def alert_choice(%__MODULE__{} = engine, person),
     do: Map.get(engine.alert_choices, person, "important")
 
-  defp alerts?(engine, person, record) do
+  @doc false
+  def alerts?(engine, person, record) do
     # A revision can edit importance, but the push is about the accepted delivery.
     message = get_in(record, [:revisions, 1]) || record.message
 

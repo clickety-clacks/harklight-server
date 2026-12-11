@@ -33,6 +33,7 @@ defmodule AttentionServer.MixProject do
       {:ecto_sql, "~> 3.14.0"},
       {:postgrex, "~> 0.22.0"},
       {:mint, "~> 1.11.0"},
+      {:web_push, "0.1.0"},
       {:plug, "~> 1.20.0"},
       {:bandit, "~> 1.14.1"},
       {:wax_, "~> 0.7.0"}
