@@ -410,7 +410,7 @@ sys.exit(0)
         self.assertEqual(os.readlink(alias), "data")
         self.assertEqual((physical / "tls/key").read_text(), "original built-in material")
 
-    def test_dependency_publication_uses_its_own_filesystem(self):
+    def separate_dropin_filesystem(self):
         self.service = True
         mount = Path(tempfile.mkdtemp(prefix="hl-dropin-", dir="/dev/shm"))
         self.addCleanup(shutil.rmtree, mount)
@@ -419,6 +419,10 @@ sys.exit(0)
         for item in self.dropins.iterdir(): shutil.move(str(item), mount / item.name)
         self.dropins.rmdir()
         self.dropins.symlink_to(mount, target_is_directory=True)
+        return mount
+
+    def test_dependency_publication_uses_its_own_filesystem(self):
+        mount = self.separate_dropin_filesystem()
         self.backup()
         observed = self.base / "publication-devices"
         anchor = "    os.replace(pending, dest)"
@@ -481,6 +485,67 @@ sys.exit(0)
 
     def test_partial_dependency_owner_survives_repeated_recovery_interruption(self):
         self.preowner_recovery("postgres.conf", True)
+
+    def interrupted_cross_filesystem_preservation(self, partial):
+        mount = self.separate_dropin_filesystem()
+        self.backup()
+        anchor = "    os.replace(stage / '.owner.json.partial', owner)"
+        tool = self.fault_tool(anchor,
+            "    if dest.name == 'postgres.conf': raise SystemExit('stop before owner publication')\n" + anchor)
+        self.assertIn("stop before owner publication", self.migrate(tool).stderr)
+        journal = json.loads(self.journal.read_text())
+        stage = self.dropins / (".harklight-setup-" + journal["attempt_id"])
+        destination = self.root / "postgres/publication-dropin-pending"
+        temporary = destination.with_name(destination.name + ".copy")
+        self.assertNotEqual(stage.stat().st_dev, destination.parent.stat().st_dev)
+        def inventory(directory):
+            return {str(p.relative_to(directory)): ("directory",) if p.is_dir() else
+                    ("file", p.stat().st_mode & 0o777, p.read_bytes())
+                    for p in directory.rglob("*")}
+        original = inventory(stage)
+        self.assertEqual(set(original), {".owner.json.partial"})
+        if partial:
+            anchor = "        with copy_path.open('wb') as out:"
+            replacement = anchor + "\n            out.write((source / name).read_bytes()[:7]); out.flush(); os.fsync(out.fileno())\n            raise SystemExit('interrupt preservation copy')"
+        else:
+            anchor = "        temporary.mkdir(mode=0o700)"
+            replacement = anchor + "\n        raise SystemExit('interrupt preservation copy')"
+        tool = self.fault_tool(anchor, replacement)
+        self.assertIn("interrupt preservation copy", self.migrate(tool, resume=True).stderr)
+        self.assertEqual(inventory(stage), original)
+        self.assertFalse(destination.exists())
+        self.assertTrue(temporary.is_dir())
+        if partial:
+            self.assertEqual((temporary / ".owner.json.partial").read_bytes(), original[".owner.json.partial"][2][:7])
+        else:
+            self.assertEqual(inventory(temporary), {})
+        # An unrecognized copy entry is refused without removing the source.
+        unknown = temporary / "unrelated"
+        unknown.write_text("keep me")
+        self.assertIn("publication preservation differs", self.migrate(resume=True).stderr)
+        self.assertEqual(inventory(stage), original)
+        self.assertEqual(unknown.read_text(), "keep me")
+        unknown.unlink()
+        self.reaches_export(resume=True)
+        previous = self.root / ("postgres.previous-" + journal["attempt_id"])
+        preserved = previous / "publication-dropin-pending"
+        self.assertEqual(inventory(preserved), original)
+        self.assertFalse((previous / "publication-dropin-pending.copy").exists())
+        self.assertFalse(stage.exists())
+        receipt = json.loads((previous / "publication-dropin-pending.inventory.json").read_text())
+        self.assertEqual(receipt["phase"], "published")
+        self.assertEqual(set(receipt["inventory"]), set(original))
+        for name, entry in receipt["inventory"].items():
+            self.assertEqual(entry["sha256"], hashlib.sha256(original[name][2]).hexdigest())
+        self.reaches_export(resume=True)
+        self.assertEqual(inventory(preserved), original)
+        self.assertEqual(list(mount.glob(".harklight-setup-*")), [])
+
+    def test_cross_filesystem_preservation_directory_interruption_resumes(self):
+        self.interrupted_cross_filesystem_preservation(False)
+
+    def test_cross_filesystem_preservation_partial_copy_interruption_resumes(self):
+        self.interrupted_cross_filesystem_preservation(True)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

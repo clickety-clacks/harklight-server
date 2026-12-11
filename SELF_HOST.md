@@ -910,7 +910,9 @@ setup additions are allowed. A configured key that was absent from the backup ca
 export. Interrupted setup publication can resume from its owned temporary
 environment or private attempt staging directories on each destination filesystem,
 where short service files remain outside installed configuration. A pre-owner
-staging interruption remains resumable through repeated recreation attempts;
+staging interruption remains resumable through repeated recreation attempts.
+Cross-filesystem preservation copies to a destination-local temporary directory,
+verifies and publishes its recorded inventory, then removes the original stage;
 each recreated attempt has a separate preservation location under the same
 migration binding. Original service drop-ins are checked on disk as
 well as through the manager, and a supported persistent mask remains in place.

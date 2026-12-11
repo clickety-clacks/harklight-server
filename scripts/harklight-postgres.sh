@@ -528,6 +528,98 @@ setup_cleanup() {
   fi
 }
 
+preserve_setup_publication() {
+  python3 -I - "$setup_journal" "$1" "$2" <<'PY_PRESERVE'
+import hashlib, json, os, stat, sys
+from pathlib import Path
+setup = json.loads(Path(sys.argv[1]).read_text())
+source, destination = map(Path, sys.argv[2:])
+temporary = destination.with_name(destination.name + '.copy')
+record = destination.with_name(destination.name + '.inventory.json')
+identity = {k: setup[k] for k in ('operation_id', 'attempt_id', 'uid')}
+identity.update(source=str(source), destination=str(destination))
+
+def refuse():
+    raise SystemExit('publication preservation differs; retain source and destination for repair')
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+def files(path):
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != setup['uid'] or stat.S_IMODE(st.st_mode) & 0o077:
+        refuse()
+    result = {}
+    for entry in path.iterdir():
+        st = entry.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid'] or stat.S_IMODE(st.st_mode) & 0o077:
+            refuse()
+        data = entry.read_bytes()
+        result[entry.name] = dict(size=len(data), sha256=hashlib.sha256(data).hexdigest(), mode=stat.S_IMODE(st.st_mode))
+    return result
+
+def save(value):
+    pending = record.with_name(record.name + '.tmp')
+    data = json.dumps(value, sort_keys=True).encode()
+    if os.path.lexists(pending):
+        st = pending.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid']
+                or not data.startswith(pending.read_bytes())): refuse()
+    with pending.open('wb') as out:
+        out.write(data); out.flush(); os.fsync(out.fileno())
+    os.replace(pending, record); sync(record.parent)
+
+if not os.path.lexists(source) and not os.path.lexists(record):
+    if os.path.lexists(destination) or os.path.lexists(temporary): refuse()
+    sys.exit(0)
+if os.path.lexists(record):
+    if record.is_symlink(): refuse()
+    receipt = json.loads(record.read_text())
+    if any(receipt.get(k) != v for k, v in identity.items()): refuse()
+else:
+    if os.path.lexists(destination) or os.path.lexists(temporary): refuse()
+    receipt = dict(identity, phase='copying', inventory=files(source))
+    save(receipt)
+expected = receipt['inventory']
+if receipt['phase'] not in ('copying', 'published'): refuse()
+remaining = files(source) if os.path.lexists(source) else {}
+if receipt['phase'] == 'copying':
+    if not os.path.lexists(source) or remaining != expected: refuse()
+elif any(expected.get(k) != v for k, v in remaining.items()):
+    refuse()
+if not os.path.lexists(destination):
+    if receipt['phase'] != 'copying': refuse()
+    if not os.path.lexists(temporary):
+        temporary.mkdir(mode=0o700)
+        sync(temporary.parent)
+    copied = files(temporary)
+    if not copied.keys() <= expected.keys(): refuse()
+    for name in copied:
+        if not (source / name).read_bytes().startswith((temporary / name).read_bytes()): refuse()
+    for name, metadata in expected.items():
+        copy_path = temporary / name
+        with copy_path.open('wb') as out:
+            out.write((source / name).read_bytes()); out.flush(); os.fsync(out.fileno())
+        os.chmod(copy_path, metadata['mode'])
+    if files(temporary) != expected: refuse()
+    sync(temporary)
+    os.replace(temporary, destination)
+    sync(destination.parent)
+if files(destination) != expected or os.path.lexists(temporary): refuse()
+# A durable verified-copy receipt makes source-removal interruptions resumable.
+receipt['phase'] = 'published'
+save(receipt)
+if os.path.lexists(source):
+    remaining = files(source)
+    if any(expected.get(k) != v for k, v in remaining.items()): refuse()
+    for name in sorted(remaining, key=lambda n: n == '.owner.json'):
+        (source / name).unlink()
+    source.rmdir(); sync(source.parent)
+PY_PRESERVE
+}
+
 resume_local_setup() {
   [[ "$resume_dir" == "$setup_journal" ]] || fail "setup resume must name this install's $setup_journal"
   find_pg_bin
@@ -710,9 +802,9 @@ SQL_OBJECTS
     rm -f -- "$unit_dir/$UNIT.partial" "$unit_dir/$SERVER_UNIT.d/postgres.conf.partial"
     systemctl_user daemon-reload
     local publication_stage="$unit_dir/.harklight-setup-$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("attempt_id", v["operation_id"]))' "$setup_journal")"
-    if [[ -d "$publication_stage" ]]; then mv -- "$publication_stage" "$pgroot/publication-pending"; fi
+    preserve_setup_publication "$publication_stage" "$pgroot/publication-pending"
     publication_stage="$unit_dir/$SERVER_UNIT.d/${publication_stage##*/}"
-    if [[ -d "$publication_stage" ]]; then mv -- "$publication_stage" "$pgroot/publication-dropin-pending"; fi
+    preserve_setup_publication "$publication_stage" "$pgroot/publication-dropin-pending"
   fi
   if [[ -e "$pgroot" ]]; then
     [[ ! -e "$preserved" ]] || fail "preserved cluster already exists; keep both for repair"
