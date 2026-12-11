@@ -1,3 +1,21 @@
+# Harklight Server v0.2.56
+
+- Progress revisions can carry a reason they are blocked (#766). The Server
+  advertises `features.progress_blocked`, retains the reason in the revision
+  and delivers it through the existing item and Agent feeds. A new revision
+  that omits the reason resumes ordinary Progress. Next-update deadlines keep
+  their existing behavior.
+- The Agent and Hosted MCP guidance describe how to retry a Progress write
+  when its outcome is uncertain.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package still
+bundles Web 0.2.28. Isolated blocked Progress feature checks paired Server
+source `88e010d2`, stamped 0.2.55, with a Web 0.2.31 candidate and an Agent
+0.2.26 candidate. Exact v0.2.56 package and App compatibility remain to be
+verified. Existing clients may ignore the optional reason, and explicit
+blocked writes require the advertised Server capability.
+
 # Harklight Server v0.2.55
 
 - PostgreSQL setup preserves failed attempts and verifies ownership on resume
