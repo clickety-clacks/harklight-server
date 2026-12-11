@@ -1767,7 +1767,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
     test "planned Progress edits preserve the reported update and survive ordinary replacements", ctx do
       t0 = @progress_t0
       at_clock(ctx, t0)
-      due = t0 + @day
+      due = t0 + 3_600_000
 
       ordinary = %{
         "percent" => 40,
@@ -1788,12 +1788,15 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"message" => %{"progress" => %{"plan" => %{"steps" => ^steps}}}} =
                sent_message(ctx, id)
 
+      sweep_at(ctx, due)
+      assert [%{"reminder" => 1, "moot" => false}] = reminders(ctx, id)
+
       edit = fn revision, fields ->
         progress_write(
           ctx,
           "PUT",
           "/v2/agent/messages/#{id}",
-          %{"progress_plan" => fields, "next_update_due_at_ms" => due},
+          %{"progress_plan" => fields},
           [{"if-match", Integer.to_string(revision)}]
         )
       end
@@ -1803,21 +1806,26 @@ defmodule AttentionServer.ClientAPIListenerTest do
       expected = Map.put(ordinary, "plan", plan)
 
       for surface <- [:device, :browser] do
-        assert %{"message" => %{"progress" => ^expected}, "next_update_due_at_ms" => ^due} =
+        assert %{"message" => %{"progress" => ^expected}, "next_update_due_at_ms" => ^due,
+                 "progress_updated_at_ms" => ^t0} =
                  person_item(ctx, surface, id)
       end
 
+      assert [%{"reminder" => 1, "moot" => false}] = reminders(ctx, id)
+      assert next_reminder(ctx) == due + @day
       assert %{status: 200} = edit.(2, %{"steps" => ["Import", "Verify", "Ship"]})
-      assert %{status: 200} = revise_progress(ctx, id, 3, message)
-      assert %{"message" => %{"progress" => %{"plan" => %{
-                "steps" => ["Import", "Verify", "Ship"], "current_step" => "Import"}}}} =
-               sent_message(ctx, id)
+      advanced = Map.delete(ordinary, "blocked")
+      assert %{status: 200} = revise_progress(ctx, id, 3, %{message | "progress" => advanced})
+      sent = sent_message(ctx, id)
+      assert sent["message"]["progress"] ==
+               Map.put(advanced, "plan", %{"steps" => ["Import", "Verify", "Ship"], "current_step" => "Import"})
+      assert [%{"reminder" => 1, "moot" => true}] = reminders(ctx, id)
 
       assert %{status: 200} = edit.(4, %{"steps" => nil})
       assert %{"message" => %{"progress" => %{"plan" => %{"current_step" => "Import"}}}} =
                person_item(ctx, :browser, id)
       assert %{status: 200} = edit.(5, %{"current_step" => nil})
-      assert %{"message" => %{"progress" => ^ordinary}} = sent_message(ctx, id)
+      assert %{"message" => %{"progress" => ^advanced}} = sent_message(ctx, id)
 
       assert %{status: 200} =
                previous = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/2")

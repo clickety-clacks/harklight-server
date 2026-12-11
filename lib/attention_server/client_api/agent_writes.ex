@@ -1339,9 +1339,13 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp correlation(_state, _key, _record, _body), do: {:ok, %{}, nil}
 
-  # With the progress_seen flag on, every agent send and revision sets the
+  # With the progress_seen flag on, ordinary agent sends and revisions set the
   # Progress due time afresh: given, or defaulted by the engine. It travels as
   # an atom-keyed frame extra, outside the wire frame and its receipts.
+  defp progress_due(_state, %{"progress_plan" => _} = body)
+       when not is_map_key(body, "message") and not is_map_key(body, "next_update_due_at_ms"),
+       do: {:ok, :keep}
+
   defp progress_due(%{progress_seen: true}, %{"next_update_due_at_ms" => due}) do
     if is_integer(due) and due >= 0,
       do: {:ok, due},

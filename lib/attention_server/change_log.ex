@@ -285,7 +285,7 @@ defmodule AttentionServer.ChangeLog do
 
   # Item-associated sender advisories and the Progress reminder cycle are
   # absent from the person projection.
-  @agent_only ["item_advisories", "progress_reminder_cycle"]
+  @agent_only ["item_advisories", "progress_reminder_cycle", "progress_reminder_start_revision"]
 
   defp person_message_changed?(old, next, key) do
     Map.drop(Map.get(old.messages, key, %{}), @agent_only) !=
