@@ -150,6 +150,14 @@ defmodule AttentionServer.Server do
       relay_opts =
         maybe_add_join_configuration(relay_opts, opts, cacertfile)
 
+      standalone_agent_connect =
+        if deployment_mode == :self_hosted and is_binary(public_origin) and
+             is_list(dashboard_opts) and Keyword.has_key?(relay_opts, :join_configuration) do
+          %{origin: public_origin, owner_person: Keyword.fetch!(dashboard_opts, :owner_person)}
+        end
+
+      relay_opts = Keyword.put(relay_opts, :standalone_agent_connect, standalone_agent_connect)
+
       dashboard_opts =
         if dashboard_opts do
           dashboard_opts
@@ -159,6 +167,7 @@ defmodule AttentionServer.Server do
             if(deployment_mode == :saas and apns_opts != nil, do: dispatcher_name)
           )
           |> Keyword.put(:public_origin, public_origin)
+          |> Keyword.put(:standalone_agent_connect, is_map(standalone_agent_connect))
           |> Keyword.put(:hosted_addresses, hosted_addresses)
           |> Keyword.put(:invitations_configured, Keyword.has_key?(relay_opts, :join_configuration))
           |> Keyword.put(

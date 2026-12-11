@@ -57,6 +57,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       skill_path: skill_path,
       expected_origin: Keyword.get(opts, :expected_origin),
       hosted: hosted,
+      standalone_agent_connect: Keyword.get(opts, :standalone_agent_connect, false),
       invitations_configured: Keyword.get(opts, :invitations_configured, false),
       hosted_addresses:
         if(hosted, do: hosted_addresses(Keyword.get(opts, :hosted_addresses)), else: %{}),
@@ -268,6 +269,27 @@ defmodule AttentionServer.DashboardReadHTTP do
     |> send_resp(303, "")
   end
 
+  defp no_session(
+         %{method: "GET", path_info: ["connections", "agent-connect", ref]} = conn,
+         %{standalone_agent_connect: true} = opts
+       ) do
+    if DeviceProof.secret?(ref) do
+      path = standalone_approval_path(ref)
+      methods = sign_in_methods(opts)
+
+      {status, page} =
+        if "owner_code" in methods do
+          {200, LocalSignInPage.html("passkey" in methods, false, true, path)}
+        else
+          {401, ConnectionsSignInPage.link_html(self_hosted_sign_in_help_copy(), path)}
+        end
+
+      conn |> connections_sign_in_csp() |> put_resp_content_type("text/html", "utf-8") |> send_resp(status, page)
+    else
+      send_resp(conn, 404, "Not found")
+    end
+  end
+
   defp no_session(conn, %{hosted: false} = opts) do
     cond do
       conn.method == "GET" and conn.request_path == "/connections" ->
@@ -476,6 +498,28 @@ defmodule AttentionServer.DashboardReadHTTP do
       end
 
     conn |> put_resp_header("location", location) |> send_resp(303, "")
+  end
+
+  defp route(
+         %{method: "GET", path_info: ["connections", "agent-connect", ref]} = conn,
+         %{standalone_agent_connect: true} = opts,
+         principal
+       ) do
+    standalone_agent_consent(conn, opts, principal, ref, :inspect)
+  end
+
+  defp route(
+         %{method: "POST", path_info: ["connections", "agent-connect", ref]} = conn,
+         %{standalone_agent_connect: true} = opts,
+         principal
+       ) do
+    case form(conn, opts, ["confirm"]) do
+      {:ok, %{"confirm" => "connect"}, conn} ->
+        standalone_agent_consent(conn, opts, principal, ref, :approve)
+
+      {_, _, conn} ->
+        send_resp(conn, 403, "Connect request refused")
+    end
   end
 
   defp route(%{method: "GET", request_path: "/connections"} = conn, opts, principal) do
@@ -1368,6 +1412,62 @@ defmodule AttentionServer.DashboardReadHTTP do
       _ ->
         false
     end
+  end
+
+  defp standalone_approval_path(ref), do: "/connections/agent-connect/" <> ref
+
+  defp standalone_agent_consent(conn, opts, principal, ref, operation) do
+    result =
+      if DeviceProof.secret?(ref),
+        do: backend_call(opts.backend, :standalone_agent_connect, {operation, ref, principal}),
+        else: {:error, :not_found}
+
+    case result do
+      {:ok, %{"state" => "approved"}} when operation == :approve ->
+        conn |> put_resp_header("location", standalone_approval_path(ref)) |> send_resp(303, "")
+
+      {:ok, %{"state" => "pending", "label" => label}} when operation == :inspect ->
+        name = Plug.HTML.html_escape(label)
+        account = Plug.HTML.html_escape(display_name(principal))
+        server = Plug.HTML.html_escape(opts.expected_origin)
+        path = standalone_approval_path(ref)
+
+        content = """
+        <p>Connect <strong>#{name}</strong> to this Harklight account?</p>
+        <dl><dt>Server</dt><dd>#{server}</dd><dt>Account</dt><dd>#{account}</dd></dl>
+        <form method="post" action="#{path}">
+          <input type="hidden" name="confirm" value="connect">
+          <button type="submit" class="primary">Connect</button>
+        </form>
+        """
+
+        standalone_agent_page(conn, content)
+
+      {:ok, %{"state" => "approved"}} ->
+        standalone_agent_page(conn, ~s(<p>Agent connected.</p><p><a href="/connections">View Connections</a></p>))
+
+      {:ok, %{"state" => _}} ->
+        send_resp(conn, 409, "This connection request has ended")
+
+      {:error, :unauthorized} ->
+        send_resp(conn, 403, "Owner approval required")
+
+      {:error, :not_found} ->
+        send_resp(conn, 404, "Connection request not found")
+
+      {:error, :conflict} ->
+        send_resp(conn, 409, "Connection request unavailable")
+
+      _ ->
+        send_resp(conn, 503, "Connection request unavailable")
+    end
+  end
+
+  defp standalone_agent_page(conn, content) do
+    conn
+    |> connections_sign_in_csp()
+    |> put_resp_content_type("text/html", "utf-8")
+    |> send_resp(200, ConnectionsSignInPage.html(content, "", "Connect an agent"))
   end
 
   defp sign_in_get(conn, %{hosted: true, hosted_addresses: %{sign_in: url}, backend: {module, _}} = opts)

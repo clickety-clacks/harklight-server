@@ -13,12 +13,17 @@ defmodule AttentionServer.HostedAgentConnect do
   # Match the enrollment listener's JSON request size.
   @max_body 32 * 1024
 
-  def public_request(conn, relay, operation) do
+  def public_request(conn, relay, operation, mode \\ true) do
     conn = put_resp_header(conn, "cache-control", "no-store")
 
     case public_body(conn) do
       {:ok, request, conn} ->
-        case Relay.hosted_agent_connect(relay, operation, request) do
+        result =
+          if mode == :standalone,
+            do: Relay.standalone_agent_connect(relay, operation, request),
+            else: Relay.hosted_agent_connect(relay, operation, request)
+
+        case result do
           {:ok, response} -> Errors.send_json(conn, 200, response)
           {:error, error} -> Errors.send_error(conn, to_string(error))
         end
@@ -47,7 +52,7 @@ defmodule AttentionServer.HostedAgentConnect do
   @doc false
   def execute(
         engine,
-        %{origin: origin, native: native},
+        %{native: native} = configuration,
         :start,
         %{
           "request_id" => request_id,
@@ -64,15 +69,15 @@ defmodule AttentionServer.HostedAgentConnect do
       intent = :crypto.hash(:sha256, :erlang.term_to_binary({cert, label, secret_hash}))
 
       case find_attempt(engine, "request_id", request_id) do
-        {_, %{agent_connect: %{"intent" => ^intent} = attempt}} ->
-          {:ok, engine, started(attempt)}
+        {_, %{agent_connect: %{"intent" => ^intent} = attempt} = item} ->
+          with :ok <- attempt_scope(item, configuration), do: {:ok, engine, started(attempt)}
 
         {_, _} ->
           {:error, :conflict}
 
         nil ->
           if is_map(native),
-            do: create_attempt(engine, origin, request_id, intent, cert, label, secret_hash),
+            do: create_attempt(engine, configuration, request_id, intent, cert, label, secret_hash),
             else: {:error, :storage_unavailable}
       end
     else
@@ -82,13 +87,14 @@ defmodule AttentionServer.HostedAgentConnect do
 
   def execute(
         engine,
-        %{native: native},
+        %{native: native} = configuration,
         operation,
         %{"attempt_id" => id, "status_secret" => secret} = request,
         _now
       )
       when operation in [:status, :cancel] and map_size(request) == 2 and is_binary(id) do
     with {code, %{} = item} <- find_attempt(engine, "attempt_id", id) || {:error, :not_found},
+         :ok <- attempt_scope(item, configuration),
          :ok <- verify_proof(item.secret_hash, secret) do
       private_result(engine, native, operation, code, item)
     end
@@ -96,16 +102,17 @@ defmodule AttentionServer.HostedAgentConnect do
 
   def execute(
         engine,
-        _origin,
+        configuration,
         operation,
         %{"browser_attempt_ref" => ref, "person_id" => person} = request,
         now
       )
-      when operation in [:inspect, :approve, :decline] and map_size(request) == 2 and
-             is_binary(ref) and is_binary(person) do
+      when operation in [:inspect, :approve, :decline] and
+             is_binary(ref) and is_binary(person) and
+             (map_size(request) == 2 or (is_map_key(configuration, :owner_person) and map_size(request) == 3)) do
     with {code, %{} = item} <- find_attempt(engine, "browser_ref", ref) || {:error, :not_found},
-         owner when is_binary(owner) <-
-           Engine.hosted_owner_key(engine, person) || {:error, :unauthorized},
+         :ok <- attempt_scope(item, configuration),
+         {:ok, owner} <- browser_owner(engine, configuration, request, person),
          {:ok, _revision} <- Engine.owner_revision(engine, person, owner),
          :ok <- eligible(engine, person, item) do
       browser_result(engine, operation, code, item, person, owner, now)
@@ -133,7 +140,7 @@ defmodule AttentionServer.HostedAgentConnect do
 
   def valid_metadata?(_), do: false
 
-  defp create_attempt(engine, origin, request_id, intent, certificate, label, secret_hash) do
+  defp create_attempt(engine, configuration, request_id, intent, certificate, label, secret_hash) do
     code = :crypto.strong_rand_bytes(7) |> Base.encode32(padding: false) |> binary_part(0, 10)
 
     case Engine.pending_enroll(engine, certificate, label, code, secret_hash, "agent") do
@@ -145,10 +152,13 @@ defmodule AttentionServer.HostedAgentConnect do
           "intent" => intent,
           "attempt_id" => random_ref(),
           "browser_ref" => ref,
-          "approval_url" => origin <> "/account/agents/connect/" <> ref
+          "approval_url" => configuration.origin <> approval_path(configuration) <> ref
         }
 
-        item = Map.put(next.pending_enrollments[code], :agent_connect, attempt)
+        item =
+          next.pending_enrollments[code]
+          |> Map.put(:agent_connect, attempt)
+          |> Map.put(:person, Map.get(configuration, :owner_person))
         {:ok, Engine.put_row(next, :pending_enrollments, code, item), started(attempt)}
 
       {:error, error} when error in [:key_pending, :key_in_use, :collision] ->
@@ -158,6 +168,42 @@ defmodule AttentionServer.HostedAgentConnect do
         {:error, :invalid_field}
     end
   end
+
+  defp approval_path(%{owner_person: _}), do: "/connections/agent-connect/"
+  defp approval_path(_), do: "/account/agents/connect/"
+
+  defp attempt_scope(item, %{owner_person: person, origin: origin} = configuration) do
+    if item.person == person and
+         String.starts_with?(item.agent_connect["approval_url"], origin <> approval_path(configuration)),
+      do: :ok,
+      else: {:error, :not_found}
+  end
+
+  defp attempt_scope(item, configuration) do
+    case URI.parse(item.agent_connect["approval_url"]).path do
+      path when is_binary(path) ->
+        if String.starts_with?(path, approval_path(configuration)), do: :ok, else: {:error, :not_found}
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  defp browser_owner(_engine, %{owner_person: person}, %{"owner_key" => key} = request, person)
+       when map_size(request) == 3 and is_binary(key),
+       do: {:ok, key}
+
+  defp browser_owner(_engine, %{owner_person: _}, _request, _person),
+    do: {:error, :unauthorized}
+
+  defp browser_owner(engine, _configuration, request, person) when map_size(request) == 2 do
+    case Engine.hosted_owner_key(engine, person) do
+      key when is_binary(key) -> {:ok, key}
+      _ -> {:error, :unauthorized}
+    end
+  end
+
+  defp browser_owner(_engine, _configuration, _request, _person), do: {:error, :invalid_field}
 
   defp started(attempt) do
     %{

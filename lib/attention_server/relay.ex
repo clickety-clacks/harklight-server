@@ -222,6 +222,9 @@ defmodule AttentionServer.Relay do
   def hosted_agent_connect(server, operation, request),
     do: GenServer.call(server, {:hosted_agent_connect, operation, request}, :infinity)
 
+  def standalone_agent_connect(server, operation, request),
+    do: GenServer.call(server, {:standalone_agent_connect, operation, request}, :infinity)
+
   def pending_enroll(server, certificate_der, label, kind \\ nil),
     do: GenServer.call(server, {:pending_enroll, certificate_der, label, kind}, :infinity)
 
@@ -653,6 +656,7 @@ defmodule AttentionServer.Relay do
               join_configuration: Keyword.get(opts, :join_configuration),
               dashboard_origin: Keyword.get(opts, :dashboard_origin),
               hosted_agent_connect_origin: Keyword.get(opts, :hosted_agent_connect_origin),
+              standalone_agent_connect: Keyword.get(opts, :standalone_agent_connect),
               hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
               hosted_phone_links: %{},
               native_passkeys: Keyword.get(opts, :native_passkeys, false),
@@ -1062,6 +1066,38 @@ defmodule AttentionServer.Relay do
     :public_key.pkix_test_root_cert(String.to_charlist(@hosted_test_device),
       key: {:namedCurve, :secp256r1}
     )
+  end
+
+  defp execute_agent_connect(state, configuration, operation, request, actor) do
+    engine = state.store.engine
+
+    case AttentionServer.HostedAgentConnect.execute(engine, configuration, operation, request, state.clock.()) do
+      {:ok, ^engine, response} ->
+        {:reply, {:ok, response}, state}
+
+      {:ok, next, response} ->
+        person = request["person_id"] || "unassigned"
+
+        case commit(state.store, next, %{
+               person: person,
+               actor: actor,
+               action: "agent_connect_" <> to_string(operation)
+             }) do
+          {:ok, store} ->
+            next = %{state | store: store}
+
+            next =
+              if operation == :approve, do: ensure_priority_view_if_missing(next, person), else: next
+
+            {:reply, {:ok, response}, next}
+
+          _ ->
+            {:reply, {:error, :storage_unavailable}, state}
+        end
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
   end
 
   defp guided_pending(_, _, _, _, _, _, _, 0), do: {:error, :refused}
@@ -2113,40 +2149,23 @@ defmodule AttentionServer.Relay do
          _from,
          %{deployment_mode: :saas, hosted_agent_connect_origin: "https://" <> _ = origin} = state
        ) do
-    engine = state.store.engine
-
     configuration = %{origin: origin, native: state.join_configuration}
+    execute_agent_connect(state, configuration, operation, request, "hosted_agent_connect")
+  end
 
-    case AttentionServer.HostedAgentConnect.execute(engine, configuration, operation, request, state.clock.()) do
-      {:ok, ^engine, response} ->
-        {:reply, {:ok, response}, state}
-
-      {:ok, next, response} ->
-        person = request["person_id"] || "unassigned"
-
-        case commit(state.store, next, %{
-               person: person,
-               actor: "hosted_agent_connect",
-               action: "agent_connect_" <> to_string(operation)
-             }) do
-          {:ok, store} ->
-            next = %{state | store: store}
-
-            next =
-              if operation == :approve, do: ensure_priority_view_if_missing(next, person), else: next
-
-            {:reply, {:ok, response}, next}
-
-          _ ->
-            {:reply, {:error, :storage_unavailable}, state}
-        end
-
-      {:error, _} = error ->
-        {:reply, error, state}
-    end
+  defp dispatch_call(
+         {:standalone_agent_connect, operation, request},
+         _from,
+         %{deployment_mode: :self_hosted, standalone_agent_connect: %{} = configuration} = state
+       ) do
+    configuration = Map.put(configuration, :native, state.join_configuration)
+    execute_agent_connect(state, configuration, operation, request, "standalone_agent_connect")
   end
 
   defp dispatch_call({:hosted_agent_connect, _, _}, _from, state),
+    do: {:reply, {:error, :not_found}, state}
+
+  defp dispatch_call({:standalone_agent_connect, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
 
   defp dispatch_call({:pending_cancel, secret, code, key, deadline}, _from, state) do

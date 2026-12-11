@@ -233,6 +233,143 @@ defmodule AttentionServer.HostedAgentConnectTest do
     assert {200, ^started_two} = public(server, ctx, "POST", @public <> "start", two)
   end
 
+  for s1? <- [false, true] do
+    @standalone_s1 s1?
+    test "standalone agent consent on the exact dashboard with S1 #{s1?}", ctx do
+      {server, port, origin, person, owner_key, other, other_key} =
+        start_standalone(ctx, @standalone_s1)
+
+      relay = Server.relay(server)
+      label = "Private <agent> & name"
+      {request, secret} = start_request(ctx, "a1", label)
+      assert {200, %{"approval_url" => url, "attempt_id" => id} = started} =
+               public(server, ctx, "POST", @public <> "start", request)
+
+      assert String.starts_with?(url, origin <> "/connections/agent-connect/")
+      assert {200, ^started} = public(server, ctx, "POST", @public <> "start", request)
+      path = URI.parse(url).path
+      proof = %{"attempt_id" => id, "status_secret" => secret}
+      assert {200, %{"state" => "pending"}} = public(server, ctx, "POST", @public <> "status", proof)
+
+      sign_in = dashboard_http(ctx, port, "GET", path)
+      assert sign_in.status == if(@standalone_s1, do: 200, else: 401)
+      assert sign_in.body =~ ~s(data-return-path="#{path}")
+      refute sign_in.body =~ "Private &lt;agent&gt;"
+      assert dashboard_http(ctx, port, "POST", path, connect_form(origin), "confirm=connect").status == 401
+
+      first = local_owner_cookie(ctx, port, origin, relay, person, owner_key, @standalone_s1)
+      second = local_owner_cookie(ctx, port, origin, relay, person, owner_key, @standalone_s1)
+      wrong = local_owner_cookie(ctx, port, origin, relay, other, other_key, @standalone_s1)
+      refute first == second
+      assert dashboard_http(ctx, port, "GET", path, [wrong]).status == 403
+      assert dashboard_http(ctx, port, "POST", path, [wrong | connect_form(origin)], "confirm=connect").status == 403
+
+      for cookie <- [first, second] do
+        page = dashboard_http(ctx, port, "GET", path, [cookie])
+        assert page.status == 200
+        assert page.body =~ "Private &lt;agent&gt; &amp; name"
+        assert page.body =~ origin
+        assert page.body =~ ~s(action="#{path}")
+      end
+
+      assert dashboard_http(ctx, port, "POST", path, [second | connect_form("https://wrong.example.test")], "confirm=connect").status == 403
+      assert {200, %{"state" => "pending"}} = public(server, ctx, "POST", @public <> "status", proof)
+      assert dashboard_http(ctx, port, "POST", path, [first | connect_form(origin)], "confirm=connect").status == 303
+      assert {200, %{"state" => "approved", "person_id" => ^person, "device_id" => id1,
+                     "device_url" => device_url, "server_name" => "relay.test",
+                     "ca_sha256" => pin, "ca_pem" => ca, "request_generation" => 1}} =
+               public(server, ctx, "POST", @public <> "status", proof)
+      assert device_url == "https://relay.test:#{Server.port(server)}"
+      [{:Certificate, ca_der, :not_encrypted}] = :public_key.pem_decode(ca)
+      assert pin == Base.encode16(:crypto.hash(:sha256, ca_der), case: :lower)
+      assert {200, %{"principal" => %{"person_id" => ^person, "device_id" => ^id1}}} =
+               device_me(server, ctx, "a1")
+
+      {other_request, other_secret} = start_request(ctx, "a2", "Independent connection")
+      assert {200, %{"approval_url" => other_url, "attempt_id" => other_id}} =
+               public(server, ctx, "POST", @public <> "start", other_request)
+      assert dashboard_http(ctx, port, "POST", URI.parse(other_url).path, [second | connect_form(origin)], "confirm=connect").status == 303
+      assert dashboard_http(ctx, port, "POST", "/devices/remove/#{id1}", [first | connect_form(origin)], "confirm=remove").status == 303
+      assert {404, %{"error" => "not_found"}} = public(server, ctx, "POST", @public <> "status", proof)
+      assert dashboard_http(ctx, port, "GET", path, [second]).status == 404
+      assert {200, %{"state" => "approved"}} =
+               public(server, ctx, "POST", @public <> "status", %{"attempt_id" => other_id, "status_secret" => other_secret})
+      assert {200, %{"principal" => %{"person_id" => ^person}}} = device_me(server, ctx, "a2")
+    end
+  end
+
+  defp start_standalone(ctx, s1?) do
+    path = Path.join(ctx.dir, "state.sqlite3")
+    {:ok, seed} = Relay.start_link(store_path: path)
+    owner_cert = TLSFixtures.certificate_der!(ctx.certs, "b1")
+    other_cert = TLSFixtures.certificate_der!(ctx.certs, "unknown")
+    assert {:ok, person} = Relay.operator_bootstrap(seed, owner_cert)
+    assert {:ok, other} = Relay.operator_bootstrap(seed, other_cert)
+    assert {:ok, owner_key} = DeviceIdentity.from_certificate(owner_cert)
+    assert {:ok, other_key} = DeviceIdentity.from_certificate(other_cert)
+    assert :ok = GenServer.stop(seed)
+
+    [port, device_port, enroll_port] = available_ports()
+    origin = "https://relay.test:#{port}"
+    {:ok, server} =
+      Server.start_link(
+        store_path: path,
+        certfile: Path.join(ctx.certs, "server.pem"),
+        keyfile: Path.join(ctx.certs, "server.key"),
+        cacertfile: Path.join(ctx.certs, "ca.pem"),
+        public_base_url: origin,
+        join_name: "relay.test",
+        port: device_port,
+        enroll_port: enroll_port,
+        sign_in_s1: s1?,
+        dashboard: [port: port, owner_person: person, ip: {127, 0, 0, 1}, skill_path: Path.join(ctx.dir, "SKILL.md")],
+        relay_name: :"local_connect_#{System.unique_integer([:positive])}"
+      )
+
+    Process.unlink(server)
+    on_exit(fn -> if Process.alive?(server), do: Supervisor.stop(server) end)
+    {server, port, origin, person, owner_key, other, other_key}
+  end
+
+  defp available_ports do
+    sockets = for _ <- 1..3 do
+      {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      socket
+    end
+
+    Enum.map(sockets, fn socket ->
+      {:ok, {_, port}} = :inet.sockname(socket)
+      :ok = :gen_tcp.close(socket)
+      port
+    end)
+  end
+
+  defp local_owner_cookie(ctx, port, origin, relay, person, key, s1?) do
+    result =
+      if s1? do
+        assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(relay, person, key)
+        dashboard_http(ctx, port, "POST", "/sign-in/code", [{"origin", origin}, {"content-type", "application/json"}], JSON.encode!(%{"code" => code}))
+      else
+        assert {:ok, %{"sign_in_url" => url}} = Relay.owner_browser_sign_in_create(relay, person, key)
+        dashboard_http(ctx, port, "POST", "/sign-in", [{"origin", origin}, {"content-type", "text/plain"}], URI.parse(url).fragment)
+      end
+
+    assert result.status == if(s1?, do: 200, else: 204)
+    {_, cookie} = List.keyfind(result.headers, "set-cookie", 0)
+    {"cookie", hd(String.split(cookie, ";"))}
+  end
+
+  defp connect_form(origin),
+    do: [{"origin", origin}, {"content-type", "application/x-www-form-urlencoded"}]
+
+  defp dashboard_http(ctx, port, method, path, headers \\ [], body \\ nil) do
+    conn = ClientAPIFeedClient.connect(port, ctx.certs, nil)
+    {:ok, conn, ref} = Mint.HTTP.request(conn, method, path, headers, body)
+    {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+    Mint.HTTP.close(conn)
+    response
+  end
+
   defp assert_revoked(server, ctx, browser, proof, key) do
     for operation <- ["inspect", "approve", "approve"] do
       assert {404, %{"error" => "not_found"}} =

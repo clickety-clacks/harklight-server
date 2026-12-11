@@ -33,6 +33,19 @@ defmodule AttentionServer.DashboardBackend do
 
   def local_methods(%__MODULE__{relay: relay}, _context), do: Relay.native_sign_in_methods(relay)
 
+  def standalone_agent_connect(
+        %__MODULE__{relay: relay},
+        {operation, ref, %{person_id: person, owner_key: key}}
+      ) do
+    Relay.standalone_agent_connect(relay, operation, %{
+      "browser_attempt_ref" => ref,
+      "person_id" => person,
+      "owner_key" => key
+    })
+  end
+
+  def standalone_agent_connect(%__MODULE__{}, _), do: {:error, :unauthorized}
+
   def issue_owner_code(%__MODULE__{relay: relay}, %{person_id: person, owner_key: key}),
     do: Relay.owner_sign_in_code(relay, person, key)
 

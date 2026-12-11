@@ -350,6 +350,21 @@ select a separate browser-trusted TLS certificate; otherwise the server's
 existing certificate and key are used. Opening the page does not grant sender
 or device authority.
 
+### Agent browser Connect on a standalone Server
+
+To allow browser Connect, configure the dashboard and set
+`ATTENTION_SERVER_PUBLIC_BASE_URL` to its exact trusted HTTPS origin, including
+any nondefault port. Also configure guided enrollment for the Agent's native
+device endpoint and CA. Use an Agent that supports selecting that standalone
+dashboard origin explicitly. The Agent and the browser must each trust the
+dashboard's TLS certificate through their supported trust settings.
+
+Open the approval link emitted by Agent setup. Sign in as the configured
+dashboard owner if prompted. Check the Server, account and exact agent label,
+then choose **Connect**. The Agent retains its own connection and uses the
+Server's configured native device endpoint after approval. To remove that
+connection, use **Connections**. A full invitation remains available.
+
 Before S1 is enabled, the current owner can issue a one-use sign-in link
 over its authenticated owner TLS channel. The command saves the bearer
 link in a new private file; share it only with the intended owner and remove

@@ -31,6 +31,7 @@ defmodule AttentionServer.DashboardHTTPS do
   def init(opts) do
     relay = Keyword.fetch!(opts, :relay)
     hosted? = Keyword.get(opts, :deployment_mode, :self_hosted) == :saas
+    standalone_agent_connect? = Keyword.get(opts, :standalone_agent_connect, false)
     owner_person = if hosted?, do: nil, else: Keyword.fetch!(opts, :owner_person)
     sessions_name = {:global, {__MODULE__, relay}}
 
@@ -59,6 +60,7 @@ defmodule AttentionServer.DashboardHTTPS do
                  skill_path: Keyword.fetch!(opts, :skill_path),
                  expected_origin: Keyword.get(opts, :public_origin),
                  hosted: hosted?,
+                 standalone_agent_connect: standalone_agent_connect?,
                  invitations_configured: Keyword.get(opts, :invitations_configured, false),
                  hosted_addresses: Keyword.get(opts, :hosted_addresses, %{}),
                  hosted_testflight_url: Keyword.get(opts, :hosted_testflight_url),
@@ -67,7 +69,11 @@ defmodule AttentionServer.DashboardHTTPS do
               relay: relay,
               push_relay_dispatcher: Keyword.get(opts, :push_relay_dispatcher),
               backend: {DashboardBackend, backend},
-              agent_connect: hosted? and is_binary(Keyword.get(opts, :public_origin)),
+              agent_connect:
+                if(standalone_agent_connect?,
+                  do: :standalone,
+                  else: hosted? and is_binary(Keyword.get(opts, :public_origin))
+                ),
               expected_origin: Keyword.get(opts, :public_origin)
             ] ++ client_api_routes(opts)},
          scheme: :https,

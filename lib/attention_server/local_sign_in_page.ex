@@ -3,11 +3,11 @@ defmodule AttentionServer.LocalSignInPage do
 
   alias AttentionServer.{ConnectionsSignInPage, DashboardBrand}
 
-  def html(native_passkeys?, signed_out?, connections?) do
+  def html(native_passkeys?, signed_out?, connections?, return_path \\ nil) do
     status = if signed_out?, do: "You are signed out.", else: ""
 
     form = """
-    <form id="owner-code" data-connections="#{connections?}" action="/sign-in/code" method="post">
+    <form id="owner-code" data-connections="#{connections?}" data-return-path="#{Plug.HTML.html_escape(return_path || "")}" action="/sign-in/code" method="post">
       <label class="caption" for="code">One-time code <span id="last-used" hidden>Last used</span></label>
       <input id="code" name="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="32" required>
       <button class="primary" type="submit">Sign in</button>
@@ -107,7 +107,7 @@ defmodule AttentionServer.LocalSignInPage do
       } catch (_) {
         // The preference is optional in a profile with storage disabled.
       }
-      location.replace(form.dataset.connections === "true" ? "/connections" : "/inbox");
+      location.replace(form.dataset.returnPath || (form.dataset.connections === "true" ? "/connections" : "/inbox"));
     };
 
     passkey.addEventListener("harklight-passkey-complete", () => complete("passkey"));
