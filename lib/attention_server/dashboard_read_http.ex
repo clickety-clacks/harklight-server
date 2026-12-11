@@ -971,11 +971,18 @@ defmodule AttentionServer.DashboardReadHTTP do
             _ -> page
           end
 
+        chrome = chrome(opts)
+
+        page =
+          if not opts.hosted and not Keyword.fetch!(chrome, :agent_enrollment_only),
+            do: Keyword.put(page, :phone_request_id, new_request_id()),
+            else: page
+
         conn
         |> put_resp_content_type("text/html", "utf-8")
         |> send_resp(
           status,
-          DashboardView.devices(name, devices, waiting, new_form_request_id, chrome(opts), page)
+          DashboardView.devices(name, devices, waiting, new_form_request_id, chrome, page)
         )
 
       _ ->

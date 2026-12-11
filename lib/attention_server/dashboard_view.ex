@@ -93,7 +93,7 @@ defmodule AttentionServer.DashboardView do
 
     adding =
       hosted_phone_card(chrome, empty?) <>
-        device_connection_steps(hosted?, agent_only?, invitation_action, new_request_id)
+        device_connection_steps(hosted?, agent_only?, invitation_action, Keyword.get(page, :phone_request_id))
 
     sign_in_action =
       if Keyword.get(chrome, :local_sign_in_code, false) do
@@ -126,7 +126,7 @@ defmodule AttentionServer.DashboardView do
   defp back_link(href, label),
     do: ~s(<a class="hk-back" href="#{escape(href)}">#{icon("back")}#{escape(label)}</a>)
 
-  defp device_connection_steps(_hosted?, true, invitation_action, _new_request_id) do
+  defp device_connection_steps(_hosted?, true, invitation_action, _phone_request_id) do
     fold(
       "Connect an agent",
       "Create an invitation for the agent, then approve it here.",
@@ -141,10 +141,13 @@ defmodule AttentionServer.DashboardView do
 
   # On Hosted, phones and other devices add themselves by signing in, and the
   # Server does not take owner approval of device requests there.
-  defp device_connection_steps(true, false, _invitation_action, _new_request_id), do: ""
+  defp device_connection_steps(true, false, _invitation_action, _phone_request_id), do: ""
 
-  defp device_connection_steps(false, false, invitation_action, new_request_id) do
-    phone_action = connection_invitation_form(new_request_id, "Create phone invitation")
+  defp device_connection_steps(false, false, invitation_action, phone_request_id) do
+    phone_action =
+      if is_binary(phone_request_id),
+        do: new_invitation_form(phone_request_id, "Create phone invitation"),
+        else: ""
 
     ~s(<section class="card" aria-labelledby="connect-heading"><div class="card-h"><h2 id="connect-heading">Connect an iPhone</h2></div><div class="card-b"><p class="muted">Add this Server’s account to Harklight on your iPhone.</p><ol class="steps">) <>
       steps([
