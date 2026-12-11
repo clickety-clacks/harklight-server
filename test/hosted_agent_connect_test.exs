@@ -113,6 +113,21 @@ defmodule AttentionServer.HostedAgentConnectTest do
             } = completed} =
              public(server, ctx, "POST", @public <> "status", proof)
 
+    assert %{
+             "server_name" => "relay.test",
+             "device_url" => device_url,
+             "ca_pem" => pem,
+             "ca_sha256" => pin
+           } = completed
+
+    assert device_url == "https://relay.test:#{Server.port(server)}"
+    [{:Certificate, ca_der, :not_encrypted}] = :public_key.pem_decode(pem)
+
+    assert [{:Certificate, ^ca_der, :not_encrypted}] =
+             ctx.certs |> Path.join("ca.pem") |> File.read!() |> :public_key.pem_decode()
+
+    assert pin == Base.encode16(:crypto.hash(:sha256, ca_der), case: :lower)
+
     assert {200, ^completed} = public(server, ctx, "POST", @public <> "cancel", proof)
 
     assert {200, %{"principal" => %{"person_id" => ^person, "device_id" => ^key}}} =
@@ -228,6 +243,13 @@ defmodule AttentionServer.HostedAgentConnectTest do
   end
 
   defp start_server(ctx) do
+    {:ok, device} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, enrollment} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, {_, device_port}} = :inet.sockname(device)
+    {:ok, {_, enrollment_port}} = :inet.sockname(enrollment)
+    :ok = :gen_tcp.close(device)
+    :ok = :gen_tcp.close(enrollment)
+
     {:ok, server} =
       Server.start_link(
         store_path: Path.join(ctx.dir, "state.sqlite3"),
@@ -236,6 +258,9 @@ defmodule AttentionServer.HostedAgentConnectTest do
         cacertfile: Path.join(ctx.certs, "ca.pem"),
         deployment_mode: :saas,
         public_base_url: @origin,
+        join_name: "relay.test",
+        port: device_port,
+        enroll_port: enrollment_port,
         sign_in_s1: true,
         hosted_port: 0,
         dashboard: [port: 0, ip: {127, 0, 0, 1}, skill_path: Path.join(ctx.dir, "SKILL.md")],

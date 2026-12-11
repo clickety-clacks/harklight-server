@@ -47,7 +47,7 @@ defmodule AttentionServer.HostedAgentConnect do
   @doc false
   def execute(
         engine,
-        origin,
+        %{origin: origin, native: native},
         :start,
         %{
           "request_id" => request_id,
@@ -71,7 +71,9 @@ defmodule AttentionServer.HostedAgentConnect do
           {:error, :conflict}
 
         nil ->
-          create_attempt(engine, origin, request_id, intent, cert, label, secret_hash)
+          if is_map(native),
+            do: create_attempt(engine, origin, request_id, intent, cert, label, secret_hash),
+            else: {:error, :storage_unavailable}
       end
     else
       _ -> {:error, :invalid_field}
@@ -80,7 +82,7 @@ defmodule AttentionServer.HostedAgentConnect do
 
   def execute(
         engine,
-        _origin,
+        %{native: native},
         operation,
         %{"attempt_id" => id, "status_secret" => secret} = request,
         _now
@@ -88,7 +90,7 @@ defmodule AttentionServer.HostedAgentConnect do
       when operation in [:status, :cancel] and map_size(request) == 2 and is_binary(id) do
     with {code, %{} = item} <- find_attempt(engine, "attempt_id", id) || {:error, :not_found},
          :ok <- verify_proof(item.secret_hash, secret) do
-      private_result(engine, operation, code, item)
+      private_result(engine, native, operation, code, item)
     end
   end
 
@@ -194,11 +196,11 @@ defmodule AttentionServer.HostedAgentConnect do
     end
   end
 
-  defp private_result(engine, :cancel, code, %{state: :pending} = item) do
+  defp private_result(engine, _native, :cancel, code, %{state: :pending} = item) do
     Engine.pending_cancel(engine, item.secret_hash, code, item.key, item.expires_at)
   end
 
-  defp private_result(engine, _operation, _code, item) do
+  defp private_result(engine, native, _operation, _code, item) do
     with {:ok, result} <- Engine.pending_status(engine, item.secret_hash) do
       case result do
         %{"state" => "revoked"} ->
@@ -211,7 +213,12 @@ defmodule AttentionServer.HostedAgentConnect do
               _ -> result
             end
 
-          {:ok, engine, result}
+          if is_map(native) do
+            trust = Map.take(native, ~w(server_name device_url ca_pem ca_sha256))
+            {:ok, engine, Map.merge(result, trust)}
+          else
+            {:error, :storage_unavailable}
+          end
 
         _ ->
           {:ok, engine, result}

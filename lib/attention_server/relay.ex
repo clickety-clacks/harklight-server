@@ -2115,7 +2115,9 @@ defmodule AttentionServer.Relay do
        ) do
     engine = state.store.engine
 
-    case AttentionServer.HostedAgentConnect.execute(engine, origin, operation, request, state.clock.()) do
+    configuration = %{origin: origin, native: state.join_configuration}
+
+    case AttentionServer.HostedAgentConnect.execute(engine, configuration, operation, request, state.clock.()) do
       {:ok, ^engine, response} ->
         {:reply, {:ok, response}, state}
 

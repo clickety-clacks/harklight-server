@@ -21,8 +21,10 @@ provides no authority for these requests.
   bytes encoded as lowercase hex). It returns `{"state":"pending"}`, a terminal
   `declined`, `cancelled`, or `expired` state, or the existing approved
   enrollment shape, for example
-  `{"state":"approved","person_id":"<person>","device_id":"<connection>","request_generation":1}`.
-  An approved result includes `account_name` when Hosted has recorded the name.
+  `{"state":"approved","person_id":"<person>","device_id":"<connection>","request_generation":1,"server_name":"relay.example.test","device_url":"https://relay.example.test:18443","ca_pem":"<PEM>","ca_sha256":"<64 lowercase hex>"}`.
+  The four TLS fields come from the Server's existing guided enrollment
+  configuration. `ca_sha256` is the SHA-256 of the certificate DER. An approved
+  result includes `account_name` when Hosted has recorded the name.
   Pending attempts use the existing enrollment lifetimes. Revoked connections
   cannot recover an approved result.
 - `/v2/agent-connect/cancel` takes the same private proof. It returns the current
