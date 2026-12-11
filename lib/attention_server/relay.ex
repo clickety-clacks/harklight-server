@@ -306,6 +306,9 @@ defmodule AttentionServer.Relay do
   def native_session(server, bearer),
     do: GenServer.call(server, {:native_session, bearer}, :infinity)
 
+  def first_agent_binding(server, principal),
+    do: GenServer.call(server, {:first_agent_binding, principal})
+
   def authorize_hosted_native_transaction(server, person, transaction, method),
     do: GenServer.call(server, {:authorize_hosted_native_transaction, person, transaction, method}, :infinity)
 
@@ -657,6 +660,7 @@ defmodule AttentionServer.Relay do
               hosted_phone_links: %{},
               native_passkeys: Keyword.get(opts, :native_passkeys, false),
               hosted_sign_in_methods: Keyword.get(opts, :hosted_sign_in_methods) || ~w(google apple email_code),
+              first_agent_socket: Keyword.get(opts, :first_agent_socket),
               hosted_test_account: Keyword.get(opts, :hosted_test_account),
               deployment_mode: Keyword.get(opts, :deployment_mode, :self_hosted),
               upload_cap: Keyword.get(opts, :upload_cap, :none)
@@ -1920,6 +1924,39 @@ defmodule AttentionServer.Relay do
 
     {:reply, result, state}
   end
+
+  defp dispatch_call(
+         {:first_agent_binding, principal},
+         _from,
+         %{deployment_mode: :saas, first_agent_socket: "/" <> path} = state
+       )
+       when path != "" do
+    # Only Auth.web's native bearer branch supplies a device-session hash.
+    # A certificate or connector authenticates without one. Browser sessions
+    # have a different principal kind.
+    result =
+      with %{kind: :device, pending: false, person: person, key: device, session_id: hash}
+           when is_binary(hash) <- principal,
+           %{auth_schema: %{}, db: db, engine: engine} <- state.store,
+           {:ok, %{device_id: ^device, person_id: ^person, pending: false}} <-
+             NativeSignIn.lookup_session(db, hash),
+           {:ok, ^person} <- Engine.authorized_person(engine, device),
+           %{account_ref: ref} when is_binary(ref) and ref != "" <-
+             Engine.hosted_account(engine, person) do
+        {:ok, state.first_agent_socket, %{"account_ref" => ref, "person_id" => person}}
+      else
+        {:error, reason} when reason not in [:unauthorized, :forbidden] ->
+          {:error, :unavailable}
+
+        _ ->
+          {:error, :forbidden}
+      end
+
+    {:reply, result, state}
+  end
+
+  defp dispatch_call({:first_agent_binding, _principal}, _from, state),
+    do: {:reply, {:error, :unsupported}, state}
 
   defp dispatch_call({:authorize_hosted_native_transaction, person, transaction, method}, _from, state) do
     result =
