@@ -951,6 +951,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.put("alarm", true)
         |> Map.put("choice_notes", true)
         |> Map.put("choice_groups", true)
+        |> Map.put("progress_plan", true)
         |> Map.put("ui1_selections", true)
         |> Map.put("progress_kind", true)
         |> Map.put("progress_blocked", true),

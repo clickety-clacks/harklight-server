@@ -28,12 +28,13 @@ next-update timeout still lives at the request's top level:
 The snippet shows the affected members. Send the usual message content,
 progress segments, and request metadata for the operation.
 
-Each accepted Progress update carries its own status. **Omit `blocked` from
+Each ordinary Progress report carries its own status. **Omit `blocked` from
 the new `message.progress` to resume ordinary Progress.** A sender composing
 its update from an existing read must remove the old member unless it is
 explicitly reporting that the new revision is blocked. A reason is a string.
 `null` is not a clear operation. Reads omit the member for an ordinary
-revision.
+revision. An edit that changes only the plan or current step keeps the
+existing blocked reason.
 
 ## Readback and compatibility
 
@@ -54,7 +55,9 @@ capability. Older readers can ignore the optional member.
 
 Blocked does not change the supplied or default due time. The existing
 `progress_update_due` advisory uses the usual schedule and eligibility even
-when the current revision is blocked. The next revision resets the same cycle
-as an ordinary Progress update. Blocked status reuses the existing message
-and revision storage. Segments, dismissal, Chat and prior revisions keep
-their existing behavior.
+when the current revision is blocked. An ordinary Progress report or a plan
+edit with an explicit deadline resets the reminder cycle. A plan-only or
+current-step-only edit without a deadline keeps the existing deadline,
+Progress update timestamp and reminder cycle. Blocked status reuses the
+existing message and revision storage. Segments, dismissal, Chat and prior
+revisions keep their existing behavior.

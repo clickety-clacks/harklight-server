@@ -15,8 +15,10 @@ defmodule AttentionServer.ProgressReminders do
   - `"progress_reminder_cycle"`: agent-only cycle state, `%{"sent" => n,
     "last_at_ms" => t}`, absent until the first reminder of the cycle.
 
-  Every send or revision sets the first two afresh and drops the cycle. The
-  reminder itself is an item advisory on the record (`"item_advisories"`),
+  A send or Progress update sets the first two afresh and drops the cycle.
+  A plan-only revision without a due time preserves the current cycle and its
+  starting revision. The reminder itself is an item advisory on the record
+  (`"item_advisories"`),
   emitted and acknowledged like a bounce advisory.
 
   The next reminder time of each record is derived into
@@ -30,6 +32,7 @@ defmodule AttentionServer.ProgressReminders do
   @due "progress_due_at_ms"
   @updated "progress_updated_at_ms"
   @cycle "progress_reminder_cycle"
+  @cycle_revision "progress_reminder_start_revision"
   @default_due_ms 86_400_000
   @floor_ms 1_800_000
   @spacing_ms 86_400_000
@@ -43,10 +46,16 @@ defmodule AttentionServer.ProgressReminders do
   @doc """
   Sets the due time on a send or revision accepted at `accepted_at`. `due` is
   the frame's `:progress_due`: nil when the flag is off or the write is not an
-  agent API write, `:default`, or the given time.
+  agent API write, `:keep` for a plan-only revision, `:default`, or the given time.
   """
+  def put_update(record, :keep, _accepted_at) do
+    if Map.has_key?(record, @due),
+      do: Map.put_new(record, @cycle_revision, record.revision - 1),
+      else: record
+  end
+
   def put_update(record, due, accepted_at) do
-    record = Map.drop(record, [@due, @updated, @cycle])
+    record = Map.drop(record, [@due, @updated, @cycle, @cycle_revision])
 
     if not is_nil(due) and Message.progress_message?(record.message) do
       due = if is_integer(due), do: due, else: accepted_at + @default_due_ms
@@ -131,10 +140,14 @@ defmodule AttentionServer.ProgressReminders do
     {next, Enum.reverse(changed)}
   end
 
-  @doc "A reminder is moot once a newer revision is accepted or the item is terminal."
+  @doc "A reminder is moot once its cycle is replaced or the item is terminal."
   def moot?(engine, key, advisory) do
     case Map.get(engine.messages, key) do
-      %{terminal: nil} = record -> Map.get(record, :revision, 1) != advisory["request_revision"]
+      %{terminal: nil} = record ->
+        current = Map.get(record, :revision, 1)
+        start = Map.get(record, @cycle_revision, current)
+        advisory["request_revision"] not in start..current
+
       _ -> true
     end
   end

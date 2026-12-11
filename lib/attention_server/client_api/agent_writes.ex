@@ -20,6 +20,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     GroupRoutes,
     Idempotency,
     Projection,
+    ProgressPlan,
     Resources,
     SharedAttachments,
     SharedCapability,
@@ -30,8 +31,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   @lifecycle ~w(answered cleared expired superseded)
   @members %{
-    send: ~w(sender session message file_ids supersedes),
-    revise: ~w(message file_ids in_reply_to),
+    send: ~w(sender session message file_ids supersedes progress_plan),
+    revise: ~w(message file_ids in_reply_to progress_plan),
     retract: ~w(in_reply_to),
     chat_close: [],
     lifecycle: ~w(action),
@@ -740,6 +741,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
     with {:ok, people, org, group} <- shared_recipients(state, person, body["recipients"]),
          {:ok, message} <- content(body),
+         {:ok, message} <- ProgressPlan.apply(message, %{}, body),
          :ok <- grouped_choices_shown(state, people, message, :shared),
          :ok <- session(body),
          {:ok, policy} <- shared_answer_policy(message, body),
@@ -836,10 +838,10 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   defp shared_mutation(state, record, :revise, match, body, staged) do
-    with :ok <- Writes.only_members(body, ~w(message file_ids)),
+    with :ok <- Writes.only_members(body, ~w(message file_ids progress_plan)),
          :ok <- files(body),
          :ok <- if_match(match, record.revision),
-         {:ok, message} <- content(body),
+         {:ok, message} <- revision_content(record, body),
          :ok <- grouped_choices_shown(state, shared_people(state, record), message, :shared),
          true <- (is_nil(record.answer_policy) == (message["message_type"] in ["fyi", "progress"])) ||
                    {:error, "invalid_field", "message_type"},
@@ -886,7 +888,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp revision_files(record, _body, _staged), do: {:ok, Map.get(record, :files, [])}
 
   defp shared_send_fields(body) do
-    with :ok <- Writes.only_members(body, ~w(sender session message file_ids recipients answer_policy)),
+    with :ok <- Writes.only_members(body, ~w(sender session message file_ids recipients answer_policy progress_plan)),
          true <- Message.sender_id?(body["sender"]) || {:error, "invalid_field", "sender"},
          do: files(body)
   end
@@ -1096,6 +1098,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
     with true <- Message.sender_id?(sender),
          {:ok, message} <- content(body),
+         {:ok, message} <- ProgressPlan.apply(message, %{}, body),
          :ok <- session(body),
          :ok <- files(body),
          {:ok, due} <- progress_due(state, body),
@@ -1150,7 +1153,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp item_frame(state, {person, sender, id} = key, record, :revise, match, body) do
     with :ok <- open_revision(record),
          :ok <- if_match(match, record.revision),
-         {:ok, message} <- content(body),
+         {:ok, message} <- revision_content(record, body),
          :ok <- grouped_choices_shown(state, [person], message, :person),
          :ok <- files(body),
          {:ok, due} <- progress_due(state, body),
@@ -1336,9 +1339,13 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp correlation(_state, _key, _record, _body), do: {:ok, %{}, nil}
 
-  # With the progress_seen flag on, every agent send and revision sets the
+  # With the progress_seen flag on, ordinary agent sends and revisions set the
   # Progress due time afresh: given, or defaulted by the engine. It travels as
   # an atom-keyed frame extra, outside the wire frame and its receipts.
+  defp progress_due(_state, %{"progress_plan" => _} = body)
+       when not is_map_key(body, "message") and not is_map_key(body, "next_update_due_at_ms"),
+       do: {:ok, :keep}
+
   defp progress_due(%{progress_seen: true}, %{"next_update_due_at_ms" => due}) do
     if is_integer(due) and due >= 0,
       do: {:ok, due},
@@ -1350,6 +1357,14 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp put_progress_due(frame, nil), do: frame
   defp put_progress_due(frame, due), do: Map.put(frame, :progress_due, due)
+
+  defp revision_content(record, %{"progress_plan" => _} = body) when not is_map_key(body, "message"),
+    do: ProgressPlan.apply(record.message, record.message, body)
+
+  defp revision_content(record, body) do
+    with {:ok, message} <- content(body),
+         do: ProgressPlan.apply(message, record.message, body)
+  end
 
   defp content(%{"message" => message}) when is_map(message) and not is_struct(message) do
     case Enum.find(~w(sender_id message_id supersedes), &Map.has_key?(message, &1)) do
