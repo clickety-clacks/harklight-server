@@ -446,8 +446,8 @@ defmodule AttentionServer.DashboardView do
   end
 
   defp standalone_picker(chrome) do
-    case Keyword.fetch(chrome, :standalone_setup_origin) do
-      {:ok, origin} ->
+    case Keyword.fetch(chrome, :standalone_setup) do
+      {:ok, %{origin: origin} = setup} ->
         handoff =
           if Keyword.get(chrome, :invitations_configured) do
             "I’ll give you a fresh Agent invitation privately from #{origin}/connections. Show me the setup code and the connection name so I can match them and approve on that Server."
@@ -459,9 +459,9 @@ defmodule AttentionServer.DashboardView do
         <div class="agent-picker" aria-labelledby="agent-picker-heading">
           <h3 id="agent-picker-heading">Where does your agent run?</h3>
           <p class="invitation-destination">Server: #{escape(origin)}</p>
-          #{harness_option("claude-code", "Claude Code", origin, handoff)}
-          #{harness_option("codex", "Codex", origin, handoff)}
-          #{harness_option("tightbeam", "Tightbeam", origin, handoff)}
+          #{harness_option("claude-code", "Claude Code", setup, handoff)}
+          #{harness_option("codex", "Codex", setup, handoff)}
+          #{harness_option("tightbeam", "Tightbeam", setup, handoff)}
         </div>
         """
 
@@ -470,34 +470,44 @@ defmodule AttentionServer.DashboardView do
     end
   end
 
-  defp harness_option(id, label, origin, handoff) do
-    setup =
-      if id == "tightbeam" do
-        "Use the Tightbeam Harklight setup command for this invitation. Set up one connection for this Tightbeam installation. If gateway activation is needed, tell me what the gateway operator needs to do."
-      else
-        "Use Harklight Agent setup to install the Harklight skill for #{label}."
-      end
+  defp harness_option(id, label, %{origin: origin} = setup, handoff) do
+    guide =
+      if setup.guide_available?,
+        do: "Setup guide: #{origin}#{@standalone_guide_url}",
+        else: "The setup guide is unavailable on this Server."
 
-    instructions = """
-    Connect #{label} to my Harklight account on #{origin}.
-
-    Setup guide: #{origin}#{@standalone_guide_url}
-    Harklight skill: #{origin}#{@coding_skill_url}
-
-    #{setup} #{handoff}
-
-    Read the installed skill. Once connected, send me a sample message and wait for my reply in #{label}.
-    """
+    instructions =
+      [
+        "Connect #{label} to my Harklight account on #{origin}.",
+        guide,
+        harness_setup(id, label, setup),
+        handoff,
+        "Once connected, send me a sample message and wait for my reply in #{label}."
+      ]
+      |> Enum.join("\n\n")
 
     """
     <details name="agent-harness" class="agent-option">
       <summary>#{label}</summary>
       <p>Paste these instructions into #{label}.</p>
-      <pre class="wrapped-command" id="instructions-#{id}">#{escape(String.trim(instructions))}</pre>
+      <pre class="wrapped-command" id="instructions-#{id}">#{escape(instructions)}</pre>
       <button class="btn btn-primary" type="button" data-copy-instructions aria-controls="instructions-#{id}">Copy instructions</button>
       <p class="copy-status" role="status"></p>
     </details>
     """
+  end
+
+  defp harness_setup("tightbeam", _label, _setup) do
+    "Follow the bundled Harklight guidance in Tightbeam and run tightbeam harklight-agent setup with the invitation. Use one named connection for this installation. If gateway activation is needed, tell me what the gateway operator needs to do."
+  end
+
+  defp harness_setup(_id, label, %{origin: origin, coding_available?: available?}) do
+    skill =
+      if available?,
+        do: "Harklight skill: #{origin}#{@coding_skill_url}",
+        else: "The coding-agent skill is unavailable on this Server. Use the skill bundled with Harklight Agent."
+
+    "#{skill}\n\nUse harklight-agent setup with --account for a separate local account and --label for a distinct connection name for #{label}. Install the Harklight skill for #{label} and read it before sending the sample."
   end
 
   defp app_section(nil),
