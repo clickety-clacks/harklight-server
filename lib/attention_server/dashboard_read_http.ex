@@ -53,6 +53,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
     %{
       backend: backend,
+      web_progress_supported: bundled_web_progress_supported?(),
       skill_path: skill_path,
       expected_origin: Keyword.get(opts, :expected_origin),
       hosted: hosted,
@@ -380,13 +381,18 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp route(
          %{method: "GET", request_path: "/app/config.json"} = conn,
-         %{hosted: false},
-         _principal
+         %{hosted: false} = opts,
+         principal
        ) do
     config = %{
       "accountUrl" => "",
       "sessionEndedPath" => @signed_out_path,
-      "flags" => %{"webClient" => true, "attachments" => true, "answerForms" => true}
+      "flags" => %{
+        "webClient" => true,
+        "attachments" => true,
+        "answerForms" => true,
+        "progressSeen" => opts.web_progress_supported and web_progress_enabled?(opts.backend, principal)
+      }
     }
 
     conn
@@ -1957,6 +1963,30 @@ defmodule AttentionServer.DashboardReadHTTP do
           send_resp(conn, 400, "Invalid sign-in link")
       end
     end
+  end
+
+  # The manifest travels with the pinned, archive-verified bundle. Older
+  # bundles lack this API contract and must not advertise Progress availability.
+  defp bundled_web_progress_supported? do
+    path = Application.app_dir(:attention_server, "priv/harklight-web/manifest.json")
+
+    with {:ok, bytes} <- File.read(path),
+         {:ok, %{"api_version" => version}} when is_binary(version) <-
+           JSON.decode_line(bytes <> "\n") do
+      version >= AttentionServer.ApiVersions.SeenAcknowledgedSplit.version()
+    else
+      _ -> false
+    end
+  end
+
+  defp web_progress_enabled?({module, _context} = backend, principal) do
+    function_exported?(module, :progress_seen?, 2) and
+      backend_call(backend, :progress_seen?, principal) == true
+  end
+
+  defp web_progress_enabled?(module, principal) do
+    function_exported?(module, :progress_seen?, 1) and
+      backend_call(module, :progress_seen?, principal) == true
   end
 
   defp backend_call(backend, operation, value) do

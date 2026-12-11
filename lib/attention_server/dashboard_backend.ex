@@ -27,6 +27,10 @@ defmodule AttentionServer.DashboardBackend do
   def agent_connected(%__MODULE__{relay: relay}, %{person_id: person}),
     do: Relay.hosted_agent_connected(relay, person)
 
+  # Use the API's effective gate, including the store's change-log hold.
+  def progress_seen?(%__MODULE__{relay: relay}, _principal),
+    do: GenServer.call(relay, {:client_api, AttentionServer.ClientAPI.Writes, :bulk_progress_dismissal?}, :infinity)
+
   def local_methods(%__MODULE__{relay: relay}, _context), do: Relay.native_sign_in_methods(relay)
 
   def issue_owner_code(%__MODULE__{relay: relay}, %{person_id: person, owner_key: key}),
