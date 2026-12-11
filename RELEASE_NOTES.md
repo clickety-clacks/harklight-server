@@ -1,3 +1,39 @@
+# Harklight Server v0.2.55
+
+- PostgreSQL setup preserves failed attempts and verifies ownership on resume
+  (#627). SQLite FORMAT32 remains the default; PostgreSQL migration and
+  activation remain inactive. This is not migration-readiness evidence.
+- Agent setup guidance asks for one verification FYI (#750). Connections
+  invitations put separately copyable external-agent and Tightbeam instructions
+  first, with the same invitation and trusted return URL; native join remains
+  available (#751).
+- Show can target an explicit browser session (#754).
+- The self-hosted browser bundle moves to tagged Web 0.2.28, with Progress
+  availability tied to bundle capability and the effective Server flag (#755).
+  A Server hold still suppresses availability; Hosted activation is independent.
+- Add the Server transport for explicit Hosted Agent browser Connect (#756).
+  It requires compatible Hosted service support and does not deploy or activate
+  that service. Existing invitation setup remains supported.
+- Standalone Connections sign-in uses the shared visual style and returns to
+  Connections after sign-in (#757).
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1; API
+versions 2026-12-09 through 2026-12-12 remain supported. Tagged Web 0.2.28
+(eb4c2ff) passed real connected-history checks on Server product source
+26ee25d8, stamped 0.2.54: run 48709635208's
+`accepted-connected-history-proof` artifact records the passing result,
+although the separate supplied-results validation job was skipped. Web 0.2.28
+also passed isolated signed-in self-hosted Progress checks. Isolated Hosted
+Connect checks used Server product source be1b31bd, Hosted 77c6a493 and Agent
+product source 3ecc812 (development version 0.2.25); this does not establish
+deployed Hosted compatibility or exact released Agent 0.2.26 acceptance. App
+Build 551's native join consumption contract is unchanged; no new full app
+runtime matrix is claimed. These checks do not establish PostgreSQL migration
+readiness or exact 0.2.55 packaged client and rollback/recovery compatibility.
+A shared FORMAT32 number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.54
 
 - Self-hosters can set `ATTENTION_SERVER_MIN_IOS_APP_BUILD` to require a
