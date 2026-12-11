@@ -310,7 +310,8 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp self_hosted_sign_in_help_copy do
-    ~s(<p>To get a new one-use sign-in link, ask the server owner to run <code>bin/harklight owner browser-sign-in</code>.</p>)
+    ~s(<p>To get a new one-use sign-in link, ask the server owner to run <code>bin/harklight owner browser-sign-in</code> as shown in the packaged <code>SELF_HOST.md</code>.</p>) <>
+      ~s(<p>Use the owner listener address for <code>--connect</code> and its certificate hostname for <code>--name</code>. The address can be loopback even when the certificate uses a DNS name. Verify that the command succeeded and wrote the link to a nonempty owner-private file. On <strong>Connections</strong>, paste the full link to sign in and return there.</p>)
   end
 
   # The web client uses same-origin fetch and server-sent events only.
