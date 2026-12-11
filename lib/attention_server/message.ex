@@ -125,9 +125,10 @@ defmodule AttentionServer.Message do
 
   def validate_typed_message(_), do: :ok
 
-  defp validate_progress_blocked(%{"message_type" => type, "progress" => %{"blocked" => reason}})
-       when type in ["fyi", "progress"] and not is_binary(reason),
-       do: {:error, "progress.blocked"}
+  defp validate_progress_blocked(%{"progress" => %{"blocked" => reason}} = message)
+       when not is_binary(reason) do
+    if progress_message?(type_seen_only(message)), do: {:error, "progress.blocked"}, else: :ok
+  end
 
   defp validate_progress_blocked(_), do: :ok
 

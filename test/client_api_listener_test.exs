@@ -1674,6 +1674,14 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{status: 200} =
                prior = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/1")
       assert %{"message" => %{"progress" => ^blocked}} = json(prior)
+
+      legacy = Map.delete(message, "message_type")
+      invalid = %{legacy | "progress" => Map.put(progress, "blocked", nil)}
+      body = %{"sender" => "app:test", "session" => @progress_session, "message" => invalid}
+      assert %{status: 400} = progress_write(ctx, "POST", "/v2/agent/messages", body, [])
+
+      legacy_id = send_progress(ctx, legacy)
+      assert %{"message" => %{"progress" => ^progress}} = person_item(ctx, :browser, legacy_id)
     end
 
     test "reminders come at max(due, update + 30 minutes) and 24 hours later, reach only the agent, and reset on update",
