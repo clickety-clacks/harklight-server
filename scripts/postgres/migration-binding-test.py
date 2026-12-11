@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import unittest
 
 # Reuse the canonical real-cluster fixture, without inheriting its test methods.
@@ -251,7 +252,7 @@ sys.exit(0)
             replacement = anchor + "\n    if dest.name == 'postgres.conf': raise SystemExit('dependency published before reload')"
         tool = self.fault_tool(anchor, replacement)
         self.migrate(tool)
-        stage = self.units / (".harklight-setup-" + json.loads(self.journal.read_text())["attempt_id"])
+        stage = self.dropins / (".harklight-setup-" + json.loads(self.journal.read_text())["attempt_id"])
         path = stage / "postgres.conf.partial" if before_rename else self.dropins / "postgres.conf"
         self.assertTrue(path.exists())
         self.assertNotIn(str(self.dropins / "postgres.conf"), json.loads((self.base / "loaded.json").read_text()))
@@ -355,7 +356,7 @@ sys.exit(0)
         tool = self.fault_tool(anchor, fault)
         self.assertIn("incomplete publication", self.migrate(tool).stderr)
         journal = json.loads(self.journal.read_text())
-        stage = self.units / (".harklight-setup-" + journal["attempt_id"])
+        stage = (self.units if filename.endswith(".service") else self.dropins) / (".harklight-setup-" + journal["attempt_id"])
         pending = stage / (filename + ".partial")
         original = pending.read_bytes()
         self.assertEqual(len(original), 7 if short else 0)
@@ -374,7 +375,7 @@ sys.exit(0)
         pending.write_bytes(original)
         self.reaches_export(resume=True)
         self.assertFalse(stage.exists())
-        preserved = self.root / ("postgres.previous-" + journal["attempt_id"]) / "publication-pending"
+        preserved = self.root / ("postgres.previous-" + journal["attempt_id"]) / ("publication-pending" if filename.endswith(".service") else "publication-dropin-pending")
         self.assertEqual((preserved / pending.name).read_bytes(), original)
         self.reaches_export(resume=True)
         self.assertEqual((preserved / pending.name).read_bytes(), original)
@@ -391,6 +392,95 @@ sys.exit(0)
     def test_short_dependency_publication_resumes(self):
         self.partial_publication("postgres.conf", True)
 
+
+    def test_builtin_material_anchors_to_state_with_original_parent_alias(self):
+        physical = self.base / "data/state"
+        physical.parent.mkdir()
+        self.state.rename(physical)
+        alias = self.base / "data-alias"
+        alias.symlink_to("data")
+        self.state = alias / "state"
+        self.args += ["--state", str(self.state)]
+        (physical / "person-id").write_text("original person")
+        (physical / "tls").mkdir()
+        (physical / "tls/key").write_text("original built-in material")
+        self.backup()
+        self.reaches_export(resume=False)
+        self.reaches_export(resume=True)
+        self.assertEqual(os.readlink(alias), "data")
+        self.assertEqual((physical / "tls/key").read_text(), "original built-in material")
+
+    def test_dependency_publication_uses_its_own_filesystem(self):
+        self.service = True
+        mount = Path(tempfile.mkdtemp(prefix="hl-dropin-", dir="/dev/shm"))
+        self.addCleanup(shutil.rmtree, mount)
+        self.assertNotEqual(mount.stat().st_dev, self.units.stat().st_dev,
+                            "fixture must exercise different mounted filesystems")
+        for item in self.dropins.iterdir(): shutil.move(str(item), mount / item.name)
+        self.dropins.rmdir()
+        self.dropins.symlink_to(mount, target_is_directory=True)
+        self.backup()
+        observed = self.base / "publication-devices"
+        anchor = "    os.replace(pending, dest)"
+        tool = self.fault_tool(anchor,
+            "    assert pending.stat().st_dev == dest.parent.stat().st_dev\n"
+            "    with open(" + repr(str(observed)) + ", 'a') as trace: trace.write(dest.name + '\\n')\n" + anchor)
+        self.assertIn('migration step "export" failed', self.migrate(tool).stderr)
+        self.assertEqual(observed.read_text().splitlines(), ["harklight-postgres.service", "postgres.conf"])
+        self.assertEqual((self.dropins / "postgres.conf").read_bytes(), (self.root / "postgres/intended-dropin").read_bytes())
+        self.assertEqual(list(mount.glob(".harklight-setup-*")), [])
+        self.reaches_export(resume=True)
+
+    def preowner_recovery(self, filename, owner_partial):
+        self.service = True
+        self.backup()
+        anchor = ("    os.replace(stage / '.owner.json.partial', owner)" if owner_partial
+                  else "    stage.mkdir(mode=0o700)")
+        fault = "    if dest.name == " + repr(filename) + ": raise SystemExit('before owner publication')"
+        replacement = fault + "\n" + anchor if owner_partial else anchor + "\n" + fault
+        tool = self.fault_tool(anchor, replacement)
+        self.assertIn("before owner publication", self.migrate(tool).stderr)
+        journal = json.loads(self.journal.read_text())
+        parent = self.units if filename.endswith(".service") else self.dropins
+        stage = parent / (".harklight-setup-" + journal["attempt_id"])
+        self.assertFalse((stage / ".owner.json").exists())
+        original = {p.name: p.read_bytes() for p in stage.iterdir()}
+        self.assertEqual(set(original), {".owner.json.partial"} if owner_partial else set())
+        anchor = '  setup_record recreating'
+        tool = self.fault_tool(anchor, anchor + "\n  exit 99 # interrupt before stage preservation")
+        for _ in range(2):
+            self.migrate(tool, resume=True)
+            self.assertEqual(json.loads(self.journal.read_text())["phase"], "recreating")
+            self.assertEqual({p.name: p.read_bytes() for p in stage.iterdir()}, original)
+        unknown = stage / "unrelated"
+        unknown.write_text("keep me")
+        self.assertIn("setup_service_dropin_changed", self.migrate(resume=True).stderr)
+        self.assertEqual(unknown.read_text(), "keep me")
+        unknown.unlink()
+        if owner_partial:
+            partial = stage / ".owner.json.partial"
+            partial.write_text("unrelated owner")
+            self.assertIn("setup_service_dropin_changed", self.migrate(resume=True).stderr)
+            self.assertEqual(partial.read_text(), "unrelated owner")
+            partial.write_bytes(original[partial.name])
+        self.reaches_export(resume=True)
+        self.assertFalse(stage.exists())
+        preserved = self.root / ("postgres.previous-" + journal["attempt_id"]) / ("publication-pending" if filename.endswith(".service") else "publication-dropin-pending")
+        self.assertEqual({p.name: p.read_bytes() for p in preserved.iterdir()}, original)
+        self.reaches_export(resume=True)
+        self.assertEqual({p.name: p.read_bytes() for p in preserved.iterdir()}, original)
+
+    def test_empty_unit_stage_survives_repeated_recovery_interruption(self):
+        self.preowner_recovery("harklight-postgres.service", False)
+
+    def test_partial_unit_owner_survives_repeated_recovery_interruption(self):
+        self.preowner_recovery("harklight-postgres.service", True)
+
+    def test_empty_dependency_stage_survives_repeated_recovery_interruption(self):
+        self.preowner_recovery("postgres.conf", False)
+
+    def test_partial_dependency_owner_survives_repeated_recovery_interruption(self):
+        self.preowner_recovery("postgres.conf", True)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

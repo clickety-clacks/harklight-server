@@ -903,11 +903,14 @@ initial directory or journal publication. A lost setup reply reuses that owned
 setup; an existing setup receipt is compared before it can be replaced. Every
 resume verifies the recorded local endpoints. Until export is sealed, original
 configuration and every selected material file must still match bytes present
-in the backup, including each traversed alias, allowing only recognized setup
-additions. A configured key that was absent from the backup cannot enter the first
+in the backup, including each traversed alias for configured external paths.
+Built-in state material is anchored to the verified physical state capture,
+so an unchanged parent alias above that capture is supported. Only recognized
+setup additions are allowed. A configured key that was absent from the backup cannot enter the first
 export. Interrupted setup publication can resume from its owned temporary
-environment or private attempt staging directory, where short service files
-remain outside installed configuration;
+environment or private attempt staging directories on each destination filesystem,
+where short service files remain outside installed configuration. A pre-owner
+staging interruption remains resumable through repeated recreation attempts;
 each recreated attempt has a separate preservation location under the same
 migration binding. Original service drop-ins are checked on disk as
 well as through the manager, and a supported persistent mask remains in place.

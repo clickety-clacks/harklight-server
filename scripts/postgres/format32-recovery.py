@@ -368,27 +368,32 @@ def verify_setup_publication(root, unit_dir, setup):
     import hashlib, json, os, stat
     attempt = setup.get('attempt_id') or setup.get('operation_id')
     if not attempt: return
-    stage = Path(unit_dir) / ('.harklight-setup-' + attempt)
-    if not os.path.lexists(stage):
-        return
-    st = stage.lstat()
-    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != setup['uid']
-            or stat.S_IMODE(st.st_mode) & 0o077 or setup['phase'] == 'complete'):
-        raise ValueError('unowned publication stage')
-    names = {p.name for p in stage.iterdir()}
-    owner = stage / '.owner.json'
-    if not owner.exists():
-        if setup['phase'] != 'unit-intent' or not names <= {'.owner.json.partial'}:
-            raise ValueError('publication ownership missing')
-        return
-    if owner.is_symlink(): raise ValueError('publication ownership alias')
-    identity = json.loads(owner.read_text())
-    if any(identity.get(k) != setup.get(k) for k in ('operation_id', 'attempt_id', 'uid')):
-        raise ValueError('publication ownership differs')
-    allowed = {'.owner.json', 'harklight-postgres.service.partial', 'postgres.conf.partial'}
-    if not names <= allowed: raise ValueError('unknown publication file')
-    for name, source, digest in [('harklight-postgres.service.partial', 'intended-unit', 'unit_sha256'),
-                                 ('postgres.conf.partial', 'intended-dropin', 'dropin_sha256')]:
+    for parent, name, source, digest in [
+            (Path(unit_dir), 'harklight-postgres.service.partial', 'intended-unit', 'unit_sha256'),
+            (Path(unit_dir) / 'harklight-server.service.d', 'postgres.conf.partial', 'intended-dropin', 'dropin_sha256')]:
+        stage = parent / ('.harklight-setup-' + attempt)
+        if not os.path.lexists(stage): continue
+        st = stage.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid != setup['uid']
+                or stat.S_IMODE(st.st_mode) & 0o077 or setup['phase'] == 'complete'):
+            raise ValueError('unowned publication stage')
+        names = {p.name for p in stage.iterdir()}
+        owner = stage / '.owner.json'
+        identity = {k: setup[k] for k in ('operation_id', 'attempt_id', 'uid')}
+        if not os.path.lexists(owner):
+            if setup['phase'] not in ('unit-intent', 'recreating') or not names <= {'.owner.json.partial'}:
+                raise ValueError('publication ownership missing')
+            partial = stage / '.owner.json.partial'
+            if os.path.lexists(partial):
+                st = partial.lstat()
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid']
+                        or stat.S_IMODE(st.st_mode) & 0o077
+                        or not json.dumps(identity).encode().startswith(partial.read_bytes())):
+                    raise ValueError('publication ownership partial differs')
+            continue
+        if owner.is_symlink() or json.loads(owner.read_text()) != identity:
+            raise ValueError('publication ownership differs')
+        if not names <= {'.owner.json', name}: raise ValueError('unknown publication file')
         pending = stage / name
         if not os.path.lexists(pending): continue
         st = pending.lstat()
@@ -457,6 +462,9 @@ def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=Fals
             require(intended.read_text() == "[Unit]\nWants=harklight-postgres.service\nAfter=harklight-postgres.service\n",
                     "setup_service_dropin_changed")
             pending_dependency = True
+    if pending and setup.get("service") == 1:
+        # The per-destination stage has just passed ownership/content checks.
+        observed_dropins.discard(".harklight-setup-" + setup["attempt_id"])
     extra = observed_dropins - expected_dropins
     allowed = {"postgres.conf"} if setup is not None and setup.get("service") == 1 else set()
     if pending_dependency:
@@ -493,9 +501,19 @@ def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=Fals
             _, index, *suffix = row["member"].split("/")
             location = Path(manifest["resolved_capture_roots"][int(index)]).joinpath(*suffix)
             archived_entries[str(location)] = row
-        for path in selected.values():
+        for name, path in selected.items():
             require(isinstance(path, str) and os.path.isabs(path), "material_map_invalid")
-            links, target = link_chain(path)
+            builtin = name in ("server.env", "person-id") or name.startswith(("tls/", "owner/"))
+            if builtin:
+                require(path == str(state / name) and ".." not in Path(name).parts, "material_map_invalid")
+                state_index = next(i for i, c in enumerate(captures) if c["name"] == "state")
+                captured_state = manifest["resolved_capture_roots"][state_index]
+                require(physical_root(state) == captured_state, "state_capture_route_changed")
+                # Parent aliases above the verified state capture belong to its
+                # deployment location; traverse built-ins from that anchor.
+                links, target = link_chain(str(Path(captured_state) / name))
+            else:
+                links, target = link_chain(path)
             for link in links:
                 recorded = archived_entries.get(str(link))
                 require(recorded is not None and recorded["kind"] == "symlink"
