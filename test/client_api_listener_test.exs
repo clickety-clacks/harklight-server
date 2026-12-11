@@ -1673,7 +1673,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
 
       assert %{status: 200} =
                prior = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/1")
-      assert %{"message" => %{"progress" => ^blocked}} = json(prior)
+      assert %{"revision" => %{"message" => %{"progress" => ^blocked}}} = json(prior)
 
       legacy = Map.delete(message, "message_type")
       invalid = %{legacy | "progress" => Map.put(progress, "blocked", nil)}

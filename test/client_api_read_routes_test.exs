@@ -507,6 +507,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert body["features"] == %{
              "bulk_seen" => true,
              "progress_dismissal" => true,
+             "progress_blocked" => true,
              "progress_kind" => true,
              "alarm" => true,
              "choice_notes" => true,
@@ -537,6 +538,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
              "alarm" => true,
              "bulk_seen" => true,
              "progress_dismissal" => true,
+             "progress_blocked" => true,
              "progress_kind" => true,
              "choice_notes" => true,
              "ui1_selections" => true,
