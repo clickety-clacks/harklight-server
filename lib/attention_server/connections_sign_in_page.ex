@@ -77,7 +77,11 @@ defmodule AttentionServer.ConnectionsSignInPage do
         .alternatives p { margin: 14px 0 0; }
         .alternatives code { overflow-wrap: anywhere; }
         .preferences { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
-        #use-preference { margin-top: 8px; background: transparent; border: 0; padding: 0; text-decoration: underline; }
+        .preferences label { display: flex; align-items: baseline; gap: 8px; }
+        #use-preference {
+          display: block; margin: 8px 0 0 24px; background: transparent;
+          border: 0; padding: 0; text-align: left; text-decoration: underline;
+        }
         [role=status]:empty { display: none; }
         @media (max-width: 500px) { main { margin-top: 28px; padding: 20px; } }
       </style>
