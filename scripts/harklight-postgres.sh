@@ -536,6 +536,41 @@ resume_local_setup() {
   phase="$(python3 -I - "$setup_journal" "$root" "$state" "$pg_bin" "$port" "$use_service" "$unit_dir" <<'PY_RESUME'
 import hashlib, json, os, sys
 path, root, state, pg_bin, port, service, unit_dir = sys.argv[1:]
+def verify_setup_publication(root, unit_dir, setup):
+    from pathlib import Path
+    import hashlib, json, os, stat
+    attempt = setup.get('attempt_id') or setup.get('operation_id')
+    if not attempt: return
+    stage = Path(unit_dir) / ('.harklight-setup-' + attempt)
+    if not os.path.lexists(stage):
+        return
+    st = stage.lstat()
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != setup['uid']
+            or stat.S_IMODE(st.st_mode) & 0o077 or setup['phase'] == 'complete'):
+        raise ValueError('unowned publication stage')
+    names = {p.name for p in stage.iterdir()}
+    owner = stage / '.owner.json'
+    if not owner.exists():
+        if setup['phase'] != 'unit-intent' or not names <= {'.owner.json.partial'}:
+            raise ValueError('publication ownership missing')
+        return
+    if owner.is_symlink(): raise ValueError('publication ownership alias')
+    identity = json.loads(owner.read_text())
+    if any(identity.get(k) != setup.get(k) for k in ('operation_id', 'attempt_id', 'uid')):
+        raise ValueError('publication ownership differs')
+    allowed = {'.owner.json', 'harklight-postgres.service.partial', 'postgres.conf.partial'}
+    if not names <= allowed: raise ValueError('unknown publication file')
+    for name, source, digest in [('harklight-postgres.service.partial', 'intended-unit', 'unit_sha256'),
+                                 ('postgres.conf.partial', 'intended-dropin', 'dropin_sha256')]:
+        pending = stage / name
+        if not os.path.lexists(pending): continue
+        st = pending.lstat()
+        intended = (Path(root) / 'postgres' / source).read_bytes()
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid'] or stat.S_IMODE(st.st_mode) & 0o077
+                or hashlib.sha256(intended).hexdigest() != setup.get(digest)
+                or not intended.startswith(pending.read_bytes())):
+            raise ValueError('publication partial differs from owned intent')
+
 try:
     v = json.load(open(path))
     expected = dict(version=1, root=root, state=state, pg_bin=os.path.realpath(pg_bin),
@@ -555,6 +590,7 @@ try:
             for name in dirs + files:
                 if os.lstat(parent + '/' + name).st_uid != v['uid']: raise ValueError()
     if int(service):
+        verify_setup_publication(root, unit_dir, v)
         for filename, field in [('harklight-postgres.service', 'unit_sha256'),
                                 ('harklight-server.service.d/postgres.conf', 'dropin_sha256')]:
             filename = unit_dir + '/' + filename
@@ -668,6 +704,8 @@ SQL_OBJECTS
     rm -f -- "$unit_dir/$SERVER_UNIT.d/postgres.conf"
     rm -f -- "$unit_dir/$UNIT.partial" "$unit_dir/$SERVER_UNIT.d/postgres.conf.partial"
     systemctl_user daemon-reload
+    local publication_stage="$unit_dir/.harklight-setup-$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("attempt_id", v["operation_id"]))' "$setup_journal")"
+    if [[ -d "$publication_stage" ]]; then mv -- "$publication_stage" "$pgroot/publication-pending"; fi
   fi
   if [[ -e "$pgroot" ]]; then
     [[ ! -e "$preserved" ]] || fail "preserved cluster already exists; keep both for repair"
@@ -749,19 +787,35 @@ Wants=$UNIT
 After=$UNIT
 EOF
     setup_record unit-intent
-    python3 -I - "$pgroot" "$unit_dir" <<'PY_UNITS'
-import os, sys
+    python3 -I - "$pgroot" "$unit_dir" "$setup_journal" <<'PY_UNITS'
+import json, os, sys
 from pathlib import Path
-root, units = map(Path, sys.argv[1:])
+root, units, journal = map(Path, sys.argv[1:])
+setup = json.loads(journal.read_text())
+stage = units / ('.harklight-setup-' + setup['attempt_id'])
+stage.mkdir(mode=0o700)
+owner = stage / '.owner.json'
+with (stage / '.owner.json.partial').open('x') as f:
+    json.dump({k: setup[k] for k in ('operation_id', 'attempt_id', 'uid')}, f)
+    f.flush(); os.fsync(f.fileno())
+os.replace(stage / '.owner.json.partial', owner)
+for directory in (stage, units):
+    fd = os.open(directory, os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
 for source, dest in [(root / 'intended-unit', units / 'harklight-postgres.service'),
                      (root / 'intended-dropin', units / 'harklight-server.service.d/postgres.conf')]:
-    pending = dest.with_name(dest.name + '.partial')
-    with pending.open('wb') as f:
+    pending = stage / (dest.name + '.partial')
+    with pending.open('xb') as f:
         f.write(source.read_bytes()); f.flush(); os.fsync(f.fileno())
     os.replace(pending, dest)
     fd = os.open(dest.parent, os.O_RDONLY)
     try: os.fsync(fd)
     finally: os.close(fd)
+owner.unlink(); stage.rmdir()
+fd = os.open(units, os.O_RDONLY)
+try: os.fsync(fd)
+finally: os.close(fd)
 PY_UNITS
     setup_record unit-written
     systemctl_user daemon-reload

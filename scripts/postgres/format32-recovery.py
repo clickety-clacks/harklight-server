@@ -363,6 +363,41 @@ def backup(root, state, unit_dir, output, externals):
     return {**result, "phase": "backed-up"}
 
 
+def verify_setup_publication(root, unit_dir, setup):
+    from pathlib import Path
+    import hashlib, json, os, stat
+    attempt = setup.get('attempt_id') or setup.get('operation_id')
+    if not attempt: return
+    stage = Path(unit_dir) / ('.harklight-setup-' + attempt)
+    if not os.path.lexists(stage):
+        return
+    st = stage.lstat()
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != setup['uid']
+            or stat.S_IMODE(st.st_mode) & 0o077 or setup['phase'] == 'complete'):
+        raise ValueError('unowned publication stage')
+    names = {p.name for p in stage.iterdir()}
+    owner = stage / '.owner.json'
+    if not owner.exists():
+        if setup['phase'] != 'unit-intent' or not names <= {'.owner.json.partial'}:
+            raise ValueError('publication ownership missing')
+        return
+    if owner.is_symlink(): raise ValueError('publication ownership alias')
+    identity = json.loads(owner.read_text())
+    if any(identity.get(k) != setup.get(k) for k in ('operation_id', 'attempt_id', 'uid')):
+        raise ValueError('publication ownership differs')
+    allowed = {'.owner.json', 'harklight-postgres.service.partial', 'postgres.conf.partial'}
+    if not names <= allowed: raise ValueError('unknown publication file')
+    for name, source, digest in [('harklight-postgres.service.partial', 'intended-unit', 'unit_sha256'),
+                                 ('postgres.conf.partial', 'intended-dropin', 'dropin_sha256')]:
+        pending = stage / name
+        if not os.path.lexists(pending): continue
+        st = pending.lstat()
+        intended = (Path(root) / 'postgres' / source).read_bytes()
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != setup['uid'] or stat.S_IMODE(st.st_mode) & 0o077
+                or hashlib.sha256(intended).hexdigest() != setup.get(digest)
+                or not intended.startswith(pending.read_bytes())):
+            raise ValueError('publication partial differs from owned intent')
+
 def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=False, material_map=None):
     """Read-only admission, including after this migration created PostgreSQL."""
     root, state, unit_dir, output = (Path(p).absolute() for p in (root, state, unit_dir, output))
@@ -406,6 +441,11 @@ def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=Fals
             owner = read(marker)
             require(owner["operation_id"] == setup["operation_id"]
                     and owner.get("attempt_id") == setup.get("attempt_id"), "setup_identity_mismatch")
+    if setup is not None:
+        try:
+            verify_setup_publication(root, unit_dir, setup)
+        except ValueError:
+            raise archive.Refusal("setup_service_dropin_changed")
     pending = bound and setup["phase"] != "complete"
     pending_dependency = False
     if pending and setup.get("dropin_sha256"):
@@ -448,17 +488,21 @@ def verify_backup(root, state, unit_dir, output, pristine=False, pre_export=Fals
         require(pre_export, "material_check_requires_pre_export")
         selected = read(material_map)
         require(isinstance(selected, dict), "material_map_invalid")
-        archived_files = {}
+        archived_entries = {}
         for row in manifest["inventory"]:
-            if row["kind"] != "file":
-                continue
             _, index, *suffix = row["member"].split("/")
             location = Path(manifest["resolved_capture_roots"][int(index)]).joinpath(*suffix)
-            archived_files[str(location)] = row
+            archived_entries[str(location)] = row
         for path in selected.values():
             require(isinstance(path, str) and os.path.isabs(path), "material_map_invalid")
-            original = archived_files.get(os.path.realpath(path))
-            require(original is not None and os.path.getsize(path) == original["size"]
+            links, target = link_chain(path)
+            for link in links:
+                recorded = archived_entries.get(str(link))
+                require(recorded is not None and recorded["kind"] == "symlink"
+                        and os.readlink(link) == recorded["target"], "selected_material_path_not_in_backup")
+            original = archived_entries.get(str(target))
+            require(original is not None and original["kind"] == "file"
+                    and os.path.getsize(path) == original["size"]
                     and archive.file_digest(path) == original["sha256"], "selected_material_not_in_backup")
     return {"contract_version": 1, "operation_id": journal["operation_id"],
             "archive": str(output), "archive_sha256": journal["archive_sha256"],

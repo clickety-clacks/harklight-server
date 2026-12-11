@@ -251,7 +251,8 @@ sys.exit(0)
             replacement = anchor + "\n    if dest.name == 'postgres.conf': raise SystemExit('dependency published before reload')"
         tool = self.fault_tool(anchor, replacement)
         self.migrate(tool)
-        path = self.dropins / ("postgres.conf.partial" if before_rename else "postgres.conf")
+        stage = self.units / (".harklight-setup-" + json.loads(self.journal.read_text())["attempt_id"])
+        path = stage / "postgres.conf.partial" if before_rename else self.dropins / "postgres.conf"
         self.assertTrue(path.exists())
         self.assertNotIn(str(self.dropins / "postgres.conf"), json.loads((self.base / "loaded.json").read_text()))
         original = path.read_bytes()
@@ -262,6 +263,7 @@ sys.exit(0)
         self.assertEqual(path.read_text(), "[Service]\nExecCondition=\n")
         path.write_bytes(original)
         self.reaches_export(resume=True)
+        self.assertFalse(stage.exists())
         self.assertFalse((self.dropins / "postgres.conf.partial").exists())
         self.reaches_export(resume=True)
 
@@ -309,6 +311,85 @@ sys.exit(0)
         both = {str(p): inventory(p) for p in (previous, other)}
         self.reaches_export(resume=True)
         self.assertEqual({str(p): inventory(p) for p in (previous, other)}, both)
+
+
+
+    def configure_alias(self, present):
+        keys = self.base / "keys"
+        (keys / "v1").mkdir(parents=True)
+        key = keys / "v1/key"
+        key.write_text("independently archived key")
+        alias = keys / "current"
+        (self.state / "server.env").write_text(
+            "export ATTENTION_SERVER_KEYFILE=" + str(key) + "\n"
+            "export ATTENTION_SERVER_SECOND_KEYFILE=" + str(alias / "key") + "\n")
+        if present: alias.symlink_to("v1")
+        return key, alias
+
+    def test_new_parent_alias_to_archived_key_refuses(self):
+        key, alias = self.configure_alias(False)
+        self.backup()
+        alias.symlink_to("v1")
+        result = self.migrate()
+        self.assertIn("selected_material_path_not_in_backup", result.stderr)
+        self.assertNotIn("export", (self.fake_dir / "calls.log").read_text())
+        self.assertEqual(key.read_text(), "independently archived key")
+        self.assertEqual(os.readlink(alias), "v1")
+        alias.unlink()
+        self.reaches_export(resume=True)
+
+    def test_original_parent_alias_and_key_are_accepted(self):
+        self.configure_alias(True)
+        self.backup()
+        self.reaches_export(resume=False)
+        self.reaches_export(resume=True)
+
+    def partial_publication(self, filename, short):
+        self.service = True
+        self.backup()
+        anchor = "    with pending.open('xb') as f:"
+        fault = anchor + "\n        if dest.name == " + repr(filename) + ":\n"
+        if short:
+            fault += "            f.write(source.read_bytes()[:7]); f.flush(); os.fsync(f.fileno())\n"
+        fault += "            raise SystemExit('incomplete publication')"
+        tool = self.fault_tool(anchor, fault)
+        self.assertIn("incomplete publication", self.migrate(tool).stderr)
+        journal = json.loads(self.journal.read_text())
+        stage = self.units / (".harklight-setup-" + journal["attempt_id"])
+        pending = stage / (filename + ".partial")
+        original = pending.read_bytes()
+        self.assertEqual(len(original), 7 if short else 0)
+        self.assertFalse((self.units / filename if filename.endswith('.service') else self.dropins / filename).exists())
+        self.assertEqual(json.loads((stage / ".owner.json").read_text())["attempt_id"], journal["attempt_id"])
+        # An unknown file in this directory, or a partial which is not a prefix
+        # of its recorded intent, is refused and retained.
+        unknown = stage / "unrelated"
+        unknown.write_text("keep me")
+        self.assertIn("setup_service_dropin_changed", self.migrate(resume=True).stderr)
+        self.assertEqual(unknown.read_text(), "keep me")
+        unknown.unlink()
+        pending.write_bytes(b"changed publication")
+        self.assertIn("setup_service_dropin_changed", self.migrate(resume=True).stderr)
+        self.assertEqual(pending.read_bytes(), b"changed publication")
+        pending.write_bytes(original)
+        self.reaches_export(resume=True)
+        self.assertFalse(stage.exists())
+        preserved = self.root / ("postgres.previous-" + journal["attempt_id"]) / "publication-pending"
+        self.assertEqual((preserved / pending.name).read_bytes(), original)
+        self.reaches_export(resume=True)
+        self.assertEqual((preserved / pending.name).read_bytes(), original)
+
+    def test_empty_unit_publication_resumes(self):
+        self.partial_publication("harklight-postgres.service", False)
+
+    def test_short_unit_publication_resumes(self):
+        self.partial_publication("harklight-postgres.service", True)
+
+    def test_empty_dependency_publication_resumes(self):
+        self.partial_publication("postgres.conf", False)
+
+    def test_short_dependency_publication_resumes(self):
+        self.partial_publication("postgres.conf", True)
 
 
 if __name__ == '__main__':
