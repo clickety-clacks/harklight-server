@@ -1764,6 +1764,67 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert running in ids and finished in ids
     end
 
+    test "planned Progress edits preserve the reported update and survive ordinary replacements", ctx do
+      t0 = @progress_t0
+      at_clock(ctx, t0)
+      due = t0 + @day
+
+      ordinary = %{
+        "percent" => 40,
+        "stage" => "Import",
+        "note" => "Batch one is done",
+        "segments" => [%{"reported_percent" => 40}],
+        "blocked" => "Waiting for the export"
+      }
+
+      message = %{progress_message() | "progress" => ordinary}
+      steps = ["Import", "Verify"]
+      id =
+        send_progress(ctx, message, %{
+          "progress_plan" => %{"steps" => steps},
+          "next_update_due_at_ms" => due
+        })
+
+      assert %{"message" => %{"progress" => %{"plan" => %{"steps" => ^steps}}}} =
+               sent_message(ctx, id)
+
+      edit = fn revision, fields ->
+        progress_write(
+          ctx,
+          "PUT",
+          "/v2/agent/messages/#{id}",
+          %{"progress_plan" => fields, "next_update_due_at_ms" => due},
+          [{"if-match", Integer.to_string(revision)}]
+        )
+      end
+
+      assert %{status: 200} = edit.(1, %{"current_step" => "Import"})
+      plan = %{"steps" => steps, "current_step" => "Import"}
+      expected = Map.put(ordinary, "plan", plan)
+
+      for surface <- [:device, :browser] do
+        assert %{"message" => %{"progress" => ^expected}, "next_update_due_at_ms" => ^due} =
+                 person_item(ctx, surface, id)
+      end
+
+      assert %{status: 200} = edit.(2, %{"steps" => ["Import", "Verify", "Ship"]})
+      assert %{status: 200} = revise_progress(ctx, id, 3, message)
+      assert %{"message" => %{"progress" => %{"plan" => %{
+                "steps" => ["Import", "Verify", "Ship"], "current_step" => "Import"}}}} =
+               sent_message(ctx, id)
+
+      assert %{status: 200} = edit.(4, %{"steps" => nil})
+      assert %{"message" => %{"progress" => %{"plan" => %{"current_step" => "Import"}}}} =
+               person_item(ctx, :browser, id)
+      assert %{status: 200} = edit.(5, %{"current_step" => nil})
+      assert %{"message" => %{"progress" => ^ordinary}} = sent_message(ctx, id)
+
+      assert %{status: 200} =
+               previous = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/2")
+
+      assert %{"revision" => %{"message" => %{"progress" => ^expected}}} = json(previous)
+    end
+
     test "a restarted Server sends overdue reminders, then keeps 24-hour spacing", ctx do
       t0 = @progress_t0
       at_clock(ctx, t0)
