@@ -52,6 +52,9 @@ defmodule AttentionServer.HostedRequests do
 
       {"POST", "/accounts", _} -> with_request(conn, &create_account(&1, &2, opts))
 
+      {"POST", _, ["agent-connect", operation]} when operation in ["inspect", "approve", "decline"] ->
+        with_request(conn, &agent_connect(&1, opts.relay, String.to_existing_atom(operation), &2))
+
       {"POST", "/connector-grants", _} ->
         with_request(conn, &connector(&1, opts.relay, :provision, nil, &2))
 
@@ -88,6 +91,17 @@ defmodule AttentionServer.HostedRequests do
     error ->
       Diagnostics.failure(:hosted_http, :request_dispatch, error, :outcome_unknown)
       reraise error, __STACKTRACE__
+  end
+
+  defp agent_connect(conn, relay, operation, body) do
+    case Relay.hosted_agent_connect(relay, operation, body) do
+      {:ok, value} ->
+        json(conn, 200, value)
+
+      {:error, reason} ->
+        token = Atom.to_string(reason)
+        json(conn, ClientAPI.Errors.status(token), %{"error" => token})
+    end
   end
 
   defp connector(conn, relay, operation, id, body) do

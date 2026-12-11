@@ -219,6 +219,9 @@ defmodule AttentionServer.Relay do
       )
 
   @doc "Pending-certificate submission seam for the separate narrow HTTPS listener."
+  def hosted_agent_connect(server, operation, request),
+    do: GenServer.call(server, {:hosted_agent_connect, operation, request}, :infinity)
+
   def pending_enroll(server, certificate_der, label, kind \\ nil),
     do: GenServer.call(server, {:pending_enroll, certificate_der, label, kind}, :infinity)
 
@@ -649,6 +652,7 @@ defmodule AttentionServer.Relay do
               sender_names: Keyword.get(opts, :sender_names, %{}),
               join_configuration: Keyword.get(opts, :join_configuration),
               dashboard_origin: Keyword.get(opts, :dashboard_origin),
+              hosted_agent_connect_origin: Keyword.get(opts, :hosted_agent_connect_origin),
               hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
               hosted_phone_links: %{},
               native_passkeys: Keyword.get(opts, :native_passkeys, false),
@@ -2103,6 +2107,47 @@ defmodule AttentionServer.Relay do
       _ -> {:reply, {:error, :refused}, state}
     end
   end
+
+  defp dispatch_call(
+         {:hosted_agent_connect, operation, request},
+         _from,
+         %{deployment_mode: :saas, hosted_agent_connect_origin: "https://" <> _ = origin} = state
+       ) do
+    engine = state.store.engine
+
+    configuration = %{origin: origin, native: state.join_configuration}
+
+    case AttentionServer.HostedAgentConnect.execute(engine, configuration, operation, request, state.clock.()) do
+      {:ok, ^engine, response} ->
+        {:reply, {:ok, response}, state}
+
+      {:ok, next, response} ->
+        person = request["person_id"] || "unassigned"
+
+        case commit(state.store, next, %{
+               person: person,
+               actor: "hosted_agent_connect",
+               action: "agent_connect_" <> to_string(operation)
+             }) do
+          {:ok, store} ->
+            next = %{state | store: store}
+
+            next =
+              if operation == :approve, do: ensure_priority_view_if_missing(next, person), else: next
+
+            {:reply, {:ok, response}, next}
+
+          _ ->
+            {:reply, {:error, :storage_unavailable}, state}
+        end
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp dispatch_call({:hosted_agent_connect, _, _}, _from, state),
+    do: {:reply, {:error, :not_found}, state}
 
   defp dispatch_call({:pending_cancel, secret, code, key, deadline}, _from, state) do
     with {:ok, hash} <- secret_hash(secret) do
@@ -4363,12 +4408,18 @@ defmodule AttentionServer.Relay do
          code
        ) do
     case engine.pending_enrollments[code] || engine.pending_history[code] do
+      %{agent_connect: _} -> {:error, :not_found}
       %{person: ^person, joined: true} -> :ok
       _ -> {:error, :not_found}
     end
   end
 
-  defp authorize_enrollment_account(_state, _person, _code), do: :ok
+  defp authorize_enrollment_account(%{store: %{engine: engine}}, _person, code) do
+    case engine.pending_enrollments[code] || engine.pending_history[code] do
+      %{agent_connect: _} -> {:error, :not_found}
+      _ -> :ok
+    end
+  end
 
   defp invalid_connection_name(:error), do: {:error, :invalid_name}
   defp invalid_connection_name(ok), do: ok

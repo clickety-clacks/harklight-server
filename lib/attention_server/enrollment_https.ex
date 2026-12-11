@@ -565,7 +565,8 @@ defmodule AttentionServer.EnrollmentHTTPS do
     end
   end
 
-  defp certificate_der(pem) do
+  @doc false
+  def certificate_der(pem) do
     try do
       case :public_key.pem_decode(pem) do
         [{:Certificate, der, :not_encrypted}] when byte_size(der) <= @max_certificate ->

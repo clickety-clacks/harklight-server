@@ -3480,6 +3480,7 @@ defmodule AttentionServer.Store do
             not is_nil(item.person))) and
       is_binary(item.label) and byte_size(item.label) >= 1 and
       is_binary(item.secret_hash) and byte_size(item.secret_hash) == 32 and
+      AttentionServer.HostedAgentConnect.valid_metadata?(Map.get(item, :agent_connect)) and
       valid_pending_deadlines?(item.expires_at, item.status_expires_at) and
       is_integer(item.request_generation) and item.request_generation > 0 and
       Map.get(item, :joined, false) in [true, false] and
@@ -3532,8 +3533,12 @@ defmodule AttentionServer.Store do
     length(Enum.uniq(secrets)) == length(secrets)
   end
 
-  defp valid_pending_resolution?(engine, code, receipt) do
-    is_binary(code) and Regex.match?(~r/\A[A-Z2-7]{10}\z/, code) and
+  defp valid_pending_resolution?(engine, code, receipt) when is_map(receipt) do
+    # Connect carries the retry identity on the standard enrollment receipt.
+    {connect, receipt} = Map.pop(receipt, :agent_connect)
+
+    AttentionServer.HostedAgentConnect.valid_metadata?(connect) and
+      is_binary(code) and Regex.match?(~r/\A[A-Z2-7]{10}\z/, code) and
       case receipt do
         %{
           state: :expired,
@@ -3601,6 +3606,8 @@ defmodule AttentionServer.Store do
           false
       end
   end
+
+  defp valid_pending_resolution?(_, _, _), do: false
 
   defp valid_maintainers?(engine) do
     is_map(engine.maintainer_grants) and

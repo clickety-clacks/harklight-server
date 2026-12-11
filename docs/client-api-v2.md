@@ -1261,7 +1261,7 @@ Silent sync pushes omit both members.
                             "already_retracted", "already_closed", "not_answered", "idempotency_conflict", "precondition_failed",
                             "cursor_expired", "unauthorized", "forbidden", "retry_later",
                             "storage_unavailable", "internal_error", "payload_too_large", "unsupported",
-                            "account_paused", "grant_revoked", "app_update_required"] },
+                            "account_paused", "grant_revoked", "app_update_required", "conflict"] },
         "min_ios_app_build": { "type": "integer", "minimum": 1, "description": "Present on app_update_required." },
         "field": { "type": "string" },
         "retryable": { "type": "boolean" },
@@ -1292,6 +1292,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `already_closed` | 409 | false | An upload discard targets an attached handle. Lifecycle targets a terminal item. Revise or retract targets a terminal item whose state is other than retracted. A correlated revise targets an already-acted turn. A person reply or agent Chat entry targets a closed Chat. A result conflicts or attempts a transition after a final result, or a file-use report conflicts (§5, §9.2). |
 | `not_answered` | 409 | false | The agent tried to record a result before an answer |
 | `idempotency_conflict` | 409 | false | Same key, different request (`operation_conflict`) |
+| `conflict` | 409 | false | A Hosted Agent Connect request changes the saved attempt or conflicts with its enrollment. |
 | `precondition_failed` | 412 | false | `If-Match` does not match. Also a superseded push `revision` (`stale_push_binding`). |
 | `cursor_expired` | 410 | false | `after` is older than retention |
 | `grant_revoked` | 410 | false | Hosted loopback only: the `Harklight-Connector-Grant` named a revoked connector grant |
