@@ -608,7 +608,8 @@ defmodule AttentionServer.DashboardBackendTest do
     assert cli_review.status == 200
     assert cli_review.resp_body =~ ~s(value="CLI workstation")
     assert cli_review.resp_body =~ "Approve this connection"
-    assert cli_review.resp_body =~ "Several agents can share one connection"
+    assert cli_review.resp_body =~ "Each independent agent app or supported connector needs its own named approval."
+    assert cli_review.resp_body =~ "Agents within one Tightbeam installation share that installation’s connection."
     refute cli_review.resp_body =~ "app:agent/"
     refute cli_review.resp_body =~ ~r/sender/i
 

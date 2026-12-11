@@ -846,13 +846,19 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp route(%{method: "GET", request_path: "/components"} = conn, opts, principal) do
+    page_chrome = chrome(opts)
+    page_chrome =
+      if opts.hosted,
+        do: page_chrome,
+        else: Keyword.put(page_chrome, :standalone_setup_origin, expected_origin(conn, opts))
+
     html =
       DashboardView.components(
         display_name(principal),
         skill_version(opts.skill_path),
         skill_version(opts.skill_path_saas),
         skill_version(opts.skill_path_harklight),
-        chrome(opts)
+        page_chrome
       )
 
     conn
@@ -1689,14 +1695,33 @@ defmodule AttentionServer.DashboardReadHTTP do
           await navigator.clipboard.writeText(command);
           status.textContent = "Command copied.";
         } catch (_error) {
-          const range = document.createRange();
-          range.selectNodeContents(code);
-          const selection = window.getSelection();
-          selection.removeAllRanges();
-          selection.addRange(range);
+          selectForCopy(code);
           status.textContent = "Automatic copy is unavailable. The command is selected.";
         }
       });
+    }
+
+    for (const button of document.querySelectorAll("[data-copy-instructions]")) {
+      const instructions = document.getElementById(button.getAttribute("aria-controls"));
+      const feedback = button.nextElementSibling;
+
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(instructions.textContent.trim());
+          feedback.textContent = "Instructions copied.";
+        } catch (_error) {
+          selectForCopy(instructions);
+          feedback.textContent = "Automatic copy is unavailable. The instructions are selected.";
+        }
+      });
+    }
+
+    function selectForCopy(element) {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
     }
     """
   end
