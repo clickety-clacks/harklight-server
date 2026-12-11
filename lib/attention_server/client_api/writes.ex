@@ -2222,7 +2222,7 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   defp focus_reporter(%{kind: :browser} = who, _principal, report) do
     browser = %{owner: who.key, revision: who.owner_revision, name: report["device_name"]}
-    {{:browser, who.session_id}, browser}
+    {Focus.recipient_key(who), browser}
   end
 
   defp focus_reporter(_who, principal, _report), do: {principal.engine_key, nil}

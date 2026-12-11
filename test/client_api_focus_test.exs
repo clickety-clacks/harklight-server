@@ -79,7 +79,7 @@ defmodule AttentionServer.ClientAPIFocusTest do
   # POST /v2/agent/show for the item, run in-process for the trusted agent key.
   # The request waits for a subscribed feed writer, so run it in a task when
   # the test process is subscribed.
-  defp show(relay, item, target, status \\ 200) do
+  defp show(relay, item, target, status \\ 200, selector \\ %{}) do
     key =
       "00000000-0000-4000-8000-" <>
         String.pad_leading("#{System.unique_integer([:positive])}", 12, "0")
@@ -88,7 +88,7 @@ defmodule AttentionServer.ClientAPIFocusTest do
       Plug.Test.conn(
         :post,
         "/v2/agent/show",
-        JSON.encode!(%{"item_id" => item, "target" => target})
+        JSON.encode!(Map.merge(%{"item_id" => item, "target" => target}, selector))
       )
       |> Plug.Conn.put_req_header("idempotency-key", key)
 
@@ -333,7 +333,7 @@ defmodule AttentionServer.ClientAPIFocusTest do
     assert clients(relay) == []
   end
 
-  test "browser focus is session-scoped, expires, and can never receive a show", ctx do
+  test "browser focus is session-scoped, expires, and is excluded from default show selection", ctx do
     relay = relay(ctx)
     browser = %{
       kind: :browser,
@@ -376,10 +376,24 @@ defmodule AttentionServer.ClientAPIFocusTest do
     assert clients(relay) == []
 
     assert {:ok, 200, _, false} = Writes.focus(relay, second, %{report | "ttl_s" => 1})
-    assert [%{"kind" => "browser"}] = clients(relay)
+    assert [%{"kind" => "browser", "client_id" => id}] = clients(relay)
+    item = item_id(relay)
+    selector = %{"device_id" => id}
+    assert %{"show_id" => held, "state" => "held"} = show(relay, item, "chat", 200, selector)
+
     state = :sys.get_state(relay)
     {:lapse, timer_id, _} = state.focus_clients[{:browser, "s2"}].client_api_token
     assert :ok = Focus.lapse(relay, {:browser, "s2"}, {:lapse, timer_id})
     assert clients(relay) == []
+    assert Focus.pending_show(relay, second) == nil
+    assert %{"error" => "not_found"} = show(relay, item, "message", 404, selector)
+
+    assert {:ok, 200, %{"show" => %{"show_id" => ^held, "device_id" => ^id}}, false} =
+             Writes.focus(relay, second, report)
+
+    assert %{"state" => "held"} = show(relay, item, "message", 200, selector)
+    assert :ok = Relay.end_browser_session(relay, second.session_id)
+    assert {:ok, 200, %{"rev" => _} = fresh, false} = Writes.focus(relay, second, report)
+    refute Map.has_key?(fresh, "show")
   end
 end

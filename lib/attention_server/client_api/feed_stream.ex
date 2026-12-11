@@ -17,7 +17,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
     - `cursor_expired` when the position falls out of retention mid-stream;
     - `storage_unavailable` when a mid-stream storage read fails (round 17);
     - `internal_error` when a projection fails (round 26).
-  - A device's feed also carries its held shows (round 11 r4 §3b): an
+  - A device or browser session's feed also carries its held shows (round 11 r4 §3b): an
     `event: show` with the show's data and no `id:` line. A show comes from
     the Relay's memory-only focus state (`ClientAPI.Focus`), never from the
     change log, so it is never in a batch, never replayed on resume, and
@@ -75,7 +75,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   defp open(conn, ctx, cursor, watcher, source) do
     case source.read(ctx, cursor, @page) do
       {:ok, changes, more, position} ->
-        subscribe_shows(ctx.principal, source)
+        show_key = subscribe_shows(ctx.principal, source)
         conn = conn |> echo_agent_capability(ctx, source) |> start_stream()
 
         send(watcher, {:feed_opened, self()})
@@ -88,6 +88,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
             caught_up?: false,
             watcher: watcher,
             relay: monitor(ctx.relay),
+            show_key: show_key,
             last_show_id: nil,
             timer: nil,
             timer_ref: nil
@@ -209,8 +210,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
       {:DOWN, ref, :process, _pid, _reason} when ref == state.relay ->
         closing(conn, state, "server_shutdown")
 
-      {:client_api_show, device_key, show_id, reply_ref}
-      when state.source == FeedStep and device_key == state.ctx.principal.key ->
+      {:client_api_show, key, show_id, reply_ref} when key == state.show_key ->
         write_pending_show(conn, state, show_id, reply_ref)
 
       {:feed_heartbeat, ref} when ref == state.timer ->
@@ -277,11 +277,18 @@ defmodule AttentionServer.ClientAPI.FeedStream do
     end
   end
 
-  # Shows are held per device; a browser has none.
-  defp subscribe_shows(%{kind: :device, key: key}, FeedStep), do: Focus.subscribe_shows(key)
-  defp subscribe_shows(_principal, _source), do: :ok
+  defp subscribe_shows(principal, FeedStep) do
+    key = Focus.recipient_key(principal)
+    if key, do: Focus.subscribe_shows(key)
+    key
+  end
 
-  defp unsubscribe_shows(%{kind: :device, key: key}, FeedStep), do: Focus.unsubscribe_shows(key)
+  defp subscribe_shows(_principal, _source), do: nil
+
+  defp unsubscribe_shows(principal, FeedStep) do
+    if key = Focus.recipient_key(principal), do: Focus.unsubscribe_shows(key)
+  end
+
   defp unsubscribe_shows(_principal, _source), do: :ok
 
   defp flush_shows do

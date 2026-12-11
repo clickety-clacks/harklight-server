@@ -858,6 +858,119 @@ defmodule AttentionServer.ClientAPIListenerTest do
     assert {:ok, _, %{status: 401}} = request(conn, "PUT", route, headers, report)
   end
 
+  test "explicit Show reaches only the addressed browser session over HTTPS", ctx do
+    Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 100)
+    on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+    ctx = progress_fixture(ctx, [])
+    item = send_progress(ctx, progress_message())
+    owner_cert = TLSFixtures.certificate_der!(ctx.certs, "a1")
+    assert {:ok, owner} = DeviceIdentity.from_certificate(owner_cert)
+
+    assert {:ok, invitation} =
+             Relay.owner_browser_sign_in_create(ctx.relay, ctx.person, owner)
+
+    assert {:ok, other_cookie, _} =
+             DashboardBrowserSession.redeem(ctx.sessions, invitation["sign_in_token"])
+
+    other = %{ctx | cookie: other_cookie}
+    device_focus = %{"screen" => "inbox", "ttl_s" => 120}
+    browser_focus = Map.put(device_focus, "device_name", "Browser A")
+    other_focus = %{browser_focus | "device_name" => "Browser B"}
+
+    assert %{"rev" => rev} = show_focus(ctx, :device, device_focus)
+    assert %{"rev" => ^rev} = show_focus(other, :browser, other_focus)
+    assert %{"rev" => ^rev} = show_focus(ctx, :browser, browser_focus)
+
+    response = progress_request(ctx, :agent, "GET", "/v2/agent/focus")
+    assert response.status == 200
+
+    by_name = Map.new(json(response)["clients"], &{&1["device_name"], &1})
+    assert %{"device_id" => browser_id, "kind" => "browser"} = by_name["Browser A"]
+    assert %{"device_id" => other_id, "kind" => "browser"} = by_name["Browser B"]
+    assert browser_id != other_id
+    native = Enum.find(Map.values(by_name), &(&1["kind"] != "browser"))
+    assert %{"device_id" => native_id, "device_name" => native_name} = native
+
+    browser = %{"item_id" => item, "target" => "message", "device_id" => browser_id}
+    for selector <- [%{}, %{"device_id" => native_id}, %{"device_name" => native_name}] do
+      body = browser |> Map.delete("device_id") |> Map.merge(selector)
+      assert %{status: 200} = accepted = show_request(ctx, body, progress_op())
+      assert %{"device_id" => ^native_id, "state" => "held"} = json(accepted)
+    end
+
+    assert %{status: 404} =
+             show_request(ctx, browser |> Map.delete("device_id") |> Map.put("device_name", "Browser A"),
+               progress_op())
+
+    assert %{"show" => %{"device_id" => ^native_id}, "rev" => ^rev} =
+             show_focus(ctx, :device, device_focus)
+
+    {other_conn, other_feed} = open_progress_feed(other, :browser, "/v2/changes?after=#{rev}")
+
+    for target <- ["message", "chat"] do
+      {conn, feed} = open_progress_feed(ctx, :browser, "/v2/changes?after=#{rev}")
+      key = progress_op()
+      body = %{browser | "target" => target}
+      assert %{status: 200} = accepted = show_request(ctx, body, key)
+      assert %{"show_id" => id, "device_id" => ^browser_id, "state" => "sent"} = json(accepted)
+      {conn, feed, events} = ClientAPIFeedClient.events(conn, feed, 3)
+      assert [%{event: "show", data: live} = event] = Enum.filter(events, &(&1.event == "show"))
+      refute Map.has_key?(event, :id)
+
+      assert %{status: 200} = replay = show_request(ctx, body, key)
+      assert header(replay, "idempotent-replayed") == ["true"]
+      assert json(replay) == json(accepted)
+
+      assert %{status: 409} = conflict =
+               show_request(ctx, %{body | "device_id" => other_id}, key)
+
+      assert %{"error" => "idempotency_conflict"} = json(conflict)
+      assert show_focus(other, :browser, other_focus) == %{"rev" => rev}
+
+      # Reopen with Last-Event-ID while the focus fallback is still pending.
+      {resume, resume_feed} =
+        open_progress_feed(ctx, :browser, "/v2/changes", [{"last-event-id", "#{rev}"}])
+
+      {_resume, _, resumed} = ClientAPIFeedClient.events(resume, resume_feed, 2)
+      assert Enum.all?(resumed, &(&1.event == "heartbeat"))
+      Mint.HTTP.close(resume)
+
+      assert %{"rev" => ^rev, "show" => delivered} = show_focus(ctx, :browser, browser_focus)
+
+      assert %{"show_id" => ^id, "device_id" => ^browser_id, "item_id" => ^item,
+               "target" => ^target, "held_ms" => held_ms} = delivered
+
+      assert Map.delete(live, "held_ms") == Map.delete(delivered, "held_ms")
+      assert live["held_ms"] <= held_ms
+      assert show_focus(ctx, :browser, browser_focus) == %{"rev" => rev}
+      {conn, _feed, after_retry} = ClientAPIFeedClient.events(conn, feed, 2)
+      assert Enum.all?(after_retry, &(&1.event == "heartbeat"))
+      Mint.HTTP.close(conn)
+    end
+
+    {_other_conn, _, isolated} = ClientAPIFeedClient.events(other_conn, other_feed, 3)
+    assert Enum.all?(isolated, &(&1.event == "heartbeat"))
+    Mint.HTTP.close(other_conn)
+
+    assert :ok = DashboardBrowserSession.end_session(ctx.sessions, ctx.cookie)
+    assert %{status: 404} = show_request(ctx, browser, progress_op())
+    assert show_focus(other, :browser, other_focus) == %{"rev" => rev}
+  end
+
+  defp show_focus(ctx, surface, report) do
+    headers = [{"content-type", "application/json"}, {"origin", ctx.origin}]
+
+    assert %{status: 200} = response =
+             progress_request(ctx, surface, "PUT", "/v2/devices/me/focus", headers, JSON.encode!(report))
+
+    json(response)
+  end
+
+  defp show_request(ctx, body, key) do
+    headers = [{"content-type", "application/json"}, {"idempotency-key", key}]
+    progress_request(ctx, :agent, "POST", "/v2/agent/show", headers, JSON.encode!(body))
+  end
+
   test "browser shared replies retain a session-owned attachment with the same visibility as device replies", ctx do
     ctx =
       Map.merge(ctx, web_origin(ctx, [client_api_routes: [ClientAPI.Reads, ClientAPI.Writes]],
