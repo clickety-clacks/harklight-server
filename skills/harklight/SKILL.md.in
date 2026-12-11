@@ -66,3 +66,12 @@ To Show in a signed-in browser session, pass its exact `device_id` from
 recently active native device.
 
 The MCP tools are `focus` and `show`.
+
+### Person Seen reversal
+
+On the person API, SQLite builds may advertise `features.unseen` for API
+2026-12-12 and later. `POST /v2/items/{id}/unseen` with the current
+`request_revision` returns `WriteResult.item` and reverses only the person's
+Seen state. It does not reverse acknowledgment or answers, alter ranking,
+or notify the sender. This is not an Agent receipt or an Agent command.
+Older APIs, shared items and PostgreSQL do not gain this capability.
