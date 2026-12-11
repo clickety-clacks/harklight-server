@@ -44,11 +44,7 @@ defmodule AttentionServer.BrowserPushTransportTest do
   defp hmac(key, value), do: :crypto.mac(:hmac, :sha256, key, value)
 
   test "pinned primitive output decrypts and authenticates with explicit disposable TTL", c do
-    payload = %{
-      "title" => "Harklight",
-      "body" => "You have a question to answer.",
-      "intent" => "opaque-intent"
-    }
+    payload = %{"intent_id" => "opaque-intent"}
 
     request = Transport.prepare(c.subscription, payload)
     assert request.url == c.subscription["endpoint"]
@@ -72,6 +68,14 @@ defmodule AttentionServer.BrowserPushTransportTest do
     prk = hmac(salt, ikm)
     cek = binary_part(hmac(prk, "Content-Encoding: aes128gcm" <> <<0, 1>>), 0, 16)
     nonce = binary_part(hmac(prk, "Content-Encoding: nonce" <> <<0, 1>>), 0, 12)
+
+    decrypted =
+      :crypto.crypto_one_time_aead(:aes_128_gcm, cek, nonce, ciphertext, <<>>, tag, false)
+
+    assert {:ok, %{"intent_id" => "opaque-intent"} = decoded} =
+             JSON.decode_line(binary_part(decrypted, 0, byte_size(decrypted) - 1) <> "\n")
+
+    assert Map.keys(decoded) == ["intent_id"]
 
     assert :crypto.crypto_one_time_aead(:aes_128_gcm, cek, nonce, ciphertext, <<>>, tag, false) ==
              JSON.encode!(payload) <> <<2>>
@@ -98,7 +102,7 @@ defmodule AttentionServer.BrowserPushTransportTest do
                  Transport.send(
                    %{ttl: 0, provider_origins: ["https://another.example.test"]},
                    c.subscription,
-                   %{"intent" => "private"}
+                   %{"intent_id" => "private"}
                  )
 
         assert {:error, :browser_push_unavailable} =

@@ -11,6 +11,10 @@ defmodule AttentionServer.BrowserPush do
   def initialize(%{db: db}, %{public_key: key}) when is_binary(key) do
     with :ok <-
            Sqlite3.execute(db, """
+           CREATE TABLE IF NOT EXISTS harklight_browser_push_sessions (
+             session_hash BLOB PRIMARY KEY NOT NULL,
+             session_guard TEXT UNIQUE NOT NULL
+           );
            CREATE TABLE IF NOT EXISTS harklight_browser_push_bindings (
              session_hash BLOB PRIMARY KEY NOT NULL,
              person_id TEXT NOT NULL,
@@ -53,12 +57,20 @@ defmodule AttentionServer.BrowserPush do
   def live_session(_, _), do: {:error, :unauthorized}
 
   defp perform(_store, nil, _principal, :get),
-    do: {:ok, %{"supported" => false, "public_key" => nil, "subscription_id" => nil}}
+    do:
+      {:ok,
+       %{
+         "supported" => false,
+         "public_key" => nil,
+         "subscription_id" => nil,
+         "session_guard" => nil
+       }}
 
   defp perform(_store, nil, _principal, _operation), do: {:error, :not_found}
 
   defp perform(%{db: db}, config, principal, :get) do
-    with {:ok, rows} <-
+    with {:ok, guard} <- session_guard(db, principal.session_id),
+         {:ok, rows} <-
            RecordTable.select(
              db,
              "SELECT subscription_id FROM harklight_browser_push_bindings WHERE session_hash = ? AND person_id = ?",
@@ -70,16 +82,23 @@ defmodule AttentionServer.BrowserPush do
          case rows do
            [[id]] -> id
            [] -> nil
-         end
+         end,
+         guard
        )}
     end
   end
 
-  defp perform(%{db: db}, _config, principal, :delete),
-    do: retire_session(db, principal.session_id)
+  defp perform(%{db: db}, _config, principal, {:check_guard, headers}),
+    do: check_guard(db, principal.session_id, headers)
 
-  defp perform(%{db: db}, config, principal, {:put, input}) do
-    with {:ok, subscription} <- subscription(input) do
+  defp perform(%{db: db}, _config, principal, {:delete, headers}) do
+    with {:ok, _guard} <- check_guard(db, principal.session_id, headers),
+         do: retire_binding(db, principal.session_id)
+  end
+
+  defp perform(%{db: db}, config, principal, {:put, input, headers}) do
+    with {:ok, guard} <- check_guard(db, principal.session_id, headers),
+         {:ok, subscription} <- subscription(input) do
       RecordTable.transaction(db, fn ->
         encoded = JSON.encode!(subscription)
 
@@ -90,15 +109,15 @@ defmodule AttentionServer.BrowserPush do
                  [{:blob, principal.session_id}]
                ) do
           case rows do
-            [[id, ^encoded]] -> {:ok, response(config, id)}
-            _ -> replace(db, config, principal, subscription, encoded)
+            [[id, ^encoded]] -> {:ok, response(config, id, guard)}
+            _ -> replace(db, config, principal, subscription, encoded, guard)
           end
         end
       end)
     end
   end
 
-  defp replace(db, config, principal, subscription, encoded) do
+  defp replace(db, config, principal, subscription, encoded, guard) do
     id = BrowserAuth.new_secret()
 
     with :ok <-
@@ -119,11 +138,32 @@ defmodule AttentionServer.BrowserPush do
                encoded
              ]
            ) do
-      {:ok, response(config, id)}
+      {:ok, response(config, id, guard)}
     end
   end
 
   def retire_session(db, hash) do
+    with :ok <- retire_binding(db, hash),
+         {:ok, tables} <-
+           RecordTable.select(
+             db,
+             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'harklight_browser_push_sessions'"
+           ) do
+      case tables do
+        [] ->
+          :ok
+
+        _ ->
+          RecordTable.run(
+            db,
+            "DELETE FROM harklight_browser_push_sessions WHERE session_hash = ?",
+            [{:blob, hash}]
+          )
+      end
+    end
+  end
+
+  defp retire_binding(db, hash) do
     with {:ok, tables} <-
            RecordTable.select(
              db,
@@ -185,8 +225,44 @@ defmodule AttentionServer.BrowserPush do
     _, _ -> {:error, :browser_push_unavailable}
   end
 
-  defp response(config, id),
-    do: %{"supported" => true, "public_key" => config.public_key, "subscription_id" => id}
+  defp response(config, id, guard),
+    do: %{
+      "supported" => true,
+      "public_key" => config.public_key,
+      "subscription_id" => id,
+      "session_guard" => guard
+    }
+
+  defp session_guard(db, hash) do
+    with :ok <-
+           RecordTable.run(
+             db,
+             "INSERT OR IGNORE INTO harklight_browser_push_sessions VALUES (?, ?)",
+             [{:blob, hash}, BrowserAuth.new_secret()]
+           ),
+         {:ok, [[guard]]} <-
+           RecordTable.select(
+             db,
+             "SELECT session_guard FROM harklight_browser_push_sessions WHERE session_hash = ?",
+             [{:blob, hash}]
+           ) do
+      {:ok, guard}
+    end
+  end
+
+  defp check_guard(db, hash, [guard]) when is_binary(guard) and guard != "" do
+    case RecordTable.select(
+           db,
+           "SELECT session_guard FROM harklight_browser_push_sessions WHERE session_hash = ?",
+           [{:blob, hash}]
+         ) do
+      {:ok, [[^guard]]} -> {:ok, guard}
+      {:ok, _} -> {:error, :stale_request}
+      error -> error
+    end
+  end
+
+  defp check_guard(_db, _hash, _headers), do: {:error, :invalid_session_guard}
 
   defp subscription(
          %{"endpoint" => endpoint, "keys" => %{"p256dh" => dh, "auth" => auth}} = input

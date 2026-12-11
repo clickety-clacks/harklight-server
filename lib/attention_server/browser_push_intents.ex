@@ -247,12 +247,7 @@ defmodule AttentionServer.BrowserPush.Intents do
          {:ok, _} <- resolve(state, principal, claim.intent),
          :ok <- mark_attempt(db, claim),
          {:ok, subscription} <- AttentionServer.JSON.decode_line(claim.subscription <> "\n") do
-      {:ok, subscription,
-       %{
-         "title" => "Harklight",
-         "body" => "You have a question to answer.",
-         "intent" => claim.intent
-       }}
+      {:ok, subscription, %{"intent_id" => claim.intent}}
     else
       {:error, :storage_unavailable} = error ->
         error

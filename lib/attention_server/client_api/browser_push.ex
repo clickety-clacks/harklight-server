@@ -17,17 +17,27 @@ defmodule AttentionServer.ClientAPI.BrowserPush do
 
   def intent(conn, ctx), do: request(conn, ctx, {:intent, ctx.params.intent_id})
   def get(conn, ctx), do: request(conn, ctx, :get)
-  def delete(conn, ctx), do: request(conn, ctx, :delete)
+
+  def delete(conn, ctx),
+    do: request(conn, ctx, {:delete, get_req_header(conn, "harklight-push-session")})
 
   def put(conn, %{principal: %{kind: :browser}} = ctx) do
     # Check capability before reading a body so disabled mutations always return 404.
     case Relay.browser_push(ctx.relay, ctx.principal, :get) do
       {:ok, %{"supported" => true}} ->
-        with {:ok, body, conn} <- read_body(conn),
-             {:ok, input} <- JSON.decode_line(body <> "\n") do
-          request(conn, ctx, {:put, input})
-        else
-          _ -> Errors.send_error(conn, "invalid_field", field: "subscription")
+        headers = get_req_header(conn, "harklight-push-session")
+
+        case Relay.browser_push(ctx.relay, ctx.principal, {:check_guard, headers}) do
+          {:ok, _guard} ->
+            with {:ok, body, conn} <- read_body(conn),
+                 {:ok, input} <- JSON.decode_line(body <> "\n") do
+              request(conn, ctx, {:put, input, headers})
+            else
+              _ -> Errors.send_error(conn, "invalid_field", field: "subscription")
+            end
+
+          error ->
+            respond(conn, error)
         end
 
       {:ok, _} ->
@@ -38,7 +48,8 @@ defmodule AttentionServer.ClientAPI.BrowserPush do
     end
   end
 
-  def put(conn, ctx), do: request(conn, ctx, {:put, nil})
+  def put(conn, ctx),
+    do: request(conn, ctx, {:put, nil, get_req_header(conn, "harklight-push-session")})
 
   defp request(conn, ctx, operation),
     do: respond(conn, Relay.browser_push(ctx.relay, ctx.principal, operation))
@@ -49,8 +60,12 @@ defmodule AttentionServer.ClientAPI.BrowserPush do
   defp respond(conn, :ok),
     do: conn |> put_resp_header("cache-control", "no-store") |> send_resp(204, "")
 
-  defp respond(conn, {:error, reason}) when reason in [:forbidden, :unauthorized, :not_found],
-    do: Errors.send_error(conn, Atom.to_string(reason))
+  defp respond(conn, {:error, reason})
+       when reason in [:forbidden, :unauthorized, :not_found, :stale_request],
+       do: Errors.send_error(conn, Atom.to_string(reason))
+
+  defp respond(conn, {:error, :invalid_session_guard}),
+    do: Errors.send_error(conn, "invalid_field", field: "session_guard")
 
   defp respond(conn, {:error, :invalid_field}),
     do: Errors.send_error(conn, "invalid_field", field: "subscription")

@@ -94,6 +94,15 @@ defmodule AttentionServer.BrowserPushTest do
 
     conn = Plug.Conn.put_req_header(conn, "origin", origin)
     conn = if cookie, do: Plug.Test.put_req_cookie(conn, "__Host-harklight", cookie), else: conn
+
+    conn =
+      if method in [:put, :delete] and cookie do
+        guard = json(call(router, :get, cookie))["session_guard"]
+        if guard, do: Plug.Conn.put_req_header(conn, "harklight-push-session", guard), else: conn
+      else
+        conn
+      end
+
     Router.call(conn, router)
   end
 
@@ -116,7 +125,12 @@ defmodule AttentionServer.BrowserPushTest do
   test "unconfigured routes advertise disabled and refuse mutation", %{path: path} do
     {_relay, router} = start(path, nil)
 
-    assert %{"supported" => false, "public_key" => nil, "subscription_id" => nil} =
+    assert %{
+             "supported" => false,
+             "public_key" => nil,
+             "subscription_id" => nil,
+             "session_guard" => nil
+           } =
              json(call(router, :get, "session-one"))
 
     assert call(router, :put, "session-one", subscription()).status == 404
@@ -260,16 +274,16 @@ defmodule AttentionServer.BrowserPushTest do
     assert_receive {:push, _, first}
     assert_receive {:push, _, second}
     refute_receive {:push, _, _}
-    refute first["intent"] == second["intent"]
-    assert first["title"] == "Harklight"
+    refute first["intent_id"] == second["intent_id"]
+    assert Map.keys(first) == ["intent_id"]
     refute JSON.encode!(first) =~ "Private question"
-    first_item = json(intent(router, "session-one", first["intent"]))["item_id"]
+    first_item = json(intent(router, "session-one", first["intent_id"]))["item_id"]
     assert is_binary(first_item)
-    assert intent(router, "other-person", first["intent"]).status == 404
+    assert intent(router, "other-person", first["intent_id"]).status == 404
     assert intent(router, "session-one", "missing").status == 404
-    assert json(intent(router, "session-two", first["intent"]))["item_id"] == first_item
+    assert json(intent(router, "session-two", first["intent_id"]))["item_id"] == first_item
     frame(relay, "origin", "retract", %{"sender_id" => "app:test", "message_id" => "first"})
-    assert intent(router, "session-two", first["intent"]).status == 404
+    assert intent(router, "session-two", first["intent_id"]).status == 404
     assert :ok = AttentionServer.BrowserPush.drain(relay, transport)
     refute_receive {:push, _, _}
   end
@@ -337,7 +351,7 @@ defmodule AttentionServer.BrowserPushTest do
 
     question(relay, "automatic")
     assert_receive {:automatic, payload}, 2_000
-    assert is_binary(payload["intent"])
+    assert is_binary(payload["intent_id"])
 
     frame(relay, "origin", "forward", %{
       "message" => %{
@@ -431,9 +445,9 @@ defmodule AttentionServer.BrowserPushTest do
              })
 
     assert_receive {:shared_push, payload}
-    assert %{status: 200} = result = intent(router, "session-one", payload["intent"])
+    assert %{status: 200} = result = intent(router, "session-one", payload["intent_id"])
     assert "shared_" <> _ = json(result)["item_id"]
-    assert intent(router, "other-person", payload["intent"]).status == 404
+    assert intent(router, "other-person", payload["intent_id"]).status == 404
   end
 
   test "stopping the disposable Relay also stops its in-flight fixture sender", c do
@@ -475,5 +489,90 @@ defmodule AttentionServer.BrowserPushTest do
              )
 
     assert %{status: 503} = intent(router, "session-one", claim.intent)
+  end
+
+  defp guarded(router, method, cookie, guards, body \\ nil) do
+    conn =
+      Plug.Test.conn(
+        method,
+        "/v2/browser-push/subscription",
+        if(body, do: JSON.encode!(body), else: "")
+      )
+      |> Plug.Conn.put_req_header("origin", "https://example.test")
+
+    conn = if cookie, do: Plug.Test.put_req_cookie(conn, "__Host-harklight", cookie), else: conn
+    headers = Enum.map(guards, &{"harklight-push-session", &1})
+    Router.call(%{conn | req_headers: headers ++ conn.req_headers}, router)
+  end
+
+  test "session guard stays stable across binding replacement, deletion and restart", c do
+    config = %{public_key: "fixture-public-key"}
+    {relay, router} = start(c.path, config)
+    a = json(call(router, :get, "session-one"))["session_guard"]
+    b = json(call(router, :get, "session-two"))["session_guard"]
+    assert is_binary(a) and a != ""
+    refute a == b
+    refute a == "session-one"
+    refute a == BrowserAuth.hash("session-one")
+    assert json(call(router, :get, "session-one"))["session_guard"] == a
+
+    for endpoint <- ["https://push.example.test/one", "https://push.example.test/replacement"] do
+      assert %{status: 200} =
+               put = guarded(router, :put, "session-one", [a], subscription(endpoint))
+
+      assert json(put)["session_guard"] == a
+    end
+
+    assert guarded(router, :delete, "session-one", [a]).status == 204
+    assert json(call(router, :get, "session-one"))["session_guard"] == a
+    assert :ok = GenServer.stop(relay)
+    {_relay, router} = start(c.path, config)
+    assert json(call(router, :get, "session-one"))["session_guard"] == a
+  end
+
+  test "missing empty and repeated guards fail without changing subscriptions", c do
+    {_relay, router} = start(c.path, %{public_key: "fixture-public-key"})
+    state = json(call(router, :put, "session-one", subscription()))
+    guard = state["session_guard"]
+
+    for method <- [:put, :delete], headers <- [[], [""], [guard, guard]] do
+      response = guarded(router, method, "session-one", headers, subscription())
+      assert response.status == 400
+      assert %{"error" => "invalid_field", "field" => "session_guard"} = json(response)
+      assert json(call(router, :get, "session-one")) == state
+    end
+
+    assert guarded(router, :put, nil, [guard], subscription()).status == 401
+    assert guarded(router, :delete, nil, [guard]).status == 401
+  end
+
+  test "A guard with B cookie cannot replace either endpoint binding or delete B", c do
+    {_relay, router} = start(c.path, %{public_key: "fixture-public-key"})
+    a = json(call(router, :put, "session-one", subscription()))
+
+    for cookie <- ["session-two", "other-person"] do
+      b = json(call(router, :put, cookie, subscription("https://push.example.test/" <> cookie)))
+
+      for method <- [:put, :delete] do
+        response = guarded(router, method, cookie, [a["session_guard"]], subscription())
+        assert response.status == 409
+        assert %{"error" => "stale_request"} = json(response)
+        assert json(call(router, :get, "session-one")) == a
+        assert json(call(router, :get, cookie)) == b
+      end
+
+      assert %{status: 200} =
+               current =
+               guarded(
+                 router,
+                 :put,
+                 cookie,
+                 [b["session_guard"]],
+                 subscription("https://push.example.test/" <> cookie)
+               )
+
+      assert json(current) == b
+      assert guarded(router, :delete, cookie, [b["session_guard"]]).status == 204
+    end
   end
 end
