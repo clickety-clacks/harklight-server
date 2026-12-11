@@ -134,6 +134,7 @@ defmodule AttentionServer.ClientAPI.Router do
       relay: Keyword.fetch!(opts, :relay),
       repository: Keyword.get(opts, :repository, :format32),
       auth: auth_option(Keyword.get(opts, :auth, :device)),
+      agent_connect: Keyword.get(opts, :agent_connect, false),
       deployment_mode: Keyword.get(opts, :deployment_mode),
       feature_flags_path: Keyword.get(opts, :feature_flags_path),
       upload_cap: Keyword.get(opts, :upload_cap, :none),
@@ -160,6 +161,17 @@ defmodule AttentionServer.ClientAPI.Router do
       |> register_before_send(&log_response(&1, started))
 
     case conn.path_info do
+      ["v2", "agent-connect", operation] when opts.agent_connect ->
+        case {conn.method, operation} do
+          {"POST", operation} when operation in ["start", "status", "cancel"] ->
+            limited(conn, opts, fn ->
+              AttentionServer.HostedAgentConnect.public_request(conn, opts.relay, String.to_existing_atom(operation))
+            end)
+
+          _ ->
+            Errors.send_error(conn, "not_found")
+        end
+
       ["v2" | segments] ->
         route = match(ApiVersions.routes(conn, opts.routes), conn.method, segments)
         conn = ApiVersions.put_operation(conn, route)
@@ -746,7 +758,7 @@ defmodule AttentionServer.ClientAPI.WebOrigin do
         relay: Keyword.fetch!(opts, :relay),
         auth: {:browser, Keyword.fetch!(opts, :backend), Keyword.get(opts, :expected_origin)}
       ]
-      |> Keyword.merge(Keyword.take(opts, [:routes, :max_in_flight]))
+      |> Keyword.merge(Keyword.take(opts, [:routes, :max_in_flight, :agent_connect]))
       |> Router.init()
 
     push_relay =

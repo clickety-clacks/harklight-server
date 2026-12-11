@@ -1370,7 +1370,8 @@ defmodule AttentionServer.Engine do
          false <- pending_secret_used?(engine, secret_hash),
          {code, item} <-
            Enum.find(engine.pending_enrollments, fn {_code, item} ->
-             item.key == key and item.state == :pending and is_nil(item.person)
+             item.key == key and item.state == :pending and is_nil(item.person) and
+               not Map.has_key?(item, :agent_connect)
            end) do
       renewed = %{item | secret_hash: secret_hash, label: label}
 
@@ -1569,6 +1570,8 @@ defmodule AttentionServer.Engine do
               joined: Map.get(item, :joined, false)
             }
 
+            receipt = Map.merge(receipt, Map.take(item, [:agent_connect]))
+
             {:ok,
              granted
              |> record_agent_enrollment(person, Map.get(item, :enrollment_kind))
@@ -1603,6 +1606,8 @@ defmodule AttentionServer.Engine do
         declined_by: owner_key,
         joined: Map.get(item, :joined, false)
       }
+
+      receipt = Map.merge(receipt, Map.take(item, [:agent_connect]))
 
       {:ok,
        engine
@@ -1650,7 +1655,8 @@ defmodule AttentionServer.Engine do
               :secret_hash,
               :expires_at,
               :status_expires_at,
-              :joined
+              :joined,
+              :agent_connect
             ])
 
           receipt = Map.put(receipt, :state, :cancelled)

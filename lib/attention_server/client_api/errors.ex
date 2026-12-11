@@ -38,6 +38,7 @@ defmodule AttentionServer.ClientAPI.Errors do
     "already_closed" => {409, false},
     "not_answered" => {409, false},
     "idempotency_conflict" => {409, false},
+    "conflict" => {409, false},
     "organization_required" => {409, false},
     "group_name_conflict" => {409, false},
     "already_member" => {409, false},

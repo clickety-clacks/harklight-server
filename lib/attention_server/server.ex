@@ -102,6 +102,7 @@ defmodule AttentionServer.Server do
         store_path: store_path,
         push_enabled: false,
         deployment_mode: deployment_mode,
+        hosted_agent_connect_origin: if(deployment_mode == :saas, do: public_origin),
         sign_in_s1: Keyword.get(opts, :sign_in_s1, false),
         hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
         native_passkeys: Keyword.get(opts, :native_passkeys, false),
