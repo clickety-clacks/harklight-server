@@ -20,18 +20,19 @@
 These notes describe packaged source changes, not deployment or field activation.
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1; API
-versions 2026-12-09 through 2026-12-12 remain supported. Server product source
-26ee25d8 passed the predecessor-history run 48709635208 while packaged as
-0.2.54; exact 0.2.55 package/history acceptance must be rerun after metadata
-integration. Tagged Web 0.2.28 passed isolated signed-in self-hosted Progress
-checks. Isolated Hosted Connect checks used Server product source be1b31bd,
-Hosted 77c6a493 and Agent product source 3ecc812 (development version 0.2.25);
-this does not establish deployed Hosted compatibility or exact released Agent
-0.2.26 acceptance. App Build 551's native join consumption contract is unchanged;
-no new full app runtime matrix is claimed. Connected-client validation was
-skipped in the cited history run. PostgreSQL migration, exact 0.2.55 packaged
-client compatibility and rollback/recovery acceptance remain separate release
-checks; neither a shared FORMAT32 number nor passing source CI proves them.
+versions 2026-12-09 through 2026-12-12 remain supported. Tagged Web 0.2.28
+(eb4c2ff) passed real connected-history checks on Server product source
+26ee25d8, stamped 0.2.54: run 48709635208's
+`accepted-connected-history-proof` artifact records the passing result,
+although the separate supplied-results validation job was skipped. Web 0.2.28
+also passed isolated signed-in self-hosted Progress checks. Isolated Hosted
+Connect checks used Server product source be1b31bd, Hosted 77c6a493 and Agent
+product source 3ecc812 (development version 0.2.25); this does not establish
+deployed Hosted compatibility or exact released Agent 0.2.26 acceptance. App
+Build 551's native join consumption contract is unchanged; no new full app
+runtime matrix is claimed. These checks do not establish PostgreSQL migration
+readiness or exact 0.2.55 packaged client and rollback/recovery compatibility.
+A shared FORMAT32 number alone does not establish downgrade compatibility.
 
 # Harklight Server v0.2.54
 
