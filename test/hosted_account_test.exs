@@ -3,6 +3,7 @@ defmodule AttentionServer.HostedAccountTest do
 
   alias AttentionServer.{
     ClientAPI,
+    DashboardBrowserSession,
     DashboardReadHTTP,
     DeviceIdentity,
     Engine,
@@ -779,6 +780,52 @@ defmodule AttentionServer.HostedAccountTest do
     setup ctx do
       server = start_hosted_listener(ctx)
       %{server: server, port: Server.hosted_port(server)}
+    end
+
+    @tag sign_in_s1: true
+    test "GitHub browser grants keep normal account, transaction and cookie authority", %{
+      server: server,
+      port: port
+    } do
+      assert {200, %{"person_id" => person}} =
+               post(port, "/accounts", %{"account_ref" => "fixture-github"})
+
+      transaction = "github-fixture"
+      issue = %{"purpose" => "browser", "person_id" => person, "transaction" => transaction, "method" => "github"}
+
+      assert {404, %{"error" => "unknown_person"}} =
+               post(port, "/session-grants", %{issue | "person_id" => "unknown"})
+
+      assert {400, %{"error" => "invalid_request"}} =
+               post(port, "/session-grants", %{issue | "method" => "GitHub"})
+
+      relay = Server.relay(server)
+      verifier_hash = :crypto.hash(:sha256, "fixture-verifier") |> Base.encode16(case: :lower)
+      assert {:ok, native_transaction} = Relay.create_native_transaction(relay, verifier_hash)
+
+      assert {400, %{"error" => "invalid_request"}} =
+               post(port, "/session-grants", %{issue | "purpose" => "app", "transaction" => native_transaction})
+
+      assert {200, %{"grant" => grant}} = post(port, "/session-grants", issue)
+      redeem = %{"grant" => grant, "transaction" => transaction}
+
+      assert {401, %{"error" => "unauthorized"}} =
+               post(port, "/session-grants/redeem", %{redeem | "transaction" => "different"})
+
+      {200, response_headers, %{"method" => "github"}} =
+        request_with_headers(port, post_request("/session-grants/redeem", JSON.encode!(redeem)))
+
+      assert [_, cookie, attributes] =
+               Regex.run(~r/^set-cookie: __Host-harklight=([^;]+)([^\r\n]*)/mi, response_headers)
+      attributes = String.downcase(attributes)
+      for attribute <- ["; path=/", "; secure", "; httponly", "; samesite=lax", "; expires="],
+        do: assert(attributes =~ attribute)
+      refute attributes =~ "; domain="
+
+      {:ok, browser} = DashboardBrowserSession.start_link(relay: relay)
+      assert {:ok, %{person_id: ^person, owner_key: key}} = DashboardBrowserSession.resolve(browser, cookie)
+      assert key == Engine.hosted_owner_key(relay_engine(relay), person)
+      assert {401, %{"error" => "unauthorized"}} = post(port, "/session-grants/redeem", redeem)
     end
 
     test "creates accounts, issues sign-in links and resets the test account", %{
@@ -1593,7 +1640,7 @@ defmodule AttentionServer.HostedAccountTest do
 
   defp post(port, path, body), do: raw_post(port, path, JSON.encode!(body))
 
-  defp start_hosted_listener(%{certs: certs, dir: dir}) do
+  defp start_hosted_listener(%{certs: certs, dir: dir} = ctx) do
     {:ok, server} =
       Server.start_link(
         store_path: Path.join(dir, "state.sqlite3"),
@@ -1604,6 +1651,7 @@ defmodule AttentionServer.HostedAccountTest do
         upload_cap: 1_000_000,
         public_base_url: @origin <> "/",
         hosted_port: 0,
+        sign_in_s1: Map.get(ctx, :sign_in_s1, false),
         hosted_test_account: @test_account,
         relay_name: :"hosted_http_#{System.unique_integer([:positive])}"
       )
@@ -1659,14 +1707,23 @@ defmodule AttentionServer.HostedAccountTest do
   end
 
   defp raw_post(port, path, body) do
-    request(port, [
+    request(port, post_request(path, body))
+  end
+
+  defp post_request(path, body) do
+    [
       "POST #{path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n",
       "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n",
       body
-    ])
+    ]
   end
 
   defp request(port, request) do
+    {status, _head, body} = request_with_headers(port, request)
+    {status, body}
+  end
+
+  defp request_with_headers(port, request) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false, packet: :raw])
     :ok = :gen_tcp.send(socket, request)
     response = recv_all(socket, "")
@@ -1680,7 +1737,7 @@ defmodule AttentionServer.HostedAccountTest do
         _ -> body
       end
 
-    {String.to_integer(status), decoded}
+    {String.to_integer(status), head, decoded}
   end
 
   defp recv_all(socket, acc) do

@@ -7,7 +7,7 @@ defmodule AttentionServer.BrowserAuth do
   @cookie "__Host-harklight"
   @browser_max_age 10 * 365 * 24 * 60 * 60
   @grant_lifetime_ms 10 * 60 * 1_000
-  @hosted_methods ~w(google apple email_code passkey)
+  @hosted_methods ~w(google apple email_code passkey github)
 
   @schema """
   CREATE TABLE harklight_browser_sessions (
