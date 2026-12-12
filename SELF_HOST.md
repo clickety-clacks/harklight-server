@@ -350,22 +350,44 @@ select a separate browser-trusted TLS certificate; otherwise the server's
 existing certificate and key are used. Opening the page does not grant sender
 or device authority.
 
-Before S1 is enabled, the current owner can issue a one-use sign-in link
-over its authenticated owner TLS channel. The command saves the bearer
-link in a new private file; share it only with the intended owner and remove
-the file when no longer needed. A used link needs a fresh one.
+Open `/connections` on the Server where you want to add the connection.
+If the browser is signed out, follow that Server’s sign-in instructions.
+With S1 enabled, use an owner-issued one-time code or your existing browser passkey.
+Before S1, the current owner issues a one-use browser sign-in link over the
+authenticated owner TLS channel.
 
-    "$PACKAGE/bin/harklight" owner browser-sign-in --connect 127.0.0.1 --name localhost --port 18445 --ca "$STATE/tls/ca.pem" --cert "$STATE/owner/identity.pem" --key "$STATE/owner/identity.key" --person "$(cat "$STATE/person-id")" --output "$STATE/owner/sign-in-link.txt"
+Set `OWNER_CONNECT` to the reachable owner listener address and `OWNER_TLS_NAME`
+to the actual hostname in the owner listener’s TLS certificate. When you run the
+command on the Server, `--connect` can use loopback while `--name` uses the
+certificate’s DNS name. Use the configured owner port if it differs from 18445.
+
+    OWNER_CONNECT=127.0.0.1
+    OWNER_TLS_NAME=server.example.net
+    OWNER_LINK="$STATE/owner/sign-in-link.txt"
+    "$PACKAGE/bin/harklight" owner browser-sign-in \
+      --connect "$OWNER_CONNECT" --name "$OWNER_TLS_NAME" --port 18445 \
+      --ca "$STATE/tls/ca.pem" --cert "$STATE/owner/identity.pem" \
+      --key "$STATE/owner/identity.key" --person "$(cat "$STATE/person-id")" \
+      --output "$OWNER_LINK" && test -s "$OWNER_LINK"
+
+Before handing off the link, verify that the command succeeded and wrote a
+nonempty file in the owner’s private directory. Give the link only to its
+intended owner. Paste the full link into that Server’s signed-out
+**Connections** page to sign in and return there. Remove the private file when
+you no longer need it. A used link needs a fresh one.
 
 The link carries its one-use secret after `#`, which the browser sends only to
 the pinned HTTPS host page for durable consumption. A successful exchange
 sets a secure browser cookie. Owner recovery invalidates that session. Device
 rows show approved or revoked state and **Unknown** connection until the
 server has a real presence signal; enrollment does not imply online status.
-The signed-in owner opens **Add a device** to create the full invitation link,
-then **Waiting for approval** to compare the current code and exact key with
-the joining device. The waiting request does not expire; the app keeps its
-key and can start again with it to get the same request and code. Denial,
+The signed-in owner creates a separate invitation for the connection in
+**Connections**. After setup submits the request, return to the exact
+**Connections** URL for the invited Server. Under **Waiting for your approval**,
+choose **Review and approve** beside the matching connection name, and verify
+the code shown by setup or the joining device before approving. The waiting
+request does not expire. The app keeps its key and can start again with it to
+get the same request and code. Denial,
 cancellation and revocation remain terminal. When approving, the owner can
 change the **Connection name**, which starts as the name the device sent.
 

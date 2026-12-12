@@ -311,6 +311,9 @@ defmodule AttentionServer.DashboardHTTPSTest do
       assert [_, text] = Regex.run(~r/id="#{id}"><code>(.*?)<\/code>/s, invitation)
       assert text =~ link
       assert text =~ "Connections URL"
+      assert text =~ "packaged SELF_HOST.md"
+      assert text =~ "Review and approve"
+      assert text =~ "verify the connection name and match the code"
     end
     assert invitation =~ "Claude Code on MacBook"
     assert invitation =~ "Codex on MacBook"
