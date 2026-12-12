@@ -198,6 +198,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "state": { "enum": ["answered", "cleared", "expired", "superseded", "retracted"] },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "answer_author": { "enum": ["person", "agent", "unknown"], "description": "Present on answered terminals on supporting Servers. Older stored answers and answers with no identifiable author read as unknown." },
+        "answer_input": { "enum": ["selection", "written"], "description": "How the answer was given: a choice or structured result the person picked, or text they wrote. Present on answered terminals on supporting Servers, in every API version. Absent on answers recorded before it existed and on answers with no recorded input, such as automatic defaults." },
         "answer": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
         "by_this_person": { "type": "boolean", "description": "Settled by any client of this person, not only this device" },
@@ -1409,6 +1410,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "state": { "enum": ["answered", "cleared", "expired", "superseded", "retracted"] },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "answer_author": { "enum": ["person", "agent", "unknown"], "description": "Present on answered terminals on supporting Servers. Older stored answers and answers with no identifiable author read as unknown." },
+        "answer_input": { "enum": ["selection", "written"], "description": "How the answer was given: a choice or structured result the person picked, or text they wrote. Present on answered terminals on supporting Servers, in every API version. Absent on answers recorded before it existed and on answers with no recorded input, such as automatic defaults." },
         "answer": { "description": "The raw stored answer, including an explicit null. Present exactly when an answer value was stored." },
         "outcome": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
@@ -2468,6 +2470,16 @@ without an identifiable author, such as automatic defaults. This field
 describes who entered the answer and does not confer approval or permission.
 It appears beside the raw answer and outcome on message reads and message
 changes, including the Agent feed. Account-view reads expose the same field.
+
+An answered message also carries `terminal.answer_input` on supporting Servers:
+`selection` when the answer was a tapped choice, a grouped choice or a UI/1
+result, `written` when it was text the person typed. It is recorded when the
+answer commits, from the same `answer_path` the answer is stored with. A written
+answer whose text equals a choice's value still stores that choice's outcome;
+`answer_input` is what tells the two apart. It is absent on answers recorded
+before it existed and on answers with no recorded input (automatic defaults, no
+comment), and is never filled in afterwards. The member is optional, so it
+appears in every API version.
 
 A message read can carry a present-null raw answer. The matching outcome
 below identifies a structured result.

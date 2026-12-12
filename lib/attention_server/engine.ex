@@ -4215,6 +4215,7 @@ defmodule AttentionServer.Engine do
           _, acc -> acc
         end)
       |> Map.put("answer_author", answer_author(actor.kind))
+      |> AttentionServer.AnswerInput.put(AttentionServer.AnswerInput.from_path(frame["answer_path"]))
       |> put_selections(frame["answer_selections"])
       |> put_answer_groups(frame["answer_groups"])
     else

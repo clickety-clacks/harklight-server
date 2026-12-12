@@ -497,6 +497,72 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert {_, %{"changes" => []}} = next_delivery_page(ctx, path, fresh, [])
     end
 
+    test "answered terminals say whether the answer was selected or written", ctx do
+      actions = %{
+        "schema" => "attention-client.actions/1",
+        "actions" => [
+          %{"id" => "ok", "label" => "OK", "kind" => "value", "value" => "ok"},
+          %{"id" => "no", "label" => "No", "kind" => "value", "value" => "no"}
+        ]
+      }
+
+      send = fn n ->
+        %{"seq" => seq} =
+          frame(ctx, "a1", %{
+            "type" => "forward",
+            "op_id" => op(n),
+            "session_handle" => @first_session,
+            "message" => %{
+              "sender_id" => "app:test", "message_id" => "pick-#{n}", "title" => "Pick #{n}",
+              "created_at" => n, "message_type" => "request", "answer_ui" => actions
+            }
+          })
+
+        Resources.item_id(%{accepted_seq: seq})
+      end
+
+      answer = fn n, body ->
+        id = send.(n)
+        assert request(ctx, "a2", "POST", "/v2/items/#{id}/answer", body, n + 100).status == 200
+        id
+      end
+
+      # A written answer equal to a choice's value keeps today's stored choice
+      # outcome; only answer_input tells it from a tap.
+      tapped = answer.(10, %{"request_revision" => 1, "choice" => "ok"})
+      typed = answer.(11, %{"request_revision" => 1, "comment" => "ok"})
+      other = answer.(12, %{"request_revision" => 1, "comment" => "something else"})
+
+      for {id, input} <- [{tapped, "selection"}, {typed, "written"}, {other, "written"}] do
+        assert %{"message" => %{"terminal" => terminal}} =
+                 decode_response(get(ctx, "a1", "/v2/agent/messages/#{id}"))
+
+        assert %{"state" => "answered", "answer_input" => ^input} = terminal
+      end
+
+      assert %{"message" => %{"terminal" => %{"outcome" => %{"kind" => "choice", "id" => "ok"}}}} =
+               decode_response(get(ctx, "a1", "/v2/agent/messages/#{typed}"))
+
+      # The member is optional in every API version, so an older client still reads
+      # the same terminal and ignores it.
+      older = get(ctx, "a1", "/v2/agent/messages/#{typed}", [{"harklight-api-version", "2026-12-09"}])
+      assert %{"message" => %{"terminal" => %{"answer_input" => "written"}}} = decode_response(older)
+
+      # An answer recorded without an input (no answer path) reads without the member.
+      legacy = forward(ctx, "a1", 13, @first_session)
+
+      assert %{"type" => "ok"} =
+               frame(ctx, "a2", %{
+                 "type" => "answer", "op_id" => op(14), "sender_id" => "app:test",
+                 "message_id" => "item-13", "answer" => "Yes"
+               })
+
+      assert %{"message" => %{"terminal" => %{"state" => "answered"} = terminal}} =
+               decode_response(get(ctx, "a1", "/v2/agent/messages/#{legacy}"))
+
+      refute Map.has_key?(terminal, "answer_input")
+    end
+
     test "a person reply lost at stream stop is pending across restart", ctx do
       item = forward(ctx, "a1", 1, @first_session)
       path = @baseline <> "?session=#{@first_session}"

@@ -485,6 +485,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     }
     |> put_present("answer", answer_outcome(record, terminal))
     |> put_present("answer_author", answer_author(terminal))
+    |> put_present("answer_input", answer_input(terminal))
     |> put_present("selections", Map.get(terminal, "selections"))
     |> put_present("retracted_by", Conversation.retracted_by(person, terminal))
   end
@@ -493,6 +494,10 @@ defmodule AttentionServer.ClientAPI.Resources do
     do: Map.get(terminal, "answer_author", "unknown")
 
   def answer_author(_terminal), do: nil
+
+  # How the answer was given; absent on answers recorded before it existed.
+  def answer_input(%{state: "answered"} = terminal), do: Map.get(terminal, "answer_input")
+  def answer_input(_terminal), do: nil
 
   # Today's person-facing answer_outcome (contract rulings round 4, item 3).
   # The origin-only raw answer is never included.

@@ -212,6 +212,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       %{"state" => terminal.state, "at_ms" => terminal.at}
       |> put("outcome", Resources.answer_outcome(record, terminal))
       |> put("answer_author", Resources.answer_author(terminal))
+      |> put("answer_input", Resources.answer_input(terminal))
       |> put("selections", Map.get(terminal, "selections"))
       |> put("retracted_by", Conversation.retracted_by(person, terminal))
 

@@ -15,6 +15,7 @@ defmodule AttentionServer.SharedAnswers do
           at_ms: at, speaker: PeopleProfiles.speaker(engine, person), raw: raw, outcome: outcome
         }
         |> put_selections(value)
+        |> AttentionServer.AnswerInput.put(AttentionServer.AnswerInput.from_value(value))
 
       {:ok, put_answer(engine, record, recipient, answer), id}
     end
@@ -168,6 +169,7 @@ defmodule AttentionServer.SharedAnswers do
       "by_this_person" => answer.speaker["kind"] == "person" and answer.person == viewer
     }
     |> Map.put("answer_author", Map.get(answer, "answer_author", "unknown"))
+    |> AttentionServer.AnswerInput.put(Map.get(answer, "answer_input"))
     |> with_selections(answer)
   end
 
@@ -190,6 +192,7 @@ defmodule AttentionServer.SharedAnswers do
       "speaker" => answer.speaker, "outcome" => wire_outcome(answer.outcome), "delivery" => delivery
     }
     |> Map.put("answer_author", Map.get(answer, "answer_author", "unknown"))
+    |> AttentionServer.AnswerInput.put(Map.get(answer, "answer_input"))
     |> with_selections(answer)
 
     case answer.raw do

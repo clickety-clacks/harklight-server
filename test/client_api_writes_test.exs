@@ -549,6 +549,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
       assert item["rev"] > before and item["rev"] <= position
       assert stored_terminal(relay, "pick").answer == %{"pick" => "yes"}
       assert stored_terminal(relay, "pick").answer_path == "choice"
+      assert item["terminal"]["answer_input"] == "selection"
       assert Enum.any?(changes_after(relay, before), &(&1.resource_id == item_resource("pick")))
 
       # The same request again is the stored response; another answer is refused.
@@ -588,6 +589,7 @@ defmodule AttentionServer.ClientAPIWritesTest do
 
         assert item["terminal"]["answer"] == %{"kind" => "reply", "text" => "Sounds good"}
         assert stored_terminal(relay, id).answer_path == "comment"
+        assert item["terminal"]["answer_input"] == "written"
       end
 
       # A plain-text answer on a UI/1 screen stays distinguishable from a string result.
