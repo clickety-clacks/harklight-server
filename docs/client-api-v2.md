@@ -198,6 +198,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "state": { "enum": ["answered", "cleared", "expired", "superseded", "retracted"] },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "answer_author": { "enum": ["person", "agent", "unknown"], "description": "Present on answered terminals on supporting Servers. Older stored answers and answers with no identifiable author read as unknown." },
+        "answer_input": { "enum": ["selection", "written"], "description": "How the answer was given: `selection` when the person picked (a choice, with or without a note, every group of a grouped request, or only UI/1 selection controls), `written` when it was free text (a plain comment, every group answered with Other text, or only UI/1 text inputs). Absent when picks and text are mixed or the input cannot be told. Present on answered terminals on supporting Servers, in every API version. Absent on answers recorded before it existed and on answers with no recorded input, such as automatic defaults." },
         "answer": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
         "by_this_person": { "type": "boolean", "description": "Settled by any client of this person, not only this device" },
@@ -1409,6 +1410,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "state": { "enum": ["answered", "cleared", "expired", "superseded", "retracted"] },
         "at_ms": { "$ref": "#/$defs/TimeMs" },
         "answer_author": { "enum": ["person", "agent", "unknown"], "description": "Present on answered terminals on supporting Servers. Older stored answers and answers with no identifiable author read as unknown." },
+        "answer_input": { "enum": ["selection", "written"], "description": "How the answer was given: `selection` when the person picked (a choice, with or without a note, every group of a grouped request, or only UI/1 selection controls), `written` when it was free text (a plain comment, every group answered with Other text, or only UI/1 text inputs). Absent when picks and text are mixed or the input cannot be told. Present on answered terminals on supporting Servers, in every API version. Absent on answers recorded before it existed and on answers with no recorded input, such as automatic defaults." },
         "answer": { "description": "The raw stored answer, including an explicit null. Present exactly when an answer value was stored." },
         "outcome": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
@@ -2468,6 +2470,25 @@ without an identifiable author, such as automatic defaults. This field
 describes who entered the answer and does not confer approval or permission.
 It appears beside the raw answer and outcome on message reads and message
 changes, including the Agent feed. Account-view reads expose the same field.
+
+An answered message also carries `terminal.answer_input` on supporting Servers.
+It is decided from what the answering client submitted, not from which client
+it was:
+
+- `selection`: a tapped choice (a note on it does not change this), a grouped
+  request where every group picked a choice, or a UI/1 result whose
+  `selections` name only selection controls (a chosen action or a point, with no text).
+- `written`: free text, including text that equals a choice's value; a grouped
+  request where every group was answered with Other text; or a UI/1 result
+  whose `selections` are only text: a text input, or a text-kind action the person typed into (an entry carrying `text` is written).
+- Absent when a grouped or UI/1 answer mixes picks and text, when a UI/1
+  result carries no `selections` to tell by, on answers recorded before it
+  existed, and on answers with no recorded input (automatic defaults, no
+  comment). It is never filled in afterwards.
+
+It is recorded when the answer commits. A written answer whose text equals a
+choice's value still stores that choice's outcome; `answer_input` is what tells
+the two apart. The member is optional, so it appears in every API version.
 
 A message read can carry a present-null raw answer. The matching outcome
 below identifies a structured result.
