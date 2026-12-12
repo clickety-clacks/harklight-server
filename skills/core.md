@@ -309,10 +309,9 @@ A connection feed opened with `Harklight-Ack2: observe` leaves replies
 pending and does not mark conversations as listening. Integrations using
 this mode can report handoff for a specific reply after its harness receives it.
 
-The standalone CLI does not provide a managed runtime's wake integration.
-An existing runtime may own that integration and deliver entries into its
-originating agent session. Follow that runtime's supported send/receive
-procedure.
+Use the Harklight Agent reply service for Codex when the installed CLI
+provides it. A managed runtime may provide its own wake integration.
+Follow that runtime's send and receive procedure.
 
 Keep unsupported work with its current task owner, report the actual limitation
 and use a supported continuation or a later one-shot read. Do not fabricate a

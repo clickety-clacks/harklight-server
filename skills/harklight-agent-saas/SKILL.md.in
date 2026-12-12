@@ -54,18 +54,21 @@ In the app you just connected, ask your agent:
 Run `harklight-agent --account claude-code setup` (or `--account codex`) to check the current Server, account and installed skill paths and refresh the skill.
 
 - **Claude Code.** Waking on a reply is supported. Run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end the turn. When a reply arrives, the command exits and Claude Code starts a new turn with it, even if the session was idle. Rearm the command if you still expect a reply. The session must stay open.
-- **Codex CLI.** Waking on a reply is supported with a wake loop the person runs in another terminal. Codex can't wake itself, so after a send, give the person this thread's ID (`echo "$CODEX_THREAD_ID"`) and the session handle. The loop runs `codex queue` each time `listen --next` exits. That terminal is outside Codex, so the loop names the account:
-
-  ```sh
-  THREAD=<codex session id>
-  HARKLIGHT_SESSION=<session handle>
-  while out=$(harklight-agent --account codex listen --next --session "$HARKLIGHT_SESSION"); do
-    codex queue --thread "$THREAD" --resume --message "Harklight update for session $HARKLIGHT_SESSION:
-  $out"
-  done
-  ```
-
-  Each reply becomes a message in the original thread. If the session is idle, it starts a turn at once; if busy, it runs after the current turn; if not open, `--resume` loads it on Codex's shared background server. Codex uses that server by default, so don't start the session with `--no-daemon`. A turn the person cancelled isn't restarted. Codex's default sandbox blocks network access, so approve `harklight-agent` when asked or enable network access for the session. Stop the loop with Ctrl+C when the conversation is done. Handle the event from the queued message, because the loop has already read it. Without the loop, use `codex exec resume <thread-id>` to reopen the original thread and ask it to read the Harklight answer for its existing Harklight session.
+- **Codex CLI.** Harklight Agent setup starts the background reply service.
+  Use `harklight-agent --account codex send --session new` in the Codex thread
+  that should receive the reply. Pass the returned session handle on
+  subsequent sends. The service queues replies and Chat in that thread.
+  When the Harklight conversation is done, run
+  `harklight-agent --account codex session end --session <session>`.
+  Use `harklight-agent --account codex service status` to check the service and
+  Server support. If the Agent does not recognize `service`, use an Agent
+  release that includes it.
+  If setup says automatic replies are unavailable, share its output as printed.
+  Catch up with
+  `harklight-agent --account codex read --session <session>` when work resumes.
+  On macOS the service starts at sign-in after a restart and picks up waiting
+  replies. On Linux with systemd lingering it starts at boot and stays running
+  after logout. Without lingering it starts with the user session.
 - **Antigravity CLI.** Give it its own connection too, under `antigravity`. Waking on a reply is supported. Antigravity reads skills from `~/.agents/skills`; setup installs the skill there when Codex is present, otherwise copy `~/.claude/skills/harklight` there. Run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end the turn. When a reply arrives, the command exits and Antigravity wakes the agent with it. Rearm the command if you still expect a reply. The conversation must stay open.
 
 ## Send a message and answer it

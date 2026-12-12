@@ -450,16 +450,15 @@ address such as `https://192.168.1.20:18447`.
 ### Wake the agent when a reply arrives
 
 An agent passes its app’s `--account <name>` on every command. It sends with
-`harklight-agent --account <name> send`, saves the returned session handle and
-waits with `harklight-agent --account <name> listen --next --session <session>`.
-The command exits as soon as a reply arrives and prints it as JSON lines. The wake runs on the agent's
-computer, so it works the same with a self-hosted Server and with Hosted.
+`harklight-agent --account <name> send` and saves the returned session handle.
+Waking on replies works on the computer running the agent, with either a
+self-hosted Server or Hosted.
 
 | App | Wake on reply | How |
 | --- | --- | --- |
 | Claude Code | Supported | The agent runs `listen --next` as a background Bash command. Claude Code starts a new turn when it exits. |
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
-| Codex CLI | Supported, with a wake loop | A loop outside the session runs `codex queue` when `listen --next` exits. Codex starts a turn with that message. |
+| Codex CLI | Supported | Harklight Agent setup starts the reply service. It routes each reply to the originating Codex thread. |
 
 **Claude Code and Antigravity** need no extra setup. The installed skill tells
 the agent to arm the background command after each send and to arm it again
@@ -476,30 +475,20 @@ session that isn't open anywhere, run
 channels, a research preview, can also push events into a running session, but
 Harklight has no channel server.
 
-**Codex** can't wake itself, so you run a small loop next to the session. Get
-the session ID from `/status` in Codex (or ask the agent for
-`$CODEX_THREAD_ID`) and the Harklight session handle from the agent's send,
-then run this in another terminal:
+**Codex** uses the Harklight Agent reply service installed by setup. The
+agent sends with `--session new` or an existing Harklight session handle.
+The service queues replies and Chat in the originating Codex thread, even
+when Codex is closed. To finish a Harklight conversation, the agent runs
+`harklight-agent --account codex session end --session <session>`.
 
-```sh
-THREAD=<codex session id>
-HARKLIGHT_SESSION=<session handle>
-while out=$(harklight-agent --account codex listen --next --session "$HARKLIGHT_SESSION"); do
-  codex queue --thread "$THREAD" --resume --message "Harklight update for session $HARKLIGHT_SESSION:
-$out"
-done
-```
+Run `harklight-agent --account codex service status` to check the service and
+Server support. If the Agent does not recognize `service`, install an Agent
+release that includes it. If your Server is too old, upgrade it. Codex can catch up with
+`harklight-agent --account codex read --session <session>` when work resumes.
 
-If the session is idle, the reply starts a turn at once. If it is busy, the
-reply runs when the current turn ends. If it isn't open, `--resume` loads it on
-Codex's shared background server. This needs that shared server, which Codex
-uses by default, so don't start the session with `--no-daemon`. A turn the
-person cancelled isn't restarted by a queued message. Codex's default sandbox
-blocks network access, so approve `harklight-agent` when asked or enable
-network access for the session. Stop the loop with Ctrl+C when the conversation
-is done. For a headless Codex run, the loop can call
-`codex exec resume "$THREAD" "<prompt with $out>"` instead of `codex queue`.
-Use that only for a session that isn't open in a terminal.
+On macOS, [launchd starts the service at sign-in](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+after a restart and the service picks up waiting replies. On Linux with systemd lingering it starts at boot and stays running
+after logout. Without lingering it starts with the user session.
 
 **Without a wake**, the agent sees replies only while it runs. It catches up
 with `harklight-agent --account <name> read --session <session>` when its work resumes.
