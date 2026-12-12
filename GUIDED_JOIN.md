@@ -4,6 +4,9 @@ The Server package includes the owner invitation, enrollment status and
 recovery commands described here. See [SELF_HOST.md](SELF_HOST.md) for
 installation and dashboard setup.
 
+Invitations add phones and iPads. Agents connect through web sign-in instead;
+see [docs/hosted-agent-connect.md](docs/hosted-agent-connect.md).
+
 The authenticated owner creates a person-bound invitation. The app keeps its
 fresh device private key and submits a public certificate. Redemption creates a
 pending request; the current owner separately approves its exact code, SPKI and

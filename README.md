@@ -152,9 +152,11 @@ answering the request. Clients use client API v2.
 
 ## Device joining and notifications
 
-The optional HTTPS owner dashboard creates person-bound one-use invitations,
-reviews the current code and key, and approves each connection under a connection name.
-The app keeps its own private key. A pending approval does not expire, and
+Agents connect through web sign-in: setup asks the Server for a sign-in link,
+and the person signs in on the Server's dashboard, checks the connection name
+and chooses Connect. For phones, the optional HTTPS owner dashboard creates
+person-bound one-use invitations, reviews the current code and key, and approves
+each connection under a connection name. The app keeps its own private key. A pending approval does not expire, and
 starting again with the same key returns the same waiting request and code;
 denial, cancellation and revocation remain terminal. See
 [GUIDED_JOIN.md](GUIDED_JOIN.md) for the server interface.

@@ -220,8 +220,21 @@ defmodule AttentionServer.Relay do
       )
 
   @doc "Pending-certificate submission seam for the separate narrow HTTPS listener."
-  def hosted_agent_connect(server, operation, request),
-    do: GenServer.call(server, {:hosted_agent_connect, operation, request}, :infinity)
+  def hosted_agent_connect(server, operation, request, origin \\ nil),
+    do: GenServer.call(server, {:hosted_agent_connect, operation, request, origin}, :infinity)
+
+  @doc """
+  Inspect, approve or decline an agent connect attempt from a signed-in
+  self-hosted dashboard owner session.
+  """
+  def owner_agent_connect(server, operation, ref, person, owner_key)
+      when operation in [:inspect, :approve, :decline],
+      do:
+        GenServer.call(
+          server,
+          {:owner_agent_connect, operation, ref, person, owner_key},
+          :infinity
+        )
 
   def pending_enroll(server, certificate_der, label, kind \\ nil),
     do: GenServer.call(server, {:pending_enroll, certificate_der, label, kind}, :infinity)
@@ -2257,44 +2270,45 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call(
-         {:hosted_agent_connect, operation, request},
+         {:hosted_agent_connect, operation, request, _origin},
          _from,
          %{deployment_mode: :saas, hosted_agent_connect_origin: "https://" <> _ = origin} = state
-       ) do
-    engine = state.store.engine
+       ),
+       do: agent_connect(state, %{origin: origin}, operation, request)
 
-    configuration = %{origin: origin, native: state.join_configuration}
-
-    case AttentionServer.HostedAgentConnect.execute(engine, configuration, operation, request, state.clock.()) do
-      {:ok, ^engine, response} ->
-        {:reply, {:ok, response}, state}
-
-      {:ok, next, response} ->
-        person = request["person_id"] || "unassigned"
-
-        case commit(state.store, next, %{
-               person: person,
-               actor: "hosted_agent_connect",
-               action: "agent_connect_" <> to_string(operation)
-             }) do
-          {:ok, store} ->
-            next = %{state | store: store}
-
-            next =
-              if operation == :approve, do: ensure_priority_view_if_missing(next, person), else: next
-
-            {:reply, {:ok, response}, next}
-
-          _ ->
-            {:reply, {:error, :storage_unavailable}, state}
-        end
-
-      {:error, _} = error ->
-        {:reply, error, state}
-    end
+  # A self-hosted Server builds the approval URL from the origin the agent
+  # reached, and approves only from its own signed-in dashboard.
+  defp dispatch_call(
+         {:hosted_agent_connect, operation, request, "https://" <> _ = origin},
+         _from,
+         %{deployment_mode: mode} = state
+       )
+       when mode != :saas and operation in [:start, :status, :cancel] do
+    # Without guided enrollment this Server cannot connect agents; say so
+    # rather than ask the agent to retry.
+    if is_nil(state.join_configuration),
+      do: {:reply, {:error, :unsupported}, state},
+      else: agent_connect(state, %{origin: origin}, operation, request)
   end
 
-  defp dispatch_call({:hosted_agent_connect, _, _}, _from, state),
+  defp dispatch_call({:hosted_agent_connect, _, _, _}, _from, state),
+    do: {:reply, {:error, :not_found}, state}
+
+  defp dispatch_call(
+         {:owner_agent_connect, operation, ref, person, owner_key},
+         _from,
+         %{deployment_mode: mode} = state
+       )
+       when mode != :saas and is_binary(ref) and is_binary(person) and is_binary(owner_key) do
+    agent_connect(
+      state,
+      %{origin: nil, owner_key: owner_key},
+      operation,
+      %{"browser_attempt_ref" => ref, "person_id" => person}
+    )
+  end
+
+  defp dispatch_call({:owner_agent_connect, _, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
 
   defp dispatch_call({:pending_cancel, secret, code, key, deadline}, _from, state) do
@@ -6161,4 +6175,37 @@ defmodule AttentionServer.Relay do
   end
 
   defp finish_socket_write(state, %{completion: :result}, result), do: {result, state}
+
+  defp agent_connect(state, configuration, operation, request) do
+    engine = state.store.engine
+    configuration = Map.put(configuration, :native, state.join_configuration)
+
+    case AttentionServer.HostedAgentConnect.execute(engine, configuration, operation, request, state.clock.()) do
+      {:ok, ^engine, response} ->
+        {:reply, {:ok, response}, state}
+
+      {:ok, next, response} ->
+        person = request["person_id"] || "unassigned"
+
+        case commit(state.store, next, %{
+               person: person,
+               actor: "hosted_agent_connect",
+               action: "agent_connect_" <> to_string(operation)
+             }) do
+          {:ok, store} ->
+            next = %{state | store: store}
+
+            next =
+              if operation == :approve, do: ensure_priority_view_if_missing(next, person), else: next
+
+            {:reply, {:ok, response}, next}
+
+          _ ->
+            {:reply, {:error, :storage_unavailable}, state}
+        end
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
 end

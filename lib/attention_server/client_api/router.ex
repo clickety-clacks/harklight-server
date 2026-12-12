@@ -150,6 +150,20 @@ defmodule AttentionServer.ClientAPI.Router do
     }
   end
 
+  # Hosted passes `true` and builds approval URLs from its public origin. A
+  # self-hosted dashboard passes `{:self_hosted, expected_origin}` and builds
+  # them from the origin the agent reached, such as a LAN address.
+  defp agent_connect_origin(conn, {:self_hosted, expected_origin}) do
+    case AttentionServer.BrowserOrigin.normalize(
+           AttentionServer.BrowserOrigin.expected(conn, %{expected_origin: expected_origin})
+         ) do
+      "https://" <> _ = origin -> origin
+      _ -> nil
+    end
+  end
+
+  defp agent_connect_origin(_conn, _agent_connect), do: nil
+
   @impl Plug
   def call(conn, opts) do
     started = System.monotonic_time()
@@ -163,11 +177,16 @@ defmodule AttentionServer.ClientAPI.Router do
       |> register_before_send(&log_response(&1, started))
 
     case conn.path_info do
-      ["v2", "agent-connect", operation] when opts.agent_connect ->
+      ["v2", "agent-connect", operation] when opts.agent_connect != false ->
         case {conn.method, operation} do
           {"POST", operation} when operation in ["start", "status", "cancel"] ->
             limited(conn, opts, fn ->
-              AttentionServer.HostedAgentConnect.public_request(conn, opts.relay, String.to_existing_atom(operation))
+              AttentionServer.HostedAgentConnect.public_request(
+                conn,
+                opts.relay,
+                String.to_existing_atom(operation),
+                agent_connect_origin(conn, opts.agent_connect)
+              )
             end)
 
           _ ->

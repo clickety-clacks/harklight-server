@@ -287,13 +287,8 @@ retention determines how long it survives browser close and reopen.
 Browser sign-out ends that browser session. Removing a phone from
 **Connections** ends that phone's sessions and delivery binding.
 
-To add an Agent while S1 is active, use **Create Agent invitation** in
-**Connections**, then run the setup command for the app using the full
-invitation. See [Connect an agent app](#connect-an-agent-app).
-Check the **Connection name** and approve the exact waiting key with
-**Approve this connection**. Self-hosted owners can also use
-`harklight owner invite` and `harklight owner approve`. A Hosted account
-owner uses the signed-in dashboard.
+To add an Agent, run its setup against this Server and approve it in the
+browser. See [Connect an agent app](#connect-an-agent-app).
 A pending request has no device access before approval. New phones and iPads
 use the shared sign-in form.
 
@@ -381,11 +376,11 @@ the pinned HTTPS host page for durable consumption. A successful exchange
 sets a secure browser cookie. Owner recovery invalidates that session. Device
 rows show approved or revoked state and **Unknown** connection until the
 server has a real presence signal; enrollment does not imply online status.
-The signed-in owner creates a separate invitation for the connection in
-**Connections**. After setup submits the request, return to the exact
-**Connections** URL for the invited Server. Under **Waiting for your approval**,
+For a phone or iPad, the signed-in owner creates a separate invitation for the
+connection in **Connections**. After the app submits the request, return to the
+exact **Connections** URL for the invited Server. Under **Waiting for your approval**,
 choose **Review and approve** beside the matching connection name, and verify
-the code shown by setup or the joining device before approving. The waiting
+the code shown by the joining device before approving. The waiting
 request does not expire. The app keeps its key and can start again with it to
 get the same request and code. Denial,
 cancellation and revocation remain terminal. When approving, the owner can
@@ -424,33 +419,33 @@ or Codex, install the CLI with `brew install clickety-clacks/tap/harklight-agent
 
 ### Connect an agent app
 
-Give each app on the computer its own connection and invitation. All of that
-app's agents use its connection. Use your own app's connection and keep
-Tightbeam's Harklight folders for Tightbeam.
+Give each app on the computer its own connection. All of that app's agents use
+its connection. Use your own app's connection and keep Tightbeam's Harklight
+folders for Tightbeam.
 
-1. In the dashboard, open **Connections** and choose **Create invitation**.
-   Run the command for your app with the full invitation on that computer.
+Agents connect through the Server's dashboard origin, the address you open
+Connections at, for example `https://harklight.example.net:18447` or a LAN
+address such as `https://192.168.1.20:18447`.
+
+1. Run setup for your app on the agent's computer with the dashboard origin.
+   The agent's computer must trust the dashboard's certificate. If it uses the
+   Server's own certificate authority, copy the public `$STATE/tls/ca.pem` to
+   that computer and add `--ca-file` with its path.
 
    ```sh
-   harklight-agent setup --account claude-code '<invitation link>'
-   harklight-agent setup --account codex '<invitation link>'
+   harklight-agent setup --account claude-code --server https://harklight.example.net:18447 --ca-file ca.pem
+   harklight-agent setup --account codex --server https://harklight.example.net:18447 --ca-file ca.pem
    ```
 
-   Setup names each connection for the app and the computer, such as "Claude Code
-   on studio-mac", and asks you to confirm the name; add `--label` to choose a
-   different one.
-2. In **Connections**, review the pending request, match the approval code printed
-   by `setup`, check the **Connection name** and choose **Approve this
-   connection**.
+   Setup opens a sign-in page on the Server in your browser, or prints a link
+   to open. If setup is interrupted, `harklight-agent --account <app> setup`
+   continues the same request. Setup names each connection for the app and the computer, such as
+   "Claude Code on studio-mac"; add `--label` to choose a different one.
+2. Sign in if asked, check the connection name and choose **Connect**. The
+   **Setup** page in the dashboard has instructions you can copy into Claude
+   Code, Codex or Tightbeam that do the same.
 3. Open Harklight and answer the test question. Then ask Claude Code or Codex
    to send you a question through Harklight.
-
-With the owner CLI, use `harklight owner invite --output FILE` with your usual
-owner connection options and transfer the private invitation file to the
-agent’s computer. Use the setup command above for your app, with `FILE` in
-place of the invitation link. Approve the displayed
-code with `harklight owner approve --code CODE`, using the same owner
-connection options.
 
 ### Wake the agent when a reply arrives
 

@@ -1,14 +1,27 @@
-# Hosted Agent Connect
+# Agent Connect
 
-The Agent starts or resumes a certificate enrollment on the Hosted public origin.
-Hosted handles browser sign-in, account selection, and consent. Server owns the
-pending request and commits the exact certificate key and label under the
-selected account. Self-hosted installations use guided invitations.
+The Agent starts or resumes a certificate enrollment on a Server's web origin.
+The browser handles sign-in and consent. Server owns the pending request and
+commits the exact certificate key and label under the approving account. Hosted
+and self-hosted Servers use the same public API, so the Agent needs no
+per-installation variant.
+
+- On Hosted, the Hosted component serves the approval page and handles account
+  selection through the management adapter below.
+- On a self-hosted or local Server, the Server's own dashboard serves the
+  approval page at `/account/agents/connect/<ref>`. The person signs in with the
+  dashboard's usual sign-in, checks the connection name and chooses **Connect**
+  or **Decline**. The approval URL uses the origin the agent reached: the
+  configured public origin when one is set, otherwise the dashboard's own host
+  and port, such as a LAN address. Self-hosted approval needs guided enrollment
+  configured (`ATTENTION_SERVER_JOIN_NAME`); otherwise the three routes return
+  400 `unsupported`.
 
 ## Public Server API
 
-All three routes use POST over HTTPS on the Hosted origin. An account cookie
-provides no authority for these requests.
+All three routes use POST over HTTPS on the Server's web origin: the Hosted
+origin, or a self-hosted dashboard. An account cookie provides no authority for
+these requests.
 
 - `/v2/agent-connect/start` takes `request_id`, `public_certificate` (PEM),
   `label`, and `status_secret_hash` (lowercase hex SHA-256 of the 32-byte status
@@ -32,12 +45,15 @@ provides no authority for these requests.
   committed remains valid. Revoke an enrolled connection through Connections.
 
 Public errors use the Client API envelope with `error`, `retryable`, and
-`request_id`. Codes are 400 `invalid_field`, 401 `unauthorized` for invalid
-proof, 404 `not_found` for unknown or revoked attempts, 409 `conflict` for
+`request_id`. Codes are 400 `invalid_field`, 400 `unsupported` for a
+self-hosted Server without guided enrollment, 401 `unauthorized` for invalid
+proof (never on `start`), 404 `not_found` for unknown or revoked attempts, 409 `conflict` for
 changed intent or enrollment conflicts, 413 `payload_too_large`, and retryable
 503 `storage_unavailable` or `retry_later`.
 
 ## Hosted management adapter
+
+Self-hosted Servers do not use this adapter; their dashboard approves directly.
 
 These POST routes are on the existing trusted loopback management listener.
 The Hosted component derives `person_id` from its selected eligible account.

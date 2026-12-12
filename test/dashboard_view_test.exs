@@ -20,20 +20,24 @@ defmodule AttentionServer.DashboardViewTest do
     refute html =~ "<phone>"
   end
 
-  test "Hosted Connections describes browser connect; self-hosted keeps the invitation steps" do
+  test "Connections describes browser connect for every agent, with no agent invitation" do
     hosted = DashboardView.devices("Mike", [], [], nil, hosted: true, agent_enrollment_only: true)
 
     assert hosted =~ "Paste the agent instructions into your agent, then approve the connection in your browser."
     assert hosted =~ ~s(<a href="/account/setup#agent">Setup page</a>)
-    assert hosted =~ "<strong>For Tightbeam:</strong>"
-    assert hosted =~ ~s(type="submit">Create Agent invitation</button>)
+    assert hosted =~ "Claude Code, Codex or Tightbeam"
+    refute hosted =~ "For Tightbeam:"
+    refute hosted =~ "Agent invitation"
     refute hosted =~ "Create an invitation"
 
     self_hosted = DashboardView.devices("Mike", [], [], nil, agent_enrollment_only: true)
 
-    assert self_hosted =~ "Create an invitation for the agent, then approve it here."
-    assert self_hosted =~ ~s(Follow <a href="/components">Agent Install</a>)
-    assert self_hosted =~ "Create an invitation, copy it into your agent"
+    assert self_hosted =~ "Paste the agent instructions into your agent, then approve the connection in your browser."
+    assert self_hosted =~ ~s(On <a href="/components">Setup</a>)
+    assert self_hosted =~ "Its setup gives you a sign-in link for this Server"
+    assert self_hosted =~ "choose <strong>Connect</strong>"
+    refute self_hosted =~ "Agent invitation"
+    refute self_hosted =~ "Create an invitation"
     refute self_hosted =~ "/account/setup"
   end
 end

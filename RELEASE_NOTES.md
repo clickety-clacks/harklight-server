@@ -11,8 +11,7 @@
   (Claude Code, Codex or Tightbeam) and gives setup instructions to copy for
   that app, with this Server's address.
 - Connections has a **Connect an iPhone** section that creates a fresh
-  invitation for the phone and walks through joining and approval. Agent apps
-  get their own invitations under **Connect an agent**.
+  invitation for the phone and walks through joining and approval.
 - Owner sign-in and approval are explained more clearly for a signed-out
   browser: SELF_HOST.md, the sign-in help page, the invitation text and the
   Harklight skill say how to get a one-use sign-in link or use a one-time code
@@ -24,17 +23,30 @@
   returns `404`.
 - On Hosted, the **Connect an agent** section of Connections describes browser
   connect: paste the agent instructions from the Setup page, then approve the
-  connection in the browser. Tightbeam has its own labeled invitation path.
-  The Setup page's Agent Install steps say the same. Self-hosted wording is
-  unchanged.
-- The package bundles Web 0.2.36. It shows an unseen dot in the new palette
-  and leaves no Seen mark on a message once it is seen.
+  connection in the browser. The Setup page's Agent Install steps say the same.
+- A self-hosted or local Server connects agents through web sign-in, the same
+  way Hosted does. It serves the same `/v2/agent-connect` start, status and
+  cancel API on its dashboard origin. Its own dashboard serves the approval page:
+  the person signs in, checks the connection name and chooses **Connect** or
+  **Decline**. The approval link uses the address the agent reached, such as a
+  LAN address, or the configured public origin. A Server without guided
+  enrollment answers `400 unsupported`. Agent setup is
+  `harklight-agent setup --account <app> --server https://<address>`, with
+  `--ca-file` for a Server with its own certificate authority.
+- Agent invitations are gone from Connections, Setup, copied agent
+  instructions, SELF_HOST.md and the Harklight skill. Phone and iPad
+  invitations are unchanged, and the invitation enrollment path still works
+  for existing clients. The Hosted setup content no longer includes
+  `invitation_label`; the bundled Web 0.2.37 no longer needs it.
+- The package bundles Web 0.2.37. It shows an unseen dot in the new palette,
+  leaves no Seen mark on a message once it is seen, and gives web sign-in steps
+  on its Connect an agent page.
 
 These notes describe packaged source changes, not deployment or field activation.
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
 API versions 2026-12-09 through 2026-12-12 remain supported. The package
-bundles Web 0.2.36. Harklight Agent 0.2.28 is the current Agent release. Exact
+bundles Web 0.2.37. Harklight Agent 0.2.28 is the current Agent release. Exact
 v0.2.57 package and App compatibility remain to be verified. A shared FORMAT32
 number alone does not establish downgrade compatibility.
 

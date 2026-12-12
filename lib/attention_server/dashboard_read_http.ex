@@ -270,6 +270,17 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp no_session(conn, %{hosted: false} = opts) do
     cond do
+      conn.method == "GET" and agent_connect_path?(conn.path_info) ->
+        if local_code_available?(opts) do
+          location = "/sign-in?" <> URI.encode_query(%{"return" => conn.request_path})
+          conn |> put_resp_header("location", location) |> send_resp(303, "")
+        else
+          conn
+          |> connections_sign_in_csp()
+          |> put_resp_content_type("text/html", "utf-8")
+          |> send_resp(401, ConnectionsSignInPage.link_html(self_hosted_sign_in_help_copy()))
+        end
+
       conn.method == "GET" and conn.request_path == "/connections" ->
         if local_code_available?(opts) do
           conn |> put_resp_header("location", "/sign-in?return=connections") |> send_resp(303, "")
@@ -295,6 +306,11 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp no_session(conn, _opts), do: send_resp(conn, 401, "Sign in to view your devices")
+
+  defp agent_connect_path?(["account", "agents", "connect", ref]),
+    do: Regex.match?(~r/\A[A-Za-z0-9_-]{1,64}\z/, ref)
+
+  defp agent_connect_path?(_), do: false
 
   defp self_hosted_page_request?(path) do
     path in ["/connections", "/devices", "/components", "/prioritization", "/inbox", "/settings"] or
@@ -875,7 +891,57 @@ defmodule AttentionServer.DashboardReadHTTP do
     |> send_resp(200, html)
   end
 
+  # A self-hosted Server's own approval page for browser Agent Connect. Hosted
+  # serves this path from its account component.
+  defp route(
+         %{method: "GET", path_info: ["account", "agents", "connect", ref]} = conn,
+         %{hosted: false} = opts,
+         principal
+       ) do
+    agent_connect_decision(conn, opts, principal, ref, :inspect)
+  end
+
+  defp route(
+         %{method: "POST", path_info: ["account", "agents", "connect", ref]} = conn,
+         %{hosted: false} = opts,
+         principal
+       ) do
+    case form(conn, opts, ~w(decision)) do
+      {:ok, %{"decision" => decision}, conn} when decision in ["approve", "decline"] ->
+        agent_connect_decision(conn, opts, principal, ref, String.to_existing_atom(decision))
+
+      {_, _, conn} ->
+        send_resp(conn, 403, "Connection refused")
+    end
+  end
+
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp agent_connect_decision(conn, opts, principal, ref, operation) do
+    case backend_call(opts.backend, :agent_connect, {principal, operation, ref}) do
+      {:ok, %{"state" => "pending", "label" => label}} when operation == :inspect ->
+        conn
+        |> put_resp_content_type("text/html", "utf-8")
+        |> send_resp(200, DashboardView.agent_connect(display_name(principal), ref, label, chrome(opts)))
+
+      {:ok, %{"state" => state}} ->
+        agent_connect_result(conn, opts, principal, state)
+
+      {:error, error} ->
+        agent_connect_result(conn, opts, principal, to_string(error))
+
+      _ ->
+        agent_connect_result(conn, opts, principal, "unavailable")
+    end
+  end
+
+  defp agent_connect_result(conn, opts, principal, outcome) do
+    {status, html} = DashboardView.agent_connect_result(display_name(principal), outcome, chrome(opts))
+
+    conn
+    |> put_resp_content_type("text/html", "utf-8")
+    |> send_resp(status, html)
+  end
 
   defp approval_origin(conn, opts) do
     if trusted_form_origin?(conn, expected_origin(conn, opts)),
@@ -1480,7 +1546,6 @@ defmodule AttentionServer.DashboardReadHTTP do
     const full = document.getElementById("join-link");
     const status = document.getElementById("share-status");
     const share = document.getElementById("share-invitation");
-    const setup = document.getElementById("agent-setup-command");
 
     if (link && status && share) {
       if (!navigator.share || (navigator.canShare && !navigator.canShare({text: link.value}))) {
@@ -1502,8 +1567,6 @@ defmodule AttentionServer.DashboardReadHTTP do
     const copyFields = [
       ["copy-invitation", link, "Tappable invitation copied.", "tappable link"],
       ["copy-full-invitation", full, "Full invitation copied.", "full link"],
-      ["copy-agent-setup", setup, "Agent instructions copied.", "agent instructions"],
-      ["copy-tightbeam-setup", document.getElementById("tightbeam-setup-command"), "Tightbeam instructions copied.", "Tightbeam instructions"]
     ];
 
     for (const [id, field, copied, label] of copyFields) {

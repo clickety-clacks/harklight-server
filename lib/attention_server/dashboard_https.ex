@@ -67,7 +67,11 @@ defmodule AttentionServer.DashboardHTTPS do
               relay: relay,
               push_relay_dispatcher: Keyword.get(opts, :push_relay_dispatcher),
               backend: {DashboardBackend, backend},
-              agent_connect: hosted? and is_binary(Keyword.get(opts, :public_origin)),
+              agent_connect:
+                if(hosted?,
+                  do: is_binary(Keyword.get(opts, :public_origin)),
+                  else: {:self_hosted, Keyword.get(opts, :public_origin)}
+                ),
               expected_origin: Keyword.get(opts, :public_origin)
             ] ++ client_api_routes(opts)},
          scheme: :https,

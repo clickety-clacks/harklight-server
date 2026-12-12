@@ -16,12 +16,11 @@ defmodule AttentionServer.DashboardView do
   @hosted_guide_url "/agent-skills/harklight-agent-saas/SKILL.md"
   @shared_core_url "/agent-skills/core.md"
 
-  def hosted_agent_setup(agent_only?, new_request?, coding_version, hosted_version) do
+  def hosted_agent_setup(agent_only?, _new_request?, coding_version, hosted_version) do
     %{
       "install_command" => @agent_install_command,
       "releases_url" => @agent_releases_url,
       "devices_url" => "/connections",
-      "invitation_label" => invitation_label(agent_only?, new_request?),
       "enrollment_mode" => if(agent_only?, do: "agent_only", else: "device_and_agent"),
       "skills" => [
         skill_link("Harklight skill for coding agents", @coding_skill_url, coding_version),
@@ -37,15 +36,11 @@ defmodule AttentionServer.DashboardView do
   defp skill_link(label, url, :error),
     do: %{"label" => label, "url" => url, "version" => nil}
 
-  defp invitation_label(true, _new_request?), do: "Create Agent invitation"
-  defp invitation_label(false, true), do: "Create a new invitation"
-  defp invitation_label(false, false), do: "Create invitation"
-
   @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
   @standalone_approval_help "Choose a name you’ll recognize. Each independent agent app or supported connector needs its own named approval. Agents within one Tightbeam installation share that installation’s connection."
 
   @connections_intro_start "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked."
-  @connections_intro_invitation "Create an invitation, copy it into your agent, and let it complete normal setup to create a pending connection request. Then return to Connections to review and approve it."
+  @connections_intro_self_hosted "Paste the agent instructions from Setup into your agent. Its setup gives you a sign-in link for this Server; open it, check the connection name and choose Connect."
   @connections_intro_hosted "Paste the agent instructions from your Setup page into your agent, then approve the connection in your browser."
   @connections_intro_end "Setup suggests a name for each connection, such as Claude Code on MacBook or Codex on MacBook; you can change it when you approve and any time later."
 
@@ -62,13 +57,10 @@ defmodule AttentionServer.DashboardView do
   """
   @spec devices(String.t(), list(map()), list(map()), String.t() | nil, keyword(), keyword()) ::
           String.t()
-  def devices(person_name, devices, waiting, new_request_id \\ nil, chrome \\ [], page \\ [])
+  def devices(person_name, devices, waiting, _new_request_id \\ nil, chrome \\ [], page \\ [])
       when is_list(devices) and is_list(waiting) do
     agent_only? = Keyword.get(chrome, :agent_enrollment_only, false)
     hosted? = Keyword.get(chrome, :hosted, false)
-
-    invitation_action =
-      connection_invitation_form(new_request_id, invitation_label(agent_only?, is_binary(new_request_id)))
 
     waiting_card =
       if waiting == [] do
@@ -98,7 +90,7 @@ defmodule AttentionServer.DashboardView do
 
     adding =
       hosted_phone_card(chrome, empty?) <>
-        device_connection_steps(hosted?, agent_only?, invitation_action, Keyword.get(page, :phone_request_id))
+        device_connection_steps(hosted?, agent_only?, Keyword.get(page, :phone_request_id))
 
     sign_in_action =
       if Keyword.get(chrome, :local_sign_in_code, false) do
@@ -124,7 +116,7 @@ defmodule AttentionServer.DashboardView do
   end
 
   defp connections_intro(hosted?) do
-    connect = if hosted?, do: @connections_intro_hosted, else: @connections_intro_invitation
+    connect = if hosted?, do: @connections_intro_hosted, else: @connections_intro_self_hosted
     Enum.join([@connections_intro_start, connect, @connections_intro_end], " ")
   end
 
@@ -136,38 +128,32 @@ defmodule AttentionServer.DashboardView do
   defp back_link(href, label),
     do: ~s(<a class="hk-back" href="#{escape(href)}">#{icon("back")}#{escape(label)}</a>)
 
-  # On Hosted, agents connect through the browser. Tightbeam still uses an invitation.
-  defp device_connection_steps(true, true, invitation_action, _phone_request_id) do
+  # Every agent, Tightbeam included, connects through web sign-in.
+  defp device_connection_steps(true, true, _phone_request_id) do
     fold(
       "Connect an agent",
       "Paste the agent instructions into your agent, then approve the connection in your browser.",
       [
-        ~s(On your <a href="/account/setup#agent">Setup page</a>, choose <strong>Copy agent instructions</strong> and paste them into Claude Code or Codex on the computer where it runs.),
+        ~s(On your <a href="/account/setup#agent">Setup page</a>, choose <strong>Copy agent instructions</strong> and paste them into your agent, such as Claude Code, Codex or Tightbeam, on the computer where it runs.),
         ~s(Your agent runs setup, which opens a Harklight page in your browser, or gives you a link to open. Sign in if asked, check the connection name and choose <strong>Connect</strong>.),
         ~s(Check that the agent appears in the list as <strong>Active</strong>, and answer its test message in Harklight.)
-      ],
-      ~s(<p><strong>For Tightbeam:</strong> Tightbeam doesn’t connect through the browser yet. Create an Agent invitation here and follow <a href="/account/setup#tightbeam">Use with Tightbeam</a> on your Setup page.</p>#{invitation_action})
+      ]
     )
   end
 
-  defp device_connection_steps(false, true, invitation_action, _phone_request_id) do
+  defp device_connection_steps(false, true, _phone_request_id) do
     fold(
       "Connect an agent",
-      "Create an invitation for the agent, then approve it here.",
-      [
-        ~s(Follow <a href="/components">Agent Install</a> on the computer where your agent runs.),
-        ~s(Create an invitation for the agent. On <strong>Invitation ready</strong>, choose the instructions for Claude Code or Codex, or for Tightbeam, then use <strong>Copy this into your agent</strong>. The agent completes normal setup and creates a pending connection request.<div>#{invitation_action}</div>),
-        ~s(Back on this page, the agent appears under <strong>Waiting for your approval</strong>. Choose <strong>Review and approve</strong>, match the code shown by setup, check the connection name, then approve the connection.),
-        ~s(Check that the agent appears in the list as <strong>Active</strong>. Answer <strong>Harklight is connected</strong> in your Harklight client and check that setup prints <strong>Connected.</strong>)
-      ]
+      "Paste the agent instructions into your agent, then approve the connection in your browser.",
+      self_hosted_agent_steps()
     )
   end
 
   # On Hosted, phones and other devices add themselves by signing in, and the
   # Server does not take owner approval of device requests there.
-  defp device_connection_steps(true, false, _invitation_action, _phone_request_id), do: ""
+  defp device_connection_steps(true, false, _phone_request_id), do: ""
 
-  defp device_connection_steps(false, false, invitation_action, phone_request_id) do
+  defp device_connection_steps(false, false, phone_request_id) do
     phone_action =
       if is_binary(phone_request_id),
         do: new_invitation_form(phone_request_id, "Create phone invitation"),
@@ -180,7 +166,15 @@ defmodule AttentionServer.DashboardView do
         phone_join_step(),
         phone_approval_step()
       ]) <>
-      ~s(</ol></div></section><section class="card" aria-labelledby="agent-connect-heading"><div class="card-h"><h2 id="agent-connect-heading">Connect an agent</h2></div><div class="card-b"><p>For a coding agent, see <a href="/components">Agent Install</a>. Create a separate invitation for each agent app.</p>#{invitation_action}</div></section>)
+      ~s(</ol></div></section><section class="card" aria-labelledby="agent-connect-heading"><div class="card-h"><h2 id="agent-connect-heading">Connect an agent</h2></div><div class="card-b"><ol class="steps">#{steps(self_hosted_agent_steps())}</ol></div></section>)
+  end
+
+  defp self_hosted_agent_steps do
+    [
+      ~s(On <a href="/components">Setup</a>, under <strong>Agent Install</strong>, copy the instructions for your agent, such as Claude Code, Codex or Tightbeam, and paste them into it on the computer where it runs.),
+      ~s(Your agent runs setup, which opens a page on this Server in your browser, or gives you a link to open. Sign in if asked, check the connection name and choose <strong>Connect</strong>.),
+      ~s(Check that the agent appears in the list as <strong>Active</strong>, and answer its test message in Harklight.)
+    ]
   end
 
   defp phone_check_invitation_step do
@@ -387,31 +381,20 @@ defmodule AttentionServer.DashboardView do
           """
 
         Keyword.get(chrome, :invitations_configured) ->
-          invitation_action =
-            if Keyword.get(chrome, :agent_enrollment_only, false),
-              do: "<strong>Create Agent invitation</strong>",
-              else: "<strong>Create invitation</strong> or <strong>Create a new invitation</strong>"
-
           """
-          <li>In <a href="/connections">Connections</a>, choose #{invitation_action}.
-            On <strong>Invitation ready</strong>, choose <strong>Copy setup command</strong>.
-            Run the command on the computer running the agent.</li>
-          <li>Return to <a href="/connections">Connections</a> and open <strong>Review and approve</strong>.
-            Match the code in the browser to the one printed by setup, check the
-            <strong>Connection name</strong> and choose <strong>Approve this connection</strong>.</li>
-          <li>Keep setup running and answer <strong>Harklight is connected</strong> in your
-            Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
+          <li>Copy the instructions for your agent below and paste them into it. Its setup
+            opens a page on this Server in your browser, or gives you a sign-in link to open.</li>
+          <li>Sign in if asked, check the connection name and choose <strong>Connect</strong>.</li>
+          <li>Check that the agent appears in <a href="/connections">Connections</a> as
+            <strong>Active</strong>, and answer its test message in your Harklight client.</li>
           """
 
         true ->
           """
-          <li>Ask your Server owner for a private invitation file. The
+          <li>This Server isn’t set up to connect agents yet. The Server owner turns it on by
+            setting the Server’s connection name, as the
             <a href="https://github.com/clickety-clacks/harklight-server/blob/main/SELF_HOST.md#connect-claude-code-or-codex">self-hosted guide</a>
-            explains how the owner can create and approve an invitation with the owner CLI.
-            Run <code>harklight-agent setup FILE</code> with the invitation file on the agent’s computer.</li>
-          <li>Give the approval code printed by setup to the Server owner. Once they approve
-            the connection, answer <strong>Harklight is connected</strong> in your
-            Harklight client. The terminal prints your answer and <strong>Connected.</strong></li>
+            describes.</li>
           """
       end
 
@@ -422,17 +405,6 @@ defmodule AttentionServer.DashboardView do
 
     install_command =
       ~s(<div class="install-command"><pre id="install-command"><code>#{install_command_markup}</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>)
-
-    invitation_note =
-      if hosted? do
-        ~s(<p><strong>For Tightbeam:</strong> Tightbeam doesn’t connect through the browser yet. Create an Agent invitation in <a href="/connections">Connections</a> and follow <a href="/account/setup#tightbeam">Use with Tightbeam</a> on your Setup page.</p>)
-      else
-        """
-        <p>An agent authorized to install and run software on its host can install the CLI
-            and run setup with an invitation you give it privately. The account owner creates
-            the invitation and approves the matching request.</p>\
-        """
-      end
 
     setup_section = """
     <section>
@@ -446,7 +418,6 @@ defmodule AttentionServer.DashboardView do
           #{install_command}</li>
         #{enrollment_steps}
       </ol>
-      #{invitation_note}
       <p>Setup installs the Harklight skill for supported coding tools it finds on that computer.
         Ask Claude Code or Codex to send a question through Harklight, then answer it in the client.
         Scripts can use the CLI directly.</p>
@@ -498,11 +469,7 @@ defmodule AttentionServer.DashboardView do
     case Keyword.fetch(chrome, :standalone_setup) do
       {:ok, %{origin: origin} = setup} ->
         handoff =
-          if Keyword.get(chrome, :invitations_configured) do
-            "I’ll give you a fresh Agent invitation privately from #{origin}/connections. Show me the setup code and the connection name so I can match them and approve on that Server."
-          else
-            "I’ll give you a fresh private Agent invitation file from the Server owner. Show me the setup code and the connection name so the owner can match them and approve on that Server."
-          end
+          "Setup opens a sign-in page on #{origin} in my browser, or prints a link. If you can’t open my browser, send me that link so I can sign in, check the connection name and choose Connect."
 
         """
         <div class="agent-picker" aria-labelledby="agent-picker-heading">
@@ -546,8 +513,8 @@ defmodule AttentionServer.DashboardView do
     """
   end
 
-  defp harness_setup("tightbeam", _label, _setup) do
-    "Follow the bundled Harklight guidance in Tightbeam and run tightbeam harklight-agent setup with the invitation. Use one named connection for this installation. If gateway activation is needed, tell me what the gateway operator needs to do."
+  defp harness_setup("tightbeam", _label, %{origin: origin}) do
+    "Follow the bundled Harklight guidance in Tightbeam and run tightbeam harklight-agent setup with this Server’s web address, #{origin}. Use one named connection for this installation. If gateway activation is needed, tell me what the gateway operator needs to do."
   end
 
   defp harness_setup(_id, label, %{origin: origin, coding_available?: available?}) do
@@ -556,7 +523,7 @@ defmodule AttentionServer.DashboardView do
         do: "Harklight skill: #{origin}#{@coding_skill_url}",
         else: "The coding-agent skill is unavailable on this Server. Use the skill bundled with Harklight Agent."
 
-    "#{skill}\n\nUse harklight-agent setup with --account for a separate local account and --label for a distinct connection name for #{label}. Install the Harklight skill for #{label} and read it before sending the sample."
+    "#{skill}\n\nRun harklight-agent setup --account <name> --server #{origin}, with --account naming a separate local account for #{label}. If this Server uses its own certificate authority, add --ca-file with the CA file I give you. Install the Harklight skill for #{label} and read it before sending the sample."
   end
 
   defp app_section(nil),
@@ -743,30 +710,6 @@ defmodule AttentionServer.DashboardView do
   def invitation(person, invitation, new_request_id, chrome \\ []) do
     join_url = invitation["join_url"] || ""
     link = escape(join_url)
-    return_url = invitation["connections_url"] || ""
-    approval = standalone_approval_prompt(chrome)
-
-    external =
-      escape("""
-      Connect this agent app to my Harklight account using this invitation:
-      #{join_url}
-
-      For Claude Code or Codex, follow normal Harklight Agent setup using the guide at https://github.com/clickety-clacks/harklight-agent. Install the supported Agent CLI if needed, then run harklight-agent setup with the invitation above. Use a separate connection for each app. Setup names each one for the app and computer, for example Claude Code on MacBook or Codex on MacBook; accept that name unless I tell you another.
-
-      Complete setup to create a pending connection request. Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
-      #{return_url}#{approval}
-      """)
-
-    bundled =
-      escape("""
-      Connect Tightbeam to my Harklight account using this invitation:
-      #{join_url}
-
-      Use Tightbeam’s bundled native setup: run tightbeam harklight-agent setup with the invitation above to create a pending connection request. Follow the bundled Harklight guidance. Use one connection for Tightbeam covering its agents. Setup names it for Tightbeam and this computer, for example Tightbeam on MacBook; accept that name unless I tell you another.
-
-      Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
-      #{return_url}#{approval}
-      """)
 
     tappable = escape(invitation["tappable_url"] || "")
     deadline = escape(expiry(invitation["expires_at"]))
@@ -774,22 +717,17 @@ defmodule AttentionServer.DashboardView do
     enrollment = escape(invitation["enrollment_url"] || "unknown enrollment endpoint")
 
     instructions =
-      if Keyword.get(chrome, :agent_enrollment_only, false) do
-        ~s(<h2 class="h">Native invitation link</h2><p>This account currently supports Agent enrollment. The link opens the native join page, but does not enable iPhone enrollment for this account. Use the agent instructions above.</p>)
+      if Keyword.get(chrome, :hosted, false) do
+        ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Connections. The account owner must approve that request separately.</p>)
       else
-        if Keyword.get(chrome, :hosted, false) do
-          ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Connections. The account owner must approve that request separately.</p>)
-        else
-          ~s(<h2 class="h">Connect on iPhone</h2><p>Use a fresh invitation for this phone and choose <strong>Copy full link</strong> below. #{phone_check_invitation_step()}</p><p>#{phone_join_step()} You can also open the tappable link on the iPhone and choose <strong>Open in Harklight</strong>.</p><p>#{phone_approval_step()}</p>)
-        end
+        ~s(<h2 class="h">Connect on iPhone</h2><p>Use a fresh invitation for this phone and choose <strong>Copy full link</strong> below. #{phone_check_invitation_step()}</p><p>#{phone_join_step()} You can also open the tappable link on the iPhone and choose <strong>Open in Harklight</strong>.</p><p>#{phone_approval_step()}</p>)
       end
 
     body =
       back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>Invitation ready</h1>) <>
-        ~s(<h2 class="h">Destination</h2><p>This invitation configures the Harklight server and account for you. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>) <>
-        ~s(<h2 class="h">Claude Code or Codex</h2><pre class="wrapped-command agent-instructions" id="agent-setup-command"><code>#{external}</code></pre><div class="actions"><button class="btn btn-primary" id="copy-agent-setup" type="button" aria-controls="agent-setup-command">Copy this into your agent</button></div>) <>
-        ~s(<h2 class="h">Tightbeam</h2><pre class="wrapped-command agent-instructions" id="tightbeam-setup-command"><code>#{bundled}</code></pre><div class="actions"><button class="btn btn-primary" id="copy-tightbeam-setup" type="button" aria-controls="tightbeam-setup-command">Copy this into your agent</button></div><p>These are two ways to use the same invitation. Create a separate invitation and connection for each app.</p>#{instructions}) <>
+        ~s(<h2 class="h">Destination</h2><p>This invitation adds your iPhone to this Harklight server and account. You do not need to enter these details in settings.</p><p class="invitation-destination">Server: <strong>#{server}</strong> &mdash; #{enrollment}</p><p>Account: <strong>#{escape(person)}</strong></p><p>Expires: <strong>#{deadline}</strong></p>) <>
+        instructions <>
         ~s(<div class="field"><label for="tappable-link">Tappable invitation link</label><input id="tappable-link" type="text" readonly value="#{tappable}"></div><div class="actions"><button class="btn btn-primary" id="share-invitation" type="button">Share invitation</button><button class="btn btn-secondary" id="copy-invitation" type="button">Copy tappable link</button></div>) <>
         ~s(<div class="field"><label for="join-link">Full invitation for Paste</label><input id="join-link" type="text" readonly value="#{link}"></div><div class="actions"><button class="btn btn-secondary" id="copy-full-invitation" type="button">Copy full link</button></div><p class="muted small" id="share-status" role="status" aria-live="polite"></p>) <>
         ~s(<div class="actions">#{new_invitation_form(new_request_id)}</div></section><script src="/invitation-share.js" defer></script>)
@@ -798,19 +736,6 @@ defmodule AttentionServer.DashboardView do
       page: "narrow devices-page",
       current: "/connections"
     )
-  end
-
-  defp standalone_approval_prompt(chrome) do
-    if Keyword.get(chrome, :hosted, false) do
-      ""
-    else
-      credential =
-        if Keyword.get(chrome, :local_sign_in_code, false),
-          do: "an owner-issued one-time code or my existing browser passkey",
-          else: "the one-use owner sign-in link on that page, following the packaged SELF_HOST.md"
-
-      "\n\nIf my browser is signed out, tell me to sign in with #{credential} and return to that same Connections page. Under Waiting for your approval, ask me to choose Review and approve, verify the connection name and match the code shown by setup before approving."
-    end
   end
 
   def review_pending(person, code, request, chrome \\ [], page \\ []) do
@@ -842,6 +767,59 @@ defmodule AttentionServer.DashboardView do
       refusal: Keyword.get(page, :refusal),
       current: "/connections"
     )
+  end
+
+  @doc """
+  A self-hosted Server's browser Agent Connect page: the signed-in person sees
+  the connection name the agent sent and connects or declines it.
+  """
+  def agent_connect(person, ref, label, chrome \\ []) do
+    action = "/account/agents/connect/" <> escape(ref)
+
+    body =
+      ~s(<section class="card dialog-card"><h1>Connect this agent?</h1>) <>
+        ~s(<p>An agent is asking to connect to your Harklight account, #{escape(person)}.</p>) <>
+        ~s(<div class="codebox"><span class="eyebrow">Connection name</span><p class="code">#{escape(label)}</p><p class="muted small">Connect only if you started this from your agent and the name matches it.</p></div>) <>
+        ~s(<div class="actions"><form action="#{action}" method="post"><input type="hidden" name="decision" value="approve"><button class="btn btn-primary" type="submit">Connect</button></form>) <>
+        ~s(<form action="#{action}" method="post"><input type="hidden" name="decision" value="decline"><button class="btn btn-secondary" type="submit">Decline</button></form></div></section>)
+
+    layout(person, "Connect this agent?", body, chrome, page: "narrow devices-page", current: "/connections")
+  end
+
+  @agent_connect_results %{
+    "approved" =>
+      {200, "Agent connected",
+       "Your agent is connected. It will finish setting up on its own; you can close this tab."},
+    "declined" => {200, "Connection declined", "The agent was not connected. You can close this tab."},
+    "cancelled" =>
+      {200, "Request cancelled",
+       "The agent cancelled this connection request. To connect it, start again from the agent."},
+    "expired" =>
+      {200, "Request expired",
+       "This connection request has expired. Start connecting again from your agent; it will give you a new link."},
+    "not_found" =>
+      {404, "Request not found",
+       "This connection request doesn't exist, or the connection it made was removed. Start connecting again from your agent."},
+    "conflict" =>
+      {409, "Already decided",
+       "This connection request was already decided. Start connecting again from your agent."},
+    "unauthorized" =>
+      {403, "This account can't connect an agent",
+       "Harklight can't connect an agent to this account right now."},
+    "unavailable" =>
+      {503, "Temporarily unavailable", "Harklight couldn't finish this right now. Try again in a moment."}
+  }
+
+  @doc "The outcome of a browser Agent Connect decision, with its HTTP status."
+  def agent_connect_result(person, outcome, chrome \\ []) do
+    {status, title, text} =
+      Map.get(@agent_connect_results, outcome, @agent_connect_results["unavailable"])
+
+    body =
+      ~s(<section class="card dialog-card"><h1>#{escape(title)}</h1><p>#{escape(text)}</p>) <>
+        ~s(<p><a class="btn btn-secondary" href="/connections">Go to Connections</a></p></section>)
+
+    {status, layout(person, title, body, chrome, page: "narrow devices-page", current: "/connections")}
   end
 
   defp decision_fields(key, deadline),
@@ -880,15 +858,6 @@ defmodule AttentionServer.DashboardView do
         ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/connections">Cancel</a></div></form></section>)
 
     layout(person, "Rename #{name}", body, chrome, page: "narrow devices-page", current: "/connections")
-  end
-
-  defp connection_invitation_form(request_id, label) when is_binary(request_id),
-    do: new_invitation_form(request_id, label)
-
-  defp connection_invitation_form(_request_id, label), do: invitation_form(label)
-
-  defp invitation_form(label) do
-    ~s(<form action="/devices/add" method="post"><input type="hidden" name="confirm" value="invite"><button class="btn btn-secondary" type="submit">#{escape(label)}</button></form>)
   end
 
   defp new_invitation_form(request_id, label \\ "Start a new invitation") do

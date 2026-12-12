@@ -107,7 +107,10 @@ defmodule AttentionServer.LocalSignInPage do
       } catch (_) {
         // The preference is optional in a profile with storage disabled.
       }
-      location.replace(form.dataset.connections === "true" ? "/connections" : "/inbox");
+      const back = params.get("return") || "";
+      location.replace(/^\/account\/agents\/connect\/[A-Za-z0-9_-]{1,64}$/.test(back)
+        ? back
+        : form.dataset.connections === "true" ? "/connections" : "/inbox");
     };
 
     passkey.addEventListener("harklight-passkey-complete", () => complete("passkey"));

@@ -16,31 +16,23 @@ in the person's attention list (iPhone app or web) and returns their answers.
 Each agent app on this computer gets its own connection, covering all of that app's agents,
 so the person can see which app sent a message and remove one without touching the others.
 
-For a self-hosted Server, start at the trusted **Connections** URL for the
-intended Server. If the owner’s browser is signed out, the owner signs in there
-with the Server’s supported credential. Use an owner-issued one-time code or
-existing browser passkey on S1. Before S1, follow the packaged
-`SELF_HOST.md` instructions for `harklight owner browser-sign-in`. The owner
-listener is `--connect` (which can be loopback) and `--name` is its actual TLS
-certificate hostname. Have the owner verify successful issuance to a nonempty
-private file before using the one-use link. The owner keeps the sign-in
-credential private and pastes the full link on **Connections**.
-
-The person creates a separate invitation for each app, for example:
+The person connects each app through web sign-in, for example:
 
 ```sh
-harklight-agent setup --account claude-code '<invitation link>'
-harklight-agent setup --account codex '<invitation link>'
+harklight-agent setup --account claude-code
+harklight-agent setup --account codex
 ```
+
+Setup opens or prints a link. The person signs in, checks the connection name
+and chooses **Connect**; setup waits, then finishes. For a self-hosted Server,
+add its web address, for example
+`harklight-agent setup --account claude-code --server https://harklight.example`,
+with `--ca-file` when the Server uses its own certificate authority. If setup is
+interrupted, `harklight-agent --account claude-code setup` continues it.
 
 Setup names each connection for the app and the computer, such as "Claude Code on
 studio-mac", and asks the person to confirm the name on a terminal. Don't type a
 `--label` unless the person asks for a particular name.
-
-After self-hosted setup submits the pending request, give the owner the exact
-**Connections** URL supplied with the invitation. Ask them to choose
-**Review and approve** under **Waiting for your approval**, and to match the
-connection name and the code shown by setup before approving.
 
 Run `harklight-agent accounts` to see this computer's accounts. Pass your own
 app's with `--account <app>` on every `harklight-agent` command, including the
