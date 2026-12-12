@@ -1,0 +1,435 @@
+defmodule AttentionServer.HostedConnectionsTest do
+  # Hosted's Connections list, end to end through a running Server: the Hosted
+  # listener lists and removes, the agent and phone connect over their real
+  # routes, and Tightbeam's invitation is approved on the Server's review page.
+  use ExUnit.Case, async: false
+
+  alias AttentionServer.{
+    BrowserAuth,
+    ClientAPIFeedClient,
+    ConversationFiles,
+    DeviceProof,
+    DeviceIdentity,
+    JSON,
+    Relay,
+    Server,
+    TLSFixtures
+  }
+
+  @origin "https://app.example.test"
+
+  setup_all do
+    certs = TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+    %{certs: certs}
+  end
+
+  setup ctx do
+    dir = Path.join(System.tmp_dir!(), "hosted-connections-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    server = start_server(ctx.certs, dir)
+    relay = Server.relay(server)
+    {:ok, person} = Relay.hosted_account_create(relay, "synthetic-connections")
+    {:ok, other} = Relay.hosted_account_create(relay, "synthetic-other")
+    Map.merge(ctx, %{dir: dir, server: server, relay: relay, person: person, other: other})
+  end
+
+  test "lists agents, phones and waiting requests, and removes like Connections does", c do
+    assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+    assert {404, %{"error" => "unknown_person"}} = hosted(c, "GET", "/persons/nobody/connections")
+
+    # An agent connected through Hosted's agent connect.
+    agent = connect_agent(c, "a1", "Claude Code on laptop")
+    assert {200, _} = device_me(c, "a1")
+
+    # A phone signed in with a Hosted phone link; it then uses the API.
+    {phone, bearer} = sign_in_phone(c)
+    assert {200, _} = web(c, "GET", "/v2/me", nil, [{"authorization", "Bearer " <> bearer}])
+
+    # A Tightbeam gateway asks to join with an invitation made on the Server's
+    # invitation page, and waits for approval.
+    cookie = browser_cookie(c, c.person)
+    invitation = create_invitation(c, cookie)
+    pending = request_enrollment(c, invitation, "a2")
+
+    {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+    by_id = Map.new(rows, &{&1["id"], &1})
+    assert map_size(by_id) == 3
+
+    assert %{
+             "name" => "Claude Code on laptop",
+             "kind" => "agent",
+             "state" => "connected",
+             "added_at_ms" => added,
+             "last_active_ms" => nil
+           } = agent_row = by_id[agent]
+
+    assert is_integer(added)
+    refute Map.has_key?(agent_row, "review_path")
+
+    assert %{
+             "name" => "Test phone",
+             "kind" => "app",
+             "state" => "connected",
+             "last_active_ms" => used
+           } =
+             by_id[phone]
+
+    assert is_integer(used)
+
+    review_path = "/devices/waiting/" <> pending["approval_code"]
+
+    assert %{
+             "name" => "Tightbeam on build box",
+             "kind" => "agent",
+             "state" => "pending",
+             "added_at_ms" => nil,
+             "last_active_ms" => nil,
+             "review_path" => ^review_path
+           } = by_id[pending["device_id"]]
+
+    # Another account sees none of them and cannot remove them.
+    assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.other}/connections")
+
+    assert {404, %{"error" => "not_found"}} =
+             hosted(c, "DELETE", "/persons/#{c.other}/connections/#{agent}")
+
+    assert {404, %{"error" => "not_found"}} =
+             hosted(c, "DELETE", "/persons/#{c.person}/connections/#{pending["device_id"]}")
+
+    # The owner approves the waiting request on the Server's review page.
+    assert {303, _} =
+             web(
+               c,
+               "POST",
+               review_path <> "/approve",
+               URI.encode_query(%{
+                 "key" => pending["device_id"],
+                 "deadline" => "",
+                 "senders" => ""
+               }),
+               form_headers(cookie)
+             )
+
+    {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+
+    assert %{"kind" => "agent", "state" => "connected", "name" => "Tightbeam on build box"} =
+             Enum.find(rows, &(&1["id"] == pending["device_id"]))
+
+    assert {:ok, person} = Relay.certificate_device_person(c.relay, pending["device_id"])
+    assert person == c.person
+
+    # Remove: the agent's certificate and the phone's session are refused.
+    assert {204, nil} = hosted(c, "DELETE", "/persons/#{c.person}/connections/#{agent}")
+    assert {204, nil} = hosted(c, "DELETE", "/persons/#{c.person}/connections/#{agent}")
+    assert {:error, :unauthorized} = Relay.certificate_device_person(c.relay, agent)
+    refute match?({200, _}, device_me(c, "a1"))
+
+    assert {204, nil} = hosted(c, "DELETE", "/persons/#{c.person}/connections/#{phone}")
+    assert {401, _} = web(c, "GET", "/v2/me", nil, [{"authorization", "Bearer " <> bearer}])
+
+    {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+    assert Enum.map(rows, & &1["id"]) == [pending["device_id"]]
+  end
+
+  test "an MCP connector's connection is left to Hosted's own grant list", c do
+    grant = ConversationFiles.new_upload_id()
+
+    assert {200, _} =
+             hosted(c, "POST", "/connector-grants", %{
+               "account_ref" => "synthetic-connections",
+               "grant_id" => grant,
+               "label" => "Claude"
+             })
+
+    assert {:ok, _person, key} = Relay.connector_principal(c.relay, grant)
+    assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+
+    assert {404, %{"error" => "not_found"}} =
+             hosted(c, "DELETE", "/persons/#{c.person}/connections/#{key}")
+  end
+
+  defp connect_agent(c, name, label) do
+    raw = :crypto.strong_rand_bytes(32)
+
+    request = %{
+      "request_id" => ConversationFiles.new_upload_id(),
+      "public_certificate" => File.read!(Path.join(c.certs, name <> ".pem")),
+      "label" => label,
+      "status_secret_hash" => Base.encode16(:crypto.hash(:sha256, raw), case: :lower)
+    }
+
+    assert {200, %{"approval_url" => url}} =
+             web(c, "POST", "/v2/agent-connect/start", JSON.encode!(request), [
+               {"content-type", "application/json"}
+             ])
+
+    ref = url |> URI.parse() |> Map.fetch!(:path) |> Path.basename()
+
+    assert {200, %{"connection_id" => key}} =
+             hosted(c, "POST", "/agent-connect/approve", %{
+               "browser_attempt_ref" => ref,
+               "person_id" => c.person
+             })
+
+    assert {:ok, ^key} =
+             DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(c.certs, name))
+
+    key
+  end
+
+  defp sign_in_phone(c) do
+    profile = %{
+      "person_id" => c.person,
+      "display_name" => "Sample Account",
+      "email" => "sample@example.test"
+    }
+
+    assert {200, %{"token" => token}} = hosted(c, "POST", "/session-link-tokens", profile)
+    bearer = BrowserAuth.new_secret()
+    hash = DeviceProof.digest(bearer)
+    {key, signature} = proof(c.dir, DeviceProof.sign_in_bytes(token, hash))
+
+    request = %{
+      "method" => "link_token",
+      "token" => token,
+      "public_key" => key,
+      "label" => "Test phone",
+      "session_hash" => hash,
+      "signature" => signature
+    }
+
+    assert {200, %{"device_id" => device}} =
+             web(c, "POST", "/v2/auth/sign-in", JSON.encode!(request), [
+               {"content-type", "application/json"}
+             ])
+
+    {device, bearer}
+  end
+
+  defp browser_cookie(c, person) do
+    transaction = BrowserAuth.new_secret()
+    {:ok, grant} = Relay.hosted_browser_grant(c.relay, person, transaction, "email_code")
+    {:ok, %{cookie: cookie}} = Relay.redeem_hosted_browser_grant(c.relay, grant, transaction)
+    cookie
+  end
+
+  # The same form the Server's Connections page posts for "Create Agent invitation".
+  defp create_invitation(c, cookie) do
+    body =
+      URI.encode_query(%{
+        "confirm" => "new_invitation",
+        "request_id" => ConversationFiles.new_upload_id()
+      })
+
+    assert {200, html} =
+             web(c, "POST", "/devices/invitation/new", body, form_headers(cookie), :raw)
+
+    [_, token] = Regex.run(~r"/join#([0-9a-f]{64})", html)
+    token
+  end
+
+  defp form_headers(cookie) do
+    [
+      {"origin", @origin},
+      {"content-type", "application/x-www-form-urlencoded"},
+      {"cookie", "__Host-harklight=" <> cookie}
+    ]
+  end
+
+  defp request_enrollment(c, token, name) do
+    request = %{
+      "invite_token" => token,
+      "status_secret" => String.duplicate("b", 64),
+      "public_certificate" => File.read!(Path.join(c.certs, name <> ".pem")),
+      "label" => "Tightbeam on build box",
+      "enrollment_kind" => "agent"
+    }
+
+    assert {200, %{"state" => "pending"} = pending} = enroll(c, "/enroll", request)
+    pending
+  end
+
+  defp proof(dir, bytes) do
+    private = Path.join(dir, "phone.pem")
+    public = Path.join(dir, "phone.public.der")
+    input = Path.join(dir, "phone.input")
+    signature = Path.join(dir, "phone.signature.der")
+
+    assert {_, 0} =
+             System.cmd("openssl", [
+               "genpkey",
+               "-algorithm",
+               "EC",
+               "-pkeyopt",
+               "ec_paramgen_curve:P-256",
+               "-out",
+               private
+             ])
+
+    assert {_, 0} =
+             System.cmd("openssl", [
+               "pkey",
+               "-in",
+               private,
+               "-pubout",
+               "-outform",
+               "DER",
+               "-out",
+               public
+             ])
+
+    File.write!(input, bytes)
+
+    assert {_, 0} =
+             System.cmd("openssl", ["dgst", "-sha256", "-sign", private, "-out", signature, input])
+
+    {Base.url_encode64(File.read!(public), padding: false),
+     Base.url_encode64(File.read!(signature), padding: false)}
+  end
+
+  defp start_server(certs, dir) do
+    ports =
+      for _ <- 1..2 do
+        {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+        {:ok, {_, port}} = :inet.sockname(socket)
+        :ok = :gen_tcp.close(socket)
+        port
+      end
+
+    [device_port, enrollment_port] = ports
+
+    {:ok, server} =
+      Server.start_link(
+        store_path: Path.join(dir, "state.sqlite3"),
+        certfile: Path.join(certs, "server.pem"),
+        keyfile: Path.join(certs, "server.key"),
+        cacertfile: Path.join(certs, "ca.pem"),
+        deployment_mode: :saas,
+        public_base_url: @origin,
+        join_name: "relay.test",
+        port: device_port,
+        enroll_port: enrollment_port,
+        sign_in_s1: true,
+        hosted_phone_configure: true,
+        hosted_port: 0,
+        dashboard: [port: 0, ip: {127, 0, 0, 1}, skill_path: Path.join(dir, "SKILL.md")],
+        relay_name: :"connections_#{System.unique_integer([:positive])}"
+      )
+
+    Process.unlink(server)
+    on_exit(fn -> if Process.alive?(server), do: Supervisor.stop(server) end)
+    server
+  end
+
+  defp device_me(c, cert) do
+    conn = ClientAPIFeedClient.connect(Server.port(c.server), c.certs, cert)
+
+    try do
+      {:ok, conn, ref} = Mint.HTTP.request(conn, "GET", "/v2/me", [], nil)
+      {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+      Mint.HTTP.close(conn)
+      {response.status, nil}
+    rescue
+      error -> {:refused, error}
+    catch
+      kind, reason -> {:refused, {kind, reason}}
+    end
+  end
+
+  # The public origin (the dashboard listener), as a browser or phone reaches it.
+  defp web(c, method, path, body, headers, mode \\ :json) do
+    {:dashboard_https, dashboard, _, _} =
+      Enum.find(Supervisor.which_children(c.server), &(elem(&1, 0) == :dashboard_https))
+
+    {:dashboard_listener, listener, _, _} =
+      Enum.find(Supervisor.which_children(dashboard), &(elem(&1, 0) == :dashboard_listener))
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(listener)
+    conn = ClientAPIFeedClient.connect(port, c.certs, nil, :http1)
+
+    {:ok, conn, ref} =
+      Mint.HTTP.request(conn, method, path, [{"host", "app.example.test"} | headers], body)
+
+    {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+    Mint.HTTP.close(conn)
+
+    case mode do
+      :raw ->
+        {response.status, response.body}
+
+      :json ->
+        case JSON.decode_line(response.body <> "\n") do
+          {:ok, decoded} -> {response.status, decoded}
+          _ -> {response.status, response.body}
+        end
+    end
+  end
+
+  defp enroll(c, path, request) do
+    {:ok, socket} =
+      :ssl.connect({127, 0, 0, 1}, Server.enroll_port(c.server),
+        versions: [:"tlsv1.3"],
+        verify: :verify_peer,
+        active: false,
+        mode: :binary,
+        packet: :raw,
+        cacertfile: String.to_charlist(Path.join(c.certs, "ca.pem")),
+        server_name_indication: ~c"relay.test",
+        session_tickets: :disabled
+      )
+
+    body = JSON.encode!(request)
+
+    :ok =
+      :ssl.send(socket, [
+        "POST #{path} HTTP/1.1\r\nHost: relay.test\r\nContent-Type: application/json\r\n",
+        "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n",
+        body
+      ])
+
+    bytes = ssl_receive(socket, <<>>)
+    :ssl.close(socket)
+    [header, response] = :binary.split(bytes, "\r\n\r\n")
+    ["HTTP/1.1", status | _] = header |> String.split("\r\n") |> hd() |> String.split(" ")
+    {:ok, json} = JSON.decode_line(response <> "\n")
+    {String.to_integer(status), json}
+  end
+
+  defp ssl_receive(socket, bytes) do
+    case :ssl.recv(socket, 0, 3_000) do
+      {:ok, chunk} -> ssl_receive(socket, bytes <> chunk)
+      {:error, :closed} -> bytes
+    end
+  end
+
+  # The Hosted management listener, as the Hosted component reaches it.
+  defp hosted(c, method, path, data \\ nil) do
+    body = if data, do: JSON.encode!(data), else: ""
+
+    {:ok, socket} =
+      :gen_tcp.connect({127, 0, 0, 1}, Server.hosted_port(c.server), [:binary, active: false])
+
+    :ok =
+      :gen_tcp.send(socket, [
+        "#{method} #{path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n",
+        "Connection: close\r\nContent-Length: #{byte_size(body)}\r\n\r\n",
+        body
+      ])
+
+    [head, raw] =
+      socket |> tcp_receive([]) |> IO.iodata_to_binary() |> String.split("\r\n\r\n", parts: 2)
+
+    [_, status] = Regex.run(~r/\AHTTP\/1\.1 (\d{3})/, head)
+    decoded = if raw == "", do: nil, else: elem(JSON.decode_line(raw <> "\n"), 1)
+    {String.to_integer(status), decoded}
+  end
+
+  defp tcp_receive(socket, acc) do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, chunk} -> tcp_receive(socket, [chunk | acc])
+      {:error, :closed} -> Enum.reverse(acc)
+    end
+  end
+end

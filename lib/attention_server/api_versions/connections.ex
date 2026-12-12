@@ -117,6 +117,24 @@ defmodule AttentionServer.ApiVersions.Connections do
     end
   end
 
+  @doc """
+  When each of `person`'s recorded app devices last used the API, as a map of
+  device key to milliseconds (at the record's day precision). Read inside the
+  Relay with the store's database; a device without a row is absent.
+  """
+  def device_use(nil, _person), do: %{}
+
+  def device_use(db, person) do
+    case RecordTable.select(
+           db,
+           "SELECT connection_id, used_at_ms FROM #{@table} WHERE person_id = ? AND kind = 'device'",
+           [person]
+         ) do
+      {:ok, rows} -> Map.new(rows, fn [id, used_at] -> {id, used_at} end)
+      _ -> %{}
+    end
+  end
+
   defp recent_versions(nil, _person, _now_ms), do: {:ok, []}
 
   defp recent_versions(db, person, now_ms) do

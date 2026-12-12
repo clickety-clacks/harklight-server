@@ -35,6 +35,7 @@ defmodule AttentionServer.Relay do
     DeviceMigration,
     DeviceProof,
     Engine,
+    HostedConnections,
     Message,
     NativeSignIn,
     JevClient,
@@ -342,6 +343,14 @@ defmodule AttentionServer.Relay do
 
   def hosted_agent_connected(server, person),
     do: GenServer.call(server, {:hosted_agent_connected, person})
+
+  @doc "Hosted: the person's devices, agent connections and waiting requests."
+  def hosted_connections(server, person),
+    do: GenServer.call(server, {:hosted_connections, person}, :infinity)
+
+  @doc "Hosted: Connections' \"Remove device permanently\" for one of the person's connections."
+  def hosted_connection_remove(server, person, id),
+    do: GenServer.call(server, {:hosted_connection_remove, person, id}, :infinity)
 
   def hosted_account_create(server, account_ref),
     do: GenServer.call(server, {:hosted_account_create, account_ref}, :infinity)
@@ -1600,6 +1609,24 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_call({:hosted_agent_connected, person}, _from, state),
     do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
+
+  defp dispatch_call({:hosted_connections, person}, _from, state) do
+    engine = state.store.engine
+
+    if is_map(Engine.hosted_account(engine, person)),
+      do: {:reply, {:ok, HostedConnections.list(engine, state.store.db, person)}, state},
+      else: {:reply, {:error, :unknown_person}, state}
+  end
+
+  # The same removal as the dashboard's, without the owner key the hosted
+  # component does not hold.
+  defp dispatch_call({:hosted_connection_remove, person, id}, _from, state) do
+    case HostedConnections.removable(state.store.engine, person, id) do
+      :remove -> remove_device(state, person, id, "hosted_component", "hosted_connection_remove")
+      :removed -> {:reply, :ok, state}
+      :not_found -> {:reply, {:error, :not_found}, state}
+    end
+  end
 
   defp dispatch_call({:hosted_account_create, account_ref}, _from, state) do
     engine = state.store.engine

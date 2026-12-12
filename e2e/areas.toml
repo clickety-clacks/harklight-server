@@ -406,6 +406,7 @@ paths = [
 [areas.hosted-account]
 paths = [
   "lib/attention_server/hosted_http.ex",
+  "lib/attention_server/hosted_connections.ex",
   "lib/attention_server/hosted_requests.ex",
   "lib/attention_server/client_api/sign_in.ex",
 ]
