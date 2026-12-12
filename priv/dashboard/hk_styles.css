@@ -8,7 +8,7 @@
   --amber:#ffc857;--link:#ffb980;--accent-fill:#ffb980;--on-accent:#351f37;--accent-hover:#ffc79a;
   --teal:#5fd3bc;--sky:#62b6ff;--coral:#ff8a5c;
   --danger-fill:#ff8a5c;--on-danger:#070b14;
-  --tint-info:#20394f;--tint-done:#133f37;--tint-warn:#433416;--tint-error:#4d2e22;
+  --tint-request:#1e1b33;--tint-info:#0b2133;--tint-done:#00261f;--tint-warn:#2a1d03;--tint-error:#31170d;
   --edge-info:rgba(98,182,255,.32);--edge-done:rgba(95,211,188,.32);--edge-warn:rgba(255,200,87,.32);--edge-error:rgba(255,138,92,.36);
   --selected:rgba(255,185,128,.07);
   --scrim:rgba(20,10,22,.6);--panel-edge:rgba(255,255,255,.19);--dialog-shadow:0 24px 60px rgba(0,0,0,.5);
@@ -24,7 +24,7 @@
     --panel:#fff;
     --amber:#7d5100;--link:#763450;--accent-fill:#763450;--on-accent:#fff;--accent-hover:#8a3f5f;--teal:#0f6657;--sky:#125aa8;--coral:#a13811;
     --danger-fill:#a13811;--on-danger:#fff;
-    --tint-info:#e3e6e2;--tint-done:#e2e8da;--tint-warn:#eee6d2;--tint-error:#f1e3d3;
+    --tint-request:#edebff;--tint-info:#daf2ff;--tint-done:#d3f8ef;--tint-warn:#fcedd1;--tint-error:#ffe6da;
     --edge-info:rgba(18,90,168,.30);--edge-done:rgba(15,102,87,.30);--edge-warn:rgba(125,81,0,.30);--edge-error:rgba(161,56,17,.32);
     --selected:rgba(118,52,80,.08);
     --scrim:rgba(53,31,55,.36);--panel-edge:rgba(53,31,55,.19);--dialog-shadow:0 18px 48px rgba(53,31,55,.16);
