@@ -11,7 +11,8 @@
   `harklight-agent setup --account <app> --server https://<address>`, adding
   `--ca-file` for a Server with its own certificate authority. Harklight Agent
   0.2.28 does not accept `--server`; it needs a later Agent release.
-- Agent invitations are gone from Connections, Setup, copied agent instructions,
+- Every agent, Tightbeam included, connects through web sign-in, on Hosted too.
+  Agent invitations are gone from Connections, Setup, copied agent instructions,
   SELF_HOST.md and the Harklight skill. Phone and iPad invitations are
   unchanged, and the invitation enrollment path still works for existing
   clients. The Hosted setup content no longer includes `invitation_label`.
