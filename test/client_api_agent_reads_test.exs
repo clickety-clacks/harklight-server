@@ -563,6 +563,97 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       refute Map.has_key?(terminal, "answer_input")
     end
 
+    test "grouped and UI/1 answers are labelled from what was submitted", ctx do
+      send = fn n, answer_ui ->
+        %{"seq" => seq} =
+          frame(ctx, "a1", %{
+            "type" => "forward",
+            "op_id" => op(n),
+            "session_handle" => @first_session,
+            "message" => %{
+              "sender_id" => "app:test", "message_id" => "multi-#{n}", "title" => "Multi #{n}",
+              "created_at" => n, "message_type" => "request", "answer_ui" => answer_ui
+            }
+          })
+
+        Resources.item_id(%{accepted_seq: seq})
+      end
+
+      input_of = fn id ->
+        assert %{"message" => %{"terminal" => terminal}} =
+                 decode_response(get(ctx, "a1", "/v2/agent/messages/#{id}"))
+
+        assert terminal["state"] == "answered"
+        Map.get(terminal, "answer_input")
+      end
+
+      answer = fn id, n, body ->
+        response = request(ctx, "a2", "POST", "/v2/items/#{id}/answer", Map.put(body, "request_revision", 1), n)
+        assert response.status == 200, response.body
+      end
+
+      groups = %{
+        "schema" => "attention-client.choice-groups/1",
+        "groups" => [
+          %{"id" => "day", "question" => "Which day?", "actions" => [
+            %{"id" => "tue", "label" => "Tuesday", "kind" => "value", "value" => "tue"},
+            %{"id" => "thu", "label" => "Thursday", "kind" => "value", "value" => "thu"}
+          ]},
+          %{"id" => "place", "question" => "Where?", "actions" => [
+            %{"id" => "office", "label" => "Office", "kind" => "value", "value" => "office"},
+            %{"id" => "park", "label" => "Park", "kind" => "value", "value" => "park"}
+          ]}
+        ]
+      }
+
+      for {n, body, expected} <- [
+            {20, [%{"id" => "day", "choice" => "tue"}, %{"id" => "place", "choice" => "park", "comment" => "a note"}], "selection"},
+            {21, [%{"id" => "day", "comment" => "tue"}, %{"id" => "place", "comment" => "The library"}], "written"},
+            {22, [%{"id" => "day", "choice" => "tue"}, %{"id" => "place", "comment" => "park"}], nil}
+          ] do
+        id = send.(n, groups)
+        answer.(id, n + 100, %{"groups" => body})
+        assert input_of.(id) == expected
+      end
+
+      screen = fn open ->
+        %{
+          "schema" => "attention-client.ui/1",
+          "requires" => ["scene/1", "result/1", "response/1", "text/1"],
+          "illustrations" => [],
+          "inputs" => [
+            %{"kind" => "response", "id" => "pick", "label" => "Pick", "actions" => [
+              %{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => "approve"}
+            ]},
+            %{"kind" => "text", "id" => "why", "label" => "Why"}
+          ],
+          "open" => open,
+          "resolved" => %{"kind" => "text", "text" => "Recorded", "style" => "body"},
+          "submission" => %{"label" => "Send", "result" => %{"kind" => "object", "members" => [
+            %{"name" => "pick", "value" => %{"kind" => "input", "id" => "pick"}},
+            %{"name" => "why", "value" => %{"kind" => "input", "id" => "why"}}
+          ]}}
+        }
+      end
+
+      both = %{"kind" => "stack", "axis" => "vertical", "children" => [
+        %{"kind" => "input", "id" => "pick", "layout" => "list"},
+        %{"kind" => "input", "id" => "why", "layout" => "editor"}
+      ]}
+
+      for {n, selections, expected} <- [
+            {30, [%{"input" => "pick", "action" => "approve"}], "selection"},
+            {31, [%{"input" => "why", "text" => "Approve"}], "written"},
+            {32, [%{"input" => "pick", "action" => "approve"}, %{"input" => "why", "text" => "ok"}], nil},
+            {33, nil, nil}
+          ] do
+        id = send.(n, screen.(both))
+        body = if selections, do: %{"result" => %{"pick" => "approve"}, "selections" => selections}, else: %{"result" => %{"pick" => "approve"}}
+        answer.(id, n + 100, body)
+        assert input_of.(id) == expected
+      end
+    end
+
     test "a person reply lost at stream stop is pending across restart", ctx do
       item = forward(ctx, "a1", 1, @first_session)
       path = @baseline <> "?session=#{@first_session}"

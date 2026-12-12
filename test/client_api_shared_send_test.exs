@@ -1665,6 +1665,44 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              get_request(ctx, server, "b1", everyone_second, headers)
   end
 
+  test "shared answers say whether each person selected or wrote, as the Agent reads them", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+
+    ask =
+      body([first, second])
+      |> Map.put("answer_policy", %{"kind" => "everyone"})
+      |> update_in(["message"], fn message ->
+        Map.merge(message, %{
+          "message_type" => "request",
+          "answer_ui" => %{
+            "schema" => "attention-client.actions/1",
+            "actions" => [%{"id" => "ok", "label" => "OK", "kind" => "value", "value" => "ok"}]
+          }
+        })
+      end)
+
+    assert {200, %{"message" => %{"item_id" => id}}, _} = send_request(ctx, server, @key, ask, true)
+    {first_path, second_path} = recipient_paths(relay, id, first, second)
+
+    assert {200, _, _} =
+             write_request(ctx, server, "a2", "POST", first_path <> "/answer", op_key(2),
+               %{"request_revision" => 1, "choice" => "ok"}, headers)
+
+    assert {200, _, _} =
+             write_request(ctx, server, "b1", "POST", second_path <> "/answer", op_key(3),
+               %{"request_revision" => 1, "comment" => "ok"}, headers)
+
+    assert {200, %{"message" => %{"shared" => %{"answers" => answers}}}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
+
+    inputs = Map.new(answers, &{&1["person_id"], get_in(&1, ["terminal", "answer_input"])})
+    assert inputs == %{first => "selection", second => "written"}
+  end
+
   test "the default-off setting refuses the path while preserving legacy sends", ctx do
     server = start_supervised!({Server, ctx.server_opts})
     relay = Server.relay(server)
