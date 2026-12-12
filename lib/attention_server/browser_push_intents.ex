@@ -28,7 +28,7 @@ defmodule AttentionServer.BrowserPush.Intents do
   end
 
   # Called before the existing store transaction; only new recipient items qualify.
-  def prepare(%{browser_push_fixture: false}, _next, _touched), do: []
+  def prepare(%{browser_push: false}, _next, _touched), do: []
 
   def prepare(store, next, touched) do
     Enum.flat_map(touched, fn
@@ -60,7 +60,7 @@ defmodule AttentionServer.BrowserPush.Intents do
     |> Enum.uniq()
   end
 
-  def prepare_snapshot(%{browser_push_fixture: false}, _next), do: []
+  def prepare_snapshot(%{browser_push: false}, _next), do: []
 
   def prepare_snapshot(store, next) do
     touched =

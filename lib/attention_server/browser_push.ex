@@ -5,7 +5,7 @@ defmodule AttentionServer.BrowserPush do
   alias AttentionServer.Store.RecordTable
   alias Exqlite.Sqlite3
 
-  # Only the isolated fixture opts into these tables. No production config is read.
+  # Tables exist only once browser push is configured (see SELF_HOST.md).
   def initialize(_store, nil), do: :ok
 
   def initialize(%{db: db}, %{public_key: key}) when is_binary(key) do

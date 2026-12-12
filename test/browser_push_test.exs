@@ -73,7 +73,7 @@ defmodule AttentionServer.BrowserPushTest do
   defp start(path, config, extra \\ []) do
     {:ok, relay} =
       Relay.start_link(
-        [store_path: path, agent_fixture_mode: true, browser_push_fixture: config] ++ extra
+        [store_path: path, agent_fixture_mode: true, browser_push: config] ++ extra
       )
 
     {:ok, browser} = DashboardBrowserSession.start_link(relay: relay)

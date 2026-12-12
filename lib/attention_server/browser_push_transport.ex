@@ -4,10 +4,14 @@ defmodule AttentionServer.BrowserPush.Transport do
 
   def configure(nil), do: :ok
 
-  def configure(%{vapid_file: path, public_key: public, ttl: 0}) do
+  # Deployment configuration: the private key is read from its file here, never
+  # carried in application config. It must belong to the configured public key.
+  def configure(%{public_key: public, private_key_path: path, subject: subject}) do
     with {:ok, bytes} <- File.read(path),
-         {:ok, %{"public_key" => ^public, "private_key" => private, "subject" => subject}} <-
-           JSON.decode_line(bytes <> "\n") do
+         private = String.trim(bytes),
+         {:ok, scalar} <- Base.url_decode64(private, padding: false),
+         {:ok, expected} <- Base.url_decode64(public, padding: false),
+         {^expected, _} <- :crypto.generate_key(:ecdh, :prime256v1, scalar) do
       Application.put_env(:web_push, :vapid,
         public_key: public,
         private_key: private,
@@ -16,14 +20,16 @@ defmodule AttentionServer.BrowserPush.Transport do
 
       :ok
     else
-      _ -> {:error, :invalid_browser_push_fixture}
+      _ -> {:error, :invalid_browser_push}
     end
+  rescue
+    _ -> {:error, :invalid_browser_push}
   end
 
   def configure(%{public_key: _}), do: :ok
 
   def enabled?(%{send: send}) when is_function(send, 2), do: true
-  def enabled?(%{vapid_file: _, ttl: 0, provider_origins: [_ | _]}), do: true
+  def enabled?(%{private_key_path: _, provider_origins: [_ | _]}), do: true
   def enabled?(_), do: false
 
   def send(config, subscription, payload) do
@@ -31,12 +37,12 @@ defmodule AttentionServer.BrowserPush.Transport do
       %{send: send} when is_function(send, 2) ->
         send.(subscription, payload)
 
-      %{ttl: 0, provider_origins: origins} ->
+      %{provider_origins: origins} ->
         if WebPush.Vapid.audience_for(subscription["endpoint"]) in origins do
           request = prepare(subscription, payload)
-          http(request)
+          http(request, Map.get(config, :cacerts))
         else
-          {:error, :fixture_destination_not_elected}
+          {:error, :provider_origin_not_allowed}
         end
     end
   rescue
@@ -66,7 +72,7 @@ defmodule AttentionServer.BrowserPush.Transport do
     }
   end
 
-  defp http(%{url: url, headers: headers, body: body}) do
+  defp http(%{url: url, headers: headers, body: body}, cacerts) do
     uri = URI.parse(url)
     path = (uri.path || "/") <> if(uri.query, do: "?" <> uri.query, else: "")
 
@@ -74,7 +80,9 @@ defmodule AttentionServer.BrowserPush.Transport do
            Mint.HTTP.connect(:https, uri.host, uri.port,
              mode: :passive,
              timeout: 10_000,
-             transport_opts: [supported_groups: AttentionServer.TLS.groups()]
+             transport_opts:
+               [supported_groups: AttentionServer.TLS.groups()] ++
+                 if(cacerts, do: [cacerts: cacerts], else: [])
            ) do
       try do
         with {:ok, conn, ref} <- Mint.HTTP.request(conn, "POST", path, headers, body),

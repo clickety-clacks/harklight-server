@@ -598,18 +598,32 @@ defmodule AttentionServer.Relay do
       {:ok, store, cutoff} ->
         clock = Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0)
 
+        # A browser push configuration whose key cannot be used leaves the
+        # feature off, exactly as when it is not configured.
+        opts =
+          case AttentionServer.BrowserPush.Transport.configure(opts[:browser_push]) do
+            :ok ->
+              opts
+
+            {:error, _} ->
+              Logger.warning(
+                "event=harklight_optional_feature_disabled feature=browser_push reason=invalid_configuration"
+              )
+
+              Keyword.put(opts, :browser_push, nil)
+          end
+
         initialized =
           with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
                {:ok, marked} <- backfill_agent_connections(cleaned),
-               :ok <- AttentionServer.BrowserPush.initialize(marked, opts[:browser_push_fixture]),
-               :ok <- AttentionServer.BrowserPush.Transport.configure(opts[:browser_push_fixture]),
+               :ok <- AttentionServer.BrowserPush.initialize(marked, opts[:browser_push]),
                do: initialize_shared_affiliation(marked, opts)
 
         case initialized do
           {:ok, store} ->
             state = %{
-              store: %{store | browser_push_fixture: not is_nil(opts[:browser_push_fixture])},
-              browser_push_fixture: opts[:browser_push_fixture],
+              store: %{store | browser_push: not is_nil(opts[:browser_push])},
+              browser_push: opts[:browser_push],
               browser_push_worker: nil,
               hosted_jev_connection: hosted_jev_connection(opts),
               feature_flags_path: Keyword.get(opts, :feature_flags_path),
@@ -673,7 +687,7 @@ defmodule AttentionServer.Relay do
             state = initialize_client_ranks(state)
             state = reschedule_default_sweep(state, state.default_index)
             state = reschedule_bounce_sweep(state)
-            if opts[:browser_push_fixture], do: send(self(), :browser_push_dispatch)
+            if opts[:browser_push], do: send(self(), :browser_push_dispatch)
             schedule_change_log_prune(0)
             {:ok, AttentionServer.AgentAPI.FeedActivity.reset(state)}
 
@@ -1981,7 +1995,7 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:browser_push_claim, claim}, _from, state) do
-    result = if state.browser_push_fixture, do: AttentionServer.BrowserPush.Intents.dispatch(state, claim), else: :skip
+    result = if state.browser_push, do: AttentionServer.BrowserPush.Intents.dispatch(state, claim), else: :skip
     {:reply, result, state}
   end
 
@@ -1998,9 +2012,9 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:browser_push, principal, operation}, _from, state) do
     result = case operation do
       {:intent, id} ->
-        with {:ok, %{"supported" => true}} <- AttentionServer.BrowserPush.request(state.store, state.browser_push_fixture, principal, :get),
+        with {:ok, %{"supported" => true}} <- AttentionServer.BrowserPush.request(state.store, state.browser_push, principal, :get),
           do: AttentionServer.BrowserPush.Intents.resolve(state, principal, id)
-      _ -> AttentionServer.BrowserPush.request(state.store, state.browser_push_fixture, principal, operation)
+      _ -> AttentionServer.BrowserPush.request(state.store, state.browser_push, principal, operation)
     end
     result = if match?({:ok, %{"supported" => false}}, result) and is_tuple(operation), do: {:error, :not_found}, else: result
     {:reply, result, state}
@@ -3073,9 +3087,9 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_info(:browser_push_dispatch, %{browser_push_worker: nil} = state) do
-    if AttentionServer.BrowserPush.Transport.enabled?(state.browser_push_fixture) do
+    if AttentionServer.BrowserPush.Transport.enabled?(state.browser_push) do
       relay = self()
-      config = state.browser_push_fixture
+      config = state.browser_push
       {pid, monitor} = spawn_monitor(fn ->
         case AttentionServer.BrowserPush.drain(relay, config) do
           :ok -> :ok

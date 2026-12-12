@@ -59,7 +59,7 @@ defmodule AttentionServer.Store do
     :large_index,
     :auth_schema,
     mode: :snapshot,
-    browser_push_fixture: false,
+    browser_push: false,
     source_bindings: %{},
     upload_links: %{},
     authority_index: %{},
@@ -1335,7 +1335,7 @@ defmodule AttentionServer.Store do
               change_log_touched: rank_change_persons(store.change_log_touched, heads, audit)
           }
 
-          if store.browser_push_fixture, do: send(self(), :browser_push_dispatch)
+          if store.browser_push, do: send(self(), :browser_push_dispatch)
           Persistence.committed(committed.engine)
           {:ok, committed}
 
@@ -2372,7 +2372,7 @@ defmodule AttentionServer.Store do
         AttentionServer.ChangeLog.notify(heads)
         AttentionServer.ChangeLog.notify(agent_heads)
         if log, do: AttentionServer.ChangeLog.notify_closing(log.closings)
-        if store.browser_push_fixture, do: send(self(), :browser_push_dispatch)
+        if store.browser_push, do: send(self(), :browser_push_dispatch)
 
         {:ok,
          %{

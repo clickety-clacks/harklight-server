@@ -98,9 +98,9 @@ defmodule AttentionServer.BrowserPushTransportTest do
   test "fixture provider errors never expose endpoint, keys or bodies", c do
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        assert {:error, :fixture_destination_not_elected} =
+        assert {:error, :provider_origin_not_allowed} =
                  Transport.send(
-                   %{ttl: 0, provider_origins: ["https://another.example.test"]},
+                   %{provider_origins: ["https://another.example.test"]},
                    c.subscription,
                    %{"intent_id" => "private"}
                  )
