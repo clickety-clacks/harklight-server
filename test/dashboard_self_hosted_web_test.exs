@@ -181,9 +181,20 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   test "self-hosted setup keeps the direct routes and leaves Hosted onboarding unserved", %{
     opts: opts
   } do
-    components = get("/components", "active", opts)
+    components = get("/components", "active", %{opts | skill_path_harklight: __ENV__.file})
     assert components.status == 200
     assert components.resp_body =~ "Agent Install"
+    for harness <- ["claude-code", "codex", "tightbeam"] do
+      assert components.resp_body =~ ~s(aria-controls="instructions-#{harness}")
+    end
+
+    assert components.resp_body =~ "Setup guide: #{@origin}/agent-skills/SKILL.md"
+    assert components.resp_body =~ "Harklight skill: #{@origin}/agent-skills/harklight/SKILL.md"
+    assert components.resp_body =~ "private Agent invitation file from the Server owner"
+    assert components.resp_body =~ "send me a sample message and wait for my reply"
+    assert components.resp_body =~ "--account for a separate local account"
+    assert components.resp_body =~ "Follow the bundled Harklight guidance in Tightbeam"
+    refute components.resp_body =~ "MCP for web-based agents"
 
     alias_response = get("/agent-skills", "active", opts)
     assert alias_response.status == 303
@@ -191,6 +202,22 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
 
     assert get("/connect-agent", "active", opts).status == 404
     assert get("/api/connect-agent", "active", opts).status == 404
+  end
+
+  test "standalone instructions explain when this Server cannot serve the guide or skill", %{
+    opts: opts
+  } do
+    missing = __ENV__.file <> ".missing"
+    opts = %{opts | skill_path: missing, skill_path_harklight: missing}
+    components = get("/components", "active", opts)
+
+    assert components.status == 200
+    assert components.resp_body =~ "The setup guide is unavailable on this Server."
+    assert components.resp_body =~ "The coding-agent skill is unavailable on this Server."
+    refute components.resp_body =~ "Setup guide: #{@origin}/agent-skills/SKILL.md"
+    refute components.resp_body =~ "Harklight skill: #{@origin}/agent-skills/harklight/SKILL.md"
+    assert get("/agent-skills/SKILL.md", nil, opts).status == 503
+    assert get("/agent-skills/harklight/SKILL.md", nil, opts).status == 503
   end
 
   test "signed-out pages explain how to get a new link", %{opts: opts} do
