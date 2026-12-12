@@ -450,7 +450,7 @@ if server_enabled? and backend == "sqlite" do
     )
 
   browser_push =
-    case browser_push_values do
+    case Enum.map(browser_push_values, &if(&1 == "", do: nil, else: &1)) do
       [nil, nil, nil, nil] ->
         nil
 

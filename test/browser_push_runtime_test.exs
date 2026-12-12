@@ -1,3 +1,5 @@
+Code.require_file("../support/migration_fixtures.ex", __DIR__)
+
 defmodule AttentionServer.BrowserPushRuntimeTest do
   # Starts the real Server from config/runtime.exs with and without the browser
   # push deployment settings and sends to a local fake push provider over HTTPS.
@@ -15,6 +17,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     TLSFixtures
   }
 
+  alias AttentionServer.Migration.Format32
   alias AttentionServer.Store.AuthSchema
   @moduletag :tmp_dir
 
@@ -158,6 +161,14 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
   end
 
   test "unset: no browser push settings leave the feature off and send nothing", c do
+    log =
+      capture_log(fn ->
+        opts = with_env(Map.new(@browser_push_vars, &{&1, ""}), fn -> runtime_server_opts(c) end)
+        refute Keyword.has_key?(opts, :browser_push)
+      end)
+
+    refute log =~ "feature=browser_push"
+
     opts = with_env(Map.new(@browser_push_vars, &{&1, nil}), fn -> runtime_server_opts(c) end)
     refute Keyword.has_key?(opts, :browser_push)
     server = start_server(opts)
@@ -192,6 +203,49 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
 
     :ok = Store.close(store)
     assert tables == []
+  end
+
+  test "configured once, then off: the store still passes migration preflight", c do
+    opts = with_env(settings(c), fn -> runtime_server_opts(c) end)
+    opts = put_in(opts, [:browser_push, :cacerts], [ca_der(c.certs)])
+    server = start_server(opts)
+    relay = Server.relay(server)
+    provision_origin(relay, c.principal.person)
+    assert {:ok, %{"session_guard" => guard}} = Relay.browser_push(relay, c.principal, :get)
+    subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver_keys())
+    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard]})
+    question(relay, "before-off")
+    assert_receive {:provider, "/push/opaque-endpoint", _, _}, 5_000
+    Supervisor.stop(server)
+
+    # An attempted delivery is not kept.
+    {:ok, store} = Store.open_relay(c.store_path)
+
+    {:ok, [[deliveries]]} =
+      Store.RecordTable.select(store.db, "SELECT COUNT(*) FROM harklight_browser_push_deliveries")
+
+    :ok = Store.close(store)
+    assert deliveries == 0
+
+    opts = with_env(Map.new(@browser_push_vars, &{&1, nil}), fn -> runtime_server_opts(c) end)
+    refute Keyword.has_key?(opts, :browser_push)
+    Supervisor.stop(start_server(opts))
+
+    # Checkpoint the stopped store, as a normal Server stop does before migration.
+    {:ok, store} = Store.open_relay(c.store_path)
+    :ok = Store.close(store)
+
+    scratch = Path.join(c.dir, "preflight")
+    File.mkdir!(scratch)
+    File.chmod!(scratch, 0o700)
+
+    assert {:ok, manifest} =
+             Format32.preflight(c.store_path,
+               provenance: AttentionServer.MigrationFixtures.provenance(c.store_path),
+               scratch_root: scratch
+             )
+
+    assert Map.has_key?(manifest.tables, "harklight_browser_push_bindings")
   end
 
   test "partial settings or an unusable key leave it off with a warning", c do

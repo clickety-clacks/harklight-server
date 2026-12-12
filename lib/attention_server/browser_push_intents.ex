@@ -260,11 +260,13 @@ defmodule AttentionServer.BrowserPush.Intents do
     end
   end
 
+  # An attempted delivery is deleted rather than kept, so next/1 only ever
+  # scans deliveries still waiting to be sent.
   defp mark_attempt(db, claim),
     do:
       RecordTable.run(
         db,
-        "UPDATE harklight_browser_push_deliveries SET attempted = 1 WHERE intent_id = ? AND subscription_id = ?",
+        "DELETE FROM harklight_browser_push_deliveries WHERE intent_id = ? AND subscription_id = ?",
         [claim.intent, claim.binding]
       )
 end
