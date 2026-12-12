@@ -36,7 +36,7 @@ defmodule AttentionServer.AgentAPI.Feed do
          {:ok, limit} <- Feed.limit(conn.query_params["limit"]),
          {:ok, session} <- session(conn.query_params["session"]),
          {:ok, focus} <- focus_opt_in(conn.query_params["focus"]),
-         {:ok, ack2} <- capability(conn) do
+         {:ok, ack2} <- capability(conn, is_nil(owners)) do
       ctx = %{
         ctx
         | params:
@@ -92,11 +92,12 @@ defmodule AttentionServer.AgentAPI.Feed do
   def focus_opt_in(_), do: {:error, "focus"}
 
   @doc false
-  def capability(conn) do
+  def capability(conn, observe? \\ false) do
     case get_req_header(conn, "harklight-ack2") do
       [] -> {:ok, nil}
       ["true"] -> {:ok, true}
       ["false"] -> {:ok, false}
+      ["observe"] when observe? -> {:ok, :observe}
       _ -> {:error, "harklight_ack2"}
     end
   end
@@ -209,7 +210,15 @@ defmodule AttentionServer.AgentAPI.FeedStep do
 
   # As in the legacy origin fetch, the page's cursor and payload are selected
   # before ACK1, but neither is returned until the receipt commit succeeds.
-  def commit_delivery(store, {person, key} = scope, targets, opts) do
+  def commit_delivery(store, scope, targets, opts) do
+    if opts[:ack2] == :observe do
+      {:ok, store}
+    else
+      commit_served(store, scope, targets, opts)
+    end
+  end
+
+  defp commit_served(store, {person, key} = scope, targets, opts) do
     {shared, legacy} = Enum.split_with(targets, fn {kind, _} -> kind in [:shared_entry, :shared_answer] end)
 
     with {:ok, store} <- commit_legacy_delivery(store, scope, legacy, opts) do
