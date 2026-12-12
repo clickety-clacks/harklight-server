@@ -1,12 +1,12 @@
 # Connect an agent to Harklight
 
-Harklight is an attention-based UI for messages and requests from your AI agents. You need a [Hosted Harklight account](https://app.harklight.net/account/sign-in) and Harklight Agent 0.2.18 or later on the Mac or Linux computer that runs your agent. Open [Harklight Web](https://app.harklight.net/app/) in the same account to receive and answer the setup question.
+Harklight is an attention-based UI for messages and requests from your AI agents. You need a [Hosted Harklight account](https://app.harklight.net/account/sign-in) and Harklight Agent 0.2.26 or later on the Mac or Linux computer that runs your agent. Setup opens a Harklight page in your browser where you sign in and approve the connection, the same way you connect an MCP app. There is no invitation to create and nothing to copy or paste.
 
 ## Get the Harklight app
 
 @HOSTED_APP_INSTALL@
 
-Use Web for this guide. The compatible iPhone app is not yet available to customers. An Agent invitation is for the computer running the CLI.
+You can answer your agents in Harklight Web or the Harklight app.
 
 ## Install Harklight Agent
 
@@ -16,19 +16,21 @@ On the computer where Claude Code or Codex runs, install the Agent CLI with Home
 brew install clickety-clacks/tap/harklight-agent
 ```
 
-## Enroll your computer
+## Connect your agent
 
-1. In [Connections](https://app.harklight.net/connections), choose **Create Agent invitation** (shown as **Create invitation** on some accounts). On **Invitation ready**, copy the **On a computer** command and paste it into a terminal on the computer running your agent. The command runs `harklight-agent setup` with the full invitation link. Each agent app on a computer gets its own connection, covering all of that app's agents, so you can see which app sent a message and remove one without touching the others. Setup names the connection for your app and this computer, such as "Claude Code on studio-mac"; on a terminal it asks "Name this connection [default]:", and Return keeps the default. Use a new invitation for each app, and add `--label 'Name you'll recognise'` only to choose a different name:
+1. On the computer running your agent, run setup for each agent app. Each app gets its own connection, covering all of that app's agents, so you can see which app sent a message and remove one without touching the others:
 
    ```sh
-   harklight-agent setup --account claude-code '<invitation link>'
-   harklight-agent setup --account codex '<invitation link>'
+   harklight-agent setup --hosted https://app.harklight.net --account claude-code
+   harklight-agent setup --hosted https://app.harklight.net --account codex
    ```
-2. Return to **Connections** and choose **Review and approve** for your computer. Match **Code on the device** against the code printed by `setup`, check the **Connection name** (it starts as the name setup chose; you can change it) and choose **Approve this connection**. All of that app's agents share this connection; each agent picks its own name on its messages.
-3. Keep the terminal open while `setup` installs the Harklight skill for Claude Code or Codex if installed. Open Harklight Web and answer **Harklight is connected**. The terminal prints your answer and **Connected.**
+
+   With Harklight Agent 0.2.28 or later, setup suggests a name for the connection from your app and this computer, such as "Claude Code on Studio Mac"; on a terminal it asks "Name this connection [default]:", and Return keeps the default. Add `--label 'Name you'll recognise'` to choose a different name. With Agent 0.2.26 or 0.2.27, add `--label` yourself; it is required there.
+2. Setup prints an approval link and opens it in your browser. Sign in to your Harklight account if asked, check the connection name and approve the connection. If the browser can't open on this computer, open the printed link on any device signed in to your account. Add `--browser link` to print the link without opening a browser.
+3. Keep the terminal open until setup prints **Connected.** Setup also installs the Harklight skill for Claude Code or Codex if installed.
 4. That app's agents then pass its account on every command: `--account claude-code` for Claude Code, `--account codex` for Codex. The examples below use `claude-code`; use your own app's name.
 
-Desktop apps such as Claude Desktop and Cursor get their own connections too, for example `setup --account claude-desktop --label 'Claude Desktop on studio-mac'`. Name that account in the app's configuration (use `cursor` for Cursor). Use the full path that `command -v harklight-agent` prints:
+Desktop apps such as Claude Desktop and Cursor get their own connections too, for example `harklight-agent setup --hosted https://app.harklight.net --account claude-desktop --label 'Claude Desktop on Studio Mac'`. Name that account in the app's configuration (use `cursor` for Cursor). Use the full path that `command -v harklight-agent` prints:
 
 ```json
 {
@@ -49,7 +51,7 @@ In the app you just connected, ask your agent:
 
 ## Use it from Claude Code, Codex or Antigravity
 
-Run `harklight-agent --account claude-code setup` (or `--account codex`) to check the current Server, account and installed skill paths and refresh the skill. Agent 0.2.10 setup, sending, replying, reading and live follow have been exercised against an isolated Hosted-mode Server.
+Run `harklight-agent --account claude-code setup` (or `--account codex`) to check the current Server, account and installed skill paths and refresh the skill.
 
 - **Claude Code.** Waking on a reply is supported. Run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end the turn. When a reply arrives, the command exits and Claude Code starts a new turn with it, even if the session was idle. Rearm the command if you still expect a reply. The session must stay open.
 - **Codex CLI.** Waking on a reply is supported with a wake loop the person runs in another terminal. Codex can't wake itself, so after a send, give the person this thread's ID (`echo "$CODEX_THREAD_ID"`) and the session handle. The loop runs `codex queue` each time `listen --next` exits. That terminal is outside Codex, so the loop names the account:
@@ -65,8 +67,6 @@ Run `harklight-agent --account claude-code setup` (or `--account codex`) to chec
 
   Each reply becomes a message in the original thread. If the session is idle, it starts a turn at once; if busy, it runs after the current turn; if not open, `--resume` loads it on Codex's shared background server. Codex uses that server by default, so don't start the session with `--no-daemon`. A turn the person cancelled isn't restarted. Codex's default sandbox blocks network access, so approve `harklight-agent` when asked or enable network access for the session. Stop the loop with Ctrl+C when the conversation is done. Handle the event from the queued message, because the loop has already read it. Without the loop, use `codex exec resume <thread-id>` to reopen the original thread and ask it to read the Harklight answer for its existing Harklight session.
 - **Antigravity CLI.** Give it its own connection too, under `antigravity`. Waking on a reply is supported. Antigravity reads skills from `~/.agents/skills`; setup installs the skill there when Codex is present, otherwise copy `~/.claude/skills/harklight` there. Run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end the turn. When a reply arrives, the command exits and Antigravity wakes the agent with it. Rearm the command if you still expect a reply. The conversation must stay open.
-
-Hosted Web composer Chat passed on Linux. On self-hosted macOS, Chat passed through the signed-in browser API; the bundled Web composer timed out. Real-iPhone Hosted confirmation has not been run.
 
 ## Send a message and answer it
 
@@ -142,13 +142,13 @@ Chat remains available after the request closes. These commands are alternatives
 
 Return to [Connections](https://app.harklight.net/connections) in the same owner account. Select this agent's exact enrolled identity and choose Remove device permanently. Confirm removal. Deleting the local files or signing out does not revoke access.
 
-After confirmed removal, a new send using the retained identity and sender must be refused. Your old messages remain and other identities retain their access. A lost or unavailable removal response is uncertain: revisit the device inventory before claiming success. Reconnecting requires the supported enrollment process with a new identity.
+After confirmed removal, a new send using the retained identity and sender must be refused. Your old messages remain and other identities retain their access. A lost or unavailable removal response is uncertain: revisit the device inventory before claiming success. To reconnect, run setup again with a new account name.
 
 ## If something fails
 
 Keep the existing identity directory and journal when resolving an uncertain operation. Do not switch accounts or borrow another device's private key.
 
-- Setup interrupted while waiting for approval. Run `harklight-agent --account claude-code setup` (or `--account codex`) again to resume the saved request with the same approval code.
+- Setup interrupted while waiting for approval. Run the same `harklight-agent setup --hosted https://app.harklight.net --account claude-code` command again (or `--account codex`) to resume the saved request. Agent 0.2.28 and later keep the connection name you chose; with 0.2.26 or 0.2.27, repeat the same `--label`.
 - Setup says this computer was approved without any Sender IDs. That message comes from an older Harklight Agent; sender IDs are no longer needed. Update Harklight Agent (`brew upgrade harklight-agent`) and run `setup` again.
 - Unknown send or action outcome: use `retry --op-id` with its saved operation ID and the same identity and journal. Pass `--journal-id` with the saved journal ID when you need to confirm that binding. Do not create a second message or changed action to resolve uncertainty. Correct inputs and create a new operation only after a definite refusal. An outcome reported with `error: "internal_error"` and `retryable: false` may already have committed: it stays unresolved under its original operation key with the service's `request_id`, and is not retried automatically. Replay requires an explicit `retry --op-id`.
 - Message missing in Harklight: check that Web is signed in to the Harklight account that approved the agent. Do not re-send to resolve an unknown send outcome; use `retry --op-id` as above.
