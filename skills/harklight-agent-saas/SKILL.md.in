@@ -61,7 +61,8 @@ Run `harklight-agent --account claude-code setup` (or `--account codex`) to chec
   When the Harklight conversation is done, run
   `harklight-agent --account codex session end --session <session>`.
   Use `harklight-agent --account codex service status` to check the service and
-  Server support.
+  Server support. If the Agent does not recognize `service`, use an Agent
+  release that includes it.
   If it is unavailable, report the error and catch up with
   `harklight-agent --account codex read --session <session>` when work resumes.
   On macOS the service starts at sign-in after a restart and picks up waiting

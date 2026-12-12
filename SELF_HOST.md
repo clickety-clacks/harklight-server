@@ -482,8 +482,8 @@ when Codex is closed. To finish a Harklight conversation, the agent runs
 `harklight-agent --account codex session end --session <session>`.
 
 Run `harklight-agent --account codex service status` to check the service and
-Server support.
-If your Server is too old, upgrade it. Codex can catch up with
+Server support. If the Agent does not recognize `service`, install an Agent
+release that includes it. If your Server is too old, upgrade it. Codex can catch up with
 `harklight-agent --account codex read --session <session>` when work resumes.
 
 On macOS, the service starts at sign-in after a restart and picks up waiting
