@@ -592,21 +592,42 @@ defmodule AttentionServer.Relay do
   def end_browser_session(server, browser_session_id),
     do: GenServer.call(server, {:end_browser_session, browser_session_id}, :infinity)
 
+  def browser_push(server, principal, operation),
+    do: GenServer.call(server, {:browser_push, principal, operation}, :infinity)
+
   @impl true
   def init(opts) do
     case startup_store_with_cutoff(opts) do
       {:ok, store, cutoff} ->
         clock = Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0)
 
+        # A browser push configuration whose key cannot be used leaves the
+        # feature off, exactly as when it is not configured.
+        opts =
+          case AttentionServer.BrowserPush.Transport.configure(opts[:browser_push]) do
+            :ok ->
+              opts
+
+            {:error, _} ->
+              Logger.warning(
+                "event=harklight_optional_feature_disabled feature=browser_push reason=invalid_configuration"
+              )
+
+              Keyword.put(opts, :browser_push, nil)
+          end
+
         initialized =
           with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
                {:ok, marked} <- backfill_agent_connections(cleaned),
+               :ok <- AttentionServer.BrowserPush.initialize(marked, opts[:browser_push]),
                do: initialize_shared_affiliation(marked, opts)
 
         case initialized do
           {:ok, store} ->
             state = %{
-              store: store,
+              store: %{store | browser_push: not is_nil(opts[:browser_push])},
+              browser_push: opts[:browser_push],
+              browser_push_worker: nil,
               hosted_jev_connection: hosted_jev_connection(opts),
               feature_flags_path: Keyword.get(opts, :feature_flags_path),
               shared_messages: Keyword.get(opts, :shared_messages, false) == true,
@@ -670,6 +691,7 @@ defmodule AttentionServer.Relay do
             state = initialize_client_ranks(state)
             state = reschedule_default_sweep(state, state.default_index)
             state = reschedule_bounce_sweep(state)
+            if opts[:browser_push], do: send(self(), :browser_push_dispatch)
             schedule_change_log_prune(0)
             {:ok, AttentionServer.AgentAPI.FeedActivity.reset(state)}
 
@@ -846,7 +868,13 @@ defmodule AttentionServer.Relay do
   end
 
   @impl true
-  def terminate(_reason, %{store: store}), do: Store.close(store)
+  def terminate(_reason, %{store: store} = state) do
+    if worker = state[:browser_push_worker] do
+      {pid, _monitor} = worker
+      Process.exit(pid, :shutdown)
+    end
+    Store.close(store)
+  end
 
   # Issue a one-use browser sign-in for a person under its verified or server-held
   # owner key. The URL is present only when a dashboard origin is configured.
@@ -2003,6 +2031,32 @@ defmodule AttentionServer.Relay do
     {:reply, result, state}
   end
 
+  defp dispatch_call({:browser_push_claim, claim}, _from, state) do
+    result = if state.browser_push, do: AttentionServer.BrowserPush.Intents.dispatch(state, claim), else: :skip
+    {:reply, result, state}
+  end
+
+  defp dispatch_call(:browser_push_next, _from, state) do
+    {:reply, AttentionServer.BrowserPush.Intents.next(state.store), state}
+  end
+
+  defp dispatch_call({:browser_push_gone, binding}, _from, state) do
+    result = AttentionServer.Store.RecordTable.run(state.store.db,
+      "DELETE FROM harklight_browser_push_bindings WHERE subscription_id = ?", [binding])
+    {:reply, result, state}
+  end
+
+  defp dispatch_call({:browser_push, principal, operation}, _from, state) do
+    result = case operation do
+      {:intent, id} ->
+        with {:ok, %{"supported" => true}} <- AttentionServer.BrowserPush.request(state.store, state.browser_push, principal, :get),
+          do: AttentionServer.BrowserPush.Intents.resolve(state, principal, id)
+      _ -> AttentionServer.BrowserPush.request(state.store, state.browser_push, principal, operation)
+    end
+    result = if match?({:ok, %{"supported" => false}}, result) and is_tuple(operation), do: {:error, :not_found}, else: result
+    {:reply, result, state}
+  end
+
   defp dispatch_call({:browser_session, hash}, _from, state) do
     result =
       with %{auth_schema: %{}, db: db, engine: engine} <- state.store,
@@ -3067,6 +3121,38 @@ defmodule AttentionServer.Relay do
     }
 
     %{state | store: store, client_rank_cache: Map.delete(state.client_rank_cache, person)}
+  end
+
+  defp dispatch_info(:browser_push_dispatch, %{browser_push_worker: nil} = state) do
+    if AttentionServer.BrowserPush.Transport.enabled?(state.browser_push) do
+      relay = self()
+      config = state.browser_push
+      {pid, monitor} = spawn_monitor(fn ->
+        case AttentionServer.BrowserPush.drain(relay, config) do
+          :ok -> :ok
+          _ -> exit(:browser_push_unavailable)
+        end
+      end)
+      {:noreply, %{state | browser_push_worker: {pid, monitor}}}
+    else
+      {:noreply, state}
+    end
+  end
+  defp dispatch_info(:browser_push_dispatch, state), do: {:noreply, state}
+
+  defp dispatch_info({:DOWN, ref, :process, pid, reason}, %{browser_push_worker: {pid, ref}} = state) do
+    # A commit can arrive after the worker's last empty read. Re-read once
+    # at its completion, without a timer or an idle dispatch loop.
+    next = %{state | browser_push_worker: nil}
+    if reason == :normal do
+      case AttentionServer.BrowserPush.Intents.next(state.store) do
+        {:ok, %{} = _claim} -> send(self(), :browser_push_dispatch)
+        _ -> :ok
+      end
+    else
+      Diagnostics.failure(:browser_push, :dispatch, :storage_unavailable, :unavailable)
+    end
+    {:noreply, next}
   end
 
   defp dispatch_info(:retry_client_ranks, state) do

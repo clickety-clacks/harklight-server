@@ -99,6 +99,7 @@ defmodule AttentionServer.ClientAPI.Router do
     AttentionServer.ClientAPI.PeopleProfiles,
     AttentionServer.ClientAPI.GroupRoutes,
     AttentionServer.ClientAPI.Devices,
+    AttentionServer.ClientAPI.BrowserPush,
     AttentionServer.ClientAPI.SignIn,
     AttentionServer.ClientAPI.FirstAgent,
     AttentionServer.ClientAPI.AgentReads,

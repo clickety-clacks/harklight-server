@@ -46,8 +46,9 @@ defmodule AttentionServer.Migration.SourceTables do
   # The account Agent log is not carried into PostgreSQL, which does not serve
   # the account feed; declared readers take a new baseline there.
   # API version usage per connection is evidence rebuilt by use; it is not
-  # carried either.
-  @source_only ~w(harklight_api_connections agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
+  # carried either. PostgreSQL does not serve browser push, so its tables
+  # (present once browser push has been configured) are not carried.
+  @source_only ~w(harklight_api_connections harklight_browser_push_bindings harklight_browser_push_deliveries harklight_browser_push_intents harklight_browser_push_sessions agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
 
   def disposition(table) do
     cond do

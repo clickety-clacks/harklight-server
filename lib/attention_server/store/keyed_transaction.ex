@@ -18,7 +18,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
   # The ordinary FORMAT32 commit hands its worker just the encoded record
   # changes and the SQL side effects. Receipt projection and auth activation
   # may still need an Engine. Keep those inputs out of other transactions.
-  def prepare(store, next, prepared, derived, log, audit) do
+  def prepare(store, next, prepared, derived, log, audit, browser_push \\ []) do
     receipt? = projects_receipt?(audit)
 
     %{
@@ -30,6 +30,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
       derived: derived,
       log: log,
       audit: audit,
+      browser_push: browser_push,
       change_log?: store.change_log,
       shared_receipt: prepare_shared_receipt(next, audit),
       receipt_store: if(receipt?, do: store),
@@ -67,7 +68,8 @@ defmodule AttentionServer.Store.KeyedTransaction do
   defp write(db, generation, transaction) do
     %{audit: audit, receipt_store: store, receipt_engine: engine} = transaction
 
-    with :ok <- DerivedIndex.write(db, transaction.derived),
+    with :ok <- AttentionServer.BrowserPush.Intents.write(db, transaction.browser_push),
+         :ok <- DerivedIndex.write(db, transaction.derived),
          :ok <- write_reference_delta(db, transaction.deleted_paths, transaction.references),
          :ok <- write_audit(db, audit),
          :ok <- write_auth_activation(db, transaction.auth_engine, audit),

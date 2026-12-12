@@ -665,6 +665,61 @@ Keep existing provider configuration only when its operation is authorized; a
 setup check with no provider sends must use an isolated state copy and leave
 the APNs variables unset.
 
+## Optional browser and Mac notifications (Web Push)
+
+The web client can show notifications in the browser and on the Mac through
+the standard Web Push service. Each notification carries only an opaque
+identifier, `{"intent_id": "<opaque>"}`. The browser's service worker shows
+its own generic text and asks the Server for the item when it is clicked, so
+no message text, titles or sender names reach the push provider. A browser
+signs up only when its signed-in user turns notifications on in the web client.
+
+It is off unless all four settings below are present. With none of them, the
+subscription endpoint reports `"supported": false` and refuses changes, and no
+Web Push request is sent. If some but not all are set, or the key cannot be
+used, the Server logs `harklight_optional_feature_disabled feature=browser_push`
+and leaves it off.
+
+- `ATTENTION_SERVER_BROWSER_PUSH_VAPID_PUBLIC_KEY`: the VAPID public key, an
+  uncompressed P-256 point in unpadded base64url (87 characters, starting with
+  `B`). Browsers receive it when they subscribe.
+- `ATTENTION_SERVER_BROWSER_PUSH_VAPID_PRIVATE_KEY_PATH`: absolute path to a
+  file holding the matching private key, the 32-byte P-256 scalar in unpadded
+  base64url (43 characters). Surrounding whitespace is ignored. Keep it a
+  private file readable only by the server account, like the APNs keys. The
+  Server checks that it matches the public key.
+- `ATTENTION_SERVER_BROWSER_PUSH_VAPID_SUBJECT`: the VAPID contact, a `mailto:`
+  or `https:` URL that push providers may use to reach the operator.
+- `ATTENTION_SERVER_BROWSER_PUSH_PROVIDER_ORIGINS`: comma-separated push
+  provider origins the Server may send to, each written exactly as
+  `https://host` (with `:port` only when it is not 443). A subscription whose
+  endpoint has any other origin is not sent to.
+
+Example with made-up values:
+
+```sh
+export ATTENTION_SERVER_BROWSER_PUSH_VAPID_PUBLIC_KEY=BExampleExampleExampleExampleExampleExampleExampleExampleExampleExampleExampleExample00
+export ATTENTION_SERVER_BROWSER_PUSH_VAPID_PRIVATE_KEY_PATH=/etc/harklight/web-push-private-key
+export ATTENTION_SERVER_BROWSER_PUSH_VAPID_SUBJECT=mailto:operator@example.com
+export ATTENTION_SERVER_BROWSER_PUSH_PROVIDER_ORIGINS=https://web.push.apple.com,https://fcm.googleapis.com,https://updates.push.services.mozilla.com
+```
+
+To generate a key pair with OpenSSL:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out vapid.pem
+openssl ec -in vapid.pem -outform DER 2>/dev/null | tail -c +8 | head -c 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=' > web-push-private-key
+openssl ec -in vapid.pem -pubout -outform DER 2>/dev/null | tail -c 65 | openssl base64 -A | tr '+/' '-_' | tr -d '='
+```
+
+The last command prints the public key. Delete `vapid.pem` once both values
+are stored. Changing the key pair later invalidates existing browser
+subscriptions; users turn notifications on again.
+
+Each notification is sent with a time-to-live of 24 hours, so a provider
+holds it for a browser or Mac that is asleep or closed and delivers it when
+that device comes back within that time. The item stays in the Inbox either way.
+
 ## Read and answer a stored message
 
 Agents send new messages through the authenticated

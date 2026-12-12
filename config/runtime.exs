@@ -445,6 +445,49 @@ if server_enabled? and backend == "sqlite" do
   server_opts =
     if dashboard, do: Keyword.put(server_opts, :dashboard, dashboard), else: server_opts
 
+  # Browser and Mac notifications (Web Push). All four settings together turn
+  # it on; none leaves it off. See SELF_HOST.md.
+  browser_push_values =
+    Enum.map(
+      [
+        "ATTENTION_SERVER_BROWSER_PUSH_VAPID_PUBLIC_KEY",
+        "ATTENTION_SERVER_BROWSER_PUSH_VAPID_PRIVATE_KEY_PATH",
+        "ATTENTION_SERVER_BROWSER_PUSH_VAPID_SUBJECT",
+        "ATTENTION_SERVER_BROWSER_PUSH_PROVIDER_ORIGINS"
+      ],
+      &System.get_env/1
+    )
+
+  browser_push =
+    case Enum.map(browser_push_values, &if(&1 == "", do: nil, else: &1)) do
+      [nil, nil, nil, nil] ->
+        nil
+
+      [public_key, private_key_path, subject, origins]
+      when public_key not in [nil, ""] and private_key_path not in [nil, ""] and
+             subject not in [nil, ""] and is_binary(origins) ->
+        case origins |> String.split(",", trim: true) |> Enum.map(&String.trim/1) do
+          [_ | _] = provider_origins ->
+            %{
+              public_key: public_key,
+              private_key_path: private_key_path,
+              subject: subject,
+              provider_origins: provider_origins
+            }
+
+          [] ->
+            optional_warning.("browser_push", "incomplete_configuration")
+            nil
+        end
+
+      _ ->
+        optional_warning.("browser_push", "incomplete_configuration")
+        nil
+    end
+
+  server_opts =
+    if browser_push, do: Keyword.put(server_opts, :browser_push, browser_push), else: server_opts
+
   server_opts =
     if push_relay_url not in [nil, ""],
       do: Keyword.put(server_opts, :push_relay_url, push_relay_url),
