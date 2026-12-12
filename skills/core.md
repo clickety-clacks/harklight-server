@@ -1,12 +1,8 @@
 # Harklight conversation core
 
-This is the shared core of the self-hosted Harklight agent skill. The package
-build appends this text to that skill so the installed skill is self-contained,
-and also publishes it as `core.md`; the hosted skill is a separate standalone
-guide. Examples describe `harklight-agent` 0.2.2 and the client API v2 server
-routes of protocol 0.2. Check the installed version and command help before
-using a capability; a published client or this document does not establish a
-deployed endpoint or same-session delivery integration.
+These commands use `harklight-agent` and the Server's client API v2. Check the
+installed Agent and Server support before using an optional capability. Use the
+delivery procedure for the harness that owns the conversation.
 
 ## Identities, connections and sender names
 
@@ -272,11 +268,10 @@ stays unresolved under its original operation key, reports the Server's
 `request_id`, and is not retried automatically. Replay requires an explicit
 `retry`.
 
-## Listen where the originating session supports it
+## Listen through the session-scoped stdio interface
 
-Sending and listening have separate support. Where the originating session
-can run a background command, arm one waiter in that same session after a
-successful send:
+For a caller-owned waiter in a session that supports background completion,
+start one listener in that session after a successful send:
 
 ```sh
 harklight-agent listen --next --session "$HARKLIGHT_SESSION"
@@ -309,16 +304,17 @@ A connection feed opened with `Harklight-Ack2: observe` leaves replies
 pending and does not mark conversations as listening. Integrations using
 this mode can report handoff for a specific reply after its harness receives it.
 
-Use the Harklight Agent reply service for Codex when the installed CLI
-provides it. A managed runtime may provide its own wake integration.
-Follow that runtime's send and receive procedure.
+For a conversation routed by the Agent reply service or a managed runtime,
+receive updates through that integration. Use session-scoped `read` to catch
+up when work resumes and automatic delivery is unavailable.
 
 Keep unsupported work with its current task owner, report the actual limitation
 and use a supported continuation or a later one-shot read. Do not fabricate a
 listener, transfer the sender or introduce a receipt-polling loop. If a background
 completion is not delivered, retain the pending work for the next turn of the
 same session. When it resumes, catch up with
-`read --session "$HARKLIGHT_SESSION"` and rearm if work remains. Loss of a
+`read --session "$HARKLIGHT_SESSION"`. Rearm a caller-owned waiter if it still
+has work. Loss of a
 connection or process does not close a request or conversation.
 
 ## Read once without listening
@@ -375,9 +371,10 @@ record carries the item, with an answer or close-out in `data.terminal`; an
 `entry` record carries replies from the person and the sending agent, retractions, revisions and
 results. An answer or No comment ends the request but leaves chat open.
 
-The server records a person turn or answer as Delivered when it serves it in a
-feed response. A newly received person turn or answer needs an explicit handoff
-receipt once the originating session has actually received it:
+The Server records a person turn or answer as Delivered when it serves it in a
+feed response. The Agent reply service records handoff once its recipient
+accepts the turn. For caller-owned stdio delivery, report handoff once the
+originating session actually receives the person turn or answer:
 
 ```sh
 harklight-agent receipt --item-id "$HARKLIGHT_ITEM" --entry-id "$HARKLIGHT_ENTRY"
@@ -422,9 +419,9 @@ discussion.
 
 No comment is a payload-free terminal, identified by
 `terminal.outcome.kind:"no_comment"` with no `terminal.answer`. It is not JSON
-null, an approval or an instruction to execute the request. Record its handoff
-with `receipt` and report `result --status received` for that item to record
-receipt without claiming an applied answer; do not invent a payload. Native
+null, an approval or an instruction to execute the request. If handoff still
+needs reporting, use `receipt`. Use `result --status received` for that item
+to record receipt without claiming an applied answer; do not invent a payload. Native
 clients must submit the displayed request revision for No comment;
 missing/stale revisions are refused. The CLI does not update the app.
 For cleared, expired or superseded terminals, stop the obsolete request work;
