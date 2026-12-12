@@ -3347,7 +3347,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             assert {:ok, files} = Attributes.decode(body)
             assert files == expected["files"]
             if BounceDecision.person_visible?(record) do
-              assert {:ok, %{"revision" => ^expected}} = Items.recipient_revision(person, item, revision)
+              person_expected = Map.update!(expected, "message", &AttentionServer.Message.for_person/1)
+              assert {:ok, %{"revision" => ^person_expected}} = Items.recipient_revision(person, item, revision)
+              assert {:ok, %{"revision" => ^expected}} = Items.recipient_revision(person, item, revision, true)
             else
               assert {:error, :not_found} = Items.recipient_revision(person, item, revision)
             end
