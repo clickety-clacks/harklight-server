@@ -1,3 +1,43 @@
+# Harklight Server v0.2.57
+
+- A person can mark an ordinary item Unseen again. SQLite builds advertise
+  `features.unseen` for API 2026-12-12 and later, and
+  `POST /v2/items/{item_id}/unseen` with the current `request_revision` clears
+  only that person's Seen state, synced to their devices and badge counts. It
+  does not undo Acknowledged or a terminal state, change ranking or tell the
+  sender. Shared items are not supported, and PostgreSQL does not advertise the
+  feature. It is a person action, not an Agent command.
+- On a self-hosted Server, the Agent Install page asks where your agent runs
+  (Claude Code, Codex or Tightbeam) and gives setup instructions to copy for
+  that app, with this Server's address.
+- Connections has a **Connect an iPhone** section that creates a fresh
+  invitation for the phone and walks through joining and approval. Agent apps
+  get their own invitations under **Connect an agent**.
+- Owner sign-in and approval are explained more clearly for a signed-out
+  browser: SELF_HOST.md, the sign-in help page, the invitation text and the
+  Harklight skill say how to get a one-use sign-in link or use a one-time code
+  or passkey, and where to review and approve the pending connection.
+- Hosted deployments can offer first-agent onboarding to the native app through
+  `GET` and `POST /v2/onboarding/first-agent`. It is off unless the deployment
+  sets `ATTENTION_SERVER_FIRST_AGENT_SOCKET` to the absolute path of the Hosted
+  service's local socket; otherwise, and on self-hosted Servers, the route
+  returns `404`.
+- On Hosted, the **Connect an agent** section of Connections describes browser
+  connect: paste the agent instructions from the Setup page, then approve the
+  connection in the browser. Tightbeam has its own labeled invitation path.
+  The Setup page's Agent Install steps say the same. Self-hosted wording is
+  unchanged.
+- The package bundles Web 0.2.36. It shows an unseen dot in the new palette
+  and leaves no Seen mark on a message once it is seen.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.36. Harklight Agent 0.2.28 is the current Agent release. Exact
+v0.2.57 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.56
 
 - Progress can be marked blocked. A Progress revision can carry a short reason
