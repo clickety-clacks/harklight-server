@@ -16,6 +16,19 @@ The product change has two parts:
   with no update and the bar is below 100%, the Server reminds the sending
   agent. Progress is never bounced. Bars can be cleared (visual only).
 
+## Reversing ordinary person Seen
+
+SQLite builds advertising `features.unseen: true` support
+`POST /v2/items/{id}/unseen` with `{"request_revision": int}` for API
+`2026-12-12` and later, under the same auth, browser origin and Seen feature
+boundaries. The ordinary item must match its current request revision.
+The reply is `WriteResult.item`; an already Unseen item returns unchanged,
+without a new change. Clearing Seen changes the person's item/count feeds
+and applicable badge counts, across their devices. It does not change sender
+projections, Acknowledged, terminal state, ranking or bounce. Acknowledgment
+continues to mark the current revision Seen. Shared items and PostgreSQL
+eligibility are unchanged; older API versions have no Unseen route or feature.
+
 ## Versions
 
 A client declares the version it was built against on every request:

@@ -1611,6 +1611,20 @@ defmodule AttentionServer.APNSPushTest do
     assert see.(first).status == 200
     assert {:ok, nil} = Relay.claim_push(relay, send_at + 6)
 
+    # Reversing Seen reuses the same badge-only pipeline, increasing unseen
+    # without reopening or changing unresolved work.
+    assert v2(server, ctx.certs, "a2", "POST", "/v2/items/#{first}/unseen",
+      %{"request_revision" => 1}, split).status == 200
+    assert {:ok, reversal} = Relay.claim_push(relay, send_at + 6)
+    assert reversal.badge_counts == %{unresolved: 2, unseen: 2}
+    assert {:send, shaped_reversal} = Worker.shape(reversal)
+    assert shaped_reversal.badge == 2
+    assert :ok = Relay.finish_push(relay, reversal, accepted, send_at + 6)
+    assert see.(first).status == 200
+    assert {:ok, restored} = Relay.claim_push(relay, send_at + 6)
+    assert restored.badge_counts == %{unresolved: 2, unseen: 1}
+    assert :ok = Relay.finish_push(relay, restored, accepted, send_at + 6)
+
     # A binding registered without a version keeps today's badge: every open
     # item counts, so the badge-only work Seen queues for it is dropped
     # unsent and settled.

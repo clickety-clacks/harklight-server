@@ -700,6 +700,19 @@ ranking or anything an agent reads. Acknowledging an item (the write below,
 bulk acknowledge, or answering with the Seen action) also marks it Seen at
 its current request revision.
 
+Capable SQLite builds additionally advertise `features.unseen: true` on the
+same person surfaces, only for API `2026-12-12` and later. With that feature,
+`POST /v2/items/{item_id}/unseen` takes `{"request_revision": int}` without an
+`Idempotency-Key` and returns `WriteResult.item`. It clears only this person's
+Seen state for the current revision. Repeats return the current item without
+new changes; stale revisions return `409 stale_request` with field
+`request_revision`. Shared items remain `400 unsupported`. Without the Seen
+feature or on older API versions, the route returns `404 not_found`.
+Unseen syncs through the existing item/count feeds and badge changes. It does
+not undo Acknowledged or terminal state, affect ranking or bounce, or change
+anything the sender sees. A later acknowledgment still marks Seen as usual.
+PostgreSQL does not advertise this feature.
+
 Acknowledge (`POST /v2/items/{item_id}/acknowledge`, and bulk
 `POST /v2/items/acknowledge`) is today's Seen checkmark under its
 `2026-12-12` names. Clients before `2026-12-12` send it as
@@ -726,6 +739,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 | `POST /v2/items/acknowledge` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_acknowledge, bulk-seen.md; `2026-12-12`; earlier versions: `POST /v2/items/seen`); answers `{"results": [...]}` |
 | `POST /v2/items/{item_id}/dismiss` | `{"request_revision": int}` |
 | `POST /v2/items/{item_id}/seen` | `{"request_revision": int}` (`2026-12-12`, features.seen) |
+| `POST /v2/items/{item_id}/unseen` | `{"request_revision": int}` (`2026-12-12`, features.unseen); answers `WriteResult.item` |
 | `POST /v2/items/seen` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (`2026-12-12`, features.seen); answers `{"results": [...]}` |
 | `POST /v2/items/dismiss` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_progress_dismissal; answers `{"results": [...]}`) |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |

@@ -5921,6 +5921,16 @@ defmodule AttentionServer.Engine do
       else: next
   end
 
+  @doc "Clears the person's viewed revision and queues existing badge-change work."
+  def delete_viewed(%__MODULE__{} = engine, {person, _sender, _id} = key, now_ms) do
+    record = Map.fetch!(engine.messages, key)
+    next = delete_row(engine, :viewed_revisions, key)
+
+    if badge_counted?(record) and viewed?(engine, key, record),
+      do: queue_viewed_badges(engine, next, person, now_ms),
+      else: next
+  end
+
   defp queue_viewed_badges(before, engine, person, now_ms) do
     work = uuid_v4()
 

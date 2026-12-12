@@ -985,7 +985,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   # (docs/progress-seen.md). The PostgreSQL path does not advertise it.
   defp me_seen(response, %{kind: kind}, state) when kind in [:device, :browser] do
     if viewed_available?(state),
-      do: put_in(response, ["features", "seen"], true),
+      do: response |> put_in(["features", "seen"], true) |> put_in(["features", "unseen"], true),
       else: response
   end
 
