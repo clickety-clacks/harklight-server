@@ -25,9 +25,9 @@ brew install clickety-clacks/tap/harklight-agent
    harklight-agent setup --hosted https://app.harklight.net --account codex
    ```
 
-   Setup suggests a name for the connection from your app and this computer, such as "Claude Code on Studio Mac"; on a terminal it asks "Name this connection [default]:", and Return keeps the default. Add `--label 'Name you'll recognise'` to choose a different name. With Harklight Agent 0.2.26 or 0.2.27, `--label` is required.
-2. Setup opens a Harklight page in your browser. Sign in to your Harklight account if asked, check the connection name and approve the connection. If the browser can't open on this computer, setup prints the link; open it on any device signed in to your account. Add `--browser link` to always print the link instead.
-3. Keep the terminal open until setup reports that the connection is approved. Setup also installs the Harklight skill for Claude Code or Codex if installed.
+   With Harklight Agent 0.2.28 or later, setup suggests a name for the connection from your app and this computer, such as "Claude Code on Studio Mac"; on a terminal it asks "Name this connection [default]:", and Return keeps the default. Add `--label 'Name you'll recognise'` to choose a different name. With Agent 0.2.26 or 0.2.27, add `--label` yourself; it is required there.
+2. Setup prints an approval link and opens it in your browser. Sign in to your Harklight account if asked, check the connection name and approve the connection. If the browser can't open on this computer, open the printed link on any device signed in to your account. Add `--browser link` to print the link without opening a browser.
+3. Keep the terminal open until setup prints **Connected.** Setup also installs the Harklight skill for Claude Code or Codex if installed.
 4. That app's agents then pass its account on every command: `--account claude-code` for Claude Code, `--account codex` for Codex. The examples below use `claude-code`; use your own app's name.
 
 Desktop apps such as Claude Desktop and Cursor get their own connections too, for example `harklight-agent setup --hosted https://app.harklight.net --account claude-desktop --label 'Claude Desktop on Studio Mac'`. Name that account in the app's configuration (use `cursor` for Cursor). Use the full path that `command -v harklight-agent` prints:
@@ -148,7 +148,7 @@ After confirmed removal, a new send using the retained identity and sender must 
 
 Keep the existing identity directory and journal when resolving an uncertain operation. Do not switch accounts or borrow another device's private key.
 
-- Setup interrupted while waiting for approval. Run the same `harklight-agent setup --hosted https://app.harklight.net --account claude-code` command again (or `--account codex`) to resume the saved request; it keeps the connection name you chose.
+- Setup interrupted while waiting for approval. Run the same `harklight-agent setup --hosted https://app.harklight.net --account claude-code` command again (or `--account codex`) to resume the saved request. Agent 0.2.28 and later keep the connection name you chose; with 0.2.26 or 0.2.27, repeat the same `--label`.
 - Setup says this computer was approved without any Sender IDs. That message comes from an older Harklight Agent; sender IDs are no longer needed. Update Harklight Agent (`brew upgrade harklight-agent`) and run `setup` again.
 - Unknown send or action outcome: use `retry --op-id` with its saved operation ID and the same identity and journal. Pass `--journal-id` with the saved journal ID when you need to confirm that binding. Do not create a second message or changed action to resolve uncertainty. Correct inputs and create a new operation only after a definite refusal. An outcome reported with `error: "internal_error"` and `retryable: false` may already have committed: it stays unresolved under its original operation key with the service's `request_id`, and is not retried automatically. Replay requires an explicit `retry --op-id`.
 - Message missing in Harklight: check that Web is signed in to the Harklight account that approved the agent. Do not re-send to resolve an unknown send outcome; use `retry --op-id` as above.
