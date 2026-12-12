@@ -1,33 +1,33 @@
 /* Account, team, billing and admin pages. Tokens are the ones the homepage and
    Harklight Web use. Dark is the default; light follows the browser setting. */
 :root{
-  --bg:#070b14;--fg:#e9edf5;--muted:#9aa4b8;--faint:#5f6b82;
+  --bg:#341e37;--fg:#faf6e9;--muted:#dee4d9;--faint:#dee4d9;
   --line:rgba(255,255,255,.10);--line-strong:rgba(255,255,255,.22);
   --raised:rgba(255,255,255,.025);--field:rgba(255,255,255,.04);--hover:rgba(255,255,255,.05);
-  --panel:#101725;
-  --amber:#ffc857;--accent-fill:#ffc857;--on-accent:#070b14;--accent-hover:#ffd47b;
+  --panel:#40243f;
+  --amber:#ffc857;--link:#ffb980;--accent-fill:#ffb980;--on-accent:#351f37;--accent-hover:#ffc79a;
   --teal:#5fd3bc;--sky:#62b6ff;--coral:#ff8a5c;
   --danger-fill:#ff8a5c;--on-danger:#070b14;
-  --tint-info:#0e1927;--tint-done:#0e1b21;--tint-warn:#1b1a19;--tint-error:#1b151a;
+  --tint-info:#382a47;--tint-done:#372c42;--tint-warn:#442c3a;--tint-error:#44273a;
   --edge-info:rgba(98,182,255,.32);--edge-done:rgba(95,211,188,.32);--edge-warn:rgba(255,200,87,.32);--edge-error:rgba(255,138,92,.36);
-  --selected:rgba(255,200,87,.07);
-  --scrim:rgba(2,5,11,.6);--panel-edge:rgba(255,255,255,.19);--dialog-shadow:0 24px 60px rgba(0,0,0,.5);
+  --selected:rgba(255,185,128,.07);
+  --scrim:rgba(20,10,22,.6);--panel-edge:rgba(255,255,255,.19);--dialog-shadow:0 24px 60px rgba(0,0,0,.5);
   --serif:"Fraunces",Georgia,"Iowan Old Style","Times New Roman",serif;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   color-scheme:dark;
 }
 @media (prefers-color-scheme: light){
   :root{
-    --bg:#e9edf5;--fg:#070b14;--muted:#3b444d;--faint:#4f5a6e;
-    --line:rgba(7,11,20,.14);--line-strong:rgba(7,11,20,.34);
-    --raised:rgba(255,255,255,.55);--field:rgba(255,255,255,.85);--hover:rgba(7,11,20,.05);
+    --bg:#faf6e9;--fg:#351f37;--muted:#354b41;--faint:#354b41;
+    --line:rgba(53,31,55,.14);--line-strong:rgba(53,31,55,.34);
+    --raised:rgba(255,255,255,.55);--field:rgba(255,255,255,.85);--hover:rgba(53,31,55,.05);
     --panel:#fff;
-    --amber:#7d5100;--teal:#0f6657;--sky:#125aa8;--coral:#a13811;
+    --amber:#7d5100;--link:#763450;--accent-fill:#763450;--on-accent:#fff;--accent-hover:#8a3f5f;--teal:#0f6657;--sky:#125aa8;--coral:#a13811;
     --danger-fill:#a13811;--on-danger:#fff;
-    --tint-info:#d3e4f7;--tint-done:#d3e9ec;--tint-warn:#ede7dc;--tint-error:#eddddd;
+    --tint-info:#e3e6e2;--tint-done:#e2e8da;--tint-warn:#eee6d2;--tint-error:#f1e3d3;
     --edge-info:rgba(18,90,168,.30);--edge-done:rgba(15,102,87,.30);--edge-warn:rgba(125,81,0,.30);--edge-error:rgba(161,56,17,.32);
-    --selected:rgba(255,200,87,.28);
-    --scrim:rgba(7,11,20,.36);--panel-edge:rgba(7,11,20,.19);--dialog-shadow:0 18px 48px rgba(7,11,20,.16);
+    --selected:rgba(118,52,80,.08);
+    --scrim:rgba(53,31,55,.36);--panel-edge:rgba(53,31,55,.19);--dialog-shadow:0 18px 48px rgba(53,31,55,.16);
     color-scheme:light;
   }
 }
@@ -199,7 +199,7 @@ body.hk{min-height:100vh;margin:0;background:var(--bg);color:var(--fg);font:16px
 .hk .choice{position:relative;display:flex;gap:12px;align-items:flex-start;margin:0;padding:16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--raised);color:var(--fg);font-size:1rem;cursor:pointer}
 .hk .choice input{position:absolute;opacity:0;pointer-events:none}
 .hk .choice .mark{flex:none;width:20px;height:20px;margin-top:2px;border:1.5px solid var(--muted);border-radius:50%}
-.hk .choice:has(input:checked){border-color:var(--amber);background:var(--selected)}
+.hk .choice:has(input:checked){border-color:var(--link);background:var(--selected)}
 .hk .choice:has(input:checked) .mark{border:6px solid var(--accent-fill);background:var(--on-accent)}
 .hk .choice:has(input:focus-visible){outline:2px solid var(--sky);outline-offset:2px}
 .hk .choice b{display:block;font-weight:600}
@@ -212,7 +212,7 @@ body.hk{min-height:100vh;margin:0;background:var(--bg);color:var(--fg);font:16px
 /* tabs */
 .hk .tabs{display:flex;gap:24px;margin-bottom:24px;border-bottom:1px solid var(--line)}
 .hk .tabs a{margin-bottom:-1px;padding:10px 0;border-bottom:2px solid transparent;color:var(--muted);font-size:.9375rem}
-.hk .tabs a[aria-current]{border-bottom-color:var(--amber);color:var(--amber);font-weight:600}
+.hk .tabs a[aria-current]{border-bottom-color:var(--link);color:var(--link);font-weight:600}
 
 /* admin records */
 .hk .toolbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;margin:14px 0 20px}
