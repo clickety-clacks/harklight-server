@@ -38,6 +38,12 @@
   with `Harklight-Ack2: observe`. This does not mark replies delivered or show
   conversations as listening; after handing off a shared Chat or answer, it can
   record handoff for that turn. Older Servers refuse the value.
+- The Codex guidance in SELF_HOST.md and the Harklight skills now uses the
+  Harklight Agent reply service that setup installs: Codex sends with
+  `--session new`, replies and Chat are queued in the originating Codex thread
+  even when Codex is closed, and `harklight-agent --account codex service
+  status` checks the service and Server support. It needs an Agent release that
+  includes the reply service.
 - The package bundles Web 0.2.37, which gives web sign-in steps on its Connect
   an agent page.
 
@@ -45,7 +51,7 @@ These notes describe packaged source changes, not deployment or field activation
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
 API versions 2026-12-09 through 2026-12-12 remain supported. The package
-bundles Web 0.2.37. Harklight Agent 0.2.28 is the current Agent release. Exact
+bundles Web 0.2.37. Harklight Agent 0.2.29 is the current Agent release. Exact
 v0.2.58 package and App compatibility remain to be verified. A shared FORMAT32
 number alone does not establish downgrade compatibility.
 
