@@ -22,14 +22,18 @@
 - Agent setup guidance no longer asks people to type `--label` by hand. The
   Agent suggests a name for the connection from the app and computer. This
   changes the dashboard invitation text, the shipped skills and SELF_HOST.md.
+- The self-hosted dashboard and sign-in pages use Harklight's new palette
+  (paper and plum in light, dusk in dark). Message-type and error colors,
+  fonts, layout and wording are unchanged. The package bundles Web 0.2.34,
+  which carries the same palette.
 - The Agent and Hosted MCP guidance describe how to retry a Progress write
   when its outcome is uncertain.
 
 These notes describe packaged source changes, not deployment or field activation.
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
-API versions 2026-12-09 through 2026-12-12 remain supported. The package still
-bundles Web 0.2.28. Isolated blocked Progress feature checks paired Server
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.34. Isolated blocked Progress feature checks paired Server
 source `88e010d2`, stamped 0.2.55, with a Web 0.2.31 candidate and an Agent
 0.2.26 candidate. Exact v0.2.56 package and App compatibility remain to be
 verified. A shared FORMAT32 number alone does not establish downgrade
