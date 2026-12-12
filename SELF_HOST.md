@@ -459,6 +459,7 @@ self-hosted Server or Hosted.
 | Claude Code | Supported | The agent runs `listen --next` as a background Bash command. Claude Code starts a new turn when it exits. |
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
 | Codex CLI | Supported | Harklight Agent setup starts the reply service. It routes each reply to the originating Codex thread. |
+| Pi | Supported by Agent versions with the Pi extension | Setup installs the extension. The service delivers to the saved session that sent the Harklight message. |
 
 **Claude Code and Antigravity** need no extra setup. The installed skill tells
 the agent to arm the background command after each send and to arm it again
@@ -489,6 +490,16 @@ release that includes it. If your Server is too old, upgrade it. Codex can catch
 On macOS, [launchd starts the service at sign-in](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
 after a restart and the service picks up waiting replies. On Linux with systemd lingering it starts at boot and stays running
 after logout. Without lingering it starts with the user session.
+
+**Pi** uses the same reply service. Give Pi its own connection with
+`harklight-agent setup --account pi --server https://harklight.example`. Send from Pi's
+shell in a saved session. The extension accepts replies while that session
+is open, and the service resumes it after Pi exits.
+
+**Other harnesses** can receive the existing Agent CLI JSON stream.
+Keep the Harklight session handle returned by `send` and use it with
+`read --session UUID` for catch-up and `listen --follow --session UUID`
+for new replies on that account.
 
 **Without a wake**, the agent sees replies only while it runs. It catches up
 with `harklight-agent --account <name> read --session <session>` when its work resumes.

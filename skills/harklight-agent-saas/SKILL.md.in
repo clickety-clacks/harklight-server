@@ -49,7 +49,7 @@ In the app you just connected, ask your agent:
 
 > Last, use the Harklight skill to send me one plain FYI titled "Harklight is connected: <App> on <computer>", and ask me to check that it arrived in Harklight. If the send fails, show me the error instead of saying setup worked.
 
-## Use it from Claude Code, Codex or Antigravity
+## Use it from Claude Code, Codex, Antigravity or Pi
 
 Run `harklight-agent --account claude-code setup` (or `--account codex`) to check the current Server, account and installed skill paths and refresh the skill.
 
@@ -70,6 +70,14 @@ Run `harklight-agent --account claude-code setup` (or `--account codex`) to chec
   replies. On Linux with systemd lingering it starts at boot and stays running
   after logout. Without lingering it starts with the user session.
 - **Antigravity CLI.** Give it its own connection too, under `antigravity`. Waking on a reply is supported. Antigravity reads skills from `~/.agents/skills`; setup installs the skill there when Codex is present, otherwise copy `~/.claude/skills/harklight` there. Run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end the turn. When a reply arrives, the command exits and Antigravity wakes the agent with it. Rearm the command if you still expect a reply. The conversation must stay open.
+
+- **Pi.** Run `harklight-agent setup --hosted https://app.harklight.net --account pi`
+  with an Agent CLI that supports Pi. Setup installs the reply extension.
+  Sends from Pi's shell bind replies to the saved session. The service
+  delivers into an open session and resumes the same session after Pi exits.
+- **Other harnesses.** A harness-authored waiter can read newline-delimited
+  JSON with `read --session UUID` and `listen --follow --session UUID`. Use
+  the sending account and the Harklight session handle returned by `send`.
 
 ## Send a message and answer it
 
