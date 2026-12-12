@@ -53,7 +53,7 @@ defmodule AttentionServer.Repository.Postgres.SharedItems do
          false <- LargeData.contains_ref?(message),
          {:ok, files} when is_list(files) <- Attributes.decode(stored_files),
          true <- Enum.all?(files, &is_map/1) do
-      payload = SharedMessages.revision(%{revision: revision, message: message, files: files})
+      payload = SharedMessages.revision(%{revision: revision, message: message, files: files}) |> Map.update!("message", &AttentionServer.Message.for_person/1)
       {:ok, %{"rev" => head, "revision" => payload}}
     else
       _ -> {:error, :storage_unavailable}

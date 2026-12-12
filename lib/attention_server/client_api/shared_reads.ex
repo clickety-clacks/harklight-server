@@ -157,7 +157,7 @@ defmodule AttentionServer.ClientAPI.SharedReads do
     with {:ok, revision} <- Reads.revision_number(n),
          true <- revision <= record.revision || {:error, :not_found} do
       historical = SharedMessages.historical_record(record, revision)
-      {:ok, %{"rev" => head, "revision" => SharedMessages.revision(historical)}}
+      {:ok, %{"rev" => head, "revision" => SharedMessages.revision(historical) |> Map.update!("message", &AttentionServer.Message.for_person/1)}}
     end
   end
 

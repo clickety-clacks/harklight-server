@@ -1995,6 +1995,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         external_id = "synthetic-three-revisions"
         body = %{"sender_id" => sender, "message_id" => external_id,
           "created_at" => 1, "title" => "First historical revision", "body" => "Original content",
+          "mementos" => ["topline:import", "", "topline:import"],
           "message_type" => "fyi", "answer_ui" => AttentionServer.Message.seen_descriptor()}
         frame = %{"type" => "forward", "op_id" => "95000000-0000-4000-8000-000000000020",
           "session_handle" => sample.session_handle, "message" => body}

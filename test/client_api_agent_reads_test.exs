@@ -1322,6 +1322,66 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                message["item_id"]
     end
 
+    test "mementos survive agent writes, revisions, feeds and account search but never person reads", ctx do
+      path = "/v2/agent/messages"
+      original = %{"title" => "Tracked", "created_at" => 1, "mementos" => ["topline:7", "", "topline:7"]}
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => original}
+      assert %{"features" => %{"mementos" => true}} = decode_response(get(ctx, "a1", "/v2/me"))
+
+      for {bad, n} <- [{"wrong", 20}, {[1], 21}, {nil, 22}] do
+        response = request(ctx, "a1", "POST", path, put_in(body["message"]["mementos"], bad), n)
+        assert_error(response, 400, "invalid_field")
+        assert decode_response(response)["field"] == "mementos"
+      end
+
+      sent = request(ctx, "a1", "POST", path, body, 1)
+      assert sent.status == 200, sent.body
+      message = decode_response(sent)["message"]
+      id = message["item_id"]
+      assert message["message"]["mementos"] == original["mementos"]
+      assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id)), ["message", "message", "mementos"]) == original["mementos"]
+      assert %{"items" => [found]} = decode_response(get(ctx, "a2", "/v2/search?memento=topline%3A7"))
+      assert found["item_id"] == id
+      assert found["message"]["mementos"] == original["mementos"]
+      assert %{"items" => []} = decode_response(get(ctx, "a2", "/v2/search?memento=Topline%3A7"))
+      assert %{"items" => []} = decode_response(get(ctx, "b1", "/v2/search?memento=topline%3A7"))
+
+      for {fields, expected, revision} <- [
+        {%{"mementos" => ["replacement"]}, ["replacement"], 1},
+        {%{}, ["replacement"], 2},
+        {%{"mementos" => []}, [], 3}
+      ] do
+        revised = %{"message" => Map.merge(Map.delete(original, "mementos"), fields)}
+        response = request(ctx, "a1", "PUT", path <> "/" <> id, revised, revision + 1, [{"if-match", ~s("#{revision}")}])
+        assert response.status == 200, response.body
+        assert get_in(decode_response(response), ["message", "message", "mementos"]) == expected
+      end
+      assert %{"items" => []} = decode_response(get(ctx, "a2", "/v2/search?memento=replacement"))
+
+      progress = %{"sender" => "app:test", "message" => %{"title" => "Work", "created_at" => 2,
+        "message_type" => "progress", "answer_ui" => AttentionServer.Message.seen_descriptor(), "progress" => %{"percent" => 10}, "mementos" => ["progress:9"]}}
+      response = request(ctx, "a1", "POST", path, progress, 5)
+      assert response.status == 200, response.body
+      progress_id = decode_response(response)["message"]["item_id"]
+      assert get_in(decode_response(response), ["message", "message", "mementos"]) == ["progress:9"]
+      agent_feed = get(ctx, "a1", "/v2/agent/changes?after=0")
+      assert agent_feed.status == 200, agent_feed.body
+      assert agent_feed.body =~ "progress:9"
+
+      # Turn the second connection into a person device, retaining account reads.
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      for route <- ["/v2/items/" <> progress_id, "/v2/items/" <> id,
+                    "/v2/items/" <> progress_id <> "/revisions/1",
+                    "/v2/inbox", "/v2/changes?after=0"] do
+        response = get(ctx, "a2", route)
+        assert response.status == 200, response.body
+        refute response.body =~ "mementos"
+        refute response.body =~ "progress:9"
+      end
+    end
+
     test "Alarm is additive, survives a revision omission and replay, and can be cleared", ctx do
       path = "/v2/agent/messages"
       discovery = get(ctx, "a1", "/v2/me")
