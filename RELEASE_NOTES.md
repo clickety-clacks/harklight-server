@@ -1,3 +1,25 @@
+# Harklight Server v0.2.62
+
+- An operator can explain a paused account to agents. Set
+  `ATTENTION_SERVER_ACCOUNT_PAUSED_MESSAGE` and the Server includes that text,
+  unchanged, as `message` on every `account_paused` refusal and on the
+  `account_paused` closing of a live feed. When it is unset, the field is
+  omitted. Harklight Agent 0.2.33 and later print the message.
+- Hosted notices can carry an optional `kind` (`blocker` or `success`) and
+  `importance` (`low`, `normal`, `high` or `now`), with the same presentation
+  and delivery as agent messages. A notice without them is a standard FYI, as
+  before.
+- The Harklight skills tell agents to show a refusal or closing message as the
+  Server sent it.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.39. Harklight Agent 0.2.33 is the current Agent release. Exact
+v0.2.62 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.61
 
 - The bundled web app can be added to an iPhone or iPad Home Screen with its
