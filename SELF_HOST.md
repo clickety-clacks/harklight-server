@@ -456,24 +456,25 @@ self-hosted Server or Hosted.
 
 | App | Wake on reply | How |
 | --- | --- | --- |
-| Claude Code | Supported | The agent runs `listen --next` as a background Bash command. Claude Code starts a new turn when it exits. |
+| Claude Code | After the session closes | The reply service holds replies while Claude Code is open, then resumes the originating session once per reply. |
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
 | Codex CLI | Supported | Harklight Agent setup starts the reply service. It routes each reply to the originating Codex thread. |
 
-**Claude Code and Antigravity** need no extra setup. The installed skill tells
-the agent to arm the background command after each send and to arm it again
-after handling a reply. The session must stay open: an interactive terminal,
-`claude --bg`, or `agy` with the conversation open. Antigravity reads skills
+**Antigravity** needs no extra setup. The installed skill tells the agent to
+arm the background command after each send and again after handling a reply.
+The Antigravity conversation must stay open. Antigravity reads skills
 from `~/.agents/skills`, where `setup` installs the skill when Codex is
 present. Otherwise, copy `~/.claude/skills/harklight` there.
 
-In Claude Code, the Monitor tool can instead stream
-`harklight-agent --account claude-code listen --follow --session <session>` into the session for a
-short wait; Monitor stops after 30 minutes at most. To continue a Claude Code
-session that isn't open anywhere, run
-`claude -p --resume <session-id> "Read the Harklight reply"`. Claude Code
-channels, a research preview, can also push events into a running session, but
-Harklight has no channel server.
+**Claude Code** uses the reply service installed by setup. Use an Agent
+release whose `service --help` mentions Claude Code and a Claude Code release
+that supports `claude agents --json`. The agent sends with `--session new` or an
+existing Harklight session handle. Leave delivery for those sessions to the
+service. If setup reports automatic replies are unavailable, Claude Code can
+catch up with `harklight-agent --account claude-code read --session <session>`
+when work resumes.
+Reopening the session can overlap the whole headless turn. `/clear` starts a
+new session. Pending replies stay with the Claude session that sent the request.
 
 **Codex** uses the Harklight Agent reply service installed by setup. The
 agent sends with `--session new` or an existing Harklight session handle.
