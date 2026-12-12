@@ -54,21 +54,26 @@ sees on notifications.
 
 **Claude Code:** After a send, run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end your turn. When a reply arrives the command exits and Claude Code starts a new turn with its output, even if the session was idle. Handle the event, then rearm the command if you still expect a reply. The session must stay open.
 
-**Codex:** Harklight Agent setup starts the background reply service. Use
-`harklight-agent --account codex send` from the Codex conversation that should
-receive the reply. The Agent records the conversation on send, and replies
-and Chat arrive as new messages in that Codex thread. End your turn after
-sending a request. Handle the event from the message the service delivers.
+**Codex:** Harklight Agent setup starts the background reply service. Send
+from the Codex conversation that should receive the reply. Use
+`harklight-agent --account codex send --session new` for a new Harklight
+conversation and pass its session handle on subsequent sends. The Agent
+records the Codex thread on send and queues replies and Chat in that thread.
 When the Harklight conversation is done, run
 `harklight-agent --account codex session end --session <session>`.
 
-Use the current Harklight Agent, a Server that supports observing replies,
-and Codex's shared background server. If Codex asks for sandbox approval
-during setup or a send, request it and run the command yourself. On macOS,
-the service starts at sign-in and delivers replies that arrived meanwhile.
-On Linux it starts at boot and keeps running after logout when systemd
-lingering is enabled. If Linux denies that permission during setup, delivery
-resumes at sign-in.
+Run `harklight-agent service status` to check the service and Server support
+after setup or when automatic delivery fails. Report any setup or send error
+that says automatic replies are unavailable. If the service is unavailable,
+use `harklight-agent --account codex read --session <session>` when work
+resumes. If the Server does not support automatic replies, ask the person to
+upgrade it. Request sandbox approval if Codex requires it during setup or
+a send.
+
+On macOS, the service starts at sign-in after a restart and picks up waiting
+replies. On Linux, a systemd user service starts at boot and stays running
+after logout when lingering is enabled. Otherwise it starts with the user
+session.
 
 **Antigravity:** After a send, run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end your turn. When a reply arrives the command exits and Antigravity wakes you with its output. Handle the event, then rearm the command if you still expect a reply. The conversation must stay open.
 

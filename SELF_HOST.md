@@ -475,16 +475,19 @@ session that isn't open anywhere, run
 channels, a research preview, can also push events into a running session, but
 Harklight has no channel server.
 
-**Codex** uses the Harklight Agent reply service installed by setup. A
-send from Codex automatically binds the reply to that conversation. The service
-wakes the original thread when a reply or Chat arrives, including when Codex
-has been closed. To finish a Harklight conversation, the agent runs
+**Codex** uses the Harklight Agent reply service installed by setup. The
+agent sends with `--session new` or an existing Harklight session handle.
+The service queues replies and Chat in the originating Codex thread, even
+when Codex is closed. To finish a Harklight conversation, the agent runs
 `harklight-agent --account codex session end --session <session>`.
 
-On macOS, the service starts at sign-in and delivers replies that arrived
-meanwhile. On Linux it starts at boot and keeps running after logout when
-systemd lingering is enabled. If Linux denies that permission during setup,
-delivery resumes at sign-in.
+Run `harklight-agent service status` to check the service and Server support.
+If your Server is too old, upgrade it. Codex can catch up with
+`harklight-agent --account codex read --session <session>` when work resumes.
+
+On macOS, the service starts at sign-in after a restart and picks up waiting
+replies. On Linux with systemd lingering it starts at boot and stays running
+after logout. Without lingering it starts with the user session.
 
 **Without a wake**, the agent sees replies only while it runs. It catches up
 with `harklight-agent --account <name> read --session <session>` when its work resumes.
