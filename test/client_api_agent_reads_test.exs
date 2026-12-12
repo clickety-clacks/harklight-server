@@ -623,7 +623,8 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
           "illustrations" => [],
           "inputs" => [
             %{"kind" => "response", "id" => "pick", "label" => "Pick", "actions" => [
-              %{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => "approve"}
+              %{"id" => "approve", "label" => "Approve", "kind" => "value", "value" => "approve"},
+              %{"id" => "other", "label" => "Other", "kind" => "text"}
             ]},
             %{"kind" => "text", "id" => "why", "label" => "Why"}
           ],
@@ -645,7 +646,8 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
             {30, [%{"input" => "pick", "action" => "approve"}], "selection"},
             {31, [%{"input" => "why", "text" => "Approve"}], "written"},
             {32, [%{"input" => "pick", "action" => "approve"}, %{"input" => "why", "text" => "ok"}], nil},
-            {33, nil, nil}
+            {33, nil, nil},
+            {34, [%{"input" => "pick", "action" => "other", "text" => "Approve"}], "written"}
           ] do
         id = send.(n, screen.(both))
         body = if selections, do: %{"result" => %{"pick" => "approve"}, "selections" => selections}, else: %{"result" => %{"pick" => "approve"}}

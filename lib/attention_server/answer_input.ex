@@ -55,13 +55,14 @@ defmodule AttentionServer.AnswerInput do
   def put(map, input), do: Map.put(map, "answer_input", input)
 
   # What the client says it answered on a UI/1 screen: a chosen action or a
-  # point is a selection; text with no chosen action is written.
+  # point is a selection; an entry carrying text is written, even when it names a
+  # text-kind action.
   defp from_selections(selections) when is_list(selections) do
     selections
     |> Enum.map(fn
+      %{"text" => _} -> :written
       %{"action" => _} -> :selection
       %{"point" => _} -> :selection
-      %{"text" => _} -> :written
       _ -> :unknown
     end)
     |> uniform()

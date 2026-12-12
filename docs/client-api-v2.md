@@ -2477,10 +2477,10 @@ it was:
 
 - `selection`: a tapped choice (a note on it does not change this), a grouped
   request where every group picked a choice, or a UI/1 result whose
-  `selections` name only selection controls (a chosen action or a point).
+  `selections` name only selection controls (a chosen action or a point, with no text).
 - `written`: free text, including text that equals a choice's value; a grouped
   request where every group was answered with Other text; or a UI/1 result
-  whose `selections` are only text inputs.
+  whose `selections` are only text: a text input, or a text-kind action the person typed into (an entry carrying `text` is written).
 - Absent when a grouped or UI/1 answer mixes picks and text, when a UI/1
   result carries no `selections` to tell by, on answers recorded before it
   existed, and on answers with no recorded input (automatic defaults, no
