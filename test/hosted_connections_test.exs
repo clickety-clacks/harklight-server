@@ -35,9 +35,11 @@ defmodule AttentionServer.HostedConnectionsTest do
     Map.merge(ctx, %{dir: dir, server: server, relay: relay, person: person, other: other})
   end
 
-  test "lists agents, phones, browsers and waiting requests; removes, signs out and renames", c do
-    assert {200, %{"connections" => [], "waiting" => []}} =
+  test "lists agents, phones and browsers; removes, signs out and renames", c do
+    assert {200, %{"connections" => []} = empty} =
              hosted(c, "GET", "/persons/#{c.person}/connections")
+
+    assert map_size(empty) == 1
 
     assert {404, %{"error" => "unknown_person"}} = hosted(c, "GET", "/persons/nobody/connections")
 
@@ -59,8 +61,7 @@ defmodule AttentionServer.HostedConnectionsTest do
     invitation = create_invitation(c, cookie)
     pending = request_enrollment(c, invitation, "a2")
 
-    {200, %{"connections" => rows, "waiting" => waiting}} =
-      hosted(c, "GET", "/persons/#{c.person}/connections")
+    {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
 
     by_id = Map.new(rows, &{&1["id"], &1})
     assert map_size(by_id) == 3
@@ -95,12 +96,12 @@ defmodule AttentionServer.HostedConnectionsTest do
 
     assert is_integer(browser_used)
 
+    # A request still waiting for approval is not listed.
+    refute Map.has_key?(by_id, pending["device_id"])
     code = pending["approval_code"]
-    assert [%{"code" => ^code, "name" => "Tightbeam on build box", "kind" => "agent"}] = waiting
 
     # Another account sees none of them and cannot change them.
-    assert {200, %{"connections" => [], "waiting" => []}} =
-             hosted(c, "GET", "/persons/#{c.other}/connections")
+    assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.other}/connections")
 
     assert {404, %{"error" => "not_found"}} =
              hosted(c, "DELETE", "/persons/#{c.other}/connections/#{agent}")
@@ -137,8 +138,7 @@ defmodule AttentionServer.HostedConnectionsTest do
                form_headers(cookie)
              )
 
-    {200, %{"connections" => rows, "waiting" => []}} =
-      hosted(c, "GET", "/persons/#{c.person}/connections")
+    {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
 
     assert %{"kind" => "agent", "name" => "Tightbeam on build box", "last_active_at" => nil} =
              Enum.find(rows, &(&1["id"] == pending["device_id"]))

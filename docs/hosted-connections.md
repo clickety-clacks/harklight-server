@@ -22,15 +22,14 @@ not part of the `/v2` client API, so no `Harklight-Api-Version` applies.
    "added_at": 1765400000000, "last_active_at": 1765440000000},
   {"id": "<64 lowercase hex>", "name": "Web browser", "kind": "web", "platform": null,
    "added_at": null, "last_active_at": 1765450000000}
- ],
- "waiting": [
-  {"code": "ABCDEFGHJK", "name": "Tightbeam on build box", "kind": "agent"}
  ]}
 ```
 
 `connections` holds the person's devices, agent connections and signed-in
 browsers that have not been removed or signed out. MCP connector grants and
-their agent connections are not listed. Order is not significant.
+their agent connections are not listed, nor are enrollment requests still
+waiting for approval: an agent appears once it is connected. Order is not
+significant.
 
 - `id` is a device's key, or for a browser the lowercase hex SHA-256 of its
   session.
@@ -56,11 +55,6 @@ their agent connections are not listed. Order is not significant.
   per-connection record described in
   [api-versions.md](api-versions.md#per-connection-record). It is `null` until
   the connection first uses the API on a Server that records it.
-
-`waiting` holds enrollment requests waiting for this person's approval. `code`
-opens the Server's existing review page, `/devices/waiting/{code}`, where the
-owner approves or declines; after a decision the page returns to
-`/connections`. `kind` is `device` or `agent` as above.
 
 Errors: `404 {"error":"unknown_person"}` for a person that is not a Hosted
 account, and `503 {"error":"storage_unavailable"}`.
@@ -88,12 +82,3 @@ characters. It applies to devices and agent connections.
 
 Errors: `400 {"error":"invalid_name"}`, `404 {"error":"not_found"}` (including
 browsers), and `503 {"error":"storage_unavailable"}`.
-
-## Agent invitations
-
-Tightbeam still connects with an Agent invitation. The Hosted page posts the
-same form the Server's Connections page posts, `POST /devices/invitation/new`
-with `confirm=new_invitation` and a new UUIDv4 `request_id`, from the account's
-signed-in browser, and the Server shows its invitation page. The agent's
-request then appears under `waiting`. The `/devices/*` pages therefore stay
-routed to the Server.

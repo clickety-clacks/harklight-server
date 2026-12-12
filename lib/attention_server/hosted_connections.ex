@@ -1,8 +1,7 @@
 defmodule AttentionServer.HostedConnections do
   @moduledoc """
-  A person's devices, agent connections, signed-in browsers and waiting
-  requests, as the Hosted component's Connections page shows them
-  (docs/hosted-connections.md).
+  A person's devices, agent connections and signed-in browsers, as the Hosted
+  component's Connections page shows them (docs/hosted-connections.md).
 
   Connector grants are left out, and so is a grant's agent connection: Hosted
   lists its own grants. Removed connections are left out.
@@ -18,7 +17,7 @@ defmodule AttentionServer.HostedConnections do
   @agent_marker "agent_connection"
   @web_name "Web browser"
 
-  @doc "The person's connections and waiting requests."
+  @doc "The person's connections."
   def list(%Engine{} = engine, db, person) do
     used = Connections.use_times(db, person)
 
@@ -57,19 +56,7 @@ defmodule AttentionServer.HostedConnections do
         }
       end
 
-    waiting =
-      for {code, %{person: ^person, state: :pending} = item} <- engine.pending_enrollments do
-        %{
-          "code" => code,
-          "name" => label(item, item.key),
-          "kind" => if(Map.get(item, :enrollment_kind) == "device", do: "device", else: "agent")
-        }
-      end
-
-    %{
-      "connections" => Enum.sort_by(devices ++ browsers, & &1["id"]),
-      "waiting" => Enum.sort_by(waiting, & &1["code"])
-    }
+    %{"connections" => Enum.sort_by(devices ++ browsers, & &1["id"])}
   end
 
   @doc """
