@@ -31,7 +31,7 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
          {:ok, ack2} <- Feed.capability(conn, true),
          {:ok, limit} <- PersonFeed.limit(conn.query_params["limit"]),
          {:ok, body} <- call(ctx, {:baseline, session, ack2, page, limit, capability}) do
-      ctx = %{ctx | params: Map.put(ctx.params, :session, session)}
+      ctx = %{ctx | params: Map.merge(ctx.params, %{session: session, ack2: ack2})}
       if page, do: FeedActivity.observe(ctx, :batch)
 
       conn
