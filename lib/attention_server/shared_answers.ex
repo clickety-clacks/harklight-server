@@ -205,11 +205,12 @@ defmodule AttentionServer.SharedAnswers do
   defp wire_outcome(%{"kind" => "seen"} = outcome), do: %{outcome | "kind" => "acknowledged"}
   defp wire_outcome(outcome), do: outcome
 
-  def event(answer) do
+  def event(answer, record \\ %{}) do
     %{
       "item_id" => answer.shared_id, "answer_id" => answer.id, "person_id" => answer.person,
       "request_revision" => answer.request_revision, "terminal" => sender_terminal(answer)
     }
+    |> then(&AttentionServer.Mementos.agent_entry(record, &1))
   end
 
   def mark_served(engine, ids) do

@@ -1688,7 +1688,11 @@ An update changing only mementos advances the agent revision and retains agent
 history and operation semantics. It leaves the person's `request_revision`,
 reads, feed, Seen state and push hints unchanged, including identical arrays
 and clearing an already-empty array. An update that also changes
-visible content follows the normal revision behavior.
+visible content follows the normal revision behavior. A call that also supplies
+`next_update_due_at_ms` follows the normal Progress update path and applies
+that deadline; it is not a mementos-only update.
+Agent-facing entries, answers and Seen events use the agent revision numbering,
+so their `request_revision` addresses the corresponding agent history read.
 A non-array or non-string element refuses with `invalid_field`, field `mementos`.
 There are no separate memento limits; existing request-body budgets include it.
 Agent write results, feeds, message reads, account item reads and search results

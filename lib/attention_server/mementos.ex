@@ -24,6 +24,37 @@ defmodule AttentionServer.Mementos do
     end
   end
 
+  def agent_entry(record, entry, explicit \\ nil)
+  def agent_entry(_record, nil, _explicit), do: nil
+  def agent_entry(record, entry, explicit) do
+    case entry["request_revision"] do
+      n when is_integer(n) ->
+        revision = explicit || Map.get(entry, "agent_request_revision") || agent_for_person(record, n)
+        entry |> Map.put("request_revision", revision) |> Map.delete("agent_request_revision")
+      _ -> entry
+    end
+  end
+
+  def agent_for_person(record, person_revision) do
+    record
+    |> Map.get("agent_history", %{})
+    |> Enum.filter(fn {_n, snapshot} -> snapshot["person_revision"] == person_revision end)
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.min(fn -> person_revision end)
+  end
+
+  def current_agent_for_person(record, person_revision) do
+    if person_revision == Map.get(record, :revision, 1),
+      do: agent_revision(record), else: agent_for_person(record, person_revision)
+  end
+
+  def person_revision(record, agent_revision) do
+    case agent_snapshot(record, agent_revision) do
+      %{"person_revision" => revision} -> revision
+      _ -> agent_revision
+    end
+  end
+
   def agent_snapshot(record, revision) do
     case Map.get(record, "agent_history") do
       nil -> nil

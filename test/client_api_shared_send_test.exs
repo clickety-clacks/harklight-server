@@ -52,6 +52,20 @@ defmodule AttentionServer.ClientAPISharedSendTest do
       get_request(ctx, server, "a2", "/v2/changes?after=#{head}", [{"harklight-continuation", continuation} | headers])
     assert {200, %{"revision" => %{"message" => %{"mementos" => ["shared:after"]}}}, _} =
       get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/2", headers)
+    visible = put_in(update["message"]["title"], "Visible shared content")
+    assert {200, %{"message" => %{"revision" => 3}}, _} =
+      write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(90), visible, [{"if-match", "2"} | headers])
+    assert {200, %{"rev" => agent_head, "continuation" => agent_token}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
+    assert {200, _, _} =
+      write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(91),
+        %{"request_revision" => 2, "comment" => "Done"}, headers)
+    assert {200, %{"changes" => changes}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/changes?after=#{agent_head}", [{"harklight-continuation", agent_token} | headers])
+    answer = Enum.find(changes, &(&1["kind"] == "answer"))["data"]
+    assert answer["request_revision"] == 3
+    assert {200, %{"revision" => %{"message" => %{"title" => "Visible shared content"}}}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/#{answer["request_revision"]}", headers)
   end
 
   test "people manage accepted group membership and Agents only see their own joined group IDs", ctx do

@@ -1251,7 +1251,8 @@ defmodule AttentionServer.ClientAPI.Resources do
         engine: engine
       }
 
-      case entry(item_id(record), record, position, payload, context) do
+      case entry(item_id(record), record, position, payload, context)
+           |> then(&AttentionServer.Mementos.agent_entry(record, &1, payload["agent_request_revision"])) do
         %{"author" => "person"} = projected ->
           projected
           |> Map.put("delivery", %{"delivered" => false, "acted" => false})

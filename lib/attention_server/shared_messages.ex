@@ -131,12 +131,13 @@ defmodule AttentionServer.SharedMessages do
     {Map.merge(recipient, %{seen_revision: revision, seen_at_ms: now}), event}
   end
 
-  def seen_event(event) do
+  def seen_event(event, record \\ %{}) do
     %{
       "item_id" => event.shared_id, "event_id" => event.id,
       "request_revision" => event.request_revision, "at_ms" => event.at_ms,
       "speaker" => event.speaker
     }
+    |> then(&AttentionServer.Mementos.agent_entry(record, &1))
   end
 
   def valid_seen?(%Engine{} = engine, id, %{
@@ -354,6 +355,7 @@ defmodule AttentionServer.SharedMessages do
 
   def sender_entry(%Engine{} = engine, record, entry, rev) do
     entry_wire(record.id, entry.id, entry, rev)
+    |> then(&AttentionServer.Mementos.agent_entry(record, &1))
     |> add_sender_delivery(entry)
     |> Via.put_entry(via(engine, record))
     |> put_chat_window(engine, record, entry)

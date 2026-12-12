@@ -1166,7 +1166,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         "base_revision" => AttentionServer.Mementos.agent_revision(record)
       }
 
-      {:ok, frame |> Map.merge(correlation) |> put_progress_due(due), position}
+      {:ok, frame |> Map.merge(correlation) |> Map.put(:progress_due_explicit, Map.has_key?(body, "next_update_due_at_ms")) |> put_progress_due(due), position}
     end
   end
 

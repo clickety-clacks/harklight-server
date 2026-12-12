@@ -25,7 +25,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     %{certs: certs, defs: defs}
   end
 
-  setup %{certs: certs} do
+  setup %{certs: certs} = ctx do
     dir = Path.join(System.tmp_dir!(), "agent-reads-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -38,6 +38,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       port: 0,
       enrollment_enabled: false,
       agent_fixture_mode: true,
+      progress_seen: Map.get(ctx, :progress_seen, false),
       ip: {127, 0, 0, 1}
     ]
 
@@ -1443,6 +1444,69 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert after_visible["request_revision"] == 2
       assert after_visible["message"]["title"] == "Visible edit"
       assert after_visible["seen"] == false
+    end
+
+    test "agent answer and revision entries address agent history after metadata diverges", ctx do
+      path = "/v2/agent/messages"
+      content = %{"title" => "First content", "created_at" => 1, "mementos" => ["before"],
+        "message_type" => "request", "answer_ui" => %{"schema" => "attention-client.actions/1",
+          "actions" => [%{"id" => "yes", "label" => "Yes", "kind" => "value", "value" => %{"ok" => true}}]}}
+      sent = request(ctx, "a1", "POST", path, %{"sender" => "app:test", "session" => @first_session, "message" => content}, 1)
+      assert sent.status == 200, sent.body
+      item = decode_response(sent)["message"]
+      id = item["item_id"]
+      content = Map.put(item["message"], "mementos", ["after"])
+      metadata = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => content}, 2, [{"if-match", ~s("1")}])
+      assert metadata.status == 200, metadata.body
+      visible = Map.put(content, "title", "Second content")
+      staged = upload(ctx, "a1", 5, "Visible attachment")
+      assert staged.status == 201, staged.body
+      file_id = decode_response(staged)["file_id"]
+      edited = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => visible, "file_ids" => [file_id]}, 3, [{"if-match", ~s("2")}])
+      assert edited.status == 200, edited.body
+      assert decode_response(edited)["message"]["revision"] == 3
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      answer = request(ctx, "a2", "POST", "/v2/items/" <> id <> "/answer", %{"request_revision" => 2, "choice" => "yes"}, 4)
+      assert answer.status == 200, answer.body
+
+      entries = decode_response(get(ctx, "a1", path <> "/" <> id <> "/entries"))["entries"]
+      assert Enum.any?(entries, &(&1["kind"] == "revision" and &1["request_revision"] == 3))
+      # The origin feed is agent-facing; person answers use its agent numbering too.
+      feed = :sys.get_state(ctx.relay).store.engine.origin_feeds[{"A", ctx.keys["a1"]}]
+      origin_answer = Enum.find(Map.values(feed.entries), &(&1["kind"] == "terminal"))
+      assert origin_answer["request_revision"] == 3
+      assert Enum.any?(Map.values(feed.entries), &(&1["kind"] == "revision" and &1["request_revision"] == 3))
+      historical = decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/#{origin_answer["request_revision"]}"))
+      assert historical["revision"]["message"]["title"] == "Second content"
+      assert historical["revision"]["message"]["mementos"] == ["after"]
+    end
+
+    @tag progress_seen: true
+    test "a deadline accompanying mementos follows the normal Progress update path", ctx do
+      path = "/v2/agent/messages"
+      first_due = System.system_time(:millisecond) + 500_000
+      new_due = first_due + 500_000
+      content = %{"title" => "Deadline", "created_at" => 1, "message_type" => "progress",
+        "answer_ui" => AttentionServer.Message.seen_descriptor(), "progress" => %{"percent" => 10},
+        "mementos" => ["before"]}
+      sent = request(ctx, "a1", "POST", path,
+        %{"sender" => "app:test", "session" => @first_session, "message" => content, "next_update_due_at_ms" => first_due}, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      content = Map.put(content, "mementos", ["after"])
+      metadata = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => content}, 2, [{"if-match", ~s("1")}])
+      assert metadata.status == 200, metadata.body
+      assert decode_response(metadata)["message"]["next_update_due_at_ms"] == first_due
+      updated = request(ctx, "a1", "PUT", path <> "/" <> id,
+        %{"message" => content, "next_update_due_at_ms" => new_due}, 3, [{"if-match", ~s("2")}])
+      assert updated.status == 200, updated.body
+      assert decode_response(updated)["message"]["next_update_due_at_ms"] == new_due
+      assert decode_response(updated)["message"]["revision"] == 3
+      person = decode_response(get(ctx, "a2", "/v2/items/" <> id))["item"]
+      assert person["request_revision"] == 2
+      assert person["next_update_due_at_ms"] == new_due
     end
 
     test "memento search combines filters and binds paging to the exact value", ctx do

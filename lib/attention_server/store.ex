@@ -3112,7 +3112,10 @@ defmodule AttentionServer.Store do
               upload.op_id == entry["op_id"] and
                 upload.sender_id == entry["sender_id"] and
                 upload.message_id == entry["message_id"] and
-                upload.revision == entry["request_revision"] and
+                upload.revision == AttentionServer.Mementos.person_revision(
+                  Map.get(engine.messages, {person, entry["sender_id"], entry["message_id"]}, %{}),
+                  entry["request_revision"]
+                ) and
                 upload.name == file["name"] and upload.size == file["size"] and
                 upload.sha256 == file["sha256"]
 

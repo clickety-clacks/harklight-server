@@ -367,9 +367,9 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
       answers =
         for %{shared_id: id, id: answer_id} = answer <- Map.values(engine.shared_answers),
             not Map.has_key?(answer, :handoff),
-            {:ok, _record, origin, owner} <- [shared_record.(id)],
+            {:ok, record, origin, owner} <- [shared_record.(id)],
             do: {position.({:shared_answer, answer_id}),
-                 %{"kind" => "answer", "rev" => page.rev, "data" => SharedAnswers.event(answer)},
+                 %{"kind" => "answer", "rev" => page.rev, "data" => SharedAnswers.event(answer, record)},
                  origin, owner, {:shared_answer, answer_id}}
 
       after_key = if page.shared_after, do: List.to_tuple(page.shared_after), else: nil
@@ -491,7 +491,7 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
           visible?(engine, scope, record, session, capability),
           {:ok, rev} <- [AgentChangeLog.rev(store, scope, {:shared_answer, answer_id})],
           rev > page.shared_after and rev <= page.rev,
-          do: {rev, %{"kind" => "answer", "rev" => rev, "data" => SharedAnswers.event(answer)}, {:shared_answer, answer_id}}
+          do: {rev, %{"kind" => "answer", "rev" => rev, "data" => SharedAnswers.event(answer, record)}, {:shared_answer, answer_id}}
 
     {selected, more} = (replies ++ answers) |> Enum.sort_by(&elem(&1, 0)) |> Enum.split(limit)
     changes = for {_rev, change, _target} <- selected, do: change

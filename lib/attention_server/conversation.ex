@@ -225,7 +225,8 @@ defmodule AttentionServer.Conversation do
          %{"sender_id" => ^sender, "message_id" => ^message_id} = entry <-
            Map.get(entries, seq),
          true <- actionable?(entry) do
-      {:ok, entry}
+      record = Map.fetch!(engine.messages, {person, sender, message_id})
+      {:ok, Map.update(entry, "request_revision", nil, &AttentionServer.Mementos.person_revision(record, &1))}
     else
       _ -> {:error, :not_found}
     end
@@ -426,6 +427,12 @@ defmodule AttentionServer.Conversation do
     seq = feed.high + 1
 
     item = stamp_entry(entry, seq)
+    record = Map.get(engine.messages, {person, item["sender_id"], item["message_id"]}, %{})
+    agent_revision = item["agent_request_revision"] ||
+      AttentionServer.Mementos.current_agent_for_person(record, item["request_revision"])
+    stored_item = AttentionServer.Mementos.agent_entry(record, item, agent_revision)
+    item = if stored_item["request_revision"] != item["request_revision"],
+      do: Map.put(item, "agent_request_revision", agent_revision), else: item
 
     by_handle = Map.get(feed, :entry_seqs_by_handle, %{})
     handle = item["session_handle"]
@@ -433,7 +440,7 @@ defmodule AttentionServer.Conversation do
     updated =
       feed
       |> Map.put(:high, seq)
-      |> Map.put(:entries, Map.put(feed.entries, seq, item))
+      |> Map.put(:entries, Map.put(feed.entries, seq, stored_item))
       |> Map.put(
         :entry_seqs_by_handle,
         Map.update(by_handle, handle, MapSet.new([seq]), &MapSet.put(&1, seq))
