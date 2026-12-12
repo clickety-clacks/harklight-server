@@ -12,7 +12,7 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
   }
 
   # A LAN address the agent reached the Server at; the approval link uses it.
-  @lan "192.168.50.20"
+  @lan "192.168.1.20"
 
   setup do
     certs = TLSFixtures.create!()
