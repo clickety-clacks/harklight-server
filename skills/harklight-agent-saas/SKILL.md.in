@@ -60,7 +60,8 @@ Run `harklight-agent --account claude-code setup` (or `--account codex`) to chec
   subsequent sends. The service queues replies and Chat in that thread.
   When the Harklight conversation is done, run
   `harklight-agent --account codex session end --session <session>`.
-  Use `harklight-agent service status` to check the service and Server support.
+  Use `harklight-agent --account codex service status` to check the service and
+  Server support.
   If it is unavailable, report the error and catch up with
   `harklight-agent --account codex read --session <session>` when work resumes.
   On macOS the service starts at sign-in after a restart and picks up waiting

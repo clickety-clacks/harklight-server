@@ -481,7 +481,8 @@ The service queues replies and Chat in the originating Codex thread, even
 when Codex is closed. To finish a Harklight conversation, the agent runs
 `harklight-agent --account codex session end --session <session>`.
 
-Run `harklight-agent service status` to check the service and Server support.
+Run `harklight-agent --account codex service status` to check the service and
+Server support.
 If your Server is too old, upgrade it. Codex can catch up with
 `harklight-agent --account codex read --session <session>` when work resumes.
 

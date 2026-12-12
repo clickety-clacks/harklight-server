@@ -62,8 +62,8 @@ records the Codex thread on send and queues replies and Chat in that thread.
 When the Harklight conversation is done, run
 `harklight-agent --account codex session end --session <session>`.
 
-Run `harklight-agent service status` to check the service and Server support
-after setup or when automatic delivery fails. Report any setup or send error
+Run `harklight-agent --account codex service status` to check the service and
+Server support after setup or when automatic delivery fails. Report any setup or send error
 that says automatic replies are unavailable. If the service is unavailable,
 use `harklight-agent --account codex read --session <session>` when work
 resumes. If the Server does not support automatic replies, ask the person to
