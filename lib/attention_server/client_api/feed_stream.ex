@@ -11,7 +11,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
     `data: {"reason": ...}` and no `id:` line, so the cursor does not move:
     - `revoked` when the device is revoked or removed, or the browser
       session ends;
-    - `account_paused` when the account is paused;
+    - `account_paused` when the account is paused, with a `message` when configured;
     - `server_shutdown` when the server stops (`ClientAPI.FeedShutdown`) or
       the Relay exits;
     - `cursor_expired` when the position falls out of retention mid-stream;
@@ -44,7 +44,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   require Logger
 
   alias AttentionServer.{ChangeLog, JSON}
-  alias AttentionServer.ClientAPI.{Context, Feed, FeedShutdown, FeedStep, Focus, Projection}
+  alias AttentionServer.ClientAPI.{Context, Errors, Feed, FeedShutdown, FeedStep, Focus, Projection}
 
   # Rows per Relay step. Smaller than a batch's 500, so a long backlog
   # interleaves with other work in the Relay.
@@ -407,7 +407,8 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   end
 
   defp send_closing(conn, reason) do
-    {event, data} = AttentionServer.ApiVersions.reply_event(conn, "closing", %{"reason" => reason})
+    data = Errors.with_account_paused_message(%{"reason" => reason}, reason)
+    {event, data} = AttentionServer.ApiVersions.reply_event(conn, "closing", data)
 
     case chunk_safely(conn, [
            "event: ",

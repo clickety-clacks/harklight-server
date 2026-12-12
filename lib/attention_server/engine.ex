@@ -3664,6 +3664,15 @@ defmodule AttentionServer.Engine do
             "body" => body
           }
 
+          message =
+            Enum.reduce([{"kind", "message_kind"}, {"importance", "urgency"}], message, fn
+              {field, member}, message ->
+                case Map.fetch(content, field) do
+                  {:ok, value} -> Map.put(message, member, value)
+                  :error -> message
+                end
+            end)
+
           {:ok, next, %{"seq" => seq}} =
             commit_forward(engine, person, sender, key, content, message, %{}, [], nil, now, [])
 
@@ -3692,9 +3701,15 @@ defmodule AttentionServer.Engine do
           false
       end
 
-    if SenderNames.nonblank?(title) and SenderNames.nonblank?(key) and valid_link? and
-         Enum.all?(Map.keys(request), &(&1 in ~w(title body link key))) do
-      {:ok, key, Map.take(request, ~w(title body link))}
+    valid_fields? =
+      Enum.all?(request, fn
+        {"kind", value} -> Message.valid_message_kind?(value)
+        {"importance", value} -> Message.valid_urgency?(value)
+        {field, _value} -> field in ~w(title body link key)
+      end)
+
+    if SenderNames.nonblank?(title) and SenderNames.nonblank?(key) and valid_link? and valid_fields? do
+      {:ok, key, Map.delete(request, "key")}
     else
       {:error, :invalid_notice}
     end

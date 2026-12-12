@@ -6,6 +6,9 @@ require Logger
 config :attention_server,
   choice_styles_held: System.get_env("ATTENTION_SERVER_CHOICE_STYLES_HELD", "true") != "false"
 
+config :attention_server,
+  account_paused_message: System.get_env("ATTENTION_SERVER_ACCOUNT_PAUSED_MESSAGE")
+
 optional_warning = fn feature, reason ->
   Logger.warning("event=harklight_optional_feature_disabled feature=#{feature} reason=#{reason}")
 end

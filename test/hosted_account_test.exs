@@ -1204,6 +1204,9 @@ defmodule AttentionServer.HostedAccountTest do
                "body" => ^expected_body
              } = message
 
+      refute Map.has_key?(message, "message_kind")
+      refute Map.has_key?(message, "urgency")
+
       assert {:error, :not_found} = ClientAPI.Reads.item(relay, "bob-reader", id)
 
       engine = relay_engine(relay)
@@ -1220,6 +1223,8 @@ defmodule AttentionServer.HostedAccountTest do
             %{notice | "body" => nil},
             Map.put(notice, "link", "http://app.example.test"),
             Map.put(notice, "link", "https:///account"),
+            Map.put(notice, "kind", "unknown"),
+            Map.put(notice, "importance", "alarm"),
             Map.put(notice, "person_id", bob),
             Map.put(notice, "sender_id", "app:other")
           ] do
@@ -1254,6 +1259,32 @@ defmodule AttentionServer.HostedAccountTest do
       engine = relay_engine(restarted)
       assert %{origin: "alice-reader"} = engine.messages[{alice, "app:harklight/notices", "forged"}]
       assert %{"kind" => "device"} = AttentionServer.Via.origin(engine, "alice-reader")
+    end
+
+    test "a Hosted notice can be read as a high-importance blocker", %{port: port, server: server} do
+      assert {200, %{"person_id" => person}} =
+               post(port, "/accounts", %{"account_ref" => "threshold-admin"})
+
+      path = "/persons/#{person}/notices"
+
+      notice = %{
+        "title" => "Free trial threshold reached",
+        "body" => "Review the signup threshold.",
+        "key" => "threshold",
+        "kind" => "blocker",
+        "importance" => "high"
+      }
+
+      relay = Server.relay(server)
+      assert :ok = Relay.setup_device(relay, person, "admin-reader")
+      assert {200, %{"item_id" => id, "created" => true}} = post(port, path, notice)
+      assert {200, %{"item_id" => ^id, "created" => false}} = post(port, path, notice)
+      assert {409, _} = post(port, path, %{notice | "importance" => "normal"})
+
+      assert {:ok, %{"item" => %{"message" => message}}} =
+               ClientAPI.Reads.item(relay, "admin-reader", id)
+
+      assert %{"message_type" => "fyi", "message_kind" => "blocker", "urgency" => "high"} = message
     end
 
     test "Hosted algorithm requests cannot override Server settings", %{server: server} do
