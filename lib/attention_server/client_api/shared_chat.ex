@@ -8,7 +8,9 @@ defmodule AttentionServer.ClientAPI.SharedChat do
     case SharedCapability.parse(conn) do
       {:ok, %{shared?: true} = capability} ->
         digest = Idempotency.digest(conn.method, conn.path_info, body)
-        request = {ctx.principal, ctx.params, direction, operation, body, key, digest, capability}
+        observed? = Plug.Conn.get_req_header(conn, "harklight-ack2") == ["observe"]
+        params = Map.put(ctx.params, :observed?, observed?)
+        request = {ctx.principal, params, direction, operation, body, key, digest, capability}
         result = execute(ctx.relay, request)
         case result do
           {:answer_conflict, terminal} ->
@@ -232,10 +234,10 @@ defmodule AttentionServer.ClientAPI.SharedChat do
     end
   end
 
-  defp transition(engine, record, _recipient, %{answer_id: id}, body, %{operation: :shared_answer_receipt} = chat) do
+  defp transition(engine, record, _recipient, %{answer_id: id} = params, body, %{operation: :shared_answer_receipt} = chat) do
     with {:ok, handoff} <- handoff(body),
          %{shared_id: shared_id} = answer when shared_id == record.id <- engine.shared_answers[id],
-         {:ok, next, outcome} <- SharedAnswers.receipt(engine, answer, handoff) do
+         {:ok, next, outcome} <- SharedAnswers.receipt(engine, received(answer, handoff, params), handoff) do
       {:ok, next, Map.merge(chat, %{answer_id: id, outcome: outcome})}
     else
       result when is_nil(result) or is_map(result) -> {:error, :not_found}
@@ -255,10 +257,10 @@ defmodule AttentionServer.ClientAPI.SharedChat do
       do: {:ok, next, chat}
   end
 
-  defp transition(engine, record, _recipient, %{entry_id: id}, body, %{operation: :chat_receipt} = chat) do
+  defp transition(engine, record, _recipient, %{entry_id: id} = params, body, %{operation: :chat_receipt} = chat) do
     with {:ok, handoff} <- handoff(body),
          %{shared_id: shared_id} = entry when shared_id == record.id <- engine.shared_entries[id],
-         {:ok, next, outcome} <- SharedMessages.receipt(engine, entry, handoff) do
+         {:ok, next, outcome} <- SharedMessages.receipt(engine, received(entry, handoff, params), handoff) do
       {:ok, next, Map.merge(chat, %{entry_id: id, outcome: outcome})}
     else
       result when is_nil(result) or is_map(result) -> {:error, :not_found}
@@ -268,6 +270,13 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
   defp transition(_engine, _record, _recipient, _params, _body, _chat),
     do: {:error, :invalid_field, "body"}
+
+  # An observer never marks a page as served. A positive receipt can record
+  # both stages for this exact turn in the same commit.
+  defp received(turn, %{"outcome" => "handed"}, %{observed?: true}),
+    do: Map.put(turn, :served, true)
+
+  defp received(turn, _handoff, _params), do: turn
 
   defp handoff(%{"outcome" => outcome} = body) when outcome in ["handed", "not_handed"] do
     reason = body["reason"]

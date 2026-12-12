@@ -11,6 +11,8 @@ defmodule AttentionServer.AgentAPI.FeedActivity do
   # A reader that declares its owners listens for its owned conversations
   # whichever connection it reads through; one that owns nothing listens for
   # none. An undeclared reader listens for its own connection.
+  def observe(%{params: %{ack2: :observe}}, _action), do: :ok
+
   def observe(%{params: %{owners: %Owners{owner: []}}}, _action), do: :ok
 
   def observe(

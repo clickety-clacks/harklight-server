@@ -2,5 +2,5 @@
 # change in agent-facing Server behavior. The e2e guidance check
 # (e2e/guidance-check) counts a change to this date as a guidance change. Bump
 # it when you have checked the guidance.
-# Web sign-in agent setup guidance checked on the date below.
+# Web sign-in and Agent connection observation guidance checked on the date below.
 2026-12-12
