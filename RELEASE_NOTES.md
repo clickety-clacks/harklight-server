@@ -1,3 +1,49 @@
+# Harklight Server v0.2.56
+
+- Progress can be marked blocked. A Progress revision can carry a short reason
+  it is blocked; the Server advertises `features.progress_blocked`, keeps the
+  reason on the revision and delivers it through the existing item and Agent
+  feeds. A later revision that omits the reason resumes ordinary Progress.
+  Next-update deadlines keep their existing behavior. Existing clients may
+  ignore the optional reason.
+- Progress can carry planned steps. An agent can add an ordered list of step
+  labels and a current step with the optional `progress_plan` object on
+  `POST /v2/agent/messages` and `PUT /v2/agent/messages/{item_id}`. The list
+  and the current step are stored and edited independently, and an edit that
+  sends only `progress_plan` keeps the rest of the Progress (percent, stage,
+  notes, blocked reason). Deadlines and reminders are kept when only the plan
+  changes. Read the plan at `message.progress.plan`; older revisions keep their
+  previous shape.
+- Answered requests record how the answer was given. `terminal.answer_input`
+  is `"selection"` when the person picked a choice and `"written"` when they
+  typed text, even if the text matches a choice's value. It is absent when the
+  way is unknown, including answers recorded by older Servers. It appears in
+  every API version.
+- Agent setup guidance no longer asks people to type `--label` by hand. The
+  Agent suggests a name for the connection from the app and computer. This
+  changes the dashboard invitation text, the shipped skills and SELF_HOST.md.
+- The self-hosted dashboard and sign-in pages use Harklight's new palette
+  (paper and plum in light, dusk in dark). Message-type and error colors,
+  fonts, layout and wording are unchanged. The package bundles Web 0.2.34,
+  which carries the same palette.
+- The Agent and Hosted MCP guidance describe how to retry a Progress write
+  when its outcome is uncertain.
+- The Hosted Agent guide connects an agent with browser setup: the agent runs
+  `harklight-agent setup --hosted https://app.harklight.net`, a page opens
+  where the person signs in and approves, and there is no invitation to
+  create or link to paste. It needs Harklight Agent 0.2.26 or later; 0.2.28
+  and later suggest the connection name.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.34. Isolated blocked Progress feature checks paired Server
+source `88e010d2`, stamped 0.2.55, with a Web 0.2.31 candidate and an Agent
+0.2.26 candidate. Exact v0.2.56 package and App compatibility remain to be
+verified. A shared FORMAT32 number alone does not establish downgrade
+compatibility.
+
 # Harklight Server v0.2.55
 
 - PostgreSQL setup preserves failed attempts and verifies ownership on resume
