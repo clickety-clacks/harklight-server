@@ -1,0 +1,21 @@
+{
+  "name": "Harklight",
+  "short_name": "Harklight",
+  "start_url": "/inbox",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#341E37",
+  "theme_color": "#341E37",
+  "icons": [
+    {
+      "src": "/app/assets/harklight-192-84ac7ffd.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/app/assets/harklight-512-c51f5cfb.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

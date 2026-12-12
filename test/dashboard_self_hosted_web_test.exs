@@ -4,12 +4,12 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   alias AttentionServer.{DashboardReadHTTP, JSON}
 
   @origin "https://server.example.test:9443"
-  @web_commit "241736d729b8c2aff5f6121c6a4f37ff0d0e051f"
-  @web_archive "harklight-web-241736d729b8c2aff5f6121c6a4f37ff0d0e051f.tar.gz"
-  @web_archive_sha256 "96a7494420a79647481bc05a549f28958d594242a171343491a3a14c4fe2d1df"
+  @web_commit "5f240c8540a28bb0121702a9f7927a17d949dd54"
+  @web_archive "harklight-web-5f240c8540a28bb0121702a9f7927a17d949dd54.tar.gz"
+  @web_archive_sha256 "462cdfc612565353f3662c0076c0537efca962565aecad19495d5ecd6af13feb"
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
 
-  @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; base-uri 'none'; frame-ancestors 'none'"
+  @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 
   defmodule Backend do
     def resolve_session(state, "active") do
@@ -153,7 +153,7 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store"]
 
     assert Plug.Conn.get_resp_header(response, "content-security-policy") == [
-             "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; base-uri 'none'; frame-ancestors 'none'"
+             "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
            ]
 
     assert JSON.decode_line(response.resp_body <> "\n") ==
@@ -330,6 +330,7 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
       ".woff2" -> "font/woff2"
       ".woff" -> "font/woff"
       ".map" -> "application/json"
+      ".webmanifest" -> "application/manifest+json"
       ".svg" -> "image/svg+xml"
       ".ico" -> "image/vnd.microsoft.icon"
       ".png" -> "image/png"
