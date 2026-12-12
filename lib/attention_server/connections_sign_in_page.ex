@@ -36,14 +36,16 @@ defmodule AttentionServer.ConnectionsSignInPage do
         @font-face { font-family: Fraunces; src: url("#{@font_uri}") format("woff2"); font-display: swap; }
         :root {
           color-scheme: light dark;
-          --background: #e9edf5; --text: #070b14; --muted: #4f5a6e;
-          --line: #c7cdd7; --header: #fff; --card: #f7f9fc;
+          --background: #faf6e9; --text: #351f37; --muted: #354b41;
+          --line: #d9d3d0; --header: #fff; --card: #fff;
+          --accent: #763450; --on-accent: #fff; --accent-hover: #8a3f5f;
           font: 16px / 1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
         }
         @media (prefers-color-scheme: dark) {
           :root {
-            --background: #070b14; --text: #e9edf5; --muted: #9aa4b8;
-            --line: #313947; --header: #101725; --card: #101725;
+            --background: #341e37; --text: #faf6e9; --muted: #dee4d9;
+            --line: #5b405a; --header: #40243f; --card: #40243f;
+            --accent: #ffb980; --on-accent: #351f37; --accent-hover: #ffc79a;
           }
         }
         * { box-sizing: border-box; }
@@ -65,9 +67,9 @@ defmodule AttentionServer.ConnectionsSignInPage do
         :focus-visible { outline: 3px solid #528bd3; outline-offset: 2px; }
         .primary {
           width: 100%; min-height: 46px; margin-top: 10px; padding: 8px 14px;
-          border: 0; border-radius: 8px; background: #ffc857; color: #070b14; font-weight: 650;
+          border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 650;
         }
-        .primary:hover { background: #ffcf70; }
+        .primary:hover { background: var(--accent-hover); }
         .alternatives, #use-passkey { margin-top: 24px; border-top: 1px solid var(--line); }
         #use-passkey {
           width: 100%; min-height: 48px; background: transparent;
