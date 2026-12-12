@@ -81,6 +81,10 @@ iOS build number (`CFBundleVersion`). An unset or empty value disables the
 minimum. An invalid value also disables it and logs a warning at startup.
 Clients that omit the build header continue to work.
 
+Set `ATTENTION_SERVER_ACCOUNT_PAUSED_MESSAGE` in `state/server.env` and
+restart the Server to supply plain text in `account_paused` HTTP refusals and
+live feed closing events. When unset, the Server omits the message.
+
 State is external to the package; SQLite, certificates, owner identity and person
 persist across restart. Run one active server per database. Enrollment and owner
 commands use authenticated endpoints. Local operator bootstrap/recover must run
@@ -197,7 +201,10 @@ trusts local access, as for `POST /accounts` and `POST /sign-in-links`.
 (`app:harklight/notices`) to an existing person on this Server. It accepts a
 JSON object with a nonblank `title`, a string `body`, a nonblank `key`, and an
 optional absolute HTTPS `link`. When supplied, the URL appears on its own
-line after the message body. The request uses the listener's 4 KiB body limit.
+line after the message body. Optional `kind` (`blocker` or `success`) and
+`importance` (`low`, `normal`, `high` or `now`) use the same presentation
+and delivery as agent messages. Omit them for a standard FYI. The request
+uses the listener's 4 KiB body limit.
 
 A successful response is `200 {"item_id":"i1","created":true}`. Repeating the
 same key and content for the same person returns the original item ID with

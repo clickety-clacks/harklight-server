@@ -134,9 +134,17 @@ defmodule AttentionServer.ClientAPI.Errors do
           ~w(organization_ids recipients terminal reason message sender_id granted_senders min_ios_app_build)
         )
       )
+      |> with_account_paused_message(token)
 
     {status, body}
   end
+
+  @doc false
+  def with_account_paused_message(body, "account_paused") do
+    maybe_put(body, "message", Application.get_env(:attention_server, :account_paused_message))
+  end
+
+  def with_account_paused_message(body, _token), do: body
 
   @doc "Send a JSON body with `status`."
   @spec send_json(Plug.Conn.t(), pos_integer(), map()) :: Plug.Conn.t()

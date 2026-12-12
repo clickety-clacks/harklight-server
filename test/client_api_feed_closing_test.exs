@@ -113,6 +113,29 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       conn = connect(ctx.port, ctx.certs, "paused-device")
       {_conn, status, body} = batch(conn, "")
       assert {status, body["error"]} == {403, "account_paused"}
+      refute Map.has_key?(body, "message")
+    end
+
+    test "a pause message reaches both an open feed and new requests", ctx do
+      message = "Manage your account at https://example.test/settings"
+      Application.put_env(:attention_server, :account_paused_message, message)
+      on_exit(fn -> Application.delete_env(:attention_server, :account_paused_message) end)
+
+      assert {:ok, person} = Relay.hosted_account_create(ctx.relay, "acct-configured-pause")
+      device = "configured-pause"
+      TLSFixtures.make_self_signed_client!(ctx.certs, device)
+      der = TLSFixtures.certificate_der!(ctx.certs, device)
+      assert {:ok, _key} = Relay.setup_device_certificate(ctx.relay, person, der)
+
+      {conn, feed} = open(ctx, device)
+      assert {:ok, _} = Relay.hosted_delivery_state(ctx.relay, person, "STOPPED")
+
+      {conn, feed, closing} = until_closing(conn, feed)
+      assert closing == %{event: "closing", data: %{"reason" => "account_paused", "message" => message}}
+      assert {_conn, %{done: true}} = drain(conn, feed)
+
+      conn = connect(ctx.port, ctx.certs, device)
+      assert {_conn, 403, %{"error" => "account_paused", "message" => ^message}} = batch(conn, "")
     end
 
     test "a stopped relay ends the feed with closing: server_shutdown", ctx do

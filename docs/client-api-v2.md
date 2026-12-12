@@ -1144,7 +1144,10 @@ returns `503`. Existing manual setup remains available from Settings.
     "Closing": {
       "type": "object",
       "required": ["reason"],
-      "properties": { "reason": { "enum": ["revoked", "account_paused", "server_shutdown", "cursor_expired", "storage_unavailable", "internal_error"] } }
+      "properties": {
+        "reason": { "enum": ["revoked", "account_paused", "server_shutdown", "cursor_expired", "storage_unavailable", "internal_error"] },
+        "message": { "type": "string" }
+      }
     }
   }
 }
@@ -1172,7 +1175,8 @@ returns `503`. Existing manual setup remains available from Settings.
   - Before every server-initiated end, it sends `event: closing` with
     `data: Closing`. That event has **no `id:` line**, because it is not a log
     change and must not move `Last-Event-ID`. The reasons are:
-    - `revoked` and `account_paused`: stop, and re-enrol or show "paused";
+    - `revoked` and `account_paused`: stop, and re-enrol or show "paused".
+      Show the Server's optional `message` as supplied;
     - `server_shutdown` and `storage_unavailable`: reconnect with
       `Last-Event-ID` after backoff;
     - `internal_error`: show “live updates paused” with the error details
@@ -1318,7 +1322,7 @@ and `granted_senders` members; the `error` token and status are unchanged.
 | `invalid_field` | 400 | false | Malformed body, unknown member or bad value (`invalid_field`, `bad_frame`) |
 | `unauthorized` | 401 | false | Browser session missing or expired. A device revoked while its connection is open (each request re-checks enrollment; HTTP/1.1 also gets `Connection: close`). New device connections fail at TLS instead. |
 | `forbidden` | 403 | false | The principal may not do this (`forbidden`, `not_person`, `not_origin`). The sender name never causes a refusal: `reason: "sender_not_granted"` (0.2.42) is no longer produced and stays listed only for older clients. |
-| `account_paused` | 403 | false | The account is paused (`inactive_account`). Every `/v2` request except `GET /v2/me` gets it; open feeds get `closing` with `account_paused`. |
+| `account_paused` | 403 | false | The account is paused (`inactive_account`). Every `/v2` request except `GET /v2/me` gets it. Open feeds get `closing` with `account_paused`. Both include the operator's configured `message` when set. |
 | `not_found` | 404 | false | Unknown or invisible item, entry or file (`unknown_message`, `not_found`) |
 | `stale_request` | 409 | false | `request_revision` is behind the item (`stale_revision`) |
 | `already_answered` | 409 | false | Only on `/answer`: the item's `terminal` is already set (`closed`) |
