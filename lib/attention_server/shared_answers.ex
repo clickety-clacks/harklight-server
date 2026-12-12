@@ -140,8 +140,7 @@ defmodule AttentionServer.SharedAnswers do
   def answer_ids(_engine, _record), do: []
 
   defp projected_answers(engine, ids, direction) do
-    Enum.map(ids, fn {person, id} ->
-      answer = Map.fetch!(engine.shared_answers, id)
+    for {person, id} <- ids, answer = engine.shared_answers[id] do
       terminal =
         case direction do
           :sender -> sender_terminal(answer)
@@ -149,7 +148,7 @@ defmodule AttentionServer.SharedAnswers do
         end
 
       %{"person_id" => person, "terminal" => terminal}
-    end)
+    end
   end
 
   defp terminal_for_person(%{terminal: %{"state" => "retracted"} = terminal}, _answer, _person),

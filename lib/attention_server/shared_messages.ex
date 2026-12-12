@@ -377,7 +377,7 @@ defmodule AttentionServer.SharedMessages do
   defp entry_author(:sender), do: "origin"
 
   @doc "The connection a shared record was sent through."
-  def via(engine, record), do: Via.origin(engine, Map.get(record, :sender_key))
+  def via(engine, record), do: Map.get(record, "departed_via") || Via.origin(engine, Map.get(record, :sender_key))
 
   def recipient_entry_id(id, person) do
     hash = :crypto.hash(:sha256, :erlang.term_to_binary({id, person}))
@@ -435,7 +435,7 @@ defmodule AttentionServer.SharedMessages do
     case Map.get(engine.shared_messages, shared_id) do
       %{entry_high: high, revision: current} ->
         is_binary(id) and position in 1..high and revision in 1..current and
-          is_integer(at_ms) and is_binary(text) and is_map(speaker) and valid_author?(engine, author) and
+          is_integer(at_ms) and is_binary(text) and is_map(speaker) and valid_author?(engine, author, speaker) and
           Enum.all?(SharedAttachments.entry_upload_ids(entry), fn upload_id ->
             match?(%{message_id: ^shared_id, shared_entry_id: ^id}, engine.uploads[upload_id])
           end)
@@ -445,9 +445,10 @@ defmodule AttentionServer.SharedMessages do
 
   def valid_entry?(_, _, _), do: false
 
-  defp valid_author?(_engine, :sender), do: true
-  defp valid_author?(engine, {:person, person}), do: Map.has_key?(engine.persons, person)
-  defp valid_author?(_engine, _author), do: false
+  defp valid_author?(_engine, :sender, _speaker), do: true
+  defp valid_author?(_engine, {:person, person}, %{"kind" => "person", "id" => person}), do: true
+  defp valid_author?(engine, {:person, person}, _speaker), do: Map.has_key?(engine.persons, person)
+  defp valid_author?(_engine, _author, _speaker), do: false
 
   def freeze_departures(%Engine{} = engine, organization, departing) do
     Enum.reduce(engine.shared_messages, engine, fn
@@ -785,7 +786,8 @@ defmodule AttentionServer.SharedMessages do
         chat_open: chat_open,
         answer_policy: policy
       }) do
-    is_binary(id) and is_binary(organization) and Map.has_key?(engine.persons, person) and
+    is_binary(id) and is_binary(organization) and
+      (Map.has_key?(engine.persons, person) or Map.has_key?(engine.shared_messages[id], :sender_frozen_revision)) and
       is_binary(key) and AttentionServer.Message.sender_id?(sender) and
       is_map(message) and
       Enum.all?(SharedAttachments.upload_ids(engine.shared_messages[id]), &Map.has_key?(engine.uploads, &1)) and

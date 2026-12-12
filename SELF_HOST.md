@@ -215,6 +215,23 @@ FORMAT31 builds cannot open the store. Rolling back to one of those builds
 requires restoring the complete pre-upgrade backup and loses all writes made
 after that backup.
 
+`DELETE /persons/{person_id}` deletes a Hosted person using the Server person ID
+returned by `POST /accounts`. Send the request without a body. A completed
+deletion returns `200 {"status":"deleted"}`. An ID with no Hosted account,
+including a repeat after deletion, returns `200 {"status":"unknown"}`.
+`503 {"error":"storage_unavailable"}` means completion could not be confirmed
+and the caller can retry. This operation uses SQLite. PostgreSQL supports
+self-hosted mode and has no Hosted loopback listener.
+
+Deletion removes the person's devices, sign-ins, connections, private history,
+and files held only by their account. Open feeds close with `revoked`.
+Other people keep their own copies of shared messages, chat and attachments.
+Existing backups keep their contents until they expire under normal retention.
+An older Server may refuse to open a store whose shared history includes a
+deleted sender or attachment uploader. To roll back to such a Server, restore
+a complete pre-upgrade backup. That restores deleted accounts present in the
+backup and loses writes made after the backup.
+
 ### Hosted attention list prioritization
 
 For a Server running in `saas` mode, set these variables in its private

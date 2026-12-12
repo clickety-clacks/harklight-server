@@ -80,6 +80,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
          :ok <- write_progress_dismissal_receipt(db, audit),
          :ok <- write_group_receipt(store, engine, audit),
          :ok <- DerivedIndex.advance(db, generation),
+         :ok <- AttentionServer.Store.PersonDeletion.write(db, audit),
          :ok <- write_app_receipt(audit, transaction.app_store, generation) do
       {:ok, {heads, agent_heads}}
     end

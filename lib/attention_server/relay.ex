@@ -395,6 +395,9 @@ defmodule AttentionServer.Relay do
   def hosted_notice(server, person, request),
     do: GenServer.call(server, {:hosted_notice, person, request}, :infinity)
 
+  def delete_hosted_person(server, person),
+    do: GenServer.call(server, {:delete_hosted_person, person}, :infinity)
+
   def hosted_set_algorithm(server, person, algorithm),
     do: GenServer.call(server, {:hosted_set_algorithm, person, algorithm}, :infinity)
 
@@ -1745,6 +1748,45 @@ defmodule AttentionServer.Relay do
       _ -> {:reply, {:error, :not_hosted}, state}
     end
   end
+
+  defp dispatch_call({:delete_hosted_person, person}, _from, %{deployment_mode: :saas, store: %{db: db}} = state)
+       when not is_nil(db) do
+    engine = state.store.engine
+
+    if Engine.hosted_account(engine, person) do
+      keys = for {key, %{person: ^person}} <- engine.devices, do: key
+      agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
+      {next_engine, :deleted, touched} = AttentionServer.HostedPersonDeletion.prepare(engine, person)
+      files = AttentionServer.Store.PersonDeletion.files_before_commit(engine, next_engine)
+
+      audit = %{
+        person: person,
+        actor: "hosted_component",
+        action: "hosted_person_delete",
+        delete_person: %{person: person, agent_keys: Enum.uniq(keys ++ agent_keys), files: files}
+      }
+
+      next_engine =
+        if state.store.mode == :keyed, do: %{next_engine | touched_keys: touched}, else: next_engine
+
+      case commit(state.store, next_engine, audit) do
+        {:ok, store} ->
+          ChangeLog.notify_closing([{{:person, person}, :revoked}])
+          next = %{state | store: store} |> refresh_shared_upload_index()
+          next = Enum.reduce(keys ++ agent_keys, next, &remove_focus_device(&2, &1, person))
+          next = forget_person_runtime(next, person, keys ++ agent_keys)
+          {:reply, hosted_person_cleanup(next.store, person, :deleted), next}
+
+        {:error, _, _} ->
+          {:reply, {:error, :storage_unavailable}, state}
+      end
+    else
+      {:reply, hosted_person_cleanup(state.store, person, :unknown), state}
+    end
+  end
+
+  defp dispatch_call({:delete_hosted_person, _person}, _from, state),
+    do: {:reply, {:error, :unsupported}, state}
 
   defp dispatch_call({:hosted_notice, person, request}, _from, %{deployment_mode: :saas} = state) do
     case Engine.hosted_notice(state.store.engine, person, request, state.clock.()) do
@@ -4719,6 +4761,34 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  defp hosted_person_cleanup(store, person, status) do
+    with :ok <- AttentionServer.Store.PersonDeletion.cleanup(store, person), do: {:ok, status}
+  end
+
+  defp forget_person_runtime(state, person, keys) do
+    active_uploads =
+      Map.new(state.active_uploads, fn {lease, upload} ->
+        if elem(upload.group, 0) == person,
+          do: {lease, %{upload | canceled: true}},
+          else: {lease, upload}
+      end)
+
+    scopes = MapSet.new(keys, &AttentionServer.ClientAPI.Idempotency.agent_scope(person, &1))
+    receipts = Map.reject(state.agent_show_receipts, fn {{scope, _}, _} -> MapSet.member?(scopes, scope) end)
+    phone_links = Map.reject(state.hosted_phone_links, fn {_, grant} -> grant[:person] == person end)
+    store = %{state.store | change_log_touched: MapSet.delete(state.store.change_log_touched, person)}
+
+    state =
+      %{state | store: store, active_uploads: active_uploads, agent_show_receipts: receipts, hosted_phone_links: phone_links}
+      |> invalidate_priority_work(person)
+      |> clear_priority_cache(person)
+
+    Enum.reduce(~w(client_rank_cache priority_views priority_recorded_scores priority_generations
+                   priority_cache_epochs priority_sequences priority_jobs)a, state, fn field, current ->
+      Map.update!(current, field, &Map.delete(&1, person))
+    end)
+  end
+
   defp remove_device(state, person, device, actor, action) do
     case Engine.revoke_device(state.store.engine, device) do
       {:ok, next_engine} ->
@@ -6036,6 +6106,8 @@ defmodule AttentionServer.Relay do
   end
 
   defp add_upload_to_index(index, upload), do: add_upload_to_index(index, upload, nil)
+
+  defp add_upload_to_index(index, %{person: nil}, _engine), do: index
 
   defp add_upload_to_index(index, upload, engine) do
     id = upload.id

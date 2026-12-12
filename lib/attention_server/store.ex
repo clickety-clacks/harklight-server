@@ -1271,7 +1271,7 @@ defmodule AttentionServer.Store do
     items = for {:row, :messages, key} <- touched, do: key
 
     with :ok <- KeyedValidation.untouched_change(old, next, touched),
-         :ok <- keyed_validation(store, next, touched),
+         :ok <- keyed_validation(store, next, touched, audit),
          :ok <- KeyedValidation.sequences(old, next, touched),
          {:ok, upload_links, _related} <-
            KeyedValidation.upload_changes(store.upload_links, old, next, touched),
@@ -1353,7 +1353,13 @@ defmodule AttentionServer.Store do
   # validator: :incremental (production) uses the per-address verdict,
   # :full runs the whole-state check, and :both runs both and raises when
   # they disagree. See docs/feature-flags.md.
-  defp keyed_validation(store, next, touched) do
+  # Deletion can remove complete feeds, including their previously immutable
+  # positions. Validate all remaining records together for this transition.
+  defp keyed_validation(_store, next, _touched, %{delete_person: _}) do
+    if valid_state?(next), do: :ok, else: :invalid_state
+  end
+
+  defp keyed_validation(store, next, touched, _audit) do
     case Application.get_env(:attention_server, :keyed_validation, :full) do
       :incremental ->
         if incremental_verdict(store, next, touched) == :ok, do: :ok, else: :invalid_state
@@ -2478,6 +2484,7 @@ defmodule AttentionServer.Store do
          :ok <- AttentionServer.BrowserPush.Intents.write(db, Map.get(store, :browser_push, [])),
          :ok <- record_committed_migration(db, audit),
          :ok <- KeyedTransaction.write_auth_changes(db, audit),
+         :ok <- AttentionServer.Store.PersonDeletion.write(db, audit),
          :ok <- Sqlite3.execute(db, "COMMIT") do
       {:ok, heads, agent_heads}
     end
@@ -3056,8 +3063,7 @@ defmodule AttentionServer.Store do
 
   defp valid_upload?(engine, id, upload) do
     AttentionServer.Message.uuid_v4?(id) and upload.id == id and
-      Map.has_key?(engine.persons, upload.person) and
-      owns_or_browser?(engine, upload.person, upload.uploader) and
+      valid_upload_owner?(engine, id, upload) and
       AttentionServer.Message.uuid?(upload.op_id) and
       AttentionServer.Message.sender_id?(upload.sender_id) and
       is_binary(upload.message_id) and upload.message_id != "" and
@@ -3071,6 +3077,19 @@ defmodule AttentionServer.Store do
       Regex.match?(~r/\A[0-9a-f]{64}\z/, upload.sha256)
   end
 
+  defp valid_upload_owner?(engine, id, %{person: nil, uploader: nil, message_id: message} = upload) do
+    alias AttentionServer.ClientAPI.SharedAttachments
+
+    case Map.get(upload, :shared_entry_id) do
+      nil -> id in SharedAttachments.upload_ids(engine.shared_messages[message])
+      entry -> id in SharedAttachments.entry_upload_ids(engine.shared_entries[entry])
+    end
+  end
+
+  defp valid_upload_owner?(engine, _id, upload) do
+    Map.has_key?(engine.persons, upload.person) and
+      owns_or_browser?(engine, upload.person, upload.uploader)
+  end
   defp valid_upload_references?(engine) do
     Enum.all?(engine.origin_feeds, fn {{person, _origin}, feed} ->
       Enum.all?(feed.entries, fn {_seq, entry} -> valid_entry_uploads?(engine, person, entry) end)
