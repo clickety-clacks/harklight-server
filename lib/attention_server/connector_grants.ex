@@ -5,7 +5,7 @@ defmodule AttentionServer.ConnectorGrants do
   alias AttentionServer.ClientAPI.Resources
 
   @origin_prefix "hosted-connector:"
-  @message_fields ~w(title created_at body alarm message_type answer_ui callback open progress
+  @message_fields ~w(mementos title created_at body alarm message_type answer_ui callback open progress
                      urgency kind thread default expires_at display_name)
   @default_limit 50
   @max_limit 100

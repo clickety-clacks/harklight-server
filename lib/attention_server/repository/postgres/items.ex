@@ -47,7 +47,7 @@ defmodule AttentionServer.Repository.Postgres.Items do
              {:ok, message} when is_map(message) and not is_struct(message) <- Attributes.decode(body),
              {:ok, files} <- file_metadata("ordinary_revision_files", person, item, revision) do
           {:ok, %{"rev" => head, "revision" => %{
-            "request_revision" => revision, "message" => message, "files" => files
+            "request_revision" => revision, "message" => AttentionServer.Message.for_person(message), "files" => files
           }}}
         else
           {:error, :not_found} = error -> error

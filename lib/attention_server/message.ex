@@ -31,6 +31,8 @@ defmodule AttentionServer.Message do
 
   @hosted_notice_sender "app:harklight/notices"
 
+  def for_person(message), do: Map.delete(message, "mementos")
+
   def hosted_notice_sender, do: @hosted_notice_sender
   def seen_descriptor, do: @seen_descriptor
 
@@ -73,6 +75,7 @@ defmodule AttentionServer.Message do
 
     optional = [
       {"body", &(is_binary(&1) or AttentionServer.LargeData.ref?(&1))},
+      {"mementos", &(is_list(&1) and Enum.all?(&1, fn value -> is_binary(value) end))},
       {"answer_ui", &plain_object?/1},
       {"callback", &plain_object?/1},
       {"open", &valid_open?/1}

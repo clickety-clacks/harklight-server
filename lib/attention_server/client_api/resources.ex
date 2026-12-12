@@ -195,7 +195,7 @@ defmodule AttentionServer.ClientAPI.Resources do
           _ -> MapSet.new()
         end
 
-      {:ok, %{person: person, key: key, kind: kind, senders: senders}}
+      {:ok, %{person: person, key: key, kind: kind, senders: senders, agent?: Engine.agent_connection?(engine, person, key)}}
     end
   end
 
@@ -1549,6 +1549,7 @@ defmodule AttentionServer.ClientAPI.Resources do
   def render(:item, %{@viewer => %{"origin" => origin}} = item, %{key: key} = principal) do
     Projection.run(Projection.change_key(item), fn ->
       item = Map.delete(item, @viewer)
+      item = if Map.get(principal, :agent?, false), do: item, else: Map.update!(item, "message", &Message.for_person/1)
 
       if key == origin do
         item
@@ -1575,7 +1576,11 @@ defmodule AttentionServer.ClientAPI.Resources do
     end)
   end
 
-  def render(:entry, entry, _principal), do: Map.delete(entry, @sources)
+  def render(:entry, entry, principal) do
+    entry = Map.delete(entry, @sources)
+    if is_map(entry["message"]) and not Map.get(principal, :agent?, false),
+      do: Map.update!(entry, "message", &Message.for_person/1), else: entry
+  end
 
   def render(kind, payload, _principal) when kind in [:counts, :item_removed],
     do: payload

@@ -629,7 +629,7 @@ defmodule AttentionServer.SharedMessages do
       "rev" => rev,
       "sender" => record.sender_id,
       "request_revision" => record.revision,
-      "message" => Message.normalize_kind(record.message),
+      "message" => Message.for_person(Message.normalize_kind(record.message)),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "acknowledged" => recipient.seen_revision == record.revision,
       "chat" =>
@@ -707,7 +707,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def revision(record) do
-    %{"request_revision" => record.revision, "message" => Message.normalize_kind(record.message),
+    %{"request_revision" => record.revision, "message" => Message.for_person(Message.normalize_kind(record.message)),
       "files" => SharedAttachments.wire(Map.get(record, :files, []))}
   end
 

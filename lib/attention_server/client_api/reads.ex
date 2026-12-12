@@ -120,7 +120,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   def get_search(conn, %Context{principal: %{kind: kind} = principal} = ctx)
       when kind in [:agent, :device] do
     conn = fetch_query_params(conn)
-    params = query(conn, ~w(q sender message_id state session limit page))
+    params = query(conn, ~w(q sender message_id state session memento limit page))
     conn
     |> Plug.Conn.put_resp_header("harklight-account-search", "1")
     |> respond(search(ctx.relay, principal, params))
@@ -769,7 +769,7 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, n} <- revision_number(n),
          {:ok, revision} <- Resources.revision(engine, item_key, n),
          {:ok, position} <- head(state, principal.person) do
-      {:ok, %{"rev" => position, "revision" => revision}}
+      {:ok, %{"rev" => position, "revision" => if(Map.get(principal, :agent?, false), do: revision, else: Map.update!(revision, "message", &AttentionServer.Message.for_person/1))}}
     end
   end
 
@@ -947,6 +947,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       "features" =>
         @client_features
         |> Map.new(&{&1, Map.get(flags, &1) == true})
+        |> Map.put("mementos", true)
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)
         |> Map.put("choice_notes", true)

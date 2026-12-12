@@ -1363,6 +1363,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp revision_content(record, body) do
     with {:ok, message} <- content(body),
+         message = Map.put_new(message, "mementos", Map.get(record.message, "mementos", [])),
          do: ProgressPlan.apply(message, record.message, body)
   end
 

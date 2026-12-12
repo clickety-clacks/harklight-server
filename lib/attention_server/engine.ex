@@ -5078,6 +5078,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp effective_revised_message(stored, revised) do
+    revised = Map.put_new(revised, "mementos", Map.get(stored, "mementos", []))
     revised =
       if Message.alarm?(stored), do: Map.put_new(revised, "alarm", true), else: revised
 
@@ -6105,7 +6106,7 @@ defmodule AttentionServer.Engine do
           files = Map.get(record, :files_by_revision, %{}) |> Map.get(1, [])
 
           base
-          |> Map.merge(%{"as" => mode, "message" => original_message})
+          |> Map.merge(%{"as" => mode, "message" => Message.for_person(original_message)})
           |> ConversationFiles.put_entry(files)
           |> project_delivery_retraction(record)
         end
@@ -6157,6 +6158,7 @@ defmodule AttentionServer.Engine do
             event.payload,
             ~w(sender_id message_id feed_seq r25_served stream_served delivery_baseline_attempt listener_received)
           )
+          |> then(fn payload -> if is_map(payload["message"]), do: Map.update!(payload, "message", &Message.for_person/1), else: payload end)
         )
       end
     end
