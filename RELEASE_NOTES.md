@@ -28,6 +28,11 @@
   which carries the same palette.
 - The Agent and Hosted MCP guidance describe how to retry a Progress write
   when its outcome is uncertain.
+- The Hosted Agent guide connects an agent with browser setup: the agent runs
+  `harklight-agent setup --hosted https://app.harklight.net`, a page opens
+  where the person signs in and approves, and there is no invitation to
+  create or link to paste. It needs Harklight Agent 0.2.26 or later; 0.2.28
+  and later suggest the connection name.
 
 These notes describe packaged source changes, not deployment or field activation.
 
