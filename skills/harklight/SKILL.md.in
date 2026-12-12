@@ -65,14 +65,14 @@ When the Harklight conversation is done, run
 Run `harklight-agent --account codex service status` to check the service and
 Server support after setup or when automatic delivery fails. If the Agent
 does not recognize `service`, use an Agent release that includes it. Report
-any setup or send error that says automatic replies are unavailable. If the
+the setup or send output as printed if it says automatic replies are unavailable. If the
 service is unavailable, use
 `harklight-agent --account codex read --session <session>` when work resumes.
 If the Server does not support automatic replies, ask the person to upgrade
 it. Request sandbox approval if Codex requires it during setup or a send.
 
-On macOS, the service starts at sign-in after a restart and picks up waiting
-replies. On Linux, a systemd user service starts at boot and stays running
+On macOS, [launchd starts the service at sign-in](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+after a restart and the service picks up waiting replies. On Linux, the user service starts at boot and stays running
 after logout when lingering is enabled. Otherwise it starts with the user
 session.
 
