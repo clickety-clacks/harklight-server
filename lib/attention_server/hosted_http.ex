@@ -7,7 +7,8 @@ defmodule AttentionServer.HostedHTTP do
   no credential of its own. The hosted component can create accounts, issue
   sign-in links, configure account state, and deliver an FYI to a local
   person. The test reset is scoped to the designated test account.
-  S1 session grants use this same interface. A connector grant's agent
+  S1 session grants use this same interface, and so does the list and
+  removal behind Hosted's Connections page (docs/hosted-connections.md). A connector grant's agent
   connection reaches the `/v2` agent API here with the
   `Harklight-Connector-Grant` header; the device listener ignores that header.
   """

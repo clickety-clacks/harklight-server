@@ -72,6 +72,15 @@ defmodule AttentionServer.HostedRequests do
       {"GET", _, ["persons", person, "agent-connected"]} ->
         agent_connected(conn, opts.relay, person)
 
+      {"GET", _, ["persons", person, "connections"]} ->
+        connections(conn, opts.relay, person)
+
+      {"DELETE", _, ["persons", person, "connections", id]} ->
+        remove_connection(conn, opts.relay, person, id)
+
+      {"PUT", _, ["persons", person, "connections", id, "name"]} ->
+        with_request(conn, &rename_connection(&1, &2, opts.relay, person, id))
+
       {"POST", _, ["persons", person, "notices"]} ->
         with_request(conn, &create_notice(&1, &2, opts.relay, person))
 
@@ -130,6 +139,34 @@ defmodule AttentionServer.HostedRequests do
       {:error, :storage_unavailable} -> json(conn, 503, %{"error" => "storage_unavailable"})
     end
   end
+
+  defp connections(conn, relay, person) do
+    case Relay.hosted_connections(relay, person) do
+      {:ok, list} -> json(conn, 200, list)
+      {:error, :unknown_person} -> json(conn, 404, %{"error" => "unknown_person"})
+      {:error, _} -> json(conn, 503, %{"error" => "storage_unavailable"})
+    end
+  end
+
+  defp remove_connection(conn, relay, person, id) do
+    case Relay.hosted_connection_remove(relay, person, id) do
+      :ok -> send_resp(conn, 204, "")
+      {:error, :not_found} -> json(conn, 404, %{"error" => "not_found"})
+      {:error, _} -> json(conn, 503, %{"error" => "storage_unavailable"})
+    end
+  end
+
+  defp rename_connection(conn, %{"name" => name}, relay, person, id) do
+    case Relay.hosted_connection_rename(relay, person, id, name) do
+      {:ok, stored} -> json(conn, 200, %{"id" => id, "name" => stored})
+      {:error, :invalid_name} -> json(conn, 400, %{"error" => "invalid_name"})
+      {:error, :not_found} -> json(conn, 404, %{"error" => "not_found"})
+      {:error, _} -> json(conn, 503, %{"error" => "storage_unavailable"})
+    end
+  end
+
+  defp rename_connection(conn, _request, _relay, _person, _id),
+    do: json(conn, 400, %{"error" => "invalid_name"})
 
   defp create_notice(conn, request, relay, person) do
     case Relay.hosted_notice(relay, person, request) do

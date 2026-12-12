@@ -35,6 +35,7 @@ defmodule AttentionServer.Relay do
     DeviceMigration,
     DeviceProof,
     Engine,
+    HostedConnections,
     Message,
     NativeSignIn,
     JevClient,
@@ -342,6 +343,18 @@ defmodule AttentionServer.Relay do
 
   def hosted_agent_connected(server, person),
     do: GenServer.call(server, {:hosted_agent_connected, person})
+
+  @doc "Hosted: the person's devices, agent connections and waiting requests."
+  def hosted_connections(server, person),
+    do: GenServer.call(server, {:hosted_connections, person}, :infinity)
+
+  @doc "Hosted: Connections' \"Remove device permanently\", or sign-out for a browser."
+  def hosted_connection_remove(server, person, id),
+    do: GenServer.call(server, {:hosted_connection_remove, person, id}, :infinity)
+
+  @doc "Hosted: Connections' Rename for one of the person's devices or agent connections."
+  def hosted_connection_rename(server, person, id, name),
+    do: GenServer.call(server, {:hosted_connection_rename, person, id, name}, :infinity)
 
   def hosted_account_create(server, account_ref),
     do: GenServer.call(server, {:hosted_account_create, account_ref}, :infinity)
@@ -1628,6 +1641,50 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_call({:hosted_agent_connected, person}, _from, state),
     do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
+
+  defp dispatch_call({:hosted_connections, person}, _from, state) do
+    engine = state.store.engine
+
+    if is_map(Engine.hosted_account(engine, person)),
+      do: {:reply, {:ok, HostedConnections.list(engine, state.store.db, person)}, state},
+      else: {:reply, {:error, :unknown_person}, state}
+  end
+
+  # The same removal as the dashboard's, without the owner key the hosted
+  # component does not hold. A browser is signed out as Sign out does.
+  defp dispatch_call({:hosted_connection_remove, person, id}, from, state) do
+    case HostedConnections.lookup(state.store.engine, state.store.db, person, id) do
+      {:device, key} -> remove_device(state, person, key, "hosted_component", "hosted_connection_remove")
+      {:browser, session} -> dispatch_call({:end_browser_session, session}, from, state)
+      :not_found -> {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  # The same rename as the dashboard's, for a device or agent connection.
+  defp dispatch_call({:hosted_connection_rename, person, id, name}, _from, state) do
+    engine = state.store.engine
+
+    with {:device, key} <- HostedConnections.lookup(engine, state.store.db, person, id),
+         {:ok, name} <- DashboardConnections.normalize_name(name) |> invalid_connection_name(),
+         {:ok, next} <- DashboardConnections.rename(engine, person, key, name) do
+      if next == engine do
+        {:reply, {:ok, name}, state}
+      else
+        case commit(state.store, next, %{
+               person: person,
+               actor: "hosted_component",
+               action: "hosted_connection_rename"
+             }) do
+          {:ok, store} -> {:reply, {:ok, name}, %{state | store: store}}
+          _ -> {:reply, {:error, :storage_unavailable}, state}
+        end
+      end
+    else
+      :not_found -> {:reply, {:error, :not_found}, state}
+      {:browser, _} -> {:reply, {:error, :not_found}, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
 
   defp dispatch_call({:hosted_account_create, account_ref}, _from, state) do
     engine = state.store.engine
