@@ -2476,7 +2476,10 @@ updates without committing delivery marks or snapshotting an ACK2 expectation.
 Use a separate checkpoint for this reader. The service uses observation so a
 reply with no registered destination stays pending for its owner. Send the
 same capability on every baseline page. Older Servers refuse the value
-before serving any change.
+before serving any change. Observation does not advertise that a conversation
+is listening. After a positive handoff for a shared Chat or answer, send
+`Harklight-Ack2: observe` with that turn's `outcome: handed` receipt. This
+records delivery and handoff for that turn in one commit.
 
 An Agent may send `Harklight-Ack2: true` or `Harklight-Ack2: false` on the
 delivery baseline and JSON or SSE change feed. It applies to this
