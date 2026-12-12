@@ -126,7 +126,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
 
     assert_receive {:provider, "/push/opaque-endpoint", headers, body}, 5_000
     headers = Map.new(headers)
-    assert headers["ttl"] == "0"
+    assert headers["ttl"] == "86400"
     assert headers["content-encoding"] == "aes128gcm"
 
     ["vapid t=" <> jwt, "k=" <> key] = String.split(headers["authorization"], ", ")

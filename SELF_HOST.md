@@ -694,8 +694,9 @@ The last command prints the public key. Delete `vapid.pem` once both values
 are stored. Changing the key pair later invalidates existing browser
 subscriptions; users turn notifications on again.
 
-Each notification is sent with a time-to-live of zero, so a provider that
-cannot deliver it immediately drops it. The item stays in the Inbox.
+Each notification is sent with a time-to-live of 24 hours, so a provider
+holds it for a browser or Mac that is asleep or closed and delivers it when
+that device comes back within that time. The item stays in the Inbox either way.
 
 ## Read and answer a stored message
 

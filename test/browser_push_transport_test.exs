@@ -43,12 +43,12 @@ defmodule AttentionServer.BrowserPushTransportTest do
   defp unb64(v), do: Base.url_decode64!(v, padding: false)
   defp hmac(key, value), do: :crypto.mac(:hmac, :sha256, key, value)
 
-  test "pinned primitive output decrypts and authenticates with explicit disposable TTL", c do
+  test "pinned primitive output decrypts and authenticates with a 24-hour TTL", c do
     payload = %{"intent_id" => "opaque-intent"}
 
     request = Transport.prepare(c.subscription, payload)
     assert request.url == c.subscription["endpoint"]
-    assert {"ttl", "0"} in request.headers
+    assert {"ttl", "86400"} in request.headers
     assert {"content-encoding", "aes128gcm"} in request.headers
     assert {"content-type", "application/octet-stream"} in request.headers
 

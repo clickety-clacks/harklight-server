@@ -60,7 +60,7 @@ defmodule AttentionServer.BrowserPush.Transport do
       headers: [
         {"content-encoding", "aes128gcm"},
         {"content-type", "application/octet-stream"},
-        {"ttl", "0"},
+        {"ttl", "86400"},
         {"authorization", WebPush.Vapid.authorization_header(endpoint)}
       ],
       body:
