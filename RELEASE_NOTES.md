@@ -34,6 +34,10 @@
 - Hosted has a new internal API to list, remove and rename a person's
   connections. The Server now records the day an agent connection was last
   active; version checks ignore it. Self-hosted pages are unchanged.
+- An Agent integration can watch its connection's feed or delivery baseline
+  with `Harklight-Ack2: observe`. This does not mark replies delivered or show
+  conversations as listening; after handing off a shared Chat or answer, it can
+  record handoff for that turn. Older Servers refuse the value.
 - The package bundles Web 0.2.37, which gives web sign-in steps on its Connect
   an agent page.
 
