@@ -22,6 +22,11 @@
   sets `ATTENTION_SERVER_FIRST_AGENT_SOCKET` to the absolute path of the Hosted
   service's local socket; otherwise, and on self-hosted Servers, the route
   returns `404`.
+- On Hosted, the **Connect an agent** section of Connections describes browser
+  connect: paste the agent instructions from the Setup page, then approve the
+  connection in the browser. Tightbeam has its own labeled invitation path.
+  The Setup page's Agent Install steps say the same. Self-hosted wording is
+  unchanged.
 - The package bundles Web 0.2.36. It shows an unseen dot in the new palette
   and leaves no Seen mark on a message once it is seen.
 
