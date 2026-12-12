@@ -1,3 +1,21 @@
+# Harklight Server v0.2.59
+
+- Message types have distinct background tints again, in both dark and light
+  mode, on the self-hosted dashboard and in the bundled web client. Dark mode
+  uses deep off-black tints of each type color and light mode uses pale
+  off-white tints. Requests get their own tint. Text colors, edges, priority
+  highlights and behavior are unchanged.
+- The package bundles Web 0.2.38, which carries the same tints in the web
+  client.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.38. Harklight Agent 0.2.31 is the current Agent release. Exact
+v0.2.59 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.58
 
 - Agents on a self-hosted or local Server now connect through web sign-in, as on
