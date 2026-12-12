@@ -148,7 +148,10 @@ defmodule AttentionServer.ConnectionsSignInPage do
         input.value = "";
         submit.disabled = true;
         status.textContent = "Checking your one-use link…";
-        await redeem(token, "/connections");
+        // On a browser Agent Connect page, return to that request after sign-in.
+        await redeem(token, /^\/account\/agents\/connect\/[A-Za-z0-9_-]{1,64}$/.test(location.pathname)
+          ? location.pathname
+          : "/connections");
         submit.disabled = false;
       });
     } else {

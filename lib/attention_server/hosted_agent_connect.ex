@@ -1,7 +1,8 @@
 defmodule AttentionServer.HostedAgentConnect do
   @moduledoc """
-  Hosted browser approval for a pending agent certificate. A browser reference
-  selects an attempt for the Hosted component. Only the initiating agent's
+  Browser approval for a pending agent certificate. A browser reference selects
+  an attempt for the approval page: the Hosted component on Hosted, the
+  Server's own dashboard on a self-hosted Server. Only the initiating agent's
   secret can read or cancel it on the public transport.
   """
 
@@ -13,12 +14,14 @@ defmodule AttentionServer.HostedAgentConnect do
   # Match the enrollment listener's JSON request size.
   @max_body 32 * 1024
 
-  def public_request(conn, relay, operation) do
+  # `origin` is the browser origin a self-hosted approval URL is built from;
+  # Hosted uses its configured public origin and passes nil.
+  def public_request(conn, relay, operation, origin \\ nil) do
     conn = put_resp_header(conn, "cache-control", "no-store")
 
     case public_body(conn) do
       {:ok, request, conn} ->
-        case Relay.hosted_agent_connect(relay, operation, request) do
+        case Relay.hosted_agent_connect(relay, operation, request, origin) do
           {:ok, response} -> Errors.send_json(conn, 200, response)
           {:error, error} -> Errors.send_error(conn, to_string(error))
         end
@@ -96,7 +99,7 @@ defmodule AttentionServer.HostedAgentConnect do
 
   def execute(
         engine,
-        _origin,
+        configuration,
         operation,
         %{"browser_attempt_ref" => ref, "person_id" => person} = request,
         now
@@ -104,8 +107,7 @@ defmodule AttentionServer.HostedAgentConnect do
       when operation in [:inspect, :approve, :decline] and map_size(request) == 2 and
              is_binary(ref) and is_binary(person) do
     with {code, %{} = item} <- find_attempt(engine, "browser_ref", ref) || {:error, :not_found},
-         owner when is_binary(owner) <-
-           Engine.hosted_owner_key(engine, person) || {:error, :unauthorized},
+         owner when is_binary(owner) <- owner_key(engine, configuration, person),
          {:ok, _revision} <- Engine.owner_revision(engine, person, owner),
          :ok <- eligible(engine, person, item) do
       browser_result(engine, operation, code, item, person, owner, now)
@@ -113,6 +115,13 @@ defmodule AttentionServer.HostedAgentConnect do
   end
 
   def execute(_engine, _origin, _operation, _request, _now), do: {:error, :invalid_field}
+
+  # A self-hosted dashboard session carries its signed-in owner key; Hosted
+  # derives it from the selected account.
+  defp owner_key(_engine, %{owner_key: key}, _person) when is_binary(key), do: key
+
+  defp owner_key(engine, _configuration, person),
+    do: Engine.hosted_owner_key(engine, person) || {:error, :unauthorized}
 
   @doc false
   def valid_metadata?(nil), do: true

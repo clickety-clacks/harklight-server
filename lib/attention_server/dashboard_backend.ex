@@ -164,6 +164,14 @@ defmodule AttentionServer.DashboardBackend do
   def resolve_invitation(%__MODULE__{relay: relay}, token),
     do: Relay.invitation_resolve(relay, token)
 
+  def agent_connect(
+        %__MODULE__{relay: relay},
+        {%{person_id: person, owner_key: key}, operation, ref}
+      ),
+      do: Relay.owner_agent_connect(relay, operation, ref, person, key)
+
+  def agent_connect(_backend, _request), do: {:error, :unauthorized}
+
   def review_pending(%__MODULE__{relay: relay}, {%{person_id: person, owner_key: key}, code}),
     do: Relay.owner_pending_lookup(relay, person, key, code)
 
