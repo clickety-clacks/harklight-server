@@ -305,6 +305,10 @@ Feed output is not proof that a harness received an entry. Real same-session
 background-completion delivery must be established by the integration. Do not
 claim it from a running process, pending background task or printed line.
 
+A connection feed opened with `Harklight-Ack2: observe` leaves replies
+pending and does not mark conversations as listening. Integrations using
+this mode can report handoff for a specific reply after its harness receives it.
+
 The Harklight Agent reply service provides wake integration for Codex as
 described above. A managed runtime may provide its own wake integration.
 Follow that runtime's send and receive procedure.
