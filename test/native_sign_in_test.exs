@@ -405,6 +405,68 @@ defmodule AttentionServer.NativeSignInTest do
     assert {:ok, %{device_id: ^device, person_id: ^person}} = Relay.native_session(restarted, bearer)
   end
 
+  test "native HTTP sign-in gives Hosted an hour pending and keeps authorization at ten minutes",
+       %{tmp_dir: dir} do
+    certs = AttentionServer.TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+
+    for {mode, pending_minutes, authorization_status} <- [
+          {:saas, 59, 200}, {:saas, 60, 401},
+          {:self_hosted, 9, 200}, {:self_hosted, 11, 401}
+        ] do
+      clock = :atomics.new(1, [])
+      :atomics.put(clock, 1, System.system_time(:millisecond))
+      {:ok, relay} = Relay.start_link(
+        store_path: Path.join(dir, "#{mode}-#{pending_minutes}.sqlite3"),
+        deployment_mode: mode,
+        sign_in_s1: true,
+        clock: fn -> :atomics.get(clock, 1) end
+      )
+
+      {:ok, person} =
+        if mode == :saas,
+          do: Relay.hosted_account_create(relay, "native-window-fixture"),
+          else: Relay.operator_bootstrap(relay, AttentionServer.TLSFixtures.certificate_der!(certs, "a1"))
+
+      {_browser, dashboard, router} = local_routes(relay, person, "https://example.test")
+      verifier = BrowserAuth.new_secret()
+      transactions = for _ <- 1..2 do
+        response = post("/v2/auth/transactions", %{"verifier_hash" => DeviceProof.digest(verifier)})
+                   |> Router.call(router)
+        assert response.status == 200
+        json(response)["transaction"]
+      end
+
+      :atomics.add(clock, 1, pending_minutes * 60_000)
+      for transaction <- transactions do
+        authorized =
+          if mode == :saas do
+            post("/session-grants", %{"person_id" => person, "purpose" => "app",
+              "transaction" => transaction, "method" => "google"})
+            |> HostedRequests.call(HostedRequests.init(relay: relay))
+          else
+            owner = :sys.get_state(relay).store.engine.owners[person].key
+            # Issue a fresh code so this checks the transaction's expiry, not the code's.
+            assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(relay, person, owner)
+            local_code_post(%{"code" => code, "transaction" => transaction})
+            |> DashboardReadHTTP.call(dashboard)
+          end
+        assert authorized.status == authorization_status
+      end
+
+      for {transaction, elapsed, status} <- Enum.zip([transactions, [9, 1], [200, 401]]) do
+        if authorization_status == 200, do: :atomics.add(clock, 1, elapsed * 60_000)
+        hash = DeviceProof.digest(BrowserAuth.new_secret())
+        {key, signature} = proof(dir, DeviceProof.sign_in_bytes(transaction, hash), transaction)
+        redeemed = post("/v2/auth/sign-in", %{"transaction" => transaction, "verifier" => verifier,
+          "public_key" => key, "session_hash" => hash, "signature" => signature, "label" => "Test phone"})
+          |> Router.call(router)
+        assert redeemed.status == if(authorization_status == 200, do: status, else: 401)
+      end
+      :ok = GenServer.stop(relay)
+    end
+  end
+
   test "native redemption binds verifier and proof and resumes the same device after restart",
        %{tmp_dir: dir} do
     path = Path.join(dir, "relay.sqlite3")
