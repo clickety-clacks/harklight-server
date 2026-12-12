@@ -1,3 +1,19 @@
+# Harklight Server v0.2.61
+
+- The bundled web app can be added to an iPhone or iPad Home Screen with its
+  name, icon and start page, which iOS requires before a web app can receive
+  push notifications. The Server now lets the web client load its web app
+  manifest and serves `.webmanifest` files as `application/manifest+json`.
+- The package bundles Web 0.2.39, which adds the web app manifest and icons.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.39. Harklight Agent 0.2.32 is the current Agent release. Exact
+v0.2.61 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.60
 
 - The Harklight skill's shared guidance now separates the two ways replies
