@@ -32,14 +32,15 @@ defmodule AttentionServer.DashboardReadHTTP do
   @signed_out_path "/sign-in?signed_out=1"
   @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; " <>
                     "style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; " <>
-                    "base-uri 'none'; frame-ancestors 'none'"
+                    "manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
   @web_content_types %{
     ".html" => "text/html",
     ".js" => "text/javascript",
     ".css" => "text/css",
     ".woff2" => "font/woff2",
     ".woff" => "font/woff",
-    ".map" => "application/json"
+    ".map" => "application/json",
+    ".webmanifest" => "application/manifest+json"
   }
 
   @impl Plug
