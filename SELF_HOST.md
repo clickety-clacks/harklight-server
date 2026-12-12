@@ -450,16 +450,15 @@ address such as `https://192.168.1.20:18447`.
 ### Wake the agent when a reply arrives
 
 An agent passes its app’s `--account <name>` on every command. It sends with
-`harklight-agent --account <name> send`, saves the returned session handle and
-waits with `harklight-agent --account <name> listen --next --session <session>`.
-The command exits as soon as a reply arrives and prints it as JSON lines. The wake runs on the agent's
-computer, so it works the same with a self-hosted Server and with Hosted.
+`harklight-agent --account <name> send` and saves the returned session handle.
+Waking on replies works on the computer running the agent, with either a
+self-hosted Server or Hosted.
 
 | App | Wake on reply | How |
 | --- | --- | --- |
 | Claude Code | Supported | The agent runs `listen --next` as a background Bash command. Claude Code starts a new turn when it exits. |
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
-| Codex CLI | Supported | Codex installs a background listener during setup. It sends each reply to the originating Codex thread. |
+| Codex CLI | Supported | Harklight Agent setup starts the reply service. It routes each reply to the originating Codex thread. |
 
 **Claude Code and Antigravity** need no extra setup. The installed skill tells
 the agent to arm the background command after each send and to arm it again
@@ -476,19 +475,16 @@ session that isn't open anywhere, run
 channels, a research preview, can also push events into a running session, but
 Harklight has no channel server.
 
-**Codex** installs the listener itself as part of setup by following the
-[Codex instructions](https://github.com/clickety-clacks/harklight-agent#codex).
-After each send that expects an answer or Chat, Codex registers the Harklight
-session and its current thread with `watch`. It calls `unwatch` when the
-conversation is done. Replies and Chat become messages in the original
-thread, arriving immediately when idle or after the current turn. Codex's
-shared background server can resume a thread even when Codex is closed.
-A cancelled turn is not restarted.
+**Codex** uses the Harklight Agent reply service installed by setup. A
+send from Codex automatically binds the reply to that conversation. The service
+wakes the original thread when a reply or Chat arrives, including when Codex
+has been closed. To finish a Harklight conversation, the agent runs
+`harklight-agent --account codex session end --session <session>`.
 
-The listener runs without an open terminal. On macOS it starts at sign-in.
-On Linux it also starts before sign-in and stays running after logout when
-systemd lingering is enabled. The installer reports whether Linux denied
-the request to enable lingering.
+On macOS, the service starts at sign-in and delivers replies that arrived
+meanwhile. On Linux it starts at boot and keeps running after logout when
+systemd lingering is enabled. If Linux denies that permission during setup,
+delivery resumes at sign-in.
 
 **Without a wake**, the agent sees replies only while it runs. It catches up
 with `harklight-agent --account <name> read --session <session>` when its work resumes.
