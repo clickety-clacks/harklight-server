@@ -65,11 +65,7 @@ defmodule AttentionServer.DashboardView do
     hosted? = Keyword.get(chrome, :hosted, false)
 
     invitation_action =
-      if is_binary(new_request_id) do
-        new_invitation_form(new_request_id, invitation_label(agent_only?, true))
-      else
-        invitation_form(invitation_label(agent_only?, false))
-      end
+      connection_invitation_form(new_request_id, invitation_label(agent_only?, is_binary(new_request_id)))
 
     waiting_card =
       if waiting == [] do
@@ -99,7 +95,7 @@ defmodule AttentionServer.DashboardView do
 
     adding =
       hosted_phone_card(chrome, empty?) <>
-        device_connection_steps(hosted?, agent_only?, invitation_action)
+        device_connection_steps(hosted?, agent_only?, invitation_action, Keyword.get(page, :phone_request_id))
 
     sign_in_action =
       if Keyword.get(chrome, :local_sign_in_code, false) do
@@ -132,7 +128,7 @@ defmodule AttentionServer.DashboardView do
   defp back_link(href, label),
     do: ~s(<a class="hk-back" href="#{escape(href)}">#{icon("back")}#{escape(label)}</a>)
 
-  defp device_connection_steps(_hosted?, true, invitation_action) do
+  defp device_connection_steps(_hosted?, true, invitation_action, _phone_request_id) do
     fold(
       "Connect an agent",
       "Create an invitation for the agent, then approve it here.",
@@ -147,24 +143,34 @@ defmodule AttentionServer.DashboardView do
 
   # On Hosted, phones and other devices add themselves by signing in, and the
   # Server does not take owner approval of device requests there.
-  defp device_connection_steps(true, false, _invitation_action), do: ""
+  defp device_connection_steps(true, false, _invitation_action, _phone_request_id), do: ""
 
-  defp device_connection_steps(false, false, invitation_action) do
-    ~s(<section class="card" aria-labelledby="connect-heading"><div class="card-h"><h2 id="connect-heading">Connect a device</h2></div><div class="card-b"><p class="muted">Use these steps to add a device to the account you’re using now. For a coding agent, see <a href="/components">Agent Install</a>.</p><ol class="steps">) <>
-      steps(
-        invitation_steps(
-          "Install the Harklight app on the device you’re adding. Your server administrator can tell you where to get it.",
-          invitation_action
-        )
-      ) <> ~s(</ol></div></section>)
+  defp device_connection_steps(false, false, invitation_action, phone_request_id) do
+    phone_action =
+      if is_binary(phone_request_id),
+        do: new_invitation_form(phone_request_id, "Create phone invitation"),
+        else: ""
+
+    ~s(<section class="card" aria-labelledby="connect-heading"><div class="card-h"><h2 id="connect-heading">Connect an iPhone</h2></div><div class="card-b"><p class="muted">Add this Server’s account to Harklight on your iPhone.</p><ol class="steps">) <>
+      steps([
+        ~s(Create a fresh invitation for this phone.<div>#{phone_action}</div>),
+        ~s(On <strong>Invitation ready</strong>, copy the full link. #{phone_check_invitation_step()}),
+        phone_join_step(),
+        phone_approval_step()
+      ]) <>
+      ~s(</ol></div></section><section class="card" aria-labelledby="agent-connect-heading"><div class="card-h"><h2 id="agent-connect-heading">Connect an agent</h2></div><div class="card-b"><p>For a coding agent, see <a href="/components">Agent Install</a>. Create a separate invitation for each agent app.</p>#{invitation_action}</div></section>)
   end
 
-  defp invitation_steps(install, invitation_action) do
-    [
-      install,
-      ~s(Create an invitation and open its link on that device. Choose <strong>Open in Harklight</strong>, check the server and account the app shows, then join.<div>#{invitation_action}</div>),
-      ~s(Back on this page, the device appears under <strong>Waiting for your approval</strong>. Match the code shown in the app, then approve the connection. It then joins the list above.)
-    ]
+  defp phone_check_invitation_step do
+    ~s(In the iPhone app, open <strong>Add account</strong> if you already have a connected account. Choose <strong>Sign in with an invite</strong>, paste the invitation and choose <strong>Check invitation</strong>.)
+  end
+
+  defp phone_join_step do
+    ~s(Check the invited Server and account. If the app asks <strong>Add an account?</strong>, choose <strong>Add account</strong> to keep your current account. Then tap <strong>Join</strong>.)
+  end
+
+  defp phone_approval_step do
+    ~s(In <a href="/connections">Connections</a> on the invited Server, the owner finds the request under <strong>Waiting for your approval</strong>. Choose <strong>Review and approve</strong> beside the phone’s connection name, match the code shown on the iPhone, and approve the connection.)
   end
 
   defp fold(title, sub, items) do
@@ -727,7 +733,11 @@ defmodule AttentionServer.DashboardView do
       if Keyword.get(chrome, :agent_enrollment_only, false) do
         ~s(<h2 class="h">Native invitation link</h2><p>This account currently supports Agent enrollment. The link opens the native join page, but does not enable iPhone enrollment for this account. Use the agent instructions above.</p>)
       else
-        ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Connections. The account owner must approve that request separately.</p>)
+        if Keyword.get(chrome, :hosted, false) do
+          ~s(<h2 class="h">Connect on iPhone</h2><p>Install the Harklight iPhone app first. Then reopen the original invitation on the iPhone and tap <strong>Open in Harklight</strong>.</p><p>After joining in the app, match the code shown on the iPhone to the request in Connections. The account owner must approve that request separately.</p>)
+        else
+          ~s(<h2 class="h">Connect on iPhone</h2><p>Use a fresh invitation for this phone and choose <strong>Copy full link</strong> below. #{phone_check_invitation_step()}</p><p>#{phone_join_step()} You can also open the tappable link on the iPhone and choose <strong>Open in Harklight</strong>.</p><p>#{phone_approval_step()}</p>)
+        end
       end
 
     body =
@@ -814,6 +824,11 @@ defmodule AttentionServer.DashboardView do
 
     layout(person, "Rename #{name}", body, chrome, page: "narrow devices-page", current: "/connections")
   end
+
+  defp connection_invitation_form(request_id, label) when is_binary(request_id),
+    do: new_invitation_form(request_id, label)
+
+  defp connection_invitation_form(_request_id, label), do: invitation_form(label)
 
   defp invitation_form(label) do
     ~s(<form action="/devices/add" method="post"><input type="hidden" name="confirm" value="invite"><button class="btn btn-secondary" type="submit">#{escape(label)}</button></form>)
