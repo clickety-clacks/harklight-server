@@ -22,13 +22,14 @@
   sets `ATTENTION_SERVER_FIRST_AGENT_SOCKET` to the absolute path of the Hosted
   service's local socket; otherwise, and on self-hosted Servers, the route
   returns `404`.
-- The package bundles Web 0.2.35, which adds an unseen dot to the new palette.
+- The package bundles Web 0.2.36. It shows an unseen dot in the new palette
+  and leaves no Seen mark on a message once it is seen.
 
 These notes describe packaged source changes, not deployment or field activation.
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
 API versions 2026-12-09 through 2026-12-12 remain supported. The package
-bundles Web 0.2.35. Harklight Agent 0.2.28 is the current Agent release. Exact
+bundles Web 0.2.36. Harklight Agent 0.2.28 is the current Agent release. Exact
 v0.2.57 package and App compatibility remain to be verified. A shared FORMAT32
 number alone does not establish downgrade compatibility.
 
