@@ -34,7 +34,7 @@ defmodule AttentionServer.Mementos do
   def person_record(record) do
     record
     |> Map.drop(["agent_revision", "agent_history"])
-    |> Map.update!(:message, &AttentionServer.Message.for_person/1)
+    |> Map.update(:message, %{}, &AttentionServer.Message.for_person/1)
     |> Map.update(:revisions, %{}, fn revisions ->
       Map.new(revisions, fn {n, message} -> {n, AttentionServer.Message.for_person(message)} end)
     end)
