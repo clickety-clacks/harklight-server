@@ -73,8 +73,10 @@ Run `harklight-agent --account claude-code setup` (or `--account codex`) to chec
 
 - **Pi.** Run `harklight-agent setup --hosted https://app.harklight.net --account pi`
   with an Agent CLI that supports Pi. Setup installs the reply extension.
-  Sends from Pi's shell bind replies to the saved session. The service
-  delivers into an open session and resumes the same session after Pi exits.
+  Pi loads it when starting or reopening a session. Sends from Pi's shell
+  bind replies to the saved session. Replies wait while the service cannot
+  establish that Pi has loaded the receiver or closed the conversation.
+  Closed sessions resume from the same saved file.
 - **Other harnesses.** A harness-authored waiter can read newline-delimited
   JSON with `read --session UUID` and `listen --follow --session UUID`. Use
   the sending account and the Harklight session handle returned by `send`.

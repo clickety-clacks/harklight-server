@@ -493,8 +493,10 @@ after logout. Without lingering it starts with the user session.
 
 **Pi** uses the same reply service. Give Pi its own connection with
 `harklight-agent setup --account pi --server https://harklight.example`. Send from Pi's
-shell in a saved session. The extension accepts replies while that session
-is open, and the service resumes it after Pi exits.
+shell in a saved session. Pi loads the extension when starting or reopening
+a session. If setup ran in an already-open Pi, the service holds its replies
+until Pi loads the extension or the service establishes that it has closed.
+Closed sessions resume from the same saved file.
 
 **Other harnesses** can receive the existing Agent CLI JSON stream.
 Keep the Harklight session handle returned by `send` and use it with
