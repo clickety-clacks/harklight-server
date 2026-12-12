@@ -410,9 +410,13 @@ Tightbeam's Harklight folders for Tightbeam.
    Run the command for your app with the full invitation on that computer.
 
    ```sh
-   harklight-agent setup --account claude-code --label 'Claude Code on <computer>' '<invitation link>'
-   harklight-agent setup --account codex --label 'Codex on <computer>' '<invitation link>'
+   harklight-agent setup --account claude-code '<invitation link>'
+   harklight-agent setup --account codex '<invitation link>'
    ```
+
+   Setup names each connection for the app and the computer, such as "Claude Code
+   on studio-mac", and asks you to confirm the name; add `--label` to choose a
+   different one.
 2. In **Connections**, review the pending request, match the approval code printed
    by `setup`, check the **Connection name** and choose **Approve this
    connection**.

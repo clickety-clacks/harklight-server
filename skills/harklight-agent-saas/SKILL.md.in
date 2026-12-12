@@ -18,17 +18,17 @@ brew install clickety-clacks/tap/harklight-agent
 
 ## Enroll your computer
 
-1. In [Connections](https://app.harklight.net/connections), choose **Create Agent invitation** (shown as **Create invitation** on some accounts). On **Invitation ready**, copy the **On a computer** command and paste it into a terminal on the computer running your agent. The command runs `harklight-agent setup` with the full invitation link. Each agent app on a computer gets its own connection, covering all of that app's agents, so you can see which app sent a message and remove one without touching the others. Before running the command, make sure it names the connection for your app, with `<computer>` replaced by a name you'll recognise. Use a new invitation for each app:
+1. In [Connections](https://app.harklight.net/connections), choose **Create Agent invitation** (shown as **Create invitation** on some accounts). On **Invitation ready**, copy the **On a computer** command and paste it into a terminal on the computer running your agent. The command runs `harklight-agent setup` with the full invitation link. Each agent app on a computer gets its own connection, covering all of that app's agents, so you can see which app sent a message and remove one without touching the others. Setup names the connection for your app and this computer, such as "Claude Code on studio-mac"; on a terminal it asks "Name this connection [default]:", and Return keeps the default. Use a new invitation for each app, and add `--label 'Name you'll recognise'` only to choose a different name:
 
    ```sh
-   harklight-agent setup --account claude-code --label 'Claude Code on <computer>' '<invitation link>'
-   harklight-agent setup --account codex --label 'Codex on <computer>' '<invitation link>'
+   harklight-agent setup --account claude-code '<invitation link>'
+   harklight-agent setup --account codex '<invitation link>'
    ```
-2. Return to **Connections** and choose **Review and approve** for your computer. Match **Code on the device** against the code printed by `setup`, check the **Connection name** (it starts as the `--label` text; you can change it) and choose **Approve this connection**. All of that app's agents share this connection; each agent picks its own name on its messages.
+2. Return to **Connections** and choose **Review and approve** for your computer. Match **Code on the device** against the code printed by `setup`, check the **Connection name** (it starts as the name setup chose; you can change it) and choose **Approve this connection**. All of that app's agents share this connection; each agent picks its own name on its messages.
 3. Keep the terminal open while `setup` installs the Harklight skill for Claude Code or Codex if installed. Open Harklight Web and answer **Harklight is connected**. The terminal prints your answer and **Connected.**
 4. That app's agents then pass its account on every command: `--account claude-code` for Claude Code, `--account codex` for Codex. The examples below use `claude-code`; use your own app's name.
 
-Desktop apps such as Claude Desktop and Cursor get their own connections too, for example `setup --account claude-desktop --label 'Claude Desktop on <computer>'`. Name that account in the app's configuration (use `cursor` for Cursor). Use the full path that `command -v harklight-agent` prints:
+Desktop apps such as Claude Desktop and Cursor get their own connections too, for example `setup --account claude-desktop --label 'Claude Desktop on studio-mac'`. Name that account in the app's configuration (use `cursor` for Cursor). Use the full path that `command -v harklight-agent` prints:
 
 ```json
 {
