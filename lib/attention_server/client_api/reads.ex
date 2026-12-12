@@ -199,9 +199,9 @@ defmodule AttentionServer.ClientAPI.Reads do
   @doc false
   def get_postgres_revision(conn, %Context{params: %{item_id: item, n: raw_revision}} = ctx, auth) do
     result =
-      postgres_item_read(conn, ctx, auth, fn %{person: person} ->
+      postgres_item_read(conn, ctx, auth, fn %{person: person} = principal ->
         with {:ok, revision} <- revision_number(raw_revision) do
-          RecipientItems.revision(:postgres, person, item, revision)
+          RecipientItems.revision(:postgres, person, item, revision, Map.get(postgres_render_principal(principal), :agent?, false))
         end
       end)
 
@@ -254,7 +254,9 @@ defmodule AttentionServer.ClientAPI.Reads do
     do: Auth.device(conn, {:postgres, mode})
 
   defp postgres_render_principal(%{kind: :browser} = principal), do: browser_render_principal(principal)
-  defp postgres_render_principal(%{kind: :device} = principal), do: principal
+  defp postgres_render_principal(%{kind: :device, person: person, key: key} = principal) do
+    Map.put(principal, :agent?, AttentionServer.Repository.Postgres.Certificates.agent_reader?(person, key))
+  end
 
   @doc false
   def get_settings(conn, %Context{} = ctx),
@@ -641,7 +643,7 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, position} <- head(state, person),
          {:ok, offset} <- shared_page(state, who, params["page"], limit, position, capability),
          {:ok, count} <- ChangeLog.rank_count(state.store, person),
-         {:ok, individual} <- shared_individual_page(state, principal, offset, min(limit, max(count - offset, 0))),
+         {:ok, individual} <- shared_individual_page(state, Map.put(principal, :agent?, false), offset, min(limit, max(count - offset, 0))),
          {:ok, shared} <- shared_person_page(state, person, max(offset - count, 0), limit - length(individual), capability) do
       items = individual ++ shared
       next_offset = offset + min(limit, max(count - offset, 0)) + length(shared)
@@ -687,7 +689,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         {:ok, revisions} ->
           items =
             Enum.map(rows, fn {key, rank, id} ->
-              render_item_at_revision(engine, principal, key, rank, Map.fetch!(revisions, id),
+              render_item_at_revision(engine, Map.put(principal, :agent?, false), key, rank, Map.fetch!(revisions, id),
                 viewed_available?(state))
             end)
 

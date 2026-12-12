@@ -612,7 +612,7 @@ defmodule AttentionServer.SharedMessages do
     end)
   end
 
-  def person_item(engine, person, record, recipient, rev) do
+  def person_item(engine, person, record, recipient, rev, agent? \\ false) do
     frozen = Map.get(recipient, :frozen)
     record = historical_record(record, frozen && frozen.revision)
     record = if frozen, do: replace_terminal(record, frozen.terminal), else: record
@@ -629,7 +629,7 @@ defmodule AttentionServer.SharedMessages do
       "rev" => rev,
       "sender" => record.sender_id,
       "request_revision" => record.revision,
-      "message" => Message.for_person(Message.normalize_kind(record.message)),
+      "message" => if(agent?, do: Message.normalize_kind(record.message), else: Message.for_person(Message.normalize_kind(record.message))),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "acknowledged" => recipient.seen_revision == record.revision,
       "chat" =>

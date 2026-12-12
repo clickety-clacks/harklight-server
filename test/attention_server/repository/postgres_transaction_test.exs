@@ -544,7 +544,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       records =
         Map.new([{marker, 1, %{"message_type" => "fyi"}, %{}},
-                 {answer, 2, %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor()},
+                 {answer, 2, %{"message_type" => "fyi", "answer_ui" => Message.seen_descriptor(), "mementos" => ["topline:pg", "", "topline:pg"]},
                   %{"item_advisories" => %{notice["advisory_id"] => notice}}}],
           fn {id, seq, message, attrs} ->
             assert {:ok, _} = Transaction.query("""
@@ -593,6 +593,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
 
       assert {:ok, %{"message" => %{"advisories" => notices}}} =
+        Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
+      assert {:ok, %{"message" => %{"message" => %{"mementos" => ["topline:pg", "", "topline:pg"]}}}} =
         Transaction.snapshot(fn -> AgentMessage.read(scope, "i2", :self_hosted) end)
       assert [^retained_id, ^item_advisory_id] = Enum.map(notices, & &1["advisory_id"])
       assert Enum.all?(notices, &match?(%{"moot" => false, "delivered" => true}, &1))
@@ -2668,7 +2670,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert :ok = Relay.setup_sender(relay, origin, "app:fixture")
 
       long = :binary.copy("x", 2 * 1024 * 1024 + 1) <> " 💡"
-      message = %{"sender_id" => "app:fixture", "message_id" => "history", "created_at" => 1, "title" => "First", "body" => long}
+      message = %{"sender_id" => "app:fixture", "message_id" => "history", "created_at" => 1, "title" => "First", "body" => long, "mementos" => ["topline:history", "", "topline:history"]}
       first = %{
         "type" => "forward",
         "op_id" => "00000000-0000-4000-8000-000000000091",
@@ -2758,6 +2760,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert %{status: 200, resp_body: actual} = response = read.(request)
       assert :crypto.hash(:sha256, actual) == :crypto.hash(:sha256, expected)
+      refute actual =~ "mementos"
+      assert {:ok, %{"revision" => %{"message" => %{"mementos" => ["topline:history", "", "topline:history"]}}}} =
+        Transaction.snapshot(fn -> AttentionServer.Repository.Postgres.Items.recipient_revision(person, "i1", 1, true) end)
       assert [^etag] = Plug.Conn.get_resp_header(response, "etag")
       assert ["private, no-cache"] = Plug.Conn.get_resp_header(response, "cache-control")
       conditional = Plug.Conn.put_req_header(request, "if-none-match", "W/" <> etag)

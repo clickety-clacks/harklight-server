@@ -511,6 +511,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
              "progress_plan" => true,
              "progress_kind" => true,
              "alarm" => true,
+      "mementos" => true,
              "choice_notes" => true,
              "ui1_selections" => true,
              "choice_groups" => true,
@@ -537,6 +538,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert %{"features" => features} = body(Reads.get_me(get("/v2/me"), ctx(ctx)))
     assert features == %{
              "alarm" => true,
+      "mementos" => true,
              "bulk_seen" => true,
              "progress_dismissal" => true,
              "progress_blocked" => true,

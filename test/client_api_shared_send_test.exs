@@ -24,6 +24,24 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     %{certs: certs, server_opts: server_opts}
   end
 
+  test "shared message mementos remain on agent reads and revisions only", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {_, person, _} = people(ctx, relay)
+    headers = [{"harklight-features", "shared_messages"}]
+    content = put_in(body([person])["message"]["mementos"], ["topline:shared", "", "topline:shared"])
+    assert {200, %{"message" => %{"item_id" => id, "message" => %{"mementos" => values}}}, _} =
+      send_request(ctx, server, @key, content, true)
+    assert values == ["topline:shared", "", "topline:shared"]
+    assert {200, %{"revision" => %{"message" => %{"mementos" => ^values}}}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/1", headers)
+    assert {200, %{"items" => [item]}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
+    refute Map.has_key?(item["message"], "mementos")
+    assert {200, %{"revision" => revision}, _} =
+      get_request(ctx, server, "a2", "/v2/items/" <> item["item_id"] <> "/revisions/1", headers)
+    refute Map.has_key?(revision["message"], "mementos")
+  end
+
   test "people manage accepted group membership and Agents only see their own joined group IDs", ctx do
     server = start_supervised!({Server, [shared_messages: true, groups: true] ++ ctx.server_opts})
     relay = Server.relay(server)

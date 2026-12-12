@@ -34,13 +34,14 @@ defmodule AttentionServer.ClientAPI.SharedReads do
   @doc false
   def get_postgres_revision(conn, %{params: %{item_id: id, n: raw_revision}}, features, auth \\ :browser) do
     result = Transaction.snapshot(fn ->
-      with {:ok, %{person: person}} <- postgres_recipient(conn, auth),
+      with {:ok, %{person: person} = principal} <- postgres_recipient(conn, auth),
            :ok <- Settings.check_active(person),
            {:ok, %{shared?: true} = capability} <- SharedCapability.parse(conn),
            :ok <- SharedAccess.check(person, capability, features),
            {:ok, scope} <- RecipientItems.shared_revision_scope(:postgres, person, id, capability.groups?),
            {:ok, revision} <- Reads.revision_number(raw_revision) do
-        RecipientItems.shared_revision(:postgres, scope, revision)
+        agent? = principal.kind == :device and AttentionServer.Repository.Postgres.Certificates.agent_reader?(person, principal.key)
+        RecipientItems.shared_revision(:postgres, scope, revision, agent?)
       else
         {:ok, %{shared?: false}} -> {:error, :not_found}
         {:error, :unavailable} -> {:error, :retry_later}
@@ -85,7 +86,7 @@ defmodule AttentionServer.ClientAPI.SharedReads do
     {:reply, result, state}
   end
 
-  defp read(store, %{kind: kind, person: person}, :person, action, id, capability) when kind in [:device, :browser] do
+  defp read(store, %{kind: kind, person: person} = principal, :person, action, id, capability) when kind in [:device, :browser] do
     with {:ok, message, recipient} <- SharedMessages.recipient_message(store.engine, person, id),
          true <- SharedCapability.visible?(message, capability) || {:error, :not_found},
          {:ok, head} <- ChangeLog.head(store, person),
@@ -111,8 +112,8 @@ defmodule AttentionServer.ClientAPI.SharedReads do
 
         action ->
           resource(action, head, historical, fn ->
-            {"item", SharedMessages.person_item(store.engine, person, message, recipient, rev)}
-          end)
+            {"item", SharedMessages.person_item(store.engine, person, message, recipient, rev, Map.get(principal, :agent?, false))}
+          end, Map.get(principal, :agent?, false))
       end
     end
   end
@@ -148,16 +149,18 @@ defmodule AttentionServer.ClientAPI.SharedReads do
 
   defp read(_store, _principal, _direction, _action, _id, _capability), do: {:error, :not_found}
 
-  defp resource(:summary, head, _record, render) do
+  defp resource(action, head, record, render, agent? \\ true)
+
+  defp resource(:summary, head, _record, render, _agent?) do
     {field, value} = render.()
     {:ok, %{"rev" => head, field => value}}
   end
 
-  defp resource({:revision, n}, head, record, _render) do
+  defp resource({:revision, n}, head, record, _render, agent?) do
     with {:ok, revision} <- Reads.revision_number(n),
          true <- revision <= record.revision || {:error, :not_found} do
       historical = SharedMessages.historical_record(record, revision)
-      {:ok, %{"rev" => head, "revision" => SharedMessages.revision(historical) |> Map.update!("message", &AttentionServer.Message.for_person/1)}}
+      {:ok, %{"rev" => head, "revision" => if(agent?, do: SharedMessages.revision(historical), else: SharedMessages.revision(historical) |> Map.update!("message", &AttentionServer.Message.for_person/1))}}
     end
   end
 

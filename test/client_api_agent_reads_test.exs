@@ -1368,6 +1368,13 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert agent_feed.status == 200, agent_feed.body
       assert agent_feed.body =~ "progress:9"
 
+      # Person feeds and inboxes exclude mementos even when an agent reads them.
+      for route <- ["/v2/inbox", "/v2/changes?after=0"] do
+        response = get(ctx, "a2", route)
+        assert response.status == 200, response.body
+        refute response.body =~ "mementos"
+      end
+
       # Turn the second connection into a person device, retaining account reads.
       :sys.replace_state(ctx.relay, fn state ->
         update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
@@ -1380,6 +1387,24 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
         refute response.body =~ "mementos"
         refute response.body =~ "progress:9"
       end
+    end
+
+    test "memento search combines filters and binds paging to the exact value", ctx do
+      path = "/v2/agent/messages"
+      for n <- 1..3 do
+        body = %{"sender" => "app:test", "message" => %{"title" => "Tracked #{n}", "created_at" => n, "mementos" => ["page:7", "page:8"]}}
+        response = request(ctx, "a1", "POST", path, body, n)
+        assert response.status == 200, response.body
+      end
+      first = decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&limit=1"))
+      assert [%{"message" => %{"title" => "Tracked 3"}}] = first["items"]
+      token = URI.encode_www_form(first["next_page"])
+      second = decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&limit=1&page=" <> token))
+      assert [%{"message" => %{"title" => "Tracked 2"}}] = second["items"]
+      assert_error(get(ctx, "a2", "/v2/search?memento=page%3A8&limit=1&page=" <> token), 400, "invalid_field")
+      assert %{"items" => []} = decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&sender=Other"))
+      assert %{"items" => [%{"message" => %{"title" => "Tracked 1"}}]} =
+        decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&q=Tracked%201"))
     end
 
     test "Alarm is additive, survives a revision omission and replay, and can be cleared", ctx do

@@ -13,14 +13,14 @@ defmodule AttentionServer.Repository.RecipientItems do
     end
   end
 
-  def revision(:postgres, person, item_id, revision),
-    do: AttentionServer.Repository.Postgres.Items.recipient_revision(person, item_id, revision)
+  def revision(:postgres, person, item_id, revision, agent? \\ false),
+    do: AttentionServer.Repository.Postgres.Items.recipient_revision(person, item_id, revision, agent?)
 
   def shared_revision_scope(:postgres, person, item_id, groups?),
     do: AttentionServer.Repository.Postgres.SharedItems.revision_scope(person, item_id, groups?)
 
-  def shared_revision(:postgres, scope, revision),
-    do: AttentionServer.Repository.Postgres.SharedItems.revision(scope, revision)
+  def shared_revision(:postgres, scope, revision, agent? \\ false),
+    do: AttentionServer.Repository.Postgres.SharedItems.revision(scope, revision, agent?)
   def summary_facts(:postgres, person, item_id),
     do: AttentionServer.Repository.Postgres.ItemSummaryFacts.read(person, item_id)
 
@@ -52,7 +52,7 @@ defmodule AttentionServer.Repository.RecipientItems do
   defp item_viewer(%{kind: :device, person: person, key: key} = principal, sender, _origin) do
     with {:ok, subscribed?} <- DeviceSubscriptions.contains?(person, key, sender) do
       senders = if subscribed?, do: MapSet.new([sender]), else: MapSet.new()
-      {:ok, principal |> Map.take([:kind, :person, :key]) |> Map.put(:senders, senders)}
+      {:ok, principal |> Map.take([:kind, :person, :key, :agent?]) |> Map.put(:senders, senders)}
     end
   end
 

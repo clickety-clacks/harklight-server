@@ -35,7 +35,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
       projected = SharedAnswers.person_projection(scoped, record, recipient, person)
       item_body = %{
         "item_id" => item, "rev" => rev, "sender" => record.sender_id,
-        "request_revision" => revision, "message" => message,
+        "request_revision" => revision, "message" => AttentionServer.Message.for_person(message),
         "files" => SharedAttachments.wire(Map.get(record, :files, [])),
         "acknowledged" => seen == revision, "chat" => chat |> chat_body(person, item)
           |> AttentionServer.ChatWindow.put_chat(SharedMessages.chat_closes_at(scoped, record), not record.chat_open,

@@ -1549,7 +1549,7 @@ defmodule AttentionServer.ClientAPI.Resources do
   def render(:item, %{@viewer => %{"origin" => origin}} = item, %{key: key} = principal) do
     Projection.run(Projection.change_key(item), fn ->
       item = Map.delete(item, @viewer)
-      item = if Map.get(principal, :agent?, false), do: item, else: Map.update!(item, "message", &Message.for_person/1)
+      item = if Map.get(principal || %{}, :agent?, false), do: item, else: Map.update!(item, "message", &Message.for_person/1)
 
       if key == origin do
         item
@@ -1578,7 +1578,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   def render(:entry, entry, principal) do
     entry = Map.delete(entry, @sources)
-    if is_map(entry["message"]) and not Map.get(principal, :agent?, false),
+    if is_map(entry["message"]) and not Map.get(principal || %{}, :agent?, false),
       do: Map.update!(entry, "message", &Message.for_person/1), else: entry
   end
 

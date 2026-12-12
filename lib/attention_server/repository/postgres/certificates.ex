@@ -68,6 +68,16 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
     end
   end
 
+  def agent_reader?(person, key) do
+    case Transaction.query(
+           "SELECT attributes, EXISTS (SELECT 1 FROM harklight.sender_grants WHERE principal_key=$2) FROM harklight.principals WHERE person_id=$1 AND key=$2",
+           [person, key]
+         ) do
+      {:ok, %{rows: [[attributes, granted?]]}} -> agent_connection?(attributes, granted?)
+      _ -> false
+    end
+  end
+
   def migration_available?(key, person, :self_hosted, auth, roster) when not is_nil(auth) do
     generation = AuthSchema.supported_generation()
 
