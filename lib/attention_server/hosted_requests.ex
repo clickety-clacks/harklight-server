@@ -41,6 +41,9 @@ defmodule AttentionServer.HostedRequests do
       {"DELETE", _, ["organizations", ref]} ->
         organization_response(conn, Relay.delete_hosted_organization(opts.relay, ref))
 
+      {"DELETE", _, ["persons", person]} ->
+        delete_person(conn, opts.relay, person)
+
       {"PUT", _, ["organizations", business, "groups", group]} when opts.groups ->
         with_request(conn, &replace_group(&1, &2, opts.relay, {business, group}))
 
@@ -131,6 +134,14 @@ defmodule AttentionServer.HostedRequests do
   defp connector_status(:grant_revoked), do: 410
   defp connector_status(:storage_unavailable), do: 503
   defp connector_status(_conflict), do: 409
+
+  defp delete_person(conn, relay, person) do
+    case Relay.delete_hosted_person(relay, person) do
+      {:ok, status} -> json(conn, 200, %{"status" => Atom.to_string(status)})
+      {:error, :unsupported} -> json(conn, 400, %{"error" => "unsupported"})
+      {:error, :storage_unavailable} -> json(conn, 503, %{"error" => "storage_unavailable"})
+    end
+  end
 
   defp agent_connected(conn, relay, person) do
     case Relay.hosted_agent_connected(relay, person) do

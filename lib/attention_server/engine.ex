@@ -977,7 +977,8 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  defp freeze_shared_departures(engine, organization, departing) do
+  @doc false
+  def freeze_shared_departures(engine, organization, departing) do
     if MapSet.size(departing) == 0,
       do: engine,
       else:

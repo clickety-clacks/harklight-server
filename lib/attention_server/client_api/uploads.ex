@@ -280,6 +280,10 @@ defmodule AttentionServer.ClientAPI.Uploads do
   end
 
   @doc false
+  def staged_path(%AttentionServer.Store{upload_dir: directory}, id),
+    do: Path.join([directory, @dir, id])
+
+  @doc false
   def handle_call({:discarded, file_id}, _from, %{store: store} = state) do
     reply =
       with %AttentionServer.Store{change_log: true, db: db, upload_dir: dir} when is_binary(dir) <-
