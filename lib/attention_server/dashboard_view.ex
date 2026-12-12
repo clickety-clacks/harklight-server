@@ -42,7 +42,7 @@ defmodule AttentionServer.DashboardView do
 
   @help "Names this connection, the device or agent tool you’re approving. Several agents can share one connection, and each picks its own name on its messages."
 
-  @connections_intro "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked. Create an invitation, copy it into your agent, and let it complete normal setup to create a pending connection request. Then return to Connections to review and approve it. Name connections clearly, for example Claude Code on MacBook or Codex on MacBook."
+  @connections_intro "You set up one connection for each agent app on each computer: one for Tightbeam (covering all its agents), one for each app you run yourself, like Claude Code or Codex, and one for the Claude.ai connector. So Tightbeam plus your own Claude Code and Codex is 3 connections. Each agent hears only the conversations it asks for, and your answer goes to the agent that asked. Create an invitation, copy it into your agent, and let it complete normal setup to create a pending connection request. Then return to Connections to review and approve it. Setup suggests a name for each connection, such as Claude Code on MacBook or Codex on MacBook; you can change it when you approve and any time later."
 
   @kinds %{
     "device" => {"Device", "phone"},
@@ -633,7 +633,7 @@ defmodule AttentionServer.DashboardView do
       Connect this agent app to my Harklight account using this invitation:
       #{join_url}
 
-      For Claude Code or Codex, follow normal Harklight Agent setup using the guide at https://github.com/clickety-clacks/harklight-agent. Install the supported Agent CLI if needed, then run harklight-agent setup with the invitation above. Use a separate connection for each app, named for example Claude Code on MacBook or Codex on MacBook.
+      For Claude Code or Codex, follow normal Harklight Agent setup using the guide at https://github.com/clickety-clacks/harklight-agent. Install the supported Agent CLI if needed, then run harklight-agent setup with the invitation above. Use a separate connection for each app. Setup names each one for the app and computer, for example Claude Code on MacBook or Codex on MacBook; accept that name unless I tell you another.
 
       Complete setup to create a pending connection request. Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
       #{return_url}
@@ -644,7 +644,7 @@ defmodule AttentionServer.DashboardView do
       Connect Tightbeam to my Harklight account using this invitation:
       #{join_url}
 
-      Use Tightbeam’s bundled native setup: run tightbeam harklight-agent setup with the invitation above and --label 'Tightbeam on MacBook' to create a pending connection request. Follow the bundled Harklight guidance. Use one connection for Tightbeam covering its agents, named for example Tightbeam on MacBook.
+      Use Tightbeam’s bundled native setup: run tightbeam harklight-agent setup with the invitation above to create a pending connection request. Follow the bundled Harklight guidance. Use one connection for Tightbeam covering its agents. Setup names it for Tightbeam and this computer, for example Tightbeam on MacBook; accept that name unless I tell you another.
 
       Give me this directly tappable Connections URL and ask me to review and approve the request, matching its code:
       #{return_url}
