@@ -191,7 +191,7 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     assert components.resp_body =~ "Setup guide: #{@origin}/agent-skills/SKILL.md"
     assert components.resp_body =~ "Harklight skill: #{@origin}/agent-skills/harklight/SKILL.md"
     assert components.resp_body =~ "Setup opens a sign-in page on #{@origin} in my browser"
-    assert components.resp_body =~ "harklight-agent setup --account &lt;name&gt; #{@origin}"
+    assert components.resp_body =~ "harklight-agent setup --account &lt;name&gt; --server #{@origin}"
     assert components.resp_body =~ "tightbeam harklight-agent setup with this Server’s web address, #{@origin}"
     refute components.resp_body =~ "Agent invitation"
     refute components.resp_body =~ "invitation file"

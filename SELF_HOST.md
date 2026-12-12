@@ -433,12 +433,13 @@ address such as `https://192.168.1.20:18447`.
    that computer and add `--ca-file` with its path.
 
    ```sh
-   harklight-agent setup --account claude-code https://harklight.example.net:18447 --ca-file ca.pem
-   harklight-agent setup --account codex https://harklight.example.net:18447 --ca-file ca.pem
+   harklight-agent setup --account claude-code --server https://harklight.example.net:18447 --ca-file ca.pem
+   harklight-agent setup --account codex --server https://harklight.example.net:18447 --ca-file ca.pem
    ```
 
    Setup opens a sign-in page on the Server in your browser, or prints a link
-   to open. Setup names each connection for the app and the computer, such as
+   to open. If setup is interrupted, `harklight-agent --account <app> setup`
+   continues the same request. Setup names each connection for the app and the computer, such as
    "Claude Code on studio-mac"; add `--label` to choose a different one.
 2. Sign in if asked, check the connection name and choose **Connect**. The
    **Setup** page in the dashboard has instructions you can copy into Claude

@@ -523,7 +523,7 @@ defmodule AttentionServer.DashboardView do
         do: "Harklight skill: #{origin}#{@coding_skill_url}",
         else: "The coding-agent skill is unavailable on this Server. Use the skill bundled with Harklight Agent."
 
-    "#{skill}\n\nRun harklight-agent setup --account <name> #{origin}, with --account naming a separate local account for #{label}. If this Server uses its own certificate authority, add --ca-file with the CA file I give you. Install the Harklight skill for #{label} and read it before sending the sample."
+    "#{skill}\n\nRun harklight-agent setup --account <name> --server #{origin}, with --account naming a separate local account for #{label}. If this Server uses its own certificate authority, add --ca-file with the CA file I give you. Install the Harklight skill for #{label} and read it before sending the sample."
   end
 
   defp app_section(nil),

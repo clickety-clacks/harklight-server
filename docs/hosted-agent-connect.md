@@ -14,8 +14,8 @@ per-installation variant.
   or **Decline**. The approval URL uses the origin the agent reached: the
   configured public origin when one is set, otherwise the dashboard's own host
   and port, such as a LAN address. Self-hosted approval needs guided enrollment
-  configured (`ATTENTION_SERVER_JOIN_NAME`); otherwise `start` returns
-  `storage_unavailable`.
+  configured (`ATTENTION_SERVER_JOIN_NAME`); otherwise the three routes return
+  400 `unsupported`.
 
 ## Public Server API
 
@@ -45,8 +45,9 @@ these requests.
   committed remains valid. Revoke an enrolled connection through Connections.
 
 Public errors use the Client API envelope with `error`, `retryable`, and
-`request_id`. Codes are 400 `invalid_field`, 401 `unauthorized` for invalid
-proof, 404 `not_found` for unknown or revoked attempts, 409 `conflict` for
+`request_id`. Codes are 400 `invalid_field`, 400 `unsupported` for a
+self-hosted Server without guided enrollment, 401 `unauthorized` for invalid
+proof (never on `start`), 404 `not_found` for unknown or revoked attempts, 409 `conflict` for
 changed intent or enrollment conflicts, 413 `payload_too_large`, and retryable
 503 `storage_unavailable` or `retry_later`.
 

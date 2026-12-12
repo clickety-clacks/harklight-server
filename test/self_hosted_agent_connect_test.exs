@@ -67,7 +67,7 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
       )
 
     [_, cookie] = Regex.run(~r/__Host-harklight=([^;\r\n]+)/, headers)
-    %{certs: certs, port: port, host: host, cookie: cookie, person: person, relay: relay}
+    %{certs: certs, port: port, host: host, cookie: cookie, person: person, relay: relay, skill_path: skill_path}
   end
 
   test "a self-hosted Server connects an agent through its own browser approval page", ctx do
@@ -164,6 +164,34 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
       https(ctx.certs, ctx.port, "GET", "/account/agents/connect/unknown", ctx.host, cookie: ctx.cookie)
 
     assert missing =~ "Request not found"
+  end
+
+  test "a self-hosted Server without guided enrollment says it can't connect agents", ctx do
+    store = Path.join(System.tmp_dir!(), "no-join-#{System.unique_integer([:positive])}.sqlite3")
+    on_exit(fn -> File.rm(store) end)
+    {:ok, relay} = Relay.start_link(store_path: store)
+    owner_cert = TLSFixtures.certificate_der!(ctx.certs, "a1")
+    {:ok, person} = Relay.operator_bootstrap(relay, owner_cert)
+    port = available_port()
+
+    {:ok, listener} =
+      DashboardHTTPS.start_link(
+        relay: relay,
+        owner_person: person,
+        port: port,
+        ip: {127, 0, 0, 1},
+        certfile: Path.join(ctx.certs, "server.pem"),
+        keyfile: Path.join(ctx.certs, "server.key"),
+        skill_path: ctx.skill_path
+      )
+
+    Process.unlink(listener)
+    on_exit(fn -> if Process.alive?(listener), do: Supervisor.stop(listener) end)
+
+    {request, _secret} = start_request(ctx.certs, "a2", "Agent")
+
+    assert {400, _, %{"error" => "unsupported", "retryable" => false}} =
+             api(%{ctx | port: port, host: "#{@lan}:#{port}"}, "start", request)
   end
 
   defp api(ctx, operation, body) do

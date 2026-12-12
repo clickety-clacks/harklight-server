@@ -2172,8 +2172,13 @@ defmodule AttentionServer.Relay do
          _from,
          %{deployment_mode: mode} = state
        )
-       when mode != :saas and operation in [:start, :status, :cancel],
-       do: agent_connect(state, %{origin: origin}, operation, request)
+       when mode != :saas and operation in [:start, :status, :cancel] do
+    # Without guided enrollment this Server cannot connect agents; say so
+    # rather than ask the agent to retry.
+    if is_nil(state.join_configuration),
+      do: {:reply, {:error, :unsupported}, state},
+      else: agent_connect(state, %{origin: origin}, operation, request)
+  end
 
   defp dispatch_call({:hosted_agent_connect, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
