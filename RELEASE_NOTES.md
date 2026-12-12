@@ -1,3 +1,28 @@
+# Harklight Server v0.2.63
+
+- Hosted can delete a person. `DELETE /persons/{person_id}` on the Hosted
+  loopback removes the person's devices, sign-ins, connections, private
+  history and files held only by their account, then closes their open feeds
+  with `revoked`. It returns `200 {"status":"deleted"}`, `200
+  {"status":"unknown"}` for an ID with no Hosted account (including a repeat),
+  or `503 {"error":"storage_unavailable"}` when completion could not be
+  confirmed, so the caller can retry. Other people keep their own copies of
+  shared messages, Chat and attachments. Existing backups keep their contents
+  until they expire under normal retention. Self-hosted Servers are unchanged.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.39. Harklight Agent 0.2.33 is the current Agent release.
+
+**Rollback limit.** After a deletion whose person appears in other people's
+shared history (as a sender, Chat author or attachment uploader), Server
+0.2.62 and earlier cannot open the store. Rolling back past that point means
+restoring the complete backup taken before the deletion, which restores the
+deleted accounts in it and loses all writes made after it. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.62
 
 - An operator can explain a paused account to agents. Set
