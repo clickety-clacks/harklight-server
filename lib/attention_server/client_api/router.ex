@@ -100,6 +100,7 @@ defmodule AttentionServer.ClientAPI.Router do
     AttentionServer.ClientAPI.GroupRoutes,
     AttentionServer.ClientAPI.Devices,
     AttentionServer.ClientAPI.SignIn,
+    AttentionServer.ClientAPI.FirstAgent,
     AttentionServer.ClientAPI.AgentReads,
     AttentionServer.ClientAPI.AgentShow,
     AttentionServer.ClientAPI.AgentWrites,
@@ -175,6 +176,10 @@ defmodule AttentionServer.ClientAPI.Router do
       ["v2" | segments] ->
         route = match(ApiVersions.routes(conn, opts.routes), conn.method, segments)
         conn = ApiVersions.put_operation(conn, route)
+        conn =
+          if segments == ["onboarding", "first-agent"],
+            do: put_resp_header(conn, "cache-control", "no-store"),
+            else: conn
 
         case required_ios_app_build(conn, segments) do
           nil ->
