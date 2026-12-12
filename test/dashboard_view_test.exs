@@ -19,4 +19,21 @@ defmodule AttentionServer.DashboardViewTest do
     assert html =~ ~s(<a class="btn btn-primary btn-sm" href="/devices/waiting/K7PQ3MZ2DW">Review and approve</a>)
     refute html =~ "<phone>"
   end
+
+  test "Hosted Connections describes browser connect; self-hosted keeps the invitation steps" do
+    hosted = DashboardView.devices("Mike", [], [], nil, hosted: true, agent_enrollment_only: true)
+
+    assert hosted =~ "Paste the agent instructions into your agent, then approve the connection in your browser."
+    assert hosted =~ ~s(<a href="/account/setup#agent">Setup page</a>)
+    assert hosted =~ "<strong>For Tightbeam:</strong>"
+    assert hosted =~ ~s(type="submit">Create Agent invitation</button>)
+    refute hosted =~ "Create an invitation"
+
+    self_hosted = DashboardView.devices("Mike", [], [], nil, agent_enrollment_only: true)
+
+    assert self_hosted =~ "Create an invitation for the agent, then approve it here."
+    assert self_hosted =~ ~s(Follow <a href="/components">Agent Install</a>)
+    assert self_hosted =~ "Create an invitation, copy it into your agent"
+    refute self_hosted =~ "/account/setup"
+  end
 end
