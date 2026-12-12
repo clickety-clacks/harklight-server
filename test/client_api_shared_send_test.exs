@@ -27,7 +27,8 @@ defmodule AttentionServer.ClientAPISharedSendTest do
   test "shared message mementos remain on agent reads and revisions only", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)
-    {_, person, _} = people(ctx, relay)
+    {sender, person, other} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, person, other])
     headers = [{"harklight-features", "shared_messages"}]
     content = put_in(body([person])["message"]["mementos"], ["topline:shared", "", "topline:shared"])
     assert {200, %{"message" => %{"item_id" => id, "message" => %{"mementos" => values}}}, _} =
