@@ -1424,10 +1424,21 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert_error(request(ctx, "a1", "PUT", path <> "/" <> id, update, 4, [{"if-match", ~s("1")}]), 412, "precondition_failed")
       assert request(ctx, "a1", "PUT", path <> "/" <> id, update, 3, [{"if-match", ~s("1")}]).body == revised.body
 
+      # Repeating the same tags and clearing an already-empty array stay agent-only.
+      for {mementos, base, op_id} <- [{["after", "", "after"], 2, 6}, {[], 3, 7}, {[], 4, 8}] do
+        metadata = %{"message" => Map.put(content, "mementos", mementos)}
+        response = request(ctx, "a1", "PUT", path <> "/" <> id, metadata, op_id, [{"if-match", ~s("#{base}")}])
+        assert response.status == 200, response.body
+        assert decode_response(response)["message"]["revision"] == base + 1
+        assert decode_response(get(ctx, "a2", person_path)) == before
+        assert %{"rev" => ^head, "changes" => []} = decode_response(get(ctx, "a2", "/v2/changes?after=#{head}"))
+        assert :sys.get_state(ctx.relay).store.engine.push_bindings == pushes
+      end
+
       mixed = put_in(update["message"]["title"], "Visible edit")
-      changed = request(ctx, "a1", "PUT", path <> "/" <> id, mixed, 5, [{"if-match", ~s("2")}])
+      changed = request(ctx, "a1", "PUT", path <> "/" <> id, mixed, 5, [{"if-match", ~s("5")}])
       assert changed.status == 200, changed.body
-      assert decode_response(changed)["message"]["revision"] == 3
+      assert decode_response(changed)["message"]["revision"] == 6
       after_visible = decode_response(get(ctx, "a2", person_path))["item"]
       assert after_visible["request_revision"] == 2
       assert after_visible["message"]["title"] == "Visible edit"

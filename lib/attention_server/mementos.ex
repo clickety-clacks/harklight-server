@@ -6,7 +6,7 @@ defmodule AttentionServer.Mementos do
   def agent_revision(record), do: Map.get(record, "agent_revision", Map.get(record, :revision, 1))
 
   def only?(old, old_files, message, files) do
-    Map.fetch(old, "mementos") != Map.fetch(message, "mementos") and
+    Map.has_key?(message, "mementos") and
       BouncePolicy.same_substance?(old, old_files, message, files)
   end
 

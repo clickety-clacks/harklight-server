@@ -1686,7 +1686,8 @@ be omitted on reads). Revise, including Progress updates, replaces the array
 when present, keeps it when absent, and clears it with `[]`.
 An update changing only mementos advances the agent revision and retains agent
 history and operation semantics. It leaves the person's `request_revision`,
-reads, feed, Seen state and push hints unchanged. An update that also changes
+reads, feed, Seen state and push hints unchanged, including identical arrays
+and clearing an already-empty array. An update that also changes
 visible content follows the normal revision behavior.
 A non-array or non-string element refuses with `invalid_field`, field `mementos`.
 There are no separate memento limits; existing request-body budgets include it.
