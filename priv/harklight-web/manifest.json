@@ -1,7 +1,7 @@
 {
-  "archive": "harklight-web-53fdec23b47de969728715f7e14c18b52742a888.tar.gz",
-  "archive_sha256": "7d9a998c1e3eb627a1a4886261e33836c37907aac300016b49ec46ed6275a092",
+  "archive": "harklight-web-a30e3d5d94a7da3fe4983b8d7f54792220e51ec3.tar.gz",
+  "archive_sha256": "cc9d51deaba0b15e1392eaa0352c2a58210c12a7ce79efe0309d243127379f66",
   "repository": "clickety-clacks/harklight-web",
-  "source_commit": "53fdec23b47de969728715f7e14c18b52742a888",
+  "source_commit": "a30e3d5d94a7da3fe4983b8d7f54792220e51ec3",
   "api_version": "2026-12-12"
 }
