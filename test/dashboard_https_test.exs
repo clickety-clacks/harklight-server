@@ -156,7 +156,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
     refute view =~ "Unknown"
     assert view =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute view =~ ~s(<form action="/devices/add" method="post">)
-    assert view =~ "Create a new invitation"
+    refute view =~ "Create a new invitation"
     assert view =~ "Connect an iPhone"
     assert view =~ "Create phone invitation"
     assert view =~ ~s(open <strong>Add account</strong> if you already have a connected account)
@@ -287,7 +287,7 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert invitation =~ "HTTP/1.1 200"
     assert invitation =~ "Invitation ready"
     assert invitation =~ ~s(<h2 class="h">Destination</h2>)
-    assert invitation =~ "This invitation configures the Harklight server and account for you."
+    assert invitation =~ "This invitation adds your iPhone to this Harklight server and account."
     assert invitation =~ "Server: <strong>relay.test</strong>"
     assert invitation =~ "Account: <strong>#{person}</strong>"
     assert invitation =~ "Expires: <strong>"
@@ -307,26 +307,16 @@ defmodule AttentionServer.DashboardHTTPSTest do
     assert invitation =~ ~s(<form action="/devices/invitation/new" method="post">)
     refute invitation =~ ~s(<form action="/devices/add" method="post">)
     assert [_, link] = Regex.run(~r/value="(harklight:\/\/join#[^"]+)"/, invitation)
-    for id <- ["agent-setup-command", "tightbeam-setup-command"] do
-      assert [_, text] = Regex.run(~r/id="#{id}"><code>(.*?)<\/code>/s, invitation)
-      assert text =~ link
-      assert text =~ "Connections URL"
-      assert text =~ "packaged SELF_HOST.md"
-      assert text =~ "Review and approve"
-      assert text =~ "verify the connection name and match the code"
-    end
-    assert invitation =~ "Claude Code on MacBook"
-    assert invitation =~ "Codex on MacBook"
-    assert invitation =~ "tightbeam harklight-agent setup"
-    assert invitation =~ "Copy this into your agent"
+    # The invitation is for a phone; agents connect through web sign-in.
+    refute invitation =~ "agent-setup-command"
+    refute invitation =~ "tightbeam-setup-command"
+    refute invitation =~ "Copy this into your agent"
     assert invitation =~ ~s(open <strong>Add account</strong> if you already have a connected account)
     assert invitation =~ ~s(If the app asks <strong>Add an account?</strong>)
     assert invitation =~ ~s(Then tap <strong>Join</strong>)
     assert invitation =~ ~s(<strong>Check invitation</strong>)
 
-    {phone_start, _length} = :binary.match(invitation, "Connect on iPhone")
-    {agent_start, _length} = :binary.match(invitation, ~s(id="tightbeam-setup-command"))
-    assert agent_start < phone_start
+    assert invitation =~ "Connect on iPhone"
 
     "harklight://join#" <> encoded = link
 
@@ -394,7 +384,8 @@ defmodule AttentionServer.DashboardHTTPSTest do
       ])
 
     assert share_script =~ "HTTP/1.1 200"
-    assert share_script =~ ~s(["copy-agent-setup", setup, "Agent instructions copied.")
+    assert share_script =~ ~s(["copy-full-invitation", full, "Full invitation copied.")
+    refute share_script =~ "copy-agent-setup"
     assert share_script =~ "navigator.clipboard.writeText(field.value ?? field.textContent)"
     refute share_script =~ payload["invite_token"]
 

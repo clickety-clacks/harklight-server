@@ -428,10 +428,13 @@ Connections at, for example `https://harklight.example.net:18447` or a LAN
 address such as `https://192.168.1.20:18447`.
 
 1. Run setup for your app on the agent's computer with the dashboard origin.
+   The agent's computer must trust the dashboard's certificate. If it uses the
+   Server's own certificate authority, copy the public `$STATE/tls/ca.pem` to
+   that computer and add `--ca-file` with its path.
 
    ```sh
-   harklight-agent setup --account claude-code --hosted https://harklight.example.net:18447
-   harklight-agent setup --account codex --hosted https://harklight.example.net:18447
+   harklight-agent setup --account claude-code https://harklight.example.net:18447 --ca-file ca.pem
+   harklight-agent setup --account codex https://harklight.example.net:18447 --ca-file ca.pem
    ```
 
    Setup opens a sign-in page on the Server in your browser, or prints a link

@@ -514,7 +514,7 @@ defmodule AttentionServer.DashboardView do
   end
 
   defp harness_setup("tightbeam", _label, %{origin: origin}) do
-    "Follow the bundled Harklight guidance in Tightbeam and run tightbeam harklight-agent setup --hosted #{origin}. Use one named connection for this installation. If gateway activation is needed, tell me what the gateway operator needs to do."
+    "Follow the bundled Harklight guidance in Tightbeam and run tightbeam harklight-agent setup with this Server’s web address, #{origin}. Use one named connection for this installation. If gateway activation is needed, tell me what the gateway operator needs to do."
   end
 
   defp harness_setup(_id, label, %{origin: origin, coding_available?: available?}) do
@@ -523,7 +523,7 @@ defmodule AttentionServer.DashboardView do
         do: "Harklight skill: #{origin}#{@coding_skill_url}",
         else: "The coding-agent skill is unavailable on this Server. Use the skill bundled with Harklight Agent."
 
-    "#{skill}\n\nRun harklight-agent setup --hosted #{origin} with --account for a separate local account and --label for a distinct connection name for #{label}. Install the Harklight skill for #{label} and read it before sending the sample."
+    "#{skill}\n\nRun harklight-agent setup --account <name> #{origin}, with --account naming a separate local account for #{label}. If this Server uses its own certificate authority, add --ca-file with the CA file I give you. Install the Harklight skill for #{label} and read it before sending the sample."
   end
 
   defp app_section(nil),

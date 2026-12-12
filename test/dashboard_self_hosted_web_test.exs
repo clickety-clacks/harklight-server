@@ -190,9 +190,13 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
 
     assert components.resp_body =~ "Setup guide: #{@origin}/agent-skills/SKILL.md"
     assert components.resp_body =~ "Harklight skill: #{@origin}/agent-skills/harklight/SKILL.md"
-    assert components.resp_body =~ "private Agent invitation file from the Server owner"
+    assert components.resp_body =~ "Setup opens a sign-in page on #{@origin} in my browser"
+    assert components.resp_body =~ "harklight-agent setup --account &lt;name&gt; #{@origin}"
+    assert components.resp_body =~ "tightbeam harklight-agent setup with this Server’s web address, #{@origin}"
+    refute components.resp_body =~ "Agent invitation"
+    refute components.resp_body =~ "invitation file"
     assert components.resp_body =~ "send me a sample message and wait for my reply"
-    assert components.resp_body =~ "--account for a separate local account"
+    assert components.resp_body =~ "--account naming a separate local account"
     assert components.resp_body =~ "Follow the bundled Harklight guidance in Tightbeam"
     refute components.resp_body =~ "MCP for web-based agents"
 
@@ -236,7 +240,8 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     script = get("/sign-in.js", nil, opts)
     assert script.status == 200
     assert script.resp_body =~ ~s|redeem(token, "/inbox")|
-    assert script.resp_body =~ ~s|redeem(token, "/connections")|
+    assert script.resp_body =~ ~s|: "/connections");|
+    assert script.resp_body =~ ~S|/^\/account\/agents\/connect\/[A-Za-z0-9_-]{1,64}$/.test(location.pathname)|
     refute script.resp_body =~ ~s|redeem(token, "/devices")|
 
     # After a sign-out the landing says so; a bad or missing link without that

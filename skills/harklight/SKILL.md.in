@@ -16,17 +16,18 @@ in the person's attention list (iPhone app or web) and returns their answers.
 Each agent app on this computer gets its own connection, covering all of that app's agents,
 so the person can see which app sent a message and remove one without touching the others.
 
-Every Server connects agents the same way. Run setup with the Server's origin,
-the address the person opens Harklight at, for example:
+The person connects each app through web sign-in, for example:
 
 ```sh
-harklight-agent setup --account claude-code --hosted https://harklight.example.net:18447
-harklight-agent setup --account codex --hosted https://harklight.example.net:18447
+harklight-agent setup --account claude-code
+harklight-agent setup --account codex
 ```
 
-Setup opens a sign-in page on that Server in the person's browser, or prints a
-link. If you can't open their browser, send them that link. They sign in, check
-the connection name and choose **Connect**; setup then finishes on its own.
+Setup opens or prints a link. The person signs in, checks the connection name
+and chooses **Connect**; setup waits, then finishes. For a self-hosted Server,
+add its web address, for example
+`harklight-agent setup --account claude-code https://harklight.example`, with
+`--ca-file` when the Server uses its own certificate authority.
 
 Setup names each connection for the app and the computer, such as "Claude Code on
 studio-mac", and asks the person to confirm the name on a terminal. Don't type a

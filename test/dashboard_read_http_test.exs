@@ -379,7 +379,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
                 "install_command" => "brew install clickety-clacks/tap/harklight-agent",
                 "releases_url" => "https://github.com/clickety-clacks/harklight-agent/releases/latest",
                 "devices_url" => "/connections",
-                "invitation_label" => "Create Agent invitation",
                 "enrollment_mode" => "agent_only",
                 "agent_connected" => nil,
                 "skills" => [
@@ -410,15 +409,12 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     assert DashboardReadHTTP.call(secure_get(path, "member-session"), opts).status == 404
   end
 
-  test "Hosted Connect an agent reports its invitation action; Hosted Connections offers no device invitation", %{
+  test "Hosted Connect an agent reports no invitation action; Hosted Connections offers no device invitation", %{
     opts: opts
   } do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
 
-    for {invite_cookie, expected_label} <- [
-          {"invalid", "Create a new invitation"},
-          {"123e4567-e89b-42d3-a456-426614174000", "Create invitation"}
-        ] do
+    for invite_cookie <- ["invalid", "123e4567-e89b-42d3-a456-426614174000"] do
       cookie = "__Host-harklight=member-session; __Host-harklight-invite=#{invite_cookie}"
 
       response =
@@ -436,10 +432,12 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       assert response.status == 200
       assert devices.status == 200
 
-      assert {:ok, %{"enrollment_mode" => "device_and_agent", "invitation_label" => ^expected_label}} =
+      assert {:ok, %{"enrollment_mode" => "device_and_agent"} = setup} =
                JSON.decode_line(response.resp_body <> "\n")
 
-      refute devices.resp_body =~ ~s(type="submit">#{expected_label}</button>)
+      refute Map.has_key?(setup, "invitation_label")
+      refute devices.resp_body =~ "Create a new invitation"
+      refute devices.resp_body =~ "Create invitation"
       refute devices.resp_body =~ "Add a device without signing in"
       assert devices.resp_body =~ "Add your iPhone"
     end
