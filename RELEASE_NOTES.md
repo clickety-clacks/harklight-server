@@ -44,6 +44,10 @@
   even when Codex is closed, and `harklight-agent --account codex service
   status` checks the service and Server support. It needs an Agent release that
   includes the reply service.
+- The Pi guidance in SELF_HOST.md and the Harklight skills now uses the same
+  reply service: replies and Chat reach the originating Pi conversation,
+  including a closed one, through the Agent's Pi extension. Claude Code and
+  Antigravity keep their existing listener guidance.
 - The package bundles Web 0.2.37, which gives web sign-in steps on its Connect
   an agent page.
 
