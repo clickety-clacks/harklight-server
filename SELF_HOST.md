@@ -473,6 +473,8 @@ existing Harklight session handle. Leave delivery for those sessions to the
 service. If setup reports automatic replies are unavailable, Claude Code can
 catch up with `harklight-agent --account claude-code read --session <session>`
 when work resumes.
+Reopening the session can overlap the whole headless turn. `/clear` starts a
+new session. Pending replies stay with the Claude session that sent the request.
 
 **Codex** uses the Harklight Agent reply service installed by setup. The
 agent sends with `--session new` or an existing Harklight session handle.
