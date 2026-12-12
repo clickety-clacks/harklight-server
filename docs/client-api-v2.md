@@ -1684,6 +1684,10 @@ Every message type accepts optional `message.mementos`, an array of strings.
 Send preserves order and duplicates; absence means no mementos (the member may
 be omitted on reads). Revise, including Progress updates, replaces the array
 when present, keeps it when absent, and clears it with `[]`.
+An update changing only mementos advances the agent revision and retains agent
+history and operation semantics. It leaves the person's `request_revision`,
+reads, feed, Seen state and push hints unchanged. An update that also changes
+visible content follows the normal revision behavior.
 A non-array or non-string element refuses with `invalid_field`, field `mementos`.
 There are no separate memento limits; existing request-body budgets include it.
 Agent write results, feeds, message reads, account item reads and search results

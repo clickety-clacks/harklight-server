@@ -1389,6 +1389,51 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       end
     end
 
+    test "memento-only Progress updates preserve person reads, feed and Seen", ctx do
+      path = "/v2/agent/messages"
+      content = %{"title" => "Work", "created_at" => 1, "message_type" => "progress",
+        "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor(),
+        "mementos" => ["before"]}
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => content}
+      sent = request(ctx, "a1", "POST", path, body, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      person_path = "/v2/items/" <> id
+      seen = request(ctx, "a2", "POST", person_path <> "/seen", %{}, 2)
+      assert seen.status == 200, seen.body
+      before = decode_response(get(ctx, "a2", person_path))
+      assert before["item"]["seen"] == true
+      head = decode_response(get(ctx, "a2", "/v2/changes?after=0"))["rev"]
+      pushes = :sys.get_state(ctx.relay).store.engine.push_bindings
+
+      update = %{"message" => Map.put(content, "mementos", ["after", "", "after"])}
+      revised = request(ctx, "a1", "PUT", path <> "/" <> id, update, 3, [{"if-match", ~s("1")}])
+      assert revised.status == 200, revised.body
+      assert decode_response(revised)["message"]["revision"] == 2
+      assert decode_response(get(ctx, "a2", person_path)) == before
+      assert %{"rev" => ^head, "changes" => []} = decode_response(get(ctx, "a2", "/v2/changes?after=#{head}"))
+      assert :sys.get_state(ctx.relay).store.engine.push_bindings == pushes
+      assert %{"items" => [%{"message" => %{"mementos" => ["after", "", "after"]}}]} =
+        decode_response(get(ctx, "a1", "/v2/search?memento=after"))
+      assert %{"items" => []} = decode_response(get(ctx, "a1", "/v2/search?memento=before"))
+      assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/1")), ["revision", "message", "mementos"]) == ["before"]
+      assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/2")), ["revision", "message", "mementos"]) == ["after", "", "after"]
+      assert_error(request(ctx, "a1", "PUT", path <> "/" <> id, update, 4, [{"if-match", ~s("1")}]), 412, "precondition_failed")
+      assert request(ctx, "a1", "PUT", path <> "/" <> id, update, 3, [{"if-match", ~s("1")}]).body == revised.body
+
+      mixed = put_in(update["message"]["title"], "Visible edit")
+      changed = request(ctx, "a1", "PUT", path <> "/" <> id, mixed, 5, [{"if-match", ~s("2")}])
+      assert changed.status == 200, changed.body
+      assert decode_response(changed)["message"]["revision"] == 3
+      after_visible = decode_response(get(ctx, "a2", person_path))["item"]
+      assert after_visible["request_revision"] == 2
+      assert after_visible["message"]["title"] == "Visible edit"
+      assert after_visible["seen"] == false
+    end
+
     test "memento search combines filters and binds paging to the exact value", ctx do
       path = "/v2/agent/messages"
       for n <- 1..3 do

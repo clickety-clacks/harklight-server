@@ -36,11 +36,22 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert values == ["topline:shared", "", "topline:shared"]
     assert {200, %{"revision" => %{"message" => %{"mementos" => ^values}}}, _} =
       get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/1", headers)
-    assert {200, %{"items" => [item]}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
+    assert {200, %{"items" => [item], "rev" => head, "continuation" => continuation}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
     refute Map.has_key?(item["message"], "mementos")
     assert {200, %{"revision" => revision}, _} =
       get_request(ctx, server, "a2", "/v2/items/" <> item["item_id"] <> "/revisions/1", headers)
     refute Map.has_key?(revision["message"], "mementos")
+    person_path = "/v2/items/" <> item["item_id"]
+    before = get_request(ctx, server, "a2", person_path, headers)
+    update = %{"message" => Map.put(content["message"], "mementos", ["shared:after"])}
+    assert {200, %{"message" => %{"revision" => 2}}, _} =
+      write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, @another_key, update, [{"if-match", "1"} | headers])
+    assert {200, before_body, _} = before
+    assert {200, ^before_body, _} = get_request(ctx, server, "a2", person_path, headers)
+    assert {200, %{"changes" => [], "rev" => ^head}, _} =
+      get_request(ctx, server, "a2", "/v2/changes?after=#{head}", [{"harklight-continuation", continuation} | headers])
+    assert {200, %{"revision" => %{"message" => %{"mementos" => ["shared:after"]}}}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/2", headers)
   end
 
   test "people manage accepted group membership and Agents only see their own joined group IDs", ctx do

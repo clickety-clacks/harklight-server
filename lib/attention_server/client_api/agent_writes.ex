@@ -416,7 +416,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       with {:ok, record} <- shared_mutation_record(state, scope, id, :revise, capability),
            {:ok, nil} <- lookup(state, receipt_scope(scope), key),
            :ok <- files(body),
-           :ok <- if_match(match, record.revision),
+           :ok <- if_match(match, AttentionServer.Mementos.agent_revision(record)),
            current = MapSet.new(Map.get(record, :files, []), & &1["file_id"]),
            new_ids = Enum.reject(body["file_ids"], &MapSet.member?(current, &1)),
            attrs = %{message_id: id, sender: record.sender_id, revision: record.revision + 1,
@@ -519,7 +519,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         revision =
           case operation do
             :send -> 1
-            :revise -> attributes["base_revision"] + 1
+            :revise -> state.store.engine.messages[message_key].revision + 1
             :reply -> attributes["request_revision"]
           end
 
@@ -819,7 +819,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     with {:ok, next} <- shared_mutation(state, record, operation, match, body, staged),
          audit = %{
            person: person, actor: origin, action: "shared_message_" <> Atom.to_string(operation),
-           shared_mutation_receipt: {scope, key, digest, record.id}
+           shared_mutation_receipt: {scope, key, digest, record.id},
+           mementos_only: next.shared_messages[record.id].revision == record.revision and
+             AttentionServer.Mementos.agent_revision(next.shared_messages[record.id]) != AttentionServer.Mementos.agent_revision(record)
          },
          {:ok, store} <- SharedAttachments.commit(state.store, next, audit, staged) do
       result =
@@ -840,7 +842,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp shared_mutation(state, record, :revise, match, body, staged) do
     with :ok <- Writes.only_members(body, ~w(message file_ids progress_plan)),
          :ok <- files(body),
-         :ok <- if_match(match, record.revision),
+         :ok <- if_match(match, AttentionServer.Mementos.agent_revision(record)),
          {:ok, message} <- revision_content(record, body),
          :ok <- grouped_choices_shown(state, shared_people(state, record), message, :shared),
          true <- (is_nil(record.answer_policy) == (message["message_type"] in ["fyi", "progress"])) ||
@@ -850,7 +852,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          {:ok, files} <- revision_files(record, body, staged),
          :ok <- Message.answer_ui_refusal(message, Enum.map(files, & &1["name"])) do
       {message, _diagnostics} = Message.admit_answer_ui(message, Enum.map(files, & &1["name"]))
-      SharedMessages.revise(state.store.engine, record, record.revision, message, files, state.clock.())
+      SharedMessages.revise(state.store.engine, record, AttentionServer.Mementos.agent_revision(record), message, files, state.clock.())
     end
   end
 
@@ -1152,7 +1154,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp item_frame(state, {person, sender, id} = key, record, :revise, match, body) do
     with :ok <- open_revision(record),
-         :ok <- if_match(match, record.revision),
+         :ok <- if_match(match, AttentionServer.Mementos.agent_revision(record)),
          {:ok, message} <- revision_content(record, body),
          :ok <- grouped_choices_shown(state, [person], message, :person),
          :ok <- files(body),
@@ -1161,7 +1163,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       frame = %{
         "type" => "conversation_revise",
         "message" => Map.merge(message, %{"sender_id" => sender, "message_id" => id}),
-        "base_revision" => record.revision
+        "base_revision" => AttentionServer.Mementos.agent_revision(record)
       }
 
       {:ok, frame |> Map.merge(correlation) |> put_progress_due(due), position}

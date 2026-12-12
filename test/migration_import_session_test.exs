@@ -2013,6 +2013,15 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         end)
         record = Map.fetch!(engine.messages, {person, sender, external_id})
         assert map_size(record.revisions) == 3
+        metadata = %{"type" => "conversation_revise", "sender_id" => sender,
+          "message_id" => external_id, "base_revision" => 3,
+          "op_id" => "95000000-0000-4000-8000-000000000024",
+          "message" => Map.put(record.message, "mementos", ["topline:import:latest"])}
+        {engine, reply} = Engine.request_command(engine, sample.origin, metadata, at + 4)
+        assert {:ok, _} = reply
+        record = Map.fetch!(engine.messages, {person, sender, external_id})
+        assert record.revision == 3 and AttentionServer.Mementos.agent_revision(record) == 4
+        assert record["agent_history"][3]["message"]["mementos"] == ["topline:import", "", "topline:import"]
         assert record.accepted_at == at and record.revision_accepted_at == at + 3
         {:ok, engine, %{created: true}} = Engine.hosted_notice(engine, person,
           %{"title" => "Synthetic service notice", "body" => "Retained notice content", "key" => "migration-history"}, at + 4)

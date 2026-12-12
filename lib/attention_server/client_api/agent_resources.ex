@@ -14,7 +14,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
 
     with {:ok, record} <- AgentItems.owned_record(engine, scope, key),
          {:ok, rev} <- known_rev(state.store, scope, {:message, key}),
-         request_revision = Map.get(record, :revision, 1),
+         request_revision = AttentionServer.Mementos.agent_revision(record),
          {:ok, current} <- revision(state, key, request_revision) do
       Projection.run({:item, Resources.item_id(record)}, fn ->
         message = project_message(engine, scope, key, record, rev, current, Resources.acknowledged?(engine, key, record))
@@ -29,7 +29,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       "item_id" => Resources.item_id(record),
       "rev" => rev,
       "sender" => sender,
-      "revision" => Map.get(record, :revision, 1),
+      "revision" => AttentionServer.Mementos.agent_revision(record),
       "message" => current["message"],
       "files" => current["files"],
       "acknowledged" => acknowledged,
@@ -46,7 +46,13 @@ defmodule AttentionServer.ClientAPI.AgentResources do
   end
 
   def revision(state, key, n) do
-    with {:ok, revision} <- Resources.revision(state.store.engine, key, n) do
+    record = Map.fetch!(state.store.engine.messages, key)
+    result = case AttentionServer.Mementos.agent_snapshot(record, n) do
+      nil -> if Map.has_key?(record, "agent_history"), do: {:error, :not_found}, else: Resources.revision(state.store.engine, key, n)
+      snapshot -> {:ok, %{"request_revision" => n, "message" => snapshot["message"],
+        "files" => Resources.revision_file_refs(record.accepted_seq, snapshot["person_revision"], snapshot["files"], state.store.engine.uploads)}}
+    end
+    with {:ok, revision} <- result do
       {:ok, Map.update!(revision, "message", &Map.drop(&1, ["sender_id", "message_id"]))}
     end
   end

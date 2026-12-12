@@ -158,9 +158,13 @@ defmodule AttentionServer.ClientAPI.SharedReads do
 
   defp resource({:revision, n}, head, record, _render, agent?) do
     with {:ok, revision} <- Reads.revision_number(n),
-         true <- revision <= record.revision || {:error, :not_found} do
-      historical = SharedMessages.historical_record(record, revision)
-      {:ok, %{"rev" => head, "revision" => if(agent?, do: SharedMessages.revision(historical), else: SharedMessages.revision(historical) |> Map.update!("message", &AttentionServer.Message.for_person/1))}}
+         true <- revision <= (if agent?, do: AttentionServer.Mementos.agent_revision(record), else: record.revision) || {:error, :not_found} do
+      resource = case {agent?, AttentionServer.Mementos.agent_snapshot(record, revision)} do
+        {true, %{} = snapshot} -> %{"request_revision" => revision, "message" => snapshot["message"], "files" => AttentionServer.ClientAPI.SharedAttachments.wire(snapshot["files"])}
+        _ -> SharedMessages.revision(SharedMessages.historical_record(record, revision))
+      end
+      resource = if agent?, do: resource, else: Map.update!(resource, "message", &AttentionServer.Message.for_person/1)
+      {:ok, %{"rev" => head, "revision" => resource}}
     end
   end
 
