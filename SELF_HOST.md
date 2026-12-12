@@ -459,7 +459,7 @@ computer, so it works the same with a self-hosted Server and with Hosted.
 | --- | --- | --- |
 | Claude Code | Supported | The agent runs `listen --next` as a background Bash command. Claude Code starts a new turn when it exits. |
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
-| Codex CLI | Supported, with a wake loop | A loop outside the session runs `codex queue` when `listen --next` exits. Codex starts a turn with that message. |
+| Codex CLI | Supported | Codex installs a background listener during setup. It sends each reply to the originating Codex thread. |
 
 **Claude Code and Antigravity** need no extra setup. The installed skill tells
 the agent to arm the background command after each send and to arm it again
@@ -476,30 +476,19 @@ session that isn't open anywhere, run
 channels, a research preview, can also push events into a running session, but
 Harklight has no channel server.
 
-**Codex** can't wake itself, so you run a small loop next to the session. Get
-the session ID from `/status` in Codex (or ask the agent for
-`$CODEX_THREAD_ID`) and the Harklight session handle from the agent's send,
-then run this in another terminal:
+**Codex** installs the listener itself as part of setup by following the
+[Codex instructions](https://github.com/clickety-clacks/harklight-agent#codex).
+After each send that expects an answer or Chat, Codex registers the Harklight
+session and its current thread with `watch`. It calls `unwatch` when the
+conversation is done. Replies and Chat become messages in the original
+thread, arriving immediately when idle or after the current turn. Codex's
+shared background server can resume a thread even when Codex is closed.
+A cancelled turn is not restarted.
 
-```sh
-THREAD=<codex session id>
-HARKLIGHT_SESSION=<session handle>
-while out=$(harklight-agent --account codex listen --next --session "$HARKLIGHT_SESSION"); do
-  codex queue --thread "$THREAD" --resume --message "Harklight update for session $HARKLIGHT_SESSION:
-$out"
-done
-```
-
-If the session is idle, the reply starts a turn at once. If it is busy, the
-reply runs when the current turn ends. If it isn't open, `--resume` loads it on
-Codex's shared background server. This needs that shared server, which Codex
-uses by default, so don't start the session with `--no-daemon`. A turn the
-person cancelled isn't restarted by a queued message. Codex's default sandbox
-blocks network access, so approve `harklight-agent` when asked or enable
-network access for the session. Stop the loop with Ctrl+C when the conversation
-is done. For a headless Codex run, the loop can call
-`codex exec resume "$THREAD" "<prompt with $out>"` instead of `codex queue`.
-Use that only for a session that isn't open in a terminal.
+The listener runs without an open terminal. On macOS it starts at sign-in.
+On Linux it also starts before sign-in and stays running after logout when
+systemd lingering is enabled. The installer reports whether Linux denied
+the request to enable lingering.
 
 **Without a wake**, the agent sees replies only while it runs. It catches up
 with `harklight-agent --account <name> read --session <session>` when its work resumes.

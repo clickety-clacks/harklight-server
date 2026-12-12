@@ -54,18 +54,40 @@ In the app you just connected, ask your agent:
 Run `harklight-agent --account claude-code setup` (or `--account codex`) to check the current Server, account and installed skill paths and refresh the skill.
 
 - **Claude Code.** Waking on a reply is supported. Run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end the turn. When a reply arrives, the command exits and Claude Code starts a new turn with it, even if the session was idle. Rearm the command if you still expect a reply. The session must stay open.
-- **Codex CLI.** Waking on a reply is supported with a wake loop the person runs in another terminal. Codex can't wake itself, so after a send, give the person this thread's ID (`echo "$CODEX_THREAD_ID"`) and the session handle. The loop runs `codex queue` each time `listen --next` exits. That terminal is outside Codex, so the loop names the account:
+- **Codex CLI.** As part of Harklight setup, install the reply listener yourself after
+  connecting the `codex` account. Run the download and install with Codex's
+  network and sandbox approval if needed. Ask for approval in Codex, then run the
+  commands yourself.
 
   ```sh
-  THREAD=<codex session id>
-  HARKLIGHT_SESSION=<session handle>
-  while out=$(harklight-agent --account codex listen --next --session "$HARKLIGHT_SESSION"); do
-    codex queue --thread "$THREAD" --resume --message "Harklight update for session $HARKLIGHT_SESSION:
-  $out"
-  done
+  case "$(uname -s)" in
+    Darwin) platform=macos ;;
+    Linux) platform=linux ;;
+  esac
+  (
+    installer=$(mktemp) || exit 1
+    trap 'rm -f "$installer"' EXIT
+    curl -fsSL "https://github.com/clickety-clacks/harklight-agent/releases/latest/download/harklight-codex-listener-$platform.sh" -o "$installer" &&
+      bash "$installer" install
+  )
   ```
 
-  Each reply becomes a message in the original thread. If the session is idle, it starts a turn at once; if busy, it runs after the current turn; if not open, `--resume` loads it on Codex's shared background server. Codex uses that server by default, so don't start the session with `--no-daemon`. A turn the person cancelled isn't restarted. Codex's default sandbox blocks network access, so approve `harklight-agent` when asked or enable network access for the session. Stop the loop with Ctrl+C when the conversation is done. Handle the event from the queued message, because the loop has already read it. Without the loop, use `codex exec resume <thread-id>` to reopen the original thread and ask it to read the Harklight answer for its existing Harklight session.
+  Set `listener` to the installed listener path printed by `install`. After each send that
+  expects an answer or Chat, run the commands below with the Harklight session
+  handle from that send. End your turn once the watch is registered.
+
+  ```sh
+  "$listener" watch --session "$HARKLIGHT_SESSION" --thread "$CODEX_THREAD_ID"
+  ```
+
+  Handle the listen output from the queued message in the original Codex thread.
+  Keep the watch while an answer or further Chat is expected. When the Harklight
+  conversation is done, run `"$listener" unwatch --session "$HARKLIGHT_SESSION"`.
+  Use Codex's default shared background server. Closing Codex or a terminal
+  leaves the listener running. On macOS it starts at sign-in. On Linux it also
+  starts before sign-in and stays running after logout when systemd lingering
+  is enabled. The installer tries to enable lingering and reports if the system
+  denies it.
 - **Antigravity CLI.** Give it its own connection too, under `antigravity`. Waking on a reply is supported. Antigravity reads skills from `~/.agents/skills`; setup installs the skill there when Codex is present, otherwise copy `~/.claude/skills/harklight` there. Run `harklight-agent --account antigravity listen --next --session <session>` as a background `run_command` (not a daemon task) and end the turn. When a reply arrives, the command exits and Antigravity wakes the agent with it. Rearm the command if you still expect a reply. The conversation must stay open.
 
 ## Send a message and answer it
