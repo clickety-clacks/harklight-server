@@ -1,3 +1,19 @@
+# Harklight Server v0.2.60
+
+- The Harklight skill's shared guidance now separates the two ways replies
+  reach an agent. The stdio waiter and explicit receipt steps apply when the
+  agent receives replies itself; agents whose replies arrive through the
+  Harklight Agent reply service follow that guidance instead. Harklight Agent
+  0.2.32 builds its per-harness skills from this shared guidance.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.38. Harklight Agent 0.2.31 is the current Agent release. Exact
+v0.2.60 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.59
 
 - Message types have distinct background tints again, in both dark and light
