@@ -166,10 +166,13 @@ defmodule AttentionServer.ApiVersionsTest do
     assert get(ctx, "a2", "/v2/me", []).status == 200
     assert rows(ctx) == [{"device", ctx.app, @older}]
 
-    # The agent-marked device is not recorded for /v2/me or the person inbox…
+    # The agent-marked device is not recorded as an app device for /v2/me or
+    # the person inbox; only its last-used time is kept, at the baseline…
     assert get(ctx, "a1", "/v2/me", [{"harklight-api-version", @older}]).status == 200
     assert get(ctx, "a1", "/v2/inbox", []).status == 200
-    assert rows(ctx) == [{"device", ctx.app, @older}]
+
+    assert Enum.sort(rows(ctx)) ==
+             Enum.sort([{"device", ctx.app, @older}, {"agent", ctx.agent, "2026-12-09"}])
 
     # …but reading the person feed makes it an app device (an app build from
     # before enrolment kinds), recorded at the baseline it implicitly speaks.
@@ -178,7 +181,11 @@ defmodule AttentionServer.ApiVersionsTest do
     Mint.HTTP.close(conn)
 
     assert Enum.sort(rows(ctx)) ==
-             Enum.sort([{"device", ctx.app, @older}, {"device", ctx.agent, "2026-12-09"}])
+             Enum.sort([
+               {"device", ctx.app, @older},
+               {"device", ctx.agent, "2026-12-09"},
+               {"agent", ctx.agent, "2026-12-09"}
+             ])
 
     now = System.system_time(:millisecond)
     db = :sys.get_state(ctx.relay).store.db

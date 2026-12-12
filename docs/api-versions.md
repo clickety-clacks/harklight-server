@@ -83,7 +83,9 @@ A device is classified by the API it uses: one that reads the person feed
 it as an agent connection (app builds before 2026-12-01 sent no enrolment
 kind). The Agent CLI never reads that feed; its person-inbox commands do use
 `/v2/items` and `/v2/inbox`, so those do not classify a device. A changed version is recorded at once; otherwise the time is
-written at most once a day. Agent and connector connections are not recorded.
+written at most once a day. An agent connection's use is recorded too, for its
+last-used time only (Hosted's Connections list shows it); it plays no part in
+version checks. Connector connections are not recorded.
 A send check can ask whether every app device and browser a person used in the
 last 30 days declared a version at or after a given change.
 

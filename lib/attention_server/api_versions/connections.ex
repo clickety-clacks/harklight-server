@@ -9,7 +9,9 @@ defmodule AttentionServer.ApiVersions.Connections do
   baseline. Some requests from a declaring client carry no version (a browser
   following an attachment link), so they must not undo its declaration.
 
-  Agent and connector connections are not recorded. A device is classified by
+  An agent connection's use is recorded under kind `agent`, for its last-used
+  time only: version checks ignore it. Connector connections are not
+  recorded. A device is classified by
   the API it uses: one that reads the person feed (`GET /v2/changes`) is an
   app device whatever its enrolment says, because app builds before enrolment
   kinds were sent were enrolled as agent connections, and the Agent CLI never
@@ -23,7 +25,8 @@ defmodule AttentionServer.ApiVersions.Connections do
   and are written by the Relay. They are usage evidence, rebuilt by use: a
   migration to PostgreSQL does not carry them.
 
-  `recent_support?/4` answers, inside the Relay, whether every recently used
+  `use_times/2` gives a person's last-used times, for Hosted's Connections
+  list. `recent_support?/4` answers, inside the Relay, whether every recently used
   app device and browser of a person can read a version.
   """
 
@@ -96,11 +99,27 @@ defmodule AttentionServer.ApiVersions.Connections do
 
   @doc false
   # Runs in the Relay's serialized step. Replies whether the connection is
-  # recorded.
+  # recorded as an app device or browser.
   def handle_call({:used, person, kind, id, version, person_feed?, now}, _from, state) do
     db = state.store.db
-    recorded? = recorded?(state.store.engine, db, person, kind, id, person_feed?)
-    if recorded?, do: write(db, person, kind, id, version, now)
+    engine = state.store.engine
+
+    recorded? =
+      cond do
+        recorded?(engine, db, person, kind, id, person_feed?) ->
+          write(db, person, kind, id, version, now)
+          true
+
+        # Its last-used time only. It is not a recorded app device, so a later
+        # read of the person feed is still asked about.
+        agent?(engine, person, kind, id) ->
+          write(db, person, :agent, id, nil, now)
+          false
+
+        true ->
+          false
+      end
+
     {:reply, recorded?, state}
   end
 
@@ -118,19 +137,20 @@ defmodule AttentionServer.ApiVersions.Connections do
   end
 
   @doc """
-  When each of `person`'s recorded app devices last used the API, as a map of
-  device key to milliseconds (at the record's day precision). Read inside the
-  Relay with the store's database; a device without a row is absent.
+  When each of `person`'s recorded connections last used the API, as a map of
+  `{kind, connection_id}` to milliseconds (at the record's day precision),
+  `kind` being `"device"`, `"browser"` or `"agent"`. Read inside the Relay
+  with the store's database; a connection without a row is absent.
   """
-  def device_use(nil, _person), do: %{}
+  def use_times(nil, _person), do: %{}
 
-  def device_use(db, person) do
+  def use_times(db, person) do
     case RecordTable.select(
            db,
-           "SELECT connection_id, used_at_ms FROM #{@table} WHERE person_id = ? AND kind = 'device'",
+           "SELECT kind, connection_id, used_at_ms FROM #{@table} WHERE person_id = ?",
            [person]
          ) do
-      {:ok, rows} -> Map.new(rows, fn [id, used_at] -> {id, used_at} end)
+      {:ok, rows} -> Map.new(rows, fn [kind, id, used_at] -> {{kind, id}, used_at} end)
       _ -> %{}
     end
   end
@@ -140,7 +160,7 @@ defmodule AttentionServer.ApiVersions.Connections do
   defp recent_versions(db, person, now_ms) do
     case RecordTable.select(
            db,
-           "SELECT api_version FROM #{@table} WHERE person_id = ? AND used_at_ms >= ?",
+           "SELECT api_version FROM #{@table} WHERE person_id = ? AND kind != 'agent' AND used_at_ms >= ?",
            [person, now_ms - @recent_ms]
          ) do
       {:ok, rows} -> {:ok, List.flatten(rows)}
@@ -207,6 +227,17 @@ defmodule AttentionServer.ApiVersions.Connections do
   end
 
   defp recorded?(_engine, _db, _person, _kind, _id, _person_feed?), do: false
+
+  # An agent connection that is not recorded as an app device: its use is kept
+  # under kind "agent", for last active only. Connector connections are not.
+  defp agent?(%Engine{} = engine, person, :device, id) do
+    case Map.get(engine.devices, id) do
+      %{person: ^person} = device -> not DashboardConnections.connector_connection?(device)
+      _ -> false
+    end
+  end
+
+  defp agent?(_engine, _person, _kind, _id), do: false
 
   defp has_row?(nil, _person, _id), do: false
 

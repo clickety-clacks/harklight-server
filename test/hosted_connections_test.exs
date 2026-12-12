@@ -35,11 +35,13 @@ defmodule AttentionServer.HostedConnectionsTest do
     Map.merge(ctx, %{dir: dir, server: server, relay: relay, person: person, other: other})
   end
 
-  test "lists agents, phones and waiting requests, and removes like Connections does", c do
-    assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+  test "lists agents, phones, browsers and waiting requests; removes, signs out and renames", c do
+    assert {200, %{"connections" => [], "waiting" => []}} =
+             hosted(c, "GET", "/persons/#{c.person}/connections")
+
     assert {404, %{"error" => "unknown_person"}} = hosted(c, "GET", "/persons/nobody/connections")
 
-    # An agent connected through Hosted's agent connect.
+    # An agent connected through Hosted's agent connect, then uses the API.
     agent = connect_agent(c, "a1", "Claude Code on laptop")
     assert {200, _} = device_me(c, "a1")
 
@@ -47,63 +49,86 @@ defmodule AttentionServer.HostedConnectionsTest do
     {phone, bearer} = sign_in_phone(c)
     assert {200, _} = web(c, "GET", "/v2/me", nil, [{"authorization", "Bearer " <> bearer}])
 
+    # A signed-in browser that uses the Web app.
+    cookie = browser_cookie(c, c.person)
+    browser = cookie |> BrowserAuth.hash() |> Base.encode16(case: :lower)
+    assert {200, _} = web(c, "GET", "/v2/me", nil, [{"cookie", "__Host-harklight=" <> cookie}])
+
     # A Tightbeam gateway asks to join with an invitation made on the Server's
     # invitation page, and waits for approval.
-    cookie = browser_cookie(c, c.person)
     invitation = create_invitation(c, cookie)
     pending = request_enrollment(c, invitation, "a2")
 
-    {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+    {200, %{"connections" => rows, "waiting" => waiting}} =
+      hosted(c, "GET", "/persons/#{c.person}/connections")
+
     by_id = Map.new(rows, &{&1["id"], &1})
     assert map_size(by_id) == 3
 
     assert %{
              "name" => "Claude Code on laptop",
              "kind" => "agent",
-             "state" => "connected",
-             "added_at_ms" => added,
-             "last_active_ms" => nil
-           } = agent_row = by_id[agent]
+             "platform" => nil,
+             "added_at" => added,
+             "last_active_at" => agent_used
+           } = by_id[agent]
 
-    assert is_integer(added)
-    refute Map.has_key?(agent_row, "review_path")
+    assert is_integer(added) and is_integer(agent_used)
 
     assert %{
              "name" => "Test phone",
-             "kind" => "app",
-             "state" => "connected",
-             "last_active_ms" => used
-           } =
-             by_id[phone]
+             "kind" => "device",
+             "platform" => nil,
+             "added_at" => nil,
+             "last_active_at" => phone_used
+           } = by_id[phone]
 
-    assert is_integer(used)
-
-    review_path = "/devices/waiting/" <> pending["approval_code"]
+    assert is_integer(phone_used)
 
     assert %{
-             "name" => "Tightbeam on build box",
-             "kind" => "agent",
-             "state" => "pending",
-             "added_at_ms" => nil,
-             "last_active_ms" => nil,
-             "review_path" => ^review_path
-           } = by_id[pending["device_id"]]
+             "name" => "Web browser",
+             "kind" => "web",
+             "platform" => nil,
+             "added_at" => nil,
+             "last_active_at" => browser_used
+           } = by_id[browser]
 
-    # Another account sees none of them and cannot remove them.
-    assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.other}/connections")
+    assert is_integer(browser_used)
+
+    code = pending["approval_code"]
+    assert [%{"code" => ^code, "name" => "Tightbeam on build box", "kind" => "agent"}] = waiting
+
+    # Another account sees none of them and cannot change them.
+    assert {200, %{"connections" => [], "waiting" => []}} =
+             hosted(c, "GET", "/persons/#{c.other}/connections")
 
     assert {404, %{"error" => "not_found"}} =
              hosted(c, "DELETE", "/persons/#{c.other}/connections/#{agent}")
 
     assert {404, %{"error" => "not_found"}} =
-             hosted(c, "DELETE", "/persons/#{c.person}/connections/#{pending["device_id"]}")
+             hosted(c, "DELETE", "/persons/#{c.other}/connections/#{browser}")
+
+    assert {404, %{"error" => "not_found"}} =
+             hosted(c, "PUT", "/persons/#{c.other}/connections/#{agent}/name", %{"name" => "x"})
+
+    # Rename, as Connections' Rename.
+    assert {200, %{"id" => ^agent, "name" => "Build box"}} =
+             hosted(c, "PUT", "/persons/#{c.person}/connections/#{agent}/name", %{
+               "name" => "  Build   box "
+             })
+
+    assert {400, %{"error" => "invalid_name"}} =
+             hosted(c, "PUT", "/persons/#{c.person}/connections/#{agent}/name", %{"name" => " "})
+
+    assert {404, %{"error" => "not_found"}} =
+             hosted(c, "PUT", "/persons/#{c.person}/connections/#{browser}/name", %{"name" => "x"})
 
     # The owner approves the waiting request on the Server's review page.
     assert {303, _} =
              web(
                c,
                "POST",
-               review_path <> "/approve",
+               "/devices/waiting/" <> code <> "/approve",
                URI.encode_query(%{
                  "key" => pending["device_id"],
                  "deadline" => "",
@@ -112,22 +137,32 @@ defmodule AttentionServer.HostedConnectionsTest do
                form_headers(cookie)
              )
 
-    {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
+    {200, %{"connections" => rows, "waiting" => []}} =
+      hosted(c, "GET", "/persons/#{c.person}/connections")
 
-    assert %{"kind" => "agent", "state" => "connected", "name" => "Tightbeam on build box"} =
+    assert %{"kind" => "agent", "name" => "Tightbeam on build box", "last_active_at" => nil} =
              Enum.find(rows, &(&1["id"] == pending["device_id"]))
 
     assert {:ok, person} = Relay.certificate_device_person(c.relay, pending["device_id"])
     assert person == c.person
 
+    assert Enum.find(rows, &(&1["id"] == agent))["name"] == "Build box"
+
     # Remove: the agent's certificate and the phone's session are refused.
     assert {204, nil} = hosted(c, "DELETE", "/persons/#{c.person}/connections/#{agent}")
-    assert {204, nil} = hosted(c, "DELETE", "/persons/#{c.person}/connections/#{agent}")
+
+    assert {404, %{"error" => "not_found"}} =
+             hosted(c, "DELETE", "/persons/#{c.person}/connections/#{agent}")
+
     assert {:error, :unauthorized} = Relay.certificate_device_person(c.relay, agent)
     refute match?({200, _}, device_me(c, "a1"))
 
     assert {204, nil} = hosted(c, "DELETE", "/persons/#{c.person}/connections/#{phone}")
     assert {401, _} = web(c, "GET", "/v2/me", nil, [{"authorization", "Bearer " <> bearer}])
+
+    # Disconnecting the browser signs it out.
+    assert {204, nil} = hosted(c, "DELETE", "/persons/#{c.person}/connections/#{browser}")
+    assert {401, _} = web(c, "GET", "/v2/me", nil, [{"cookie", "__Host-harklight=" <> cookie}])
 
     {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
     assert Enum.map(rows, & &1["id"]) == [pending["device_id"]]
@@ -148,6 +183,9 @@ defmodule AttentionServer.HostedConnectionsTest do
 
     assert {404, %{"error" => "not_found"}} =
              hosted(c, "DELETE", "/persons/#{c.person}/connections/#{key}")
+
+    assert {404, %{"error" => "not_found"}} =
+             hosted(c, "PUT", "/persons/#{c.person}/connections/#{key}/name", %{"name" => "x"})
   end
 
   defp connect_agent(c, name, label) do
