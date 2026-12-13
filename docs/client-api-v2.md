@@ -2750,3 +2750,30 @@ the token valid. Search page tokens are ASCII and have their own 4,096-byte
 limit.
 Invalid filters and invalid tokens answer `400 invalid_field`, naming the
 query parameter, such as `page`. An absent `next_page` marks the end.
+
+
+## Agent feedback and intents
+
+Every authenticated agent API request may carry `Harklight-Intent: <percent-encoded UTF-8 free text>`
+and `Harklight-Tool: <MCP tool or CLI command>`. Percent-encode the intent header value (including literal percent signs, newlines
+and non-ASCII text); the Server decodes it once. When intent is present (including
+an empty string), the Server records it unchanged. Without a tool header the
+operation is `METHOD /path`. There is no new dated API version. `/v2/me` advertises
+`features.feedback` and `features.intent` as true. Older Servers ignore these headers.
+
+`POST /v2/agent/feedback`, with JSON `{"feedback":"free text"}`, returns
+`200 {"acknowledged":true}`. It creates no message, digest, feed entry or
+notification. A 404 from an older Server means feedback is unsupported.
+
+The Harklight team records and reads feedback and intents; on a self-hosted
+Server, its administrators do. They are stored as given in separate logs,
+separate also from request logs. Entries contain `id`, `at_ms` (Unix milliseconds),
+`account` (person ID), `agent` (connection ID), `agent_label`, `tool` and `text`.
+
+Only administrators can read these logs. Self-hosted owners use
+`/admin/agent-logs/feedback` and `/admin/agent-logs/intent` in the owner dashboard.
+Hosted Admin uses `GET /admin/agent-logs/feedback` and
+`GET /admin/agent-logs/intent` on the existing Hosted internal loopback listener,
+returning `{"entries":[...]}` across accounts. Hosted must authorize its Admin
+pages before using this internal API, as for other privileged internal calls.
+No agent or person API offers log reads.

@@ -949,6 +949,8 @@ defmodule AttentionServer.ClientAPI.Reads do
       "features" =>
         @client_features
         |> Map.new(&{&1, Map.get(flags, &1) == true})
+        |> Map.put("feedback", true)
+        |> Map.put("intent", true)
         |> Map.put("mementos", true)
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)

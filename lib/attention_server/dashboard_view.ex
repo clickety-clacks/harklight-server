@@ -937,7 +937,7 @@ defmodule AttentionServer.DashboardView do
         [{"Connections", "/connections"}]
       else
         [{"Connections", "/connections"}, {"Setup", "/components"}] ++
-          if(Keyword.get(chrome, :prioritization) == true, do: [{"Prioritization", "/prioritization"}], else: [])
+          if(Keyword.get(chrome, :prioritization) == true, do: [{"Prioritization", "/prioritization"}, {"Agent feedback", "/admin/agent-logs/feedback"}, {"Agent intents", "/admin/agent-logs/intent"}], else: [])
       end
 
     label = if hosted?, do: "Account sections", else: "Server pages"
@@ -1023,6 +1023,14 @@ defmodule AttentionServer.DashboardView do
       ".hk .legacy code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" <>
       "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
   end
+  def agent_logs(person_name, kind, rows, chrome) do
+    cells = Enum.map_join(rows, "", fn row ->
+      "<tr>" <> Enum.map_join(~w(at_ms account agent agent_label tool text), "", fn key -> "<td><pre>" <> escape(to_string(row[key])) <> "</pre></td>" end) <> "</tr>"
+    end)
+    content = "<h1>Agent " <> escape(kind) <> " log</h1><p>Recorded and read by this Server’s administrators.</p><p><a href=\"/admin/agent-logs/feedback\">Feedback</a> · <a href=\"/admin/agent-logs/intent\">Intents</a></p><table><thead><tr><th>Time (ms)</th><th>Account</th><th>Agent</th><th>Agent label</th><th>Tool</th><th>Text</th></tr></thead><tbody>" <> cells <> "</tbody></table>"
+    layout(person_name, "Agent logs", content, chrome)
+  end
+
   defp escape(value) do
     value
     |> to_string()

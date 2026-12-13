@@ -916,6 +916,16 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
+  defp route(%{method: "GET", path_info: ["admin", "agent-logs", kind]} = conn, %{hosted: false} = opts, principal)
+       when kind in ["feedback", "intent"] do
+    case backend_call(opts.backend, :agent_logs, {principal, String.to_existing_atom(kind)}) do
+      {:ok, rows} ->
+        conn |> put_resp_content_type("text/html") |> send_resp(200, DashboardView.agent_logs(display_name(principal), kind, rows, chrome(opts)))
+      {:error, :forbidden} -> send_resp(conn, 403, "Forbidden")
+      _ -> send_resp(conn, 503, "Logs unavailable")
+    end
+  end
+
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
 
   defp agent_connect_decision(conn, opts, principal, ref, operation) do

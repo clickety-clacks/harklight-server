@@ -19,6 +19,8 @@ defmodule AttentionServer.Migration.SourceTables do
     "client_resource_revs" => ~w(person_id resource_id),
     "client_staged_file_owners" => ~w(file_id),
     "client_staged_files" => ~w(file_id),
+    "harklight_feedback_log" => ~w(id),
+    "harklight_intent_log" => ~w(id),
     "harklight_app_receipts" => ~w(person_id idempotency_key),
     "harklight_app_reply_intents" => ~w(person_id idempotency_key),
     "harklight_auth_schema" => ~w(id),
