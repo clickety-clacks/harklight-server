@@ -168,6 +168,22 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert Enum.map(rows, & &1["id"]) == [pending["device_id"]]
   end
 
+  for {field, expected} <- [
+        {%{"connection_name" => "  Release   helper  "}, "Release   helper"},
+        {%{}, "Proposed agent"},
+        {%{"connection_name" => " \t "}, "Proposed agent"}
+      ] do
+    test "agent connect approval names the connection with #{inspect(field)}", c do
+      key = connect_agent(c, "a1", "Proposed agent", unquote(Macro.escape(field)))
+      expected = unquote(expected)
+      assert {200, %{"principal" => %{"device_id" => ^key, "connection_name" => ^expected}}} =
+               device_me(c, "a1")
+      assert {200, %{"connections" => connections}} =
+               hosted(c, "GET", "/persons/#{c.person}/connections")
+      assert %{"name" => ^expected, "kind" => "agent"} = Enum.find(connections, &(&1["id"] == key))
+    end
+  end
+
   test "an MCP connector's connection is left to Hosted's own grant list", c do
     grant = ConversationFiles.new_upload_id()
 
@@ -262,7 +278,7 @@ defmodule AttentionServer.HostedConnectionsTest do
     {response.status, body}
   end
 
-  defp connect_agent(c, name, label) do
+  defp connect_agent(c, name, label, approval_fields \\ %{}) do
     raw = :crypto.strong_rand_bytes(32)
 
     request = %{
@@ -283,7 +299,7 @@ defmodule AttentionServer.HostedConnectionsTest do
              hosted(c, "POST", "/agent-connect/approve", %{
                "browser_attempt_ref" => ref,
                "person_id" => c.person
-             })
+             } |> Map.merge(approval_fields))
 
     assert {:ok, ^key} =
              DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(c.certs, name))
@@ -442,7 +458,8 @@ defmodule AttentionServer.HostedConnectionsTest do
       {:ok, conn, ref} = Mint.HTTP.request(conn, "GET", "/v2/me", [], nil)
       {conn, response} = ClientAPIFeedClient.collect(conn, ref)
       Mint.HTTP.close(conn)
-      {response.status, nil}
+      {:ok, decoded} = JSON.decode_line(response.body <> "\n")
+      {response.status, decoded}
     rescue
       error -> {:refused, error}
     catch

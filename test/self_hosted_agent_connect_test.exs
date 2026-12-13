@@ -2,6 +2,7 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
   use ExUnit.Case, async: false
 
   alias AttentionServer.{
+    ClientAPIFeedClient,
     ConversationFiles,
     DashboardHTTPS,
     DeviceIdentity,
@@ -16,7 +17,10 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
 
   setup do
     certs = TLSFixtures.create!()
-    dir = Path.join(System.tmp_dir!(), "self-hosted-connect-#{System.unique_integer([:positive])}")
+
+    dir =
+      Path.join(System.tmp_dir!(), "self-hosted-connect-#{System.unique_integer([:positive])}")
+
     File.mkdir_p!(dir)
 
     on_exit(fn ->
@@ -37,6 +41,17 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
         join_configuration: join,
         dashboard_origin: "https://relay.test:#{port}"
       )
+
+    device_listener =
+      start_supervised!(
+        {AttentionServer.ClientAPI.Listener,
+         relay: relay,
+         certfile: Path.join(certs, "server.pem"),
+         keyfile: Path.join(certs, "server.key"),
+         cacertfile: Path.join(certs, "ca.pem")}
+      )
+
+    device_port = AttentionServer.ClientAPI.Listener.port(device_listener)
 
     owner_cert = TLSFixtures.certificate_der!(certs, "a1")
     {:ok, person} = Relay.operator_bootstrap(relay, owner_cert)
@@ -67,7 +82,17 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
       )
 
     [_, cookie] = Regex.run(~r/__Host-harklight=([^;\r\n]+)/, headers)
-    %{certs: certs, port: port, host: host, cookie: cookie, person: person, relay: relay, skill_path: skill_path}
+
+    %{
+      device_port: device_port,
+      certs: certs,
+      port: port,
+      host: host,
+      cookie: cookie,
+      person: person,
+      relay: relay,
+      skill_path: skill_path
+    }
   end
 
   test "a self-hosted Server connects an agent through its own browser approval page", ctx do
@@ -91,7 +116,11 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
 
     {200, _, page} = https(ctx.certs, ctx.port, "GET", path, ctx.host, cookie: ctx.cookie)
     assert page =~ "Connect this agent?"
-    assert page =~ "Work laptop &lt;Codex&gt; &amp; more"
+    assert page =~ ~s(<label for="connection-name">Connection name</label>)
+
+    assert page =~
+             ~s(name="connection_name" type="text" autocomplete="off" maxlength="200" value="Work laptop &lt;Codex&gt; &amp; more")
+
     assert page =~ ~s(name="decision" value="approve")
 
     # A form from another origin cannot decide.
@@ -133,6 +162,42 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
     assert {200, _, %{"state" => "approved"}} = api(ctx, "cancel", proof)
   end
 
+  for {fields, expected} <- [
+        {%{"connection_name" => "  Project <helper> & more  "}, "Project <helper> & more"},
+        {%{}, "Proposed agent"},
+        {%{"connection_name" => " \t "}, "Proposed agent"}
+      ] do
+    test "dashboard approval names the connection with #{inspect(fields)}", ctx do
+      {request, _secret} = start_request(ctx.certs, "a2", "Proposed agent")
+      assert {200, _, %{"approval_url" => url}} = api(ctx, "start", request)
+
+      {200, _, page} =
+        https(ctx.certs, ctx.port, "GET", URI.parse(url).path, ctx.host, cookie: ctx.cookie)
+
+      assert page =~ ~s(name="connection_name")
+      assert page =~ ~s(value="Proposed agent")
+
+      fields = Map.put(unquote(Macro.escape(fields)), "decision", "approve")
+
+      assert {200, _, done} =
+               https(ctx.certs, ctx.port, "POST", URI.parse(url).path, ctx.host,
+                 cookie: ctx.cookie,
+                 body: URI.encode_query(fields),
+                 origin: "https://#{ctx.host}"
+               )
+
+      assert done =~ "Agent connected"
+      expected = unquote(expected)
+      assert {200, %{"principal" => %{"connection_name" => ^expected}}} = device_me(ctx, "a2")
+
+      {200, _, connections} =
+        https(ctx.certs, ctx.port, "GET", "/connections", ctx.host, cookie: ctx.cookie)
+
+      escaped = expected |> Plug.HTML.html_escape() |> IO.iodata_to_binary()
+      assert connections =~ escaped
+    end
+  end
+
   test "declining and cancelling end a self-hosted request", ctx do
     {request, secret} = start_request(ctx.certs, "a2", "Declined agent")
     {200, _, %{"attempt_id" => id, "approval_url" => url}} = api(ctx, "start", request)
@@ -161,7 +226,9 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
     assert cancelled =~ "Request cancelled"
 
     {404, _, missing} =
-      https(ctx.certs, ctx.port, "GET", "/account/agents/connect/unknown", ctx.host, cookie: ctx.cookie)
+      https(ctx.certs, ctx.port, "GET", "/account/agents/connect/unknown", ctx.host,
+        cookie: ctx.cookie
+      )
 
     assert missing =~ "Request not found"
   end
@@ -192,6 +259,15 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
 
     assert {400, _, %{"error" => "unsupported", "retryable" => false}} =
              api(%{ctx | port: port, host: "#{@lan}:#{port}"}, "start", request)
+  end
+
+  defp device_me(ctx, cert) do
+    conn = ClientAPIFeedClient.connect(ctx.device_port, ctx.certs, cert)
+    {:ok, conn, ref} = Mint.HTTP.request(conn, "GET", "/v2/me", [], nil)
+    {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+    Mint.HTTP.close(conn)
+    {:ok, decoded} = JSON.decode_line(response.body <> "\n")
+    {response.status, decoded}
   end
 
   defp api(ctx, operation, body) do

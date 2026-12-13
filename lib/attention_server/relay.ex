@@ -227,12 +227,12 @@ defmodule AttentionServer.Relay do
   Inspect, approve or decline an agent connect attempt from a signed-in
   self-hosted dashboard owner session.
   """
-  def owner_agent_connect(server, operation, ref, person, owner_key)
+  def owner_agent_connect(server, operation, ref, person, owner_key, connection_name \\ nil)
       when operation in [:inspect, :approve, :decline],
       do:
         GenServer.call(
           server,
-          {:owner_agent_connect, operation, ref, person, owner_key},
+          {:owner_agent_connect, operation, ref, person, owner_key, connection_name},
           :infinity
         )
 
@@ -2366,7 +2366,7 @@ defmodule AttentionServer.Relay do
     do: {:reply, {:error, :not_found}, state}
 
   defp dispatch_call(
-         {:owner_agent_connect, operation, ref, person, owner_key},
+         {:owner_agent_connect, operation, ref, person, owner_key, connection_name},
          _from,
          %{deployment_mode: mode} = state
        )
@@ -2376,10 +2376,13 @@ defmodule AttentionServer.Relay do
       %{origin: nil, owner_key: owner_key},
       operation,
       %{"browser_attempt_ref" => ref, "person_id" => person}
+      |> then(fn request ->
+        if operation == :approve, do: Map.put(request, "connection_name", connection_name), else: request
+      end)
     )
   end
 
-  defp dispatch_call({:owner_agent_connect, _, _, _, _}, _from, state),
+  defp dispatch_call({:owner_agent_connect, _, _, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
 
   defp dispatch_call({:pending_cancel, secret, code, key, deadline}, _from, state) do

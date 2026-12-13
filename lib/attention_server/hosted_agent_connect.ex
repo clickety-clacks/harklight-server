@@ -104,13 +104,25 @@ defmodule AttentionServer.HostedAgentConnect do
         %{"browser_attempt_ref" => ref, "person_id" => person} = request,
         now
       )
-      when operation in [:inspect, :approve, :decline] and map_size(request) == 2 and
+      when operation in [:inspect, :approve, :decline] and
+             (map_size(request) == 2 or
+                (operation == :approve and map_size(request) == 3 and
+                   is_map_key(request, "connection_name"))) and
              is_binary(ref) and is_binary(person) do
     with {code, %{} = item} <- find_attempt(engine, "browser_ref", ref) || {:error, :not_found},
          owner when is_binary(owner) <- owner_key(engine, configuration, person),
          {:ok, _revision} <- Engine.owner_revision(engine, person, owner),
          :ok <- eligible(engine, person, item) do
-      browser_result(engine, operation, code, item, person, owner, now)
+      browser_result(
+        engine,
+        operation,
+        code,
+        item,
+        person,
+        owner,
+        now,
+        request["connection_name"]
+      )
     end
   end
 
@@ -244,13 +256,23 @@ defmodule AttentionServer.HostedAgentConnect do
     end
   end
 
-  defp browser_result(engine, :inspect, _code, item, _person, _owner, _now),
+  defp browser_result(engine, :inspect, _code, item, _person, _owner, _now, _name),
     do: {:ok, engine, %{"state" => to_string(item.state), "label" => item.label}}
 
-  defp browser_result(engine, :approve, code, %{state: :pending} = item, person, owner, now) do
+  defp browser_result(engine, :approve, code, %{state: :pending} = item, person, owner, now, name) do
     bound = Engine.put_row(engine, :pending_enrollments, code, %{item | person: person})
 
-    case Engine.pending_approve(bound, person, owner, code, item.key, item.expires_at, [], now) do
+    case Engine.pending_approve(
+           bound,
+           person,
+           owner,
+           code,
+           item.key,
+           item.expires_at,
+           [],
+           now,
+           name
+         ) do
       {:ok, next, key} -> {:ok, next, %{"state" => "approved", "connection_id" => key}}
       {:error, :key_in_use} -> {:error, :conflict}
       {:error, :forbidden} -> {:error, :unauthorized}
@@ -265,11 +287,21 @@ defmodule AttentionServer.HostedAgentConnect do
          %{state: :approved, key: key},
          _person,
          _owner,
-         _now
+         _now,
+         _name
        ),
        do: {:ok, engine, %{"state" => "approved", "connection_id" => key}}
 
-  defp browser_result(engine, :decline, code, %{state: :pending} = item, person, owner, _now) do
+  defp browser_result(
+         engine,
+         :decline,
+         code,
+         %{state: :pending} = item,
+         person,
+         owner,
+         _now,
+         _name
+       ) do
     bound = Engine.put_row(engine, :pending_enrollments, code, %{item | person: person})
 
     with {:ok, next} <-
@@ -278,6 +310,6 @@ defmodule AttentionServer.HostedAgentConnect do
     end
   end
 
-  defp browser_result(engine, _operation, _code, item, _person, _owner, _now),
+  defp browser_result(engine, _operation, _code, item, _person, _owner, _now, _name),
     do: {:ok, engine, %{"state" => to_string(item.state)}}
 end

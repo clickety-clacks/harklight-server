@@ -779,8 +779,9 @@ defmodule AttentionServer.DashboardView do
     body =
       ~s(<section class="card dialog-card"><h1>Connect this agent?</h1>) <>
         ~s(<p>An agent is asking to connect to your Harklight account, #{escape(person)}.</p>) <>
-        ~s(<div class="codebox"><span class="eyebrow">Connection name</span><p class="code">#{escape(label)}</p><p class="muted small">Connect only if you started this from your agent and the name matches it.</p></div>) <>
-        ~s(<div class="actions"><form action="#{action}" method="post"><input type="hidden" name="decision" value="approve"><button class="btn btn-primary" type="submit">Connect</button></form>) <>
+        ~s(<p class="muted small">Connect only if you started this from your agent.</p>) <>
+        ~s(<form id="agent-connect-approve" action="#{action}" method="post"><input type="hidden" name="decision" value="approve"><div class="field"><label for="connection-name">Connection name</label><input id="connection-name" name="connection_name" type="text" autocomplete="off" maxlength="200" value="#{escape(label)}"></div></form>) <>
+        ~s(<div class="actions"><button class="btn btn-primary" type="submit" form="agent-connect-approve">Connect</button>) <>
         ~s(<form action="#{action}" method="post"><input type="hidden" name="decision" value="decline"><button class="btn btn-secondary" type="submit">Decline</button></form></div></section>)
 
     layout(person, "Connect this agent?", body, chrome, page: "narrow devices-page", current: "/connections")

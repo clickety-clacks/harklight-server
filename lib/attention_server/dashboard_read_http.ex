@@ -907,9 +907,9 @@ defmodule AttentionServer.DashboardReadHTTP do
          %{hosted: false} = opts,
          principal
        ) do
-    case form(conn, opts, ~w(decision)) do
-      {:ok, %{"decision" => decision}, conn} when decision in ["approve", "decline"] ->
-        agent_connect_decision(conn, opts, principal, ref, String.to_existing_atom(decision))
+    case form(conn, opts, {:one_of, [~w(decision), ~w(decision connection_name)]}, 32_768) do
+      {:ok, %{"decision" => decision} = fields, conn} when decision in ["approve", "decline"] ->
+        agent_connect_decision(conn, opts, principal, ref, String.to_existing_atom(decision), fields["connection_name"])
 
       {_, _, conn} ->
         send_resp(conn, 403, "Connection refused")
@@ -928,8 +928,8 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
 
-  defp agent_connect_decision(conn, opts, principal, ref, operation) do
-    case backend_call(opts.backend, :agent_connect, {principal, operation, ref}) do
+  defp agent_connect_decision(conn, opts, principal, ref, operation, connection_name \\ nil) do
+    case backend_call(opts.backend, :agent_connect, {principal, operation, ref, connection_name}) do
       {:ok, %{"state" => "pending", "label" => label}} when operation == :inspect ->
         conn
         |> put_resp_content_type("text/html", "utf-8")

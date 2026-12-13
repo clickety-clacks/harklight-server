@@ -171,9 +171,9 @@ defmodule AttentionServer.DashboardBackend do
 
   def agent_connect(
         %__MODULE__{relay: relay},
-        {%{person_id: person, owner_key: key}, operation, ref}
+        {%{person_id: person, owner_key: key}, operation, ref, connection_name}
       ),
-      do: Relay.owner_agent_connect(relay, operation, ref, person, key)
+      do: Relay.owner_agent_connect(relay, operation, ref, person, key, connection_name)
 
   def agent_connect(_backend, _request), do: {:error, :unauthorized}
 
