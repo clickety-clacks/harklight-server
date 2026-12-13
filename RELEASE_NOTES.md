@@ -40,6 +40,11 @@ Harklight Agent 0.2.33 is the current Agent release. Exact v0.2.64 package and
 App compatibility remain to be verified. A shared FORMAT32 number alone does
 not establish downgrade compatibility.
 
+**Rollback limit.** After an agent makes a mementos-only Revise or Progress
+update and the person then answers or chats on that message, Server 0.2.63 and
+earlier cannot open the store. Rolling back past that point means restoring the
+complete backup taken before the upgrade, which loses all writes made after it.
+
 # Harklight Server v0.2.63
 
 - Hosted can delete a person. `DELETE /persons/{person_id}` on the Hosted
