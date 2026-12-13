@@ -4959,6 +4959,10 @@ defmodule AttentionServer.Engine do
                  revised_message,
                  files
                ) do
+              # Keep the same canonical kind as sends and visible revisions;
+              # legacy FYI Progress must not look like a person content change.
+              revised_message = Message.normalize_kind(revised_message)
+
               updated =
                 record
                 |> Map.put(:message, revised_message)

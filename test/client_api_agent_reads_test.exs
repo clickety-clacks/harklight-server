@@ -1446,6 +1446,44 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert after_visible["seen"] == false
     end
 
+    @tag progress_seen: true
+    test "legacy Progress mementos-only updates leave person item and feed positions unchanged", ctx do
+      path = "/v2/agent/messages"
+      content = %{"title" => "Work", "created_at" => 1, "message_type" => "fyi",
+        "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor(),
+        "mementos" => ["before"]}
+      sent = request(ctx, "a1", "POST", path,
+        %{"sender" => "app:test", "session" => @first_session, "message" => content}, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      person_path = "/v2/items/" <> id
+      seen = request(ctx, "a2", "POST", person_path <> "/seen", %{}, 2)
+      assert seen.status == 200, seen.body
+      before = decode_response(get(ctx, "a2", person_path))
+      assert before["item"]["seen"] == true
+      entries = decode_response(get(ctx, "a2", person_path <> "/entries"))
+      head = decode_response(get(ctx, "a2", "/v2/changes?after=0"))["rev"]
+      pushes = :sys.get_state(ctx.relay).store.engine.push_bindings
+
+      for {mementos, base} <- Enum.with_index([["after"], ["after", "after"], [""], [], []], 1) do
+        update = %{"message" => Map.put(content, "mementos", mementos)}
+        headers = [{"if-match", ~s("#{base}")}]
+        revised = request(ctx, "a1", "PUT", path <> "/" <> id, update, base + 2, headers)
+        assert revised.status == 200, revised.body
+        assert decode_response(revised)["message"]["revision"] == base + 1
+        assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id)), ["message", "message", "mementos"]) == mementos
+        assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/#{base + 1}")), ["revision", "message", "mementos"]) == mementos
+        assert request(ctx, "a1", "PUT", path <> "/" <> id, update, base + 2, headers).body == revised.body
+        assert decode_response(get(ctx, "a2", person_path)) == before
+        assert decode_response(get(ctx, "a2", person_path <> "/entries")) == entries
+        assert %{"rev" => ^head, "changes" => []} = decode_response(get(ctx, "a2", "/v2/changes?after=#{head}"))
+        assert :sys.get_state(ctx.relay).store.engine.push_bindings == pushes
+      end
+    end
+
     test "agent answer and revision entries address agent history after metadata diverges", ctx do
       path = "/v2/agent/messages"
       content = %{"title" => "First content", "created_at" => 1, "mementos" => ["before"],
