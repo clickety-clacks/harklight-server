@@ -747,15 +747,7 @@ defmodule AttentionServer.Relay do
 
   defp restore_ended_origin_sessions(store) do
     engine = store.engine
-
-    next =
-      Enum.reduce(engine.origin_sessions, engine, fn
-        {scope, %{gone: true}}, current ->
-          Conversation.reopen(current, scope, :startup)
-
-        _, current ->
-          current
-      end)
+    next = Conversation.reopen_ended(engine)
 
     if next === engine do
       {:ok, store}
