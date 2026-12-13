@@ -29,7 +29,12 @@ defmodule AttentionServer.DashboardBackend do
 
   # Use the API's effective gate, including the store's change-log hold.
   def progress_seen?(%__MODULE__{relay: relay}, _principal),
-    do: GenServer.call(relay, {:client_api, AttentionServer.ClientAPI.Writes, :bulk_progress_dismissal?}, :infinity)
+    do:
+      GenServer.call(
+        relay,
+        {:client_api, AttentionServer.ClientAPI.Writes, :bulk_progress_dismissal?},
+        :infinity
+      )
 
   def local_methods(%__MODULE__{relay: relay}, _context), do: Relay.native_sign_in_methods(relay)
 
@@ -79,7 +84,14 @@ defmodule AttentionServer.DashboardBackend do
   def list_devices(_, _), do: {:error, :forbidden}
 
   def agent_logs(%__MODULE__{} = backend, {%{person_id: person, owner_key: key}, kind}),
-    do: Relay.dashboard_agent_logs(backend.relay, person, key, backend.configured_owner_person, kind)
+    do:
+      Relay.dashboard_agent_logs(
+        backend.relay,
+        person,
+        key,
+        backend.configured_owner_person,
+        kind
+      )
 
   def agent_logs(_, _), do: {:error, :forbidden}
 
@@ -171,9 +183,9 @@ defmodule AttentionServer.DashboardBackend do
 
   def agent_connect(
         %__MODULE__{relay: relay},
-        {%{person_id: person, owner_key: key}, operation, ref}
+        {%{person_id: person, owner_key: key}, operation, ref, connection_name}
       ),
-      do: Relay.owner_agent_connect(relay, operation, ref, person, key)
+      do: Relay.owner_agent_connect(relay, operation, ref, person, key, connection_name)
 
   def agent_connect(_backend, _request), do: {:error, :unauthorized}
 
@@ -184,7 +196,17 @@ defmodule AttentionServer.DashboardBackend do
         %__MODULE__{relay: relay},
         {%{person_id: person, owner_key: key}, code, expected_key, deadline, connection_name}
       ),
-      do: Relay.owner_pending_approve(relay, person, key, code, expected_key, deadline, [], connection_name)
+      do:
+        Relay.owner_pending_approve(
+          relay,
+          person,
+          key,
+          code,
+          expected_key,
+          deadline,
+          [],
+          connection_name
+        )
 
   def decline_pending(
         %__MODULE__{relay: relay},

@@ -81,7 +81,9 @@ defmodule AttentionServer.DashboardView do
         rows =
           devices
           |> Enum.with_index(1)
-          |> Enum.map_join(fn {device, index} -> device_row(device, index, person_name, open_rename) end)
+          |> Enum.map_join(fn {device, index} ->
+            device_row(device, index, person_name, open_rename)
+          end)
 
         ~s(<section class="card" aria-labelledby="list-heading"><div class="card-h"><h2 id="list-heading">Connections</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>)
       end
@@ -112,7 +114,11 @@ defmodule AttentionServer.DashboardView do
         notice(Keyword.get(page, :notice)) <>
         ~s(<div class="stack">#{waiting_card}#{list_card}#{adding}</div>)
 
-    layout(person_name, "Connections", content, chrome, page: "devices-page", refusal: Keyword.get(page, :refusal), current: "/connections")
+    layout(person_name, "Connections", content, chrome,
+      page: "devices-page",
+      refusal: Keyword.get(page, :refusal),
+      current: "/connections"
+    )
   end
 
   defp connections_intro(hosted?) do
@@ -121,7 +127,8 @@ defmodule AttentionServer.DashboardView do
   end
 
   defp notice(text) when is_binary(text),
-    do: ~s(<div class="banners"><div class="note ok" role="status">#{icon("check")}<div>#{escape(text)}</div></div></div>)
+    do:
+      ~s(<div class="banners"><div class="note ok" role="status">#{icon("check")}<div>#{escape(text)}</div></div></div>)
 
   defp notice(_), do: ""
 
@@ -251,9 +258,15 @@ defmodule AttentionServer.DashboardView do
     kind_label = if device[:platform] == "ios", do: "iPhone", else: kind_label
 
     line =
-      Enum.join([kind_label | other_person(device, person_name)] ++ added(device[:added_at]), " · ")
+      Enum.join(
+        [kind_label | other_person(device, person_name)] ++ added(device[:added_at]),
+        " · "
+      )
 
-    status = if revoked?, do: ~s(<span class="tag">Removed</span>), else: ~s(<span class="pill ok">Active</span>)
+    status =
+      if revoked?,
+        do: ~s(<span class="tag">Removed</span>),
+        else: ~s(<span class="pill ok">Active</span>)
 
     removable? = device[:can_revoke] == true and is_binary(device_id)
     gone = if revoked?, do: " gone", else: ""
@@ -261,6 +274,7 @@ defmodule AttentionServer.DashboardView do
     {actions, panels} =
       if removable? do
         id = escape(device_id)
+
         {rename_value, rename_open?} =
           case open_rename do
             {^device_id, typed} -> {typed, true}
@@ -273,8 +287,10 @@ defmodule AttentionServer.DashboardView do
 
         question =
           if agent_kind?(device),
-            do: "Remove <b>#{label}</b>? Agents using it stop reaching you right away. To use it again, connect it again.",
-            else: "Remove <b>#{label}</b>? It stops getting your Harklight messages right away. To use it again, add it again."
+            do:
+              "Remove <b>#{label}</b>? Agents using it stop reaching you right away. To use it again, connect it again.",
+            else:
+              "Remove <b>#{label}</b>? It stops getting your Harklight messages right away. To use it again, add it again."
 
         remove_label = if agent_kind?(device), do: "Remove connection", else: "Remove device"
 
@@ -303,11 +319,16 @@ defmodule AttentionServer.DashboardView do
     {kind_label, kind_icon} = Map.fetch!(@kinds, kind(item))
 
     line =
-      Enum.join([kind_label | other_person(item, person_name)] ++ [~s(Code on the device <span class="mono">#{code}</span>)], " · ")
+      Enum.join(
+        [kind_label | other_person(item, person_name)] ++
+          [~s(Code on the device <span class="mono">#{code}</span>)],
+        " · "
+      )
 
     review =
       if item[:can_review],
-        do: ~s(<a class="btn btn-primary btn-sm" href="/devices/waiting/#{code}">Review and approve</a>),
+        do:
+          ~s(<a class="btn btn-primary btn-sm" href="/devices/waiting/#{code}">Review and approve</a>),
         else: ~s(<span class="muted small">Its account owner approves it</span>)
 
     ~s(<li class="member dev"><span class="ini" aria-hidden="true">#{icon(kind_icon)}</span><span class="who"><span><b>#{label}</b><span class="sub2">#{line}</span></span></span><span class="acts">#{review}</span></li>)
@@ -316,7 +337,9 @@ defmodule AttentionServer.DashboardView do
   # "Added today", "Added yesterday", "Added Dec 2" or "Added Dec 2, 2025", in UTC.
   defp added(ms) when is_integer(ms) and ms > 0 do
     day = ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
-    today = AttentionServer.Clock.now_ms() |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
+
+    today =
+      AttentionServer.Clock.now_ms() |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
 
     text =
       cond do
@@ -401,7 +424,10 @@ defmodule AttentionServer.DashboardView do
     install_command_markup =
       @agent_install_command
       |> String.replace("/", "/<wbr>")
-      |> String.replace(@agent_namespace, ~s(<span class="brew-namespace">#{@agent_namespace}</span>))
+      |> String.replace(
+        @agent_namespace,
+        ~s(<span class="brew-namespace">#{@agent_namespace}</span>)
+      )
 
     install_command =
       ~s(<div class="install-command"><pre id="install-command"><code>#{install_command_markup}</code></pre><button class="button" id="copy-install-command" type="button" aria-controls="install-command">Copy install command</button><p class="copy-status" id="install-copy-status" role="status" aria-live="polite"></p></div>)
@@ -521,13 +547,15 @@ defmodule AttentionServer.DashboardView do
     skill =
       if available?,
         do: "Harklight skill: #{origin}#{@coding_skill_url}",
-        else: "The coding-agent skill is unavailable on this Server. Use the skill bundled with Harklight Agent."
+        else:
+          "The coding-agent skill is unavailable on this Server. Use the skill bundled with Harklight Agent."
 
     "#{skill}\n\nRun harklight-agent setup --account <name> --server #{origin}, with --account naming a separate local account for #{label}. If this Server uses its own certificate authority, add --ca-file with the CA file I give you. Install the Harklight skill for #{label} and read it before sending the sample."
   end
 
   defp app_section(nil),
-    do: ~s(<section><h2>iPhone Setup</h2><p>Install Harklight for iPhone from its public TestFlight.</p></section>)
+    do:
+      ~s(<section><h2>iPhone Setup</h2><p>Install Harklight for iPhone from its public TestFlight.</p></section>)
 
   defp app_section(url) when is_binary(url) do
     ~s(<section><h2>iPhone Setup</h2><p><a href="#{escape(url)}">Install Harklight for iPhone with TestFlight</a></p></section>)
@@ -603,7 +631,9 @@ defmodule AttentionServer.DashboardView do
   @doc "The modal for a refused or failed approval decision."
   def approval_refusal(:storage_unavailable, code),
     do:
-      refusal("Your decision was not saved", "Harklight couldn’t save it just now. The request is still waiting.",
+      refusal(
+        "Your decision was not saved",
+        "Harklight couldn’t save it just now. The request is still waiting.",
         tone: :bad,
         action: {:link, "Try again", "/devices/waiting/" <> code},
         close_href: "/devices/waiting/" <> code
@@ -637,7 +667,9 @@ defmodule AttentionServer.DashboardView do
   request a "Create a new invitation" action starts.
   """
   def invitation_refusal(reason, new_request_id, chrome \\ []) do
-    create_new = {:post, "Create a new invitation", "/devices/invitation/new", new_invitation_fields(new_request_id)}
+    create_new =
+      {:post, "Create a new invitation", "/devices/invitation/new",
+       new_invitation_fields(new_request_id)}
 
     case reason do
       :unverified ->
@@ -651,7 +683,9 @@ defmodule AttentionServer.DashboardView do
         )
 
       :expired ->
-        refusal("This invitation has expired", "Create a new one to add the device.", action: create_new)
+        refusal("This invitation has expired", "Create a new one to add the device.",
+          action: create_new
+        )
 
       :used ->
         refusal(
@@ -661,7 +695,9 @@ defmodule AttentionServer.DashboardView do
         )
 
       :not_usable ->
-        refusal("This invitation can’t be used", "Create a new one to add the device.", action: create_new)
+        refusal("This invitation can’t be used", "Create a new one to add the device.",
+          action: create_new
+        )
 
       :capacity ->
         refusal(
@@ -675,7 +711,10 @@ defmodule AttentionServer.DashboardView do
             action: {:link, "Sign in", Keyword.get(chrome, :account_url) || "/connections"}
           )
         else
-          refusal("Sign in again", "Your owner access changed. Sign in again with a new owner link.")
+          refusal(
+            "Sign in again",
+            "Your owner access changed. Sign in again with a new owner link."
+          )
         end
 
       _unavailable ->
@@ -688,7 +727,11 @@ defmodule AttentionServer.DashboardView do
 
   @doc "The modal for a refused or failed rename or removal of `name`."
   def connection_refusal(:not_found, name, _operation),
-    do: refusal("#{name} is no longer connected", "It was already removed, so there was nothing to change.")
+    do:
+      refusal(
+        "#{name} is no longer connected",
+        "It was already removed, so there was nothing to change."
+      )
 
   def connection_refusal(:invalid_name, name, :rename),
     do:
@@ -699,13 +742,20 @@ defmodule AttentionServer.DashboardView do
 
   def connection_refusal(_failed, name, {:remove, id}),
     do:
-      refusal("#{name} was not removed", "Harklight couldn’t save the change just now. Nothing was changed.",
+      refusal(
+        "#{name} was not removed",
+        "Harklight couldn’t save the change just now. Nothing was changed.",
         tone: :bad,
         action: {:post, "Try again", "/devices/remove/" <> id, [{"confirm", "remove"}]}
       )
 
   def connection_refusal(_failed, name, _rename),
-    do: refusal("#{name} was not renamed", "Harklight couldn’t save the change just now. Nothing was changed.", tone: :bad)
+    do:
+      refusal(
+        "#{name} was not renamed",
+        "Harklight couldn’t save the change just now. Nothing was changed.",
+        tone: :bad
+      )
 
   def invitation(person, invitation, new_request_id, chrome \\ []) do
     join_url = invitation["join_url"] || ""
@@ -779,18 +829,23 @@ defmodule AttentionServer.DashboardView do
     body =
       ~s(<section class="card dialog-card"><h1>Connect this agent?</h1>) <>
         ~s(<p>An agent is asking to connect to your Harklight account, #{escape(person)}.</p>) <>
-        ~s(<div class="codebox"><span class="eyebrow">Connection name</span><p class="code">#{escape(label)}</p><p class="muted small">Connect only if you started this from your agent and the name matches it.</p></div>) <>
-        ~s(<div class="actions"><form action="#{action}" method="post"><input type="hidden" name="decision" value="approve"><button class="btn btn-primary" type="submit">Connect</button></form>) <>
+        ~s(<p class="muted small">Connect only if you started this from your agent.</p>) <>
+        ~s(<form id="agent-connect-approve" action="#{action}" method="post"><input type="hidden" name="decision" value="approve"><div class="field"><label for="connection-name">Connection name</label><input id="connection-name" name="connection_name" type="text" autocomplete="off" maxlength="200" value="#{escape(label)}"></div></form>) <>
+        ~s(<div class="actions"><button class="btn btn-primary" type="submit" form="agent-connect-approve">Connect</button>) <>
         ~s(<form action="#{action}" method="post"><input type="hidden" name="decision" value="decline"><button class="btn btn-secondary" type="submit">Decline</button></form></div></section>)
 
-    layout(person, "Connect this agent?", body, chrome, page: "narrow devices-page", current: "/connections")
+    layout(person, "Connect this agent?", body, chrome,
+      page: "narrow devices-page",
+      current: "/connections"
+    )
   end
 
   @agent_connect_results %{
     "approved" =>
       {200, "Agent connected",
        "Your agent is connected. It will finish setting up on its own; you can close this tab."},
-    "declined" => {200, "Connection declined", "The agent was not connected. You can close this tab."},
+    "declined" =>
+      {200, "Connection declined", "The agent was not connected. You can close this tab."},
     "cancelled" =>
       {200, "Request cancelled",
        "The agent cancelled this connection request. To connect it, start again from the agent."},
@@ -807,7 +862,8 @@ defmodule AttentionServer.DashboardView do
       {403, "This account can't connect an agent",
        "Harklight can't connect an agent to this account right now."},
     "unavailable" =>
-      {503, "Temporarily unavailable", "Harklight couldn't finish this right now. Try again in a moment."}
+      {503, "Temporarily unavailable",
+       "Harklight couldn't finish this right now. Try again in a moment."}
   }
 
   @doc "The outcome of a browser Agent Connect decision, with its HTTP status."
@@ -819,11 +875,13 @@ defmodule AttentionServer.DashboardView do
       ~s(<section class="card dialog-card"><h1>#{escape(title)}</h1><p>#{escape(text)}</p>) <>
         ~s(<p><a class="btn btn-secondary" href="/connections">Go to Connections</a></p></section>)
 
-    {status, layout(person, title, body, chrome, page: "narrow devices-page", current: "/connections")}
+    {status,
+     layout(person, title, body, chrome, page: "narrow devices-page", current: "/connections")}
   end
 
   defp decision_fields(key, deadline),
-    do: ~s(<input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">)
+    do:
+      ~s(<input type="hidden" name="key" value="#{escape(key)}"><input type="hidden" name="deadline" value="#{escape(deadline)}">)
 
   @doc "The page Remove… opens without JavaScript."
   def remove_device_confirmation(person, device, chrome \\ []) do
@@ -835,14 +893,18 @@ defmodule AttentionServer.DashboardView do
     effect =
       if agent?,
         do: "Agents using it stop reaching you right away. To use it again, connect it again.",
-        else: "It stops getting your Harklight messages right away. To use it again, add it again."
+        else:
+          "It stops getting your Harklight messages right away. To use it again, add it again."
 
     body =
       back_link("/connections", "Connections") <>
         ~s(<section class="card dialog-card"><h1>Remove #{label}?</h1><p>#{effect}</p>) <>
         ~s(<form action="/devices/remove/#{device_id}" method="post" class="actions"><input type="hidden" name="confirm" value="remove"><button class="btn btn-danger" type="submit">#{if agent?, do: "Remove connection", else: "Remove device"}</button><a class="btn btn-secondary" href="/connections">Cancel</a></form></section>)
 
-    layout(person, "Remove #{name}?", body, chrome, page: "narrow devices-page", current: "/connections")
+    layout(person, "Remove #{name}?", body, chrome,
+      page: "narrow devices-page",
+      current: "/connections"
+    )
   end
 
   @doc "The page Rename opens without JavaScript."
@@ -857,11 +919,15 @@ defmodule AttentionServer.DashboardView do
         ~s(<form action="/devices/rename/#{device_id}" method="post"><div class="field"><label for="rename-name">#{name_label}</label><input type="text" id="rename-name" name="name" value="#{escape(name)}" maxlength="200" required autocomplete="off"></div>) <>
         ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/connections">Cancel</a></div></form></section>)
 
-    layout(person, "Rename #{name}", body, chrome, page: "narrow devices-page", current: "/connections")
+    layout(person, "Rename #{name}", body, chrome,
+      page: "narrow devices-page",
+      current: "/connections"
+    )
   end
 
   defp new_invitation_form(request_id, label \\ "Start a new invitation") do
     fields = Enum.map_join(new_invitation_fields(request_id), &hidden_field/1)
+
     ~s(<form action="/devices/invitation/new" method="post">#{fields}<button class="btn btn-secondary" type="submit">#{escape(label)}</button></form>)
   end
 
@@ -873,6 +939,7 @@ defmodule AttentionServer.DashboardView do
 
   defp closes(deadline) when is_integer(deadline) do
     time = deadline |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%-I:%M %p")
+
     ~s(<p class="muted small" style="margin-top:18px">This request closes at #{escape(time)} UTC.</p>)
   end
 
@@ -937,7 +1004,14 @@ defmodule AttentionServer.DashboardView do
         [{"Connections", "/connections"}]
       else
         [{"Connections", "/connections"}, {"Setup", "/components"}] ++
-          if(Keyword.get(chrome, :prioritization) == true, do: [{"Prioritization", "/prioritization"}, {"Agent feedback", "/admin/agent-logs/feedback"}, {"Agent intents", "/admin/agent-logs/intent"}], else: [])
+          if(Keyword.get(chrome, :prioritization) == true,
+            do: [
+              {"Prioritization", "/prioritization"},
+              {"Agent feedback", "/admin/agent-logs/feedback"},
+              {"Agent intents", "/admin/agent-logs/intent"}
+            ],
+            else: []
+          )
       end
 
     label = if hosted?, do: "Account sections", else: "Server pages"
@@ -960,7 +1034,8 @@ defmodule AttentionServer.DashboardView do
 
     fonts =
       if hosted?,
-        do: ~s(<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400&display=swap" rel="stylesheet">),
+        do:
+          ~s(<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400&display=swap" rel="stylesheet">),
         else: ""
 
     page_class = Keyword.get(opts, :page, "legacy")
@@ -1023,11 +1098,22 @@ defmodule AttentionServer.DashboardView do
       ".hk .legacy code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" <>
       "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
   end
+
   def agent_logs(person_name, kind, rows, chrome) do
-    cells = Enum.map_join(rows, "", fn row ->
-      "<tr>" <> Enum.map_join(~w(at_ms tool text), "", fn key -> "<td><pre>" <> escape(to_string(row[key])) <> "</pre></td>" end) <> "</tr>"
-    end)
-    content = "<h1>Agent " <> escape(kind) <> " log</h1><p>Recorded anonymously, separate from messages and not linked to an account. Only this Server’s administrators can read it; it stays on this Server.</p><p><a href=\"/admin/agent-logs/feedback\">Feedback</a> · <a href=\"/admin/agent-logs/intent\">Intents</a></p><table><thead><tr><th>Time (ms)</th><th>Tool</th><th>Text</th></tr></thead><tbody>" <> cells <> "</tbody></table>"
+    cells =
+      Enum.map_join(rows, "", fn row ->
+        "<tr>" <>
+          Enum.map_join(~w(at_ms tool text), "", fn key ->
+            "<td><pre>" <> escape(to_string(row[key])) <> "</pre></td>"
+          end) <> "</tr>"
+      end)
+
+    content =
+      "<h1>Agent " <>
+        escape(kind) <>
+        " log</h1><p>Recorded anonymously, separate from messages and not linked to an account. Only this Server’s administrators can read it; it stays on this Server.</p><p><a href=\"/admin/agent-logs/feedback\">Feedback</a> · <a href=\"/admin/agent-logs/intent\">Intents</a></p><table><thead><tr><th>Time (ms)</th><th>Tool</th><th>Text</th></tr></thead><tbody>" <>
+        cells <> "</tbody></table>"
+
     layout(person_name, "Agent logs", content, chrome)
   end
 

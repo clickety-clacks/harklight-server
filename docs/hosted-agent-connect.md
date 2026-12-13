@@ -10,7 +10,7 @@ per-installation variant.
   selection through the management adapter below.
 - On a self-hosted or local Server, the Server's own dashboard serves the
   approval page at `/account/agents/connect/<ref>`. The person signs in with the
-  dashboard's usual sign-in, checks the connection name and chooses **Connect**
+  dashboard's usual sign-in, can edit the proposed connection name and chooses **Connect**
   or **Decline**. The approval URL uses the origin the agent reached: the
   configured public origin when one is set, otherwise the dashboard's own host
   and port, such as a LAN address. Self-hosted approval needs guided enrollment
@@ -57,11 +57,14 @@ Self-hosted Servers do not use this adapter; their dashboard approves directly.
 
 These POST routes are on the existing trusted loopback management listener.
 The Hosted component derives `person_id` from its selected eligible account.
-Each request contains exactly `browser_attempt_ref` and `person_id`.
+Each request contains `browser_attempt_ref` and `person_id`. Approval also accepts
+an optional `connection_name`.
 
 - `/agent-connect/inspect` reads the attempt and returns `{"state":"pending","label":"Exact label"}`.
   Inspection does not bind or approve a connection.
-- `/agent-connect/approve` responds with
+- `/agent-connect/approve` accepts optional `connection_name` to name the
+  connection on approval. Leading and trailing whitespace is trimmed; a blank
+  or missing name keeps the agent's proposed label. It responds with
   `{"state":"approved","connection_id":"<connection>"}` on approval. Repeating
   approval for the same account returns the same connection ID. A different
   account cannot adopt a bound attempt. Terminal refusal returns its state.
