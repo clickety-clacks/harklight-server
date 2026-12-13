@@ -83,6 +83,7 @@ rule and the changelog).
 | `2026-12-09` | Baseline. |
 | `2026-12-10` | Unknown content is shown as a placeholder. Clients at or after it show a message type, answer format or entry kind they do not recognise as "Can't show this message. Please update Harklight." Nothing on the wire changes. |
 | `2026-12-12` | Seen is split ([progress-seen.md](progress-seen.md), "Versions"). The checkmark is Acknowledged: `Item.acknowledged` and `SentMessage.acknowledged` (earlier: `seen`), answer outcome kind `acknowledged` (earlier: `seen`), the shared items' Agent change kind `acknowledged` (earlier: `seen`), `POST /v2/items/{item_id}/acknowledge` and `POST /v2/items/acknowledge` (earlier: `POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`), bulk outcome `already_acknowledged` (earlier: `already_seen`) and `features.bulk_acknowledge` (earlier: `bulk_seen`). Seen now means the person viewed the item: `Item.seen`, `POST /v2/items/{item_id}/seen`, `POST /v2/items/seen` and `features.seen`, none of which exist earlier, and the push badge counts unseen items (earlier: open items). `Counts.unseen` is in every version. |
+| `2026-12-13` | When the Server's Focus URL flag is enabled, the SSE `show` event and the focus write's `show` member can carry `target: "url"` with a `url` instead of an `item_id`. Earlier client versions omit URL shows. |
 
 ## 3. Resources
 
@@ -768,14 +769,25 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
     },
     "Show": {
       "type": "object",
-      "required": ["show_id", "device_id", "item_id", "target", "held_ms"],
+      "required": ["show_id", "device_id", "target", "held_ms"],
       "properties": {
         "show_id": { "$ref": "#/$defs/OpaqueId" },
         "device_id": { "$ref": "#/$defs/OpaqueId" },
         "item_id": { "$ref": "#/$defs/OpaqueId" },
-        "target": { "enum": ["message", "chat"] },
+        "target": { "enum": ["message", "chat", "url"] },
+        "url": { "type": "string", "format": "uri" },
         "held_ms": { "type": "integer", "minimum": 0 }
-      }
+      },
+      "oneOf": [
+        {
+          "properties": { "target": { "enum": ["message", "chat"] }, "url": false },
+          "required": ["item_id"]
+        },
+        {
+          "properties": { "target": { "const": "url" }, "item_id": false },
+          "required": ["url"]
+        }
+      ]
     },
     "AnswerBody": {
       "type": "object",
@@ -1044,7 +1056,8 @@ explicitly addressed browser session on that account.
   A `signed_out` report ends that availability.
 - **Held shows** are memory-only. They are **never change-log rows**, and
   nothing about focus or shows is stored. A show is
-  `{show_id, device_id, item_id, target: "message" | "chat", held_ms}`, where
+  `{show_id, device_id, item_id, target: "message" | "chat", held_ms}` or,
+  from `2026-12-13`, `{show_id, device_id, target: "url", url, held_ms}`.
   `held_ms` is its age when the Server writes it. Each show addresses exactly
   one device or browser session. An accepted show survives a `ttl_s` lapse
   without expiring.
@@ -1056,7 +1069,8 @@ explicitly addressed browser session on that account.
 
   The recipient receives it in `WriteResult.show` on its next focus write, or
   while it holds an open SSE feed, as an id-less `event: show` with a `Show`
-  payload. For browsers, both paths are scoped to the same sign-in session. The server uses the same `show_id` on both paths, and the client
+  payload. Earlier API versions omit URL shows on both paths. For browsers,
+  both paths are scoped to the same sign-in session. The server uses the same `show_id` on both paths, and the client
   applies it once. SSE shows never appear in a JSON batch or replay.
 
   The server recomputes `held_ms` on every delivery. The client subtracts it
@@ -1875,15 +1889,26 @@ send replay. It leaves the acceptance of the write and the Agent reply
     },
     "AgentShowBody": {
       "type": "object",
-      "required": ["item_id", "target"],
+      "required": ["target"],
       "additionalProperties": false,
       "not": { "required": ["device_id", "device_name"] },
       "properties": {
         "item_id": { "$ref": "#/$defs/OpaqueId" },
-        "target": { "enum": ["message", "chat"] },
+        "target": { "enum": ["message", "chat", "url"] },
+        "url": { "type": "string", "format": "uri" },
         "device_id": { "$ref": "#/$defs/OpaqueId" },
         "device_name": { "type": "string", "minLength": 1 }
-      }
+      },
+      "oneOf": [
+        {
+          "properties": { "target": { "enum": ["message", "chat"] }, "url": false },
+          "required": ["item_id"]
+        },
+        {
+          "properties": { "target": { "const": "url" }, "item_id": false },
+          "required": ["url"]
+        }
+      ]
     },
     "AgentShowResult": {
       "type": "object",
@@ -2073,8 +2098,15 @@ send replay. It leaves the acceptance of the write and the Agent reply
   leaves availability, answers, Chat, and pending delivery intact. An
   unknown session of this key returns `404 not_found`. A malformed session
   ID returns `400 invalid_field`.
-- **Show.** An enrolled device can show an item from its account on one
-  viewer device or browser session in that account. Supply at most one of
+- **Show.** An enrolled device can show an item from its account or open an
+  absolute URL on one viewer device or browser session in that account. A URL
+  request uses `target: "url"` and `url`. Any scheme is accepted. If the selected
+  client last declared a version earlier than `2026-12-13`, the Server refuses
+  the URL show with `400 unsupported`, `field: "target"` and
+  `reason: "url_show_unsupported"`. The temporary Server flag
+  `ATTENTION_SERVER_FOCUS_URL_SHOW=1` enables this form. With the flag off
+  (the default), the endpoint returns `400 invalid_field` as before.
+  Supply at most one of
   `device_id` and `device_name`. A browser requires the exact opaque
   `device_id` from Focus. Name matching and default selection use enrolled
   native devices. Name matching is case-insensitive and maps curly apostrophes

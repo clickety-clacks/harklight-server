@@ -30,7 +30,7 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: clickety-clacks/tightbeam
-        ref: 59bd991693c5b2a5b482b9f694ecf64830378b40
+        ref: 91cd03679f8fd5fff812e6beac09f6c36b633325
         sparse-checkout: compat/harklight
         persist-credentials: false
         path: .compat/tightbeam

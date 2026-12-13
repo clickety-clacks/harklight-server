@@ -25,7 +25,7 @@ defmodule AttentionServer.ApiVersions.Change do
   - `older/2`: rewrites a resource from the shape at this version into the
     shape before it. `kind` is one of `:item`, `:sent_message`, `:entry`,
     `:change`, `:counts`, `:bulk_result`, `:me`, `:error`, `:answer_result`,
-    `:event` or `:push`
+    `:focus_result`, `:event` or `:push`
     (see `AttentionServer.ApiVersions.Walker`). A `:push` claim carries
     `badge`, the newest shape's number, and `badge_counts`, each number a
     badge has counted (`unresolved`, `unseen`), so a change can restore an
@@ -35,7 +35,7 @@ defmodule AttentionServer.ApiVersions.Change do
   catch-all clause. It must also leave a resource that is already in the
   older shape unchanged: a stored reply to a repeated write is replayed
   through the same translation, and it may have been stored before this
-  change existed.
+  change existed. Return `nil` from `older(:event, event)` to omit the event.
   """
 
   @type kind ::
@@ -48,6 +48,7 @@ defmodule AttentionServer.ApiVersions.Change do
           | :me
           | :error
           | :answer_result
+          | :focus_result
           | :event
           | :push
 

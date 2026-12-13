@@ -136,6 +136,28 @@ defmodule AttentionServer.ApiVersions.Connections do
     end
   end
 
+  @doc "Whether the addressed focus recipient last declared support for the change."
+  def recipient_support?(db, person, {:browser, session_id}, change),
+    do: supports?(db, person, "browser", Base.encode16(session_id, case: :lower), change)
+
+  def recipient_support?(db, person, device_id, change),
+    do: supports?(db, person, "device", device_id, change)
+
+  defp supports?(db, person, kind, id, change) do
+    version =
+      case db &&
+             RecordTable.select(
+               db,
+               "SELECT api_version FROM #{@table} WHERE person_id = ? AND kind = ? AND connection_id = ?",
+               [person, kind, id]
+             ) do
+        {:ok, [[declared]]} -> declared
+        _ -> ApiVersions.baseline()
+      end
+
+    ApiVersions.supports?(version, change)
+  end
+
   @doc """
   When each of `person`'s recorded connections last used the API, as a map of
   `{kind, connection_id}` to milliseconds (at the record's day precision),

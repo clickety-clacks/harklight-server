@@ -11,6 +11,8 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
 
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   @agent String.duplicate("e", 64)
+  @url_show_version "2026-12-13"
+  @previous_version "2026-12-12"
 
   setup_all do
     certs = TLSFixtures.create!()
@@ -18,7 +20,19 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
     %{certs: certs}
   end
 
-  setup %{certs: certs} do
+  setup %{certs: certs} = context do
+    if Map.get(context, :url_show_enabled) do
+      previous = Application.fetch_env(:attention_server, :focus_url_show)
+      Application.put_env(:attention_server, :focus_url_show, true)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:attention_server, :focus_url_show, value)
+          :error -> Application.delete_env(:attention_server, :focus_url_show)
+        end
+      end)
+    end
+
     dir = Path.join(System.tmp_dir!(), "harklight-show-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -818,13 +832,161 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
     Mint.HTTP.close(reader)
   end
 
-  defp show_request(conn, key, request) do
+  test "the default-off flag preserves the existing refusal of URL shows", ctx do
+    enable_show_origin(ctx)
+    reader = connect(ctx.port, ctx.certs, "a1")
+    rev = head(ctx.relay)
+    {reader, focused} = put_focus(reader, @url_show_version)
+    assert body(focused) == %{"rev" => rev}
+
+    origin = connect(ctx.port, ctx.certs, "a2")
+    key = "00000000-0000-4000-8000-000000000063"
+    request = %{"target" => "url", "url" => "https://example.test/"}
+    {origin, refused} = show_request(origin, key, request, @url_show_version)
+    assert refused.status == 400
+    assert %{"error" => "invalid_field", "field" => "url"} = body(refused)
+
+    {origin, refused} =
+      show_request(origin, key, %{"target" => "url", "item_id" => "i1"}, @url_show_version)
+
+    assert refused.status == 400
+    assert %{"error" => "invalid_field", "field" => "target"} = body(refused)
+
+    {reader, focused} = put_focus(reader, @url_show_version)
+    assert body(focused) == %{"rev" => rev}
+    Mint.HTTP.close(origin)
+    Mint.HTTP.close(reader)
+  end
+
+  @tag :url_show_enabled
+  test "an enrolled agent opens an absolute URL on a current client's feed and focus response", ctx do
+    enable_show_origin(ctx)
+    reader = connect(ctx.port, ctx.certs, "a1")
+    rev = head(ctx.relay)
+    {reader, feed} = open_feed(reader, "?after=#{rev}&api_version=#{@url_show_version}")
+    {reader, feed} = await_open(reader, feed)
+
+    origin = connect(ctx.port, ctx.certs, "a2")
+    url = "mailto:reader@example.test?subject=Focus"
+    key = "00000000-0000-4000-8000-000000000061"
+    request = %{"target" => "url", "url" => url}
+
+    origin =
+      Enum.reduce(
+        [
+          {%{"target" => "url"}, "url"},
+          {%{request | "url" => "/relative"}, "url"},
+          {Map.put(request, "item_id", "i1"), "item_id"},
+          {%{"target" => "chat", "item_id" => "i1", "url" => url}, "url"}
+        ],
+        origin,
+        fn {invalid, field}, conn ->
+          {conn, response} = show_request(conn, key, invalid, @url_show_version)
+          assert response.status == 400
+          assert %{"error" => "invalid_field", "field" => ^field} = body(response)
+          conn
+        end
+      )
+
+    {origin, accepted} = show_request(origin, key, request, @url_show_version)
+    assert accepted.status == 200
+    device_id = ctx.reader
+
+    assert %{"show_id" => show_id, "device_id" => ^device_id, "device_name" => _, "state" => "sent"} =
+             body(accepted)
+
+    {reader, _, event, _} = until_show(reader, feed)
+    assert %{data: %{"held_ms" => age} = live} = event
+    refute Map.has_key?(event, :id)
+
+    assert live == %{
+             "show_id" => show_id,
+             "device_id" => device_id,
+             "target" => "url",
+             "url" => url,
+             "held_ms" => age
+           }
+
+    assert age >= 0
+    {reader, focused} = put_focus(reader, @url_show_version)
+    assert focused.status == 200
+    assert %{"rev" => ^rev, "show" => %{"held_ms" => later_age} = delivered} = body(focused)
+    assert delivered == %{live | "held_ms" => later_age}
+    assert later_age >= age
+
+    {origin, replay} = show_request(origin, key, request, @url_show_version)
+    assert {"idempotent-replayed", "true"} in replay.headers
+    assert body(replay) == body(accepted)
+    {reader, focused} = put_focus(reader, @url_show_version)
+    assert body(focused) == %{"rev" => rev}
+    Mint.HTTP.close(reader)
+    Mint.HTTP.close(origin)
+  end
+
+  @tag :url_show_enabled
+  test "older clients are refused URL shows and older streams and focus writes omit pending URLs", ctx do
+    heartbeat_fast()
+    enable_show_origin(ctx)
+    reader = connect(ctx.port, ctx.certs, "a1")
+    rev = head(ctx.relay)
+    {reader, feed} = open_feed(reader, "?after=#{rev}&api_version=#{@previous_version}")
+    {reader, feed} = await_open(reader, feed)
+
+    origin = connect(ctx.port, ctx.certs, "a2")
+    request = %{"target" => "url", "url" => "https://example.test/", "device_id" => ctx.reader}
+    key = "00000000-0000-4000-8000-000000000062"
+    {origin, refused} = show_request(origin, key, request, @url_show_version)
+    assert refused.status == 400
+
+    assert %{"error" => "unsupported", "field" => "target", "reason" => "url_show_unsupported"} =
+             body(refused)
+
+    focus = connect(ctx.port, ctx.certs, "a1")
+    {focus, refreshed} = put_focus(focus, @url_show_version)
+    assert body(refreshed) == %{"rev" => rev}
+
+    # The device declared the new version on the focus request, while the
+    # existing stream still uses the version with which it was opened.
+    {origin, accepted} = show_request(origin, key, request, @url_show_version)
+    assert accepted.status == 200
+    assert %{"show_id" => id, "state" => "held"} = body(accepted)
+    {reader, _feed, older_events} = events(reader, feed, 3)
+    assert older_events == List.duplicate(%{event: "heartbeat", data: %{}}, 3)
+
+    {focus, omitted} = put_focus(focus, @previous_version)
+    assert body(omitted) == %{"rev" => rev}
+    {focus, delivered} = put_focus(focus, @url_show_version)
+    assert %{"rev" => ^rev, "show" => %{"show_id" => ^id, "target" => "url"}} = body(delivered)
+    Mint.HTTP.close(focus)
+    Mint.HTTP.close(reader)
+    Mint.HTTP.close(origin)
+  end
+
+  defp put_focus(conn, version) do
+    report = JSON.encode!(%{"screen" => "inbox", "ttl_s" => 120})
+
+    assert {:ok, conn, ref} =
+             Mint.HTTP.request(
+               conn,
+               "PUT",
+               "/v2/devices/me/focus",
+               [{"harklight-api-version", version}],
+               report
+             )
+
+    collect(conn, ref)
+  end
+
+  defp show_request(conn, key, request, version \\ nil) do
+    headers = [{"idempotency-key", key}]
+    headers = if version, do: [{"harklight-api-version", version} | headers], else: headers
+
     assert {:ok, conn, ref} =
              Mint.HTTP.request(
                conn,
                "POST",
                "/v2/agent/show",
-               [{"idempotency-key", key}],
+               headers,
                JSON.encode!(request)
              )
 

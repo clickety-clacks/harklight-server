@@ -235,6 +235,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
       {:ok, data} ->
         case write_ephemeral(conn, "focus", data, :focus) do
           {:ok, conn} -> next.(conn, state)
+          :skip -> next.(conn, state)
           {:error, %Projection{} = fault} -> projection_closing(conn, state, fault)
           {:error, _reason} -> finish(conn, state, "client_closed")
         end
@@ -312,6 +313,10 @@ defmodule AttentionServer.ClientAPI.FeedStream do
             show_result(reply_ref, :chunk_accepted)
             wait(conn, %{state | last_show_id: id})
 
+          :skip ->
+            show_result(reply_ref, :held)
+            wait(conn, state)
+
           {:error, %Projection{} = fault} ->
             show_result(reply_ref, :held)
             projection_closing(conn, state, fault)
@@ -352,15 +357,19 @@ defmodule AttentionServer.ClientAPI.FeedStream do
 
   defp write_ephemeral(conn, event, data, key) do
     Projection.capture(fn ->
-      {event, data} = AttentionServer.ApiVersions.reply_event(conn, event, data)
+      case AttentionServer.ApiVersions.reply_event(conn, event, data) do
+        nil ->
+          :skip
 
-      json =
-        Projection.run(key, fn ->
-          Projection.probe({:feed_event, event})
-          JSON.encode!(data)
-        end)
+        {event, data} ->
+          json =
+            Projection.run(key, fn ->
+              Projection.probe({:feed_event, event})
+              JSON.encode!(data)
+            end)
 
-      chunk_safely(conn, ["event: ", event, "\ndata: ", json, "\n\n"])
+          chunk_safely(conn, ["event: ", event, "\ndata: ", json, "\n\n"])
+      end
     end)
   end
 

@@ -30,6 +30,7 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   import Plug.Conn
 
+  alias AttentionServer.ApiVersions
   alias AttentionServer.Repository.{Command, RecipientItems}
   alias AttentionServer.{
     BrowserRecipient,
@@ -637,7 +638,8 @@ defmodule AttentionServer.ClientAPI.Writes do
   def put_focus(conn, %Context{} = ctx) do
     with {:ok, _key} <- optional_key(conn),
          {:ok, body, conn} <- json_body(conn) do
-      respond(conn, focus(ctx.relay, ctx.principal, body))
+      accepts_url? = ApiVersions.supports?(ApiVersions.version(conn), ApiVersions.UrlShow)
+      respond(conn, focus(ctx.relay, ctx.principal, body, accepts_url?))
     else
       {:error, token, field, conn} -> Errors.send_error(conn, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
@@ -651,11 +653,11 @@ defmodule AttentionServer.ClientAPI.Writes do
   has `"screen"`, `"ttl_s"` and, as today's screens need them, `"item_id"` and
   `"visible_entry_id"`. Answers `{rev, show?}` with the device's held show.
   """
-  def focus(relay, who, report) do
+  def focus(relay, who, report, accepts_url? \\ true) do
     browser? = match?(%{kind: :browser}, who)
 
     case focus_report(report, browser?) do
-      {:ok, report} -> result(call(relay, {:focus, who, report}), false)
+      {:ok, report} -> result(call(relay, {:focus, who, report, accepts_url?}), false)
       {:error, token, field} -> {:error, token, field, false}
     end
   end
@@ -1106,7 +1108,7 @@ defmodule AttentionServer.ClientAPI.Writes do
     {:reply, reply, state}
   end
 
-  def handle_call({:focus, who, report}, _from, state) do
+  def handle_call({:focus, who, report, accepts_url?}, _from, state) do
     engine = state.store.engine
 
     with {:ok, principal} <- principal(engine, who),
@@ -1123,7 +1125,7 @@ defmodule AttentionServer.ClientAPI.Writes do
           token = Focus.schedule_lapse(self(), key, report["ttl_s"] * 1000)
           AttentionServer.Relay.client_api_focus(
             state,
-            {:report, key, principal.person, browser, reported, token}
+            {:report, key, principal.person, browser, reported, token, accepts_url?}
           )
         end
 

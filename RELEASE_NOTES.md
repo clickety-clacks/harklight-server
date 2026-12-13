@@ -6,6 +6,9 @@
   longer creates invitations. Requests that name no kind still work for older
   phones.
 - Bundles Harklight Web 0.2.40, with Seen-mode keyboard focus fixes.
+- Also carries the changes listed below for 0.2.68 (session end no longer
+  cuts off replies) and 0.2.69 (naming agent connections during browser
+  approval), which were not published as separate releases.
 
 These notes describe packaged source changes, not deployment or field activation.
 

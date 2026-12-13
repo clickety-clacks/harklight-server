@@ -9,6 +9,9 @@ config :attention_server,
 config :attention_server,
   account_paused_message: System.get_env("ATTENTION_SERVER_ACCOUNT_PAUSED_MESSAGE")
 
+config :attention_server,
+  focus_url_show: System.get_env("ATTENTION_SERVER_FOCUS_URL_SHOW") == "1"
+
 optional_warning = fn feature, reason ->
   Logger.warning("event=harklight_optional_feature_disabled feature=#{feature} reason=#{reason}")
 end
