@@ -24,6 +24,42 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     %{certs: certs, server_opts: server_opts}
   end
 
+  test "an exit report closes an unanswered shared item and preserves a committed answer", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, person, other} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, person, other])
+    headers = [{"harklight-features", "shared_messages"}]
+    session = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    content = body([person, other])
+      |> Map.merge(%{"session" => session, "origin_route" => %{"kind" => "plain", "run_id" => "run"}})
+    content = Map.put(content, "answer_policy", %{"kind" => "everyone"})
+
+    assert {200, %{"message" => %{"item_id" => open}}, _} = send_request(ctx, server, @key, content, true)
+    assert {200, %{"message" => %{"item_id" => answered}}, _} = send_request(ctx, server, @another_key, content, true)
+    {open_path, _} = recipient_paths(relay, open, person, other)
+    {answered_path, _} = recipient_paths(relay, answered, person, other)
+    answer = %{"request_revision" => 1, "comment" => "Accepted before exit"}
+
+    assert {200, _, _} = write_request(ctx, server, "a2", "POST", answered_path <> "/answer", op_key(3), answer, headers)
+    assert {200, %{"retracted_item_ids" => [^open]}, _} =
+             write_request(ctx, server, "a1", "POST", "/v2/agent/sessions/#{session}/exit", op_key(4), %{"run_id" => "run"}, headers)
+
+    terminal = %{"state" => "retracted", "retraction_cause" => "asking_agent_exited"}
+    assert {200, %{"item" => %{"terminal" => projected, "chat" => %{"closed" => true}}}, _} =
+             get_request(ctx, server, "a2", open_path, headers)
+    assert Map.take(projected, Map.keys(terminal)) == terminal
+    assert {200, %{"message" => %{"terminal" => ^projected}}, _} =
+             get_request(ctx, server, "a1", "/v2/agent/messages/#{open}", headers)
+
+    assert {200, %{"item" => %{"terminal" => %{"state" => "answered"}}}, _} =
+             get_request(ctx, server, "a2", answered_path, headers)
+    assert {409, %{"error" => "already_retracted", "reason" => "asking_agent_exited"}, _} =
+             write_request(ctx, server, "a2", "POST", open_path <> "/answer", op_key(5), answer, headers)
+    assert {409, %{"error" => "already_retracted", "reason" => "asking_agent_exited"}, _} =
+             write_request(ctx, server, "a2", "POST", open_path <> "/replies", op_key(6), %{"text" => "Draft"}, headers)
+  end
+
   test "shared message mementos remain on agent reads and revisions only", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)

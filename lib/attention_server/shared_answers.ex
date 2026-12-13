@@ -67,6 +67,9 @@ defmodule AttentionServer.SharedAnswers do
         do: {record, recipient, person, default}
   end
 
+  defp answer_precondition(_engine, %{terminal: %{"retraction_cause" => "asking_agent_exited"}}, _recipient, _person, _revision),
+    do: {:error, :asking_agent_exited}
+
   defp answer_precondition(engine, record, recipient, person, revision) do
     cond do
       record.revision != revision -> {:error, :stale_request}

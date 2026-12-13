@@ -73,6 +73,125 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     }
   end
 
+  test "a confirmed exit retracts only the owning run and leaves the session readable after restart", ctx do
+    plain = %{"kind" => "plain", "run_id" => "original-run"}
+    managed = %{"kind" => "tightbeam"}
+    revived = %{"kind" => "plain", "run_id" => "revived-run"}
+    session = "/v2/agent/messages?session=#{@first_session}"
+    report = "/v2/agent/sessions/#{@first_session}/exit"
+    body = %{"run_id" => "original-run"}
+    terminal = %{"state" => "retracted", "retraction_cause" => "asking_agent_exited"}
+
+    first = routed_send(ctx, "a1", 1, @first_session, plain)
+    second = routed_send(ctx, "a1", 2, @first_session, plain)
+    answered = routed_send(ctx, "a1", 3, @first_session, plain)
+    tightbeam = routed_send(ctx, "a1", 4, @first_session, managed)
+    other_session = routed_send(ctx, "a1", 5, @other_session, plain)
+    other_connection = routed_send(ctx, "a2", 6, @first_session, plain)
+    legacy = forward(ctx, "a1", 7, @first_session)
+    manual = routed_send(ctx, "a1", 8, @first_session, plain)
+    entry = person_reply(ctx, first, 9)
+
+    answer_body = %{"request_revision" => 1, "comment" => "Already answered"}
+    assert request(ctx, "a2", "POST", "/v2/items/#{answered}/answer", answer_body, 10).status == 200
+    assert request(ctx, "a1", "POST", "/v2/agent/messages/#{manual}/retract", %{}, 11).status == 200
+    assert %{"retracted_item_ids" => []} =
+             contract(ctx, "AgentSessionExitResult", request(ctx, "b1", "POST", report, body, 12))
+
+    assert %{"retracted_item_ids" => ids} =
+             contract(ctx, "AgentSessionExitResult", request(ctx, "a1", "POST", report, body, 12))
+    assert Enum.sort(ids) == Enum.sort([first, second])
+
+    for {{path, payload}, n} <- [
+          {"/v2/items/#{first}/answer", answer_body},
+          {"/v2/items/#{first}/answer", %{"request_revision" => 1}},
+          {"/v2/items/#{first}/replies", %{"text" => "A stale draft"}}
+        ] |> Enum.with_index(30) do
+      refused = request(ctx, "a2", "POST", path, payload, n)
+      assert refused.status == 409
+      assert %{
+               "error" => "already_retracted",
+               "reason" => "asking_agent_exited",
+               "retryable" => false,
+               "message" => "The asking agent exited, so this conversation can't receive new replies."
+             } = decode_response(refused)
+    end
+
+    replay_chat = request(ctx, "a2", "POST", "/v2/items/#{first}/replies", %{"text" => "Person turn"}, 9)
+    assert replay_chat.status == 200
+    assert %{"entry" => %{"entry_id" => ^entry}} = decode_response(replay_chat)
+    assert person_reply(ctx, manual, 15)
+    assert person_reply(ctx, tightbeam, 16)
+    assert person_reply(ctx, answered, 17)
+
+    assert %{"item" => %{"terminal" => item_terminal, "chat" => %{"closed" => true}}} =
+             decode_response(get(ctx, "a2", "/v2/items/#{first}"))
+    assert Map.take(item_terminal, Map.keys(terminal)) == terminal
+
+    assert %{"entries" => entries} = decode_response(get(ctx, "a2", "/v2/items/#{first}/entries"))
+    assert Enum.any?(entries, &match?(%{"entry_id" => ^entry, "text" => "Person turn"}, &1))
+    assert Enum.any?(entries, &match?(%{"kind" => "lifecycle", "retraction_cause" => "asking_agent_exited"}, &1))
+
+    for {device, path} <- [
+          {"a1", "/v2/agent/changes?after=0&session=#{@first_session}"},
+          {"a2", "/v2/changes?after=0"}
+        ] do
+      assert %{"changes" => changes} =
+               decode_response(get(ctx, device, path, [{"accept", "application/json"}]))
+      assert Enum.any?(changes, fn change ->
+               match?(%{"kind" => "lifecycle", "retraction_cause" => "asking_agent_exited"}, change["data"])
+             end)
+      assert Enum.any?(changes, fn change ->
+               match?(%{"item_id" => ^first, "terminal" => %{"retraction_cause" => "asking_agent_exited"}}, change["data"])
+             end)
+    end
+
+    assert :ok = stop_supervised(Server)
+    server = start_supervised!({Server, ctx.server_opts})
+    ctx = %{ctx | server: server, relay: Server.relay(server), port: Server.port(server)}
+
+    new = routed_send(ctx, "a1", 18, @first_session, revived)
+    repeated = request(ctx, "a1", "POST", report, body, 12)
+    assert {"idempotent-replayed", "true"} in repeated.headers
+    assert %{"retracted_item_ids" => ^ids} = decode_response(repeated)
+    assert %{"retracted_item_ids" => []} = decode_response(request(ctx, "a1", "POST", report, body, 19))
+
+    assert %{"messages" => messages} = decode_response(get(ctx, "a1", session))
+    by_id = Map.new(messages, &{&1["item_id"], &1})
+    assert Map.take(by_id[first]["terminal"], Map.keys(terminal)) == terminal
+    assert Map.take(by_id[second]["terminal"], Map.keys(terminal)) == terminal
+    assert by_id[answered]["terminal"]["state"] == "answered"
+    assert by_id[manual]["terminal"]["state"] == "retracted"
+    refute Map.has_key?(by_id[manual]["terminal"], "retraction_cause")
+    for id <- [tightbeam, legacy, new], do: refute(by_id[id]["terminal"])
+    refute Map.has_key?(by_id, other_connection)
+
+    for {device, id} <- [{"a1", other_session}, {"a2", other_connection}] do
+      response = get(ctx, device, "/v2/agent/messages/#{id}")
+      assert response.status == 200
+      refute decode_response(response)["message"]["terminal"]
+    end
+
+    response = get(ctx, "a1", "/v2/agent/messages/#{first}")
+    assert response.status == 200
+    assert Map.take(decode_response(response)["message"]["terminal"], Map.keys(terminal)) == terminal
+    assert %{"entries" => agent_entries} = decode_response(get(ctx, "a1", "/v2/agent/messages/#{first}/entries"))
+    assert Enum.any?(agent_entries, &match?(%{"kind" => "lifecycle", "retraction_cause" => "asking_agent_exited"}, &1))
+  end
+
+  defp routed_send(ctx, device, n, session, route) do
+    body = %{
+      "sender" => "app:test",
+      "session" => session,
+      "origin_route" => route,
+      "message" => %{"title" => "Question #{n}", "created_at" => n}
+    }
+
+    response = request(ctx, device, "POST", "/v2/agent/messages", body, n)
+    assert response.status == 200, response.body
+    contract(ctx, "AgentSendResult", response)["message"]["item_id"]
+  end
+
   describe "account message access" do
     test "an enrolled device searches all retained senders and pages within its own account",
          ctx do

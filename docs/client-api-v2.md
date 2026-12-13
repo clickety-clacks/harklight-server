@@ -157,8 +157,8 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
       "required": ["started"],
       "properties": {
         "available": { "type": "boolean", "description": "The item has an agent conversation. Clients hide the composer when false; /replies then answers 400 unsupported. Not a listening indicator. It stays true after Chat closes; open versus closed comes only from closes_at_ms and closed." },
-        "closes_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Present once the item is terminal: terminal.at_ms + 600000. Chat closes at this time. No change is emitted when it passes; clients switch to closed on their own clock." },
-        "closed": { "const": true, "description": "Present once closes_at_ms has passed or the agent closed Chat. Replies and agent Chat entries then answer 409 already_closed." },
+        "closes_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Present once the item is terminal. Ordinarily terminal.at_ms + 600000; a confirmed agent exit closes Chat at terminal.at_ms. No change is emitted when it passes; clients switch to closed on their own clock." },
+        "closed": { "const": true, "description": "Present once closes_at_ms has passed or Chat was closed. Replies answer 409 already_closed, or 409 already_retracted with reason asking_agent_exited for an exit retraction." },
         "started": { "type": "boolean" },
         "read_position": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/OpaqueId" }], "description": "entry_id read through" },
         "last_origin_reply": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/OpaqueId" }], "description": "entry_id of the newest origin reply" },
@@ -202,7 +202,8 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "answer": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
         "by_this_person": { "type": "boolean", "description": "Settled by any client of this person, not only this device" },
-        "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" }
+        "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" },
+        "retraction_cause": { "const": "asking_agent_exited", "description": "Present on retraction after a confirmed agent exit" }
       }
     },
 
@@ -282,6 +283,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "text": { "type": "string" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" } },
         "in_reply_to": { "$ref": "#/$defs/OpaqueId" },
+        "retraction_cause": { "const": "asking_agent_exited" },
         "state": { "enum": ["active", "withdrawn", "retracted"], "description": "A withdrawal or retraction is an upsert of this member; entries are never removed" },
         "availability": { "$ref": "#/$defs/Availability" },
         "result": { "$ref": "#/$defs/OriginResult", "description": "On result entries, nested like availability" },
@@ -928,7 +930,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 - **Replies** are accepted on an item with an agent conversation
   (`Chat.available`) while its Chat is open: while the item is open, for
   10 minutes after it becomes terminal (answered, Seen on an FYI, Progress
-  done or retracted but still visible), and while the agent is not
+  done or manually retracted but still visible), and while the agent is not
   listening. A reply to an agent that is not listening is stored and served
   on its next covering delivery read, including a first read or
   expired-cursor recovery (§9.3).
@@ -944,6 +946,10 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   carries `chat_window` on agent reads (feed batch and SSE, and entry
   reads), so the agent knows how long Chat stays open. Its `minutes_left`
   counts from the entry's own `at_ms`, so a replay carries the same value.
+  A confirmed agent exit retracts the open item and closes Chat immediately.
+  A fresh answer or Chat write returns `409 already_retracted` with
+  `reason: "asking_agent_exited"` and the message “The asking agent exited,
+  so this conversation can't receive new replies.”
   On an item sent without a conversation (`Chat.available: false`), a reply
   is `400 unsupported`. `404` is only for items the person cannot see.
 - **Person Chat delivery.** `delivered` records Server service under §9.3.
@@ -1452,7 +1458,8 @@ agents with existing data. Clients apply newer versions of each resource.
         "outcome": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
         "delivery": { "$ref": "#/$defs/AgentDelivery" },
-        "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" }
+        "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" },
+        "retraction_cause": { "const": "asking_agent_exited", "description": "Present on retraction after a confirmed agent exit" }
       }
     },
     "SentMessage": {
@@ -1485,7 +1492,7 @@ agents with existing data. Clients apply newer versions of each resource.
           "description": "When Chat on this message closes, with the same meaning as Item.chat. On every Agent read of the message: feed batch and SSE, delivery baseline, message list and single reads.",
           "required": ["closed"],
           "properties": {
-            "closes_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Present once the message is terminal: terminal.at_ms + the Server's Chat window (600000 by default). No change is emitted when it passes." },
+            "closes_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Present once the message is terminal: terminal.at_ms + the Server's Chat window (600000 by default), or terminal.at_ms on a confirmed agent exit. No change is emitted when it passes." },
             "closed": { "type": "boolean", "description": "true once closes_at_ms has passed or Chat was closed (chat-close on shared and group messages); false otherwise. Agent Chat entries and person replies then answer 409 already_closed." }
           }
         }
@@ -1507,6 +1514,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "text": { "type": "string" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" } },
         "in_reply_to": { "$ref": "#/$defs/OpaqueId" },
+        "retraction_cause": { "const": "asking_agent_exited" },
         "state": { "enum": ["active", "withdrawn", "retracted"] },
         "availability": { "$ref": "#/$defs/Availability" },
         "result": { "$ref": "#/$defs/OriginResult" },
@@ -1669,6 +1677,7 @@ HTTP 400 `unsupported`.
 | `POST /v2/agent/messages/{item_id}/entries/{entry_id}/file-use` | `AgentFileUseBody` | `AgentFileUseResult` |
 | `POST /v2/agent/messages/{item_id}/advisories/ack` | `AgentAdvisoryAckBody` | `AgentAdvisoryAckResult` |
 | `POST /v2/agent/sessions/{session}/end` | `EmptyBody` | `AgentSessionEndResult` |
+| `POST /v2/agent/sessions/{session}/exit` | `AgentSessionExitBody` | `AgentSessionExitResult` |
 | `POST /v2/agent/show` | `AgentShowBody` | `AgentShowResult` |
 | `POST /v2/files` | The §5 upload headers and raw bytes | `FileCreated` (201) |
 | `DELETE /v2/files/{file_id}` | None | No body (204) |
@@ -1735,6 +1744,25 @@ send replay. It leaves the acceptance of the write and the Agent reply
       },
       "not": { "anyOf": [{ "required": ["sender_id"] }, { "required": ["message_id"] }] }
     },
+    "AgentRunId": { "type": "string", "minLength": 1 },
+    "AgentOriginRoute": {
+      "oneOf": [
+        { "type": "object", "required": ["kind", "run_id"], "properties": { "kind": { "const": "plain" }, "run_id": { "$ref": "#/$defs/AgentRunId" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "tightbeam" } }, "additionalProperties": false }
+      ]
+    },
+    "AgentSessionExitBody": {
+      "type": "object",
+      "required": ["run_id"],
+      "properties": { "run_id": { "$ref": "#/$defs/AgentRunId" } },
+      "additionalProperties": false
+    },
+    "AgentSessionExitResult": {
+      "type": "object",
+      "required": ["retracted_item_ids"],
+      "properties": { "retracted_item_ids": { "type": "array", "items": { "$ref": "#/$defs/OpaqueId" } } },
+      "additionalProperties": false
+    },
     "SendMessageBody": {
       "type": "object",
       "required": ["sender", "message"],
@@ -1742,6 +1770,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
       "properties": {
         "sender": { "type": "string" },
         "session": { "$ref": "#/$defs/AgentSession" },
+        "origin_route": { "$ref": "#/$defs/AgentOriginRoute", "description": "Requires session" },
         "supersedes": { "type": "array", "items": { "$ref": "#/$defs/OpaqueId" } },
         "message": { "$ref": "#/$defs/AgentMessageContent" },
         "file_ids": { "$ref": "#/$defs/AgentFileIds" },
@@ -2016,8 +2045,19 @@ send replay. It leaves the acceptance of the write and the Agent reply
   position. `retracted_by` identifies an actor within the account only. It
   cannot be looked up through another route or used to identify that actor
   in another account.
-- **Replies.** Either side may reply any number of times in every item
-  state, including after answer or retraction. If supplied, `in_reply_to`
+- **Agent exit.** Sends may bind a `session` UUIDv4 to an `origin_route`.
+  A plain route carries the opaque `run_id` of the owning local process
+  incarnation. Tightbeam-managed sends use `{"kind":"tightbeam"}`.
+  After a confirmed exit, the local reply service posts the run ID to
+  `/v2/agent/sessions/{session}/exit` under the same enrolled connection, with
+  an `Idempotency-Key`. The Server retracts the open items matching that
+  connection, session and plain run ID, and returns their item IDs.
+  Already settled items, other owners and runs, and Tightbeam-managed or
+  unbound routes are excluded. The report leaves the session and its
+  retracted history readable. A restarted agent can send on the same session
+  with a new run ID. Connection loss and silence produce no retraction.
+- **Replies.** Either side may reply while Chat is open, including after an
+  answer or manual retraction. If supplied, `in_reply_to`
   identifies a person-authored chat turn of this item. The server derives
   the current request revision. A missing target or one of the wrong item
   or kind returns `404 not_found`. An earlier-revision turn returns

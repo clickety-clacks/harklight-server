@@ -2308,6 +2308,38 @@ defmodule AttentionServer.Engine do
     end
   end
 
+  @doc false
+  def retract_origin_run(engine, principal, session, run_id, at) do
+    %{person: person, key: origin, kind: kind} = principal
+    actor_id = Map.get(principal, :id, origin)
+    route = %{"kind" => "plain", "run_id" => run_id}
+    session_keys = AttentionServer.RouteBIndex.session_messages(engine.route_b_index, {person, origin, session})
+
+    keys =
+      for key <- Enum.reverse(session_keys),
+          match?(%{"origin_route" => ^route, terminal: nil}, engine.messages[key]),
+          do: key
+
+    next =
+      Enum.reduce(keys, engine, fn {_, sender, id}, current ->
+        frame = %{
+          "sender_id" => sender,
+          "message_id" => id,
+          "state" => "retracted",
+          "at" => at,
+          "by" => "origin_withdrawal",
+          "retraction_cause" => "asking_agent_exited"
+        }
+
+        {:ok, next, _} =
+          commit_terminal(current, person, origin, actor_id, kind, nil, nil, frame, false, at)
+
+        next
+      end)
+
+    {next, keys}
+  end
+
   defp run_command(engine, principal, command, request_at) do
     engine = sweep_request_defaults(engine, principal.person, command, request_at)
     principal = Map.put(principal, :request_at, request_at)
@@ -3742,6 +3774,7 @@ defmodule AttentionServer.Engine do
         %{"type" => "forward", "message" => Message.without_duplicate_markers(original_message)}
         |> Map.merge(Map.take(frame, ~w(session_handle vendor_session_id)))
         |> Map.put("files", files)
+        |> put_origin_route(frame[:origin_route])
         |> then(fn value -> if support, do: Map.put(value, "support", support), else: value end)
 
       op = frame["op_id"]
@@ -3859,7 +3892,10 @@ defmodule AttentionServer.Engine do
             do: Map.put(record, :agent_api_v2, true),
             else: record
 
-        record = ProgressReminders.put_update(record, frame[:progress_due], accepted_at)
+        record =
+          record
+          |> put_origin_route(frame[:origin_route])
+          |> ProgressReminders.put_update(frame[:progress_due], accepted_at)
 
         fields =
           if record.session_handle,
@@ -4140,6 +4176,9 @@ defmodule AttentionServer.Engine do
       %{"full_bounced_at_ms" => _} when :erlang.map_get("state", frame) != "retracted" ->
         failure("closed")
 
+      %{terminal: %{"retraction_cause" => "asking_agent_exited"}} when answer? ->
+        failure("asking_agent_exited")
+
       %{terminal: %{state: "retracted"} = terminal} when answer? ->
         failure("retracted", nil, retracted_terminal_snapshot(terminal))
 
@@ -4155,7 +4194,10 @@ defmodule AttentionServer.Engine do
           %{"seq" => seq}
           |> then(fn fields ->
             if terminal.state == "retracted",
-              do: Map.merge(fields, %{"state" => "retracted", "retracted_at" => terminal.at}),
+              do:
+                fields
+                |> Map.merge(%{"state" => "retracted", "retracted_at" => terminal.at})
+                |> Map.merge(Map.take(terminal, ["retraction_cause"])),
               else: fields
           end)
 
@@ -4168,7 +4210,9 @@ defmodule AttentionServer.Engine do
               do: queue_push_hint(state, person, seq),
               else: state
           end)
-          |> save_receipt(person, actor, op, semantic, reply)
+          |> then(fn state ->
+            if op, do: save_receipt(state, person, actor, op, semantic, reply), else: state
+          end)
 
         {next, terminal_entry} = Conversation.on_terminal(next, person, record, key, terminal)
 
@@ -4189,8 +4233,8 @@ defmodule AttentionServer.Engine do
 
         next =
           if terminal_entry && terminal.state == "retracted" do
-            {state, _conversation_seq} =
-              append_conversation_fact(next, person, key, %{
+            fact =
+              %{
                 "kind" => "retraction",
                 "author" => "origin",
                 "event_id" => terminal_entry["event_id"],
@@ -4199,7 +4243,10 @@ defmodule AttentionServer.Engine do
                 "terminal_seq" => seq,
                 "terminal_state" => "retracted",
                 "retracted_at" => terminal.at
-              })
+              }
+              |> Map.merge(Map.take(terminal, ["retraction_cause"]))
+
+            {state, _conversation_seq} = append_conversation_fact(next, person, key, fact)
 
             state
           else
@@ -4237,7 +4284,7 @@ defmodule AttentionServer.Engine do
       |> put_selections(frame["answer_selections"])
       |> put_answer_groups(frame["answer_groups"])
     else
-      terminal
+      Map.merge(terminal, Map.take(frame, ["retraction_cause"]))
     end
   end
 
@@ -4313,6 +4360,7 @@ defmodule AttentionServer.Engine do
       :ok ->
         case record.terminal do
           nil -> :commit
+          %{"retraction_cause" => "asking_agent_exited"} -> failure("asking_agent_exited")
           %{kind: "no_comment", seq: seq} = terminal ->
             if distinct_no_comment_operation?(terminal, actor, kind, op_id) do
               failure("closed", nil, project_terminal(record, key, actor))
@@ -4670,7 +4718,9 @@ defmodule AttentionServer.Engine do
       %{session_handle: handle, origin: origin} = record
       when is_binary(handle) and actor != origin and not is_map_key(record, "full_bounced_at_ms") ->
         cond do
-          # Chat closes 10 minutes after the item closes.
+          AttentionServer.ChatWindow.exit_retracted?(record) ->
+            failure("asking_agent_exited")
+
           AttentionServer.ChatWindow.record_closed?(record, now) ->
             failure("chat_closed")
 
@@ -4753,8 +4803,8 @@ defmodule AttentionServer.Engine do
       %{origin: ^actor, session_handle: handle} = record when is_binary(handle) ->
         revision = frame["request_revision"]
 
-        # Chat closes 10 minutes after the item closes.
-        with false <- AttentionServer.ChatWindow.record_closed?(record, now),
+        with :ok <- AttentionServer.ChatWindow.check_exit(record),
+             false <- AttentionServer.ChatWindow.record_closed?(record, now),
              {:ok, acted, acted_turn} <- reply_target(engine, person, actor, key, frame) do
           {next, seq} = next_conversation_seq(acted, person)
           {next, arrival} = next_free_order(next, person)
@@ -4809,6 +4859,7 @@ defmodule AttentionServer.Engine do
 
           {:ok, next, fields}
         else
+          {:error, :asking_agent_exited} -> failure("asking_agent_exited")
           true -> failure("chat_closed")
           {:error, :stale_revision} -> failure("stale_revision")
           {:error, :inactive_account} -> failure("inactive_account")
@@ -5559,6 +5610,9 @@ defmodule AttentionServer.Engine do
 
   defp valid_op(_), do: {:error, "op_id"}
 
+  defp put_origin_route(record, nil), do: record
+  defp put_origin_route(record, route), do: Map.put(record, "origin_route", route)
+
   defp valid_conversation_send_fields(frame) do
     handle = Map.get(frame, "session_handle")
     vendor = Map.get(frame, "vendor_session_id")
@@ -6217,7 +6271,7 @@ defmodule AttentionServer.Engine do
           base,
           Map.take(
             event.payload,
-            ~w(author event_id acting_event_id in_reply_to availability last_detached_at session_handle listening_support unsupported_reason delivered acted file_transfers file status reason op_id terminal_seq terminal_state retracted_at delivery_acks stage at_ms acknowledger ack2_expected outcome rerouted)
+            ~w(author event_id acting_event_id in_reply_to availability last_detached_at session_handle listening_support unsupported_reason delivered acted file_transfers file status reason op_id terminal_seq terminal_state retracted_at retraction_cause delivery_acks stage at_ms acknowledger ack2_expected outcome rerouted)
           )
         )
         |> then(&AttentionServer.Mementos.agent_entry(record, &1, event.payload["agent_request_revision"]))
@@ -6256,7 +6310,8 @@ defmodule AttentionServer.Engine do
         do:
           frame
           |> Map.put("terminal_reason", "retracted")
-          |> Map.put("retracted_at", terminal.at),
+          |> Map.put("retracted_at", terminal.at)
+          |> Map.merge(Map.take(terminal, ["retraction_cause"])),
         else: frame
 
     frame =
@@ -6311,8 +6366,9 @@ defmodule AttentionServer.Engine do
        else: frame
   end
 
-  defp retracted_terminal_snapshot(%{state: "retracted", at: at, seq: seq}) do
+  defp retracted_terminal_snapshot(%{state: "retracted", at: at, seq: seq} = terminal) do
     %{"state" => "retracted", "retracted_at" => at, "terminal_seq" => seq}
+    |> Map.merge(Map.take(terminal, ["retraction_cause"]))
   end
 
   if Mix.env() == :test do

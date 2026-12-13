@@ -31,7 +31,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   @lifecycle ~w(answered cleared expired superseded)
   @members %{
-    send: ~w(sender session message file_ids supersedes progress_plan),
+    send: ~w(sender session message file_ids supersedes progress_plan origin_route),
     revise: ~w(message file_ids in_reply_to progress_plan),
     retract: ~w(in_reply_to),
     chat_close: [],
@@ -43,7 +43,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     chat_receipt: ~w(outcome reason agent rerouted),
     file_use: ~w(file_id transfer use reason),
     advisory_ack: ~w(advisory_id),
-    session_end: []
+    session_end: [],
+    session_exit: ~w(run_id)
   }
 
   @impl true
@@ -60,6 +61,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       {"POST", ["agent", "messages", :item_id, "answers", :answer_id, "receipt"], :shared_answer_receipt},
       {"POST", ["agent", "messages", :item_id, "entries", :entry_id, "receipt"], :chat_receipt},
       {"POST", ["agent", "sessions", :session, "end"], :session_end},
+      {"POST", ["agent", "sessions", :session, "exit"], :session_exit},
       {"POST", ["agent", "messages", :item_id, "entries", :entry_id, "file-use"], :file_use},
       {"POST", ["agent", "messages", :item_id, "advisories", "ack"], :advisory_ack}
     ]
@@ -76,6 +78,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   def shared_answer_receipt(conn, ctx), do: request(conn, ctx, :shared_answer_receipt)
   def chat_receipt(conn, ctx), do: request(conn, ctx, :chat_receipt)
   def session_end(conn, ctx), do: request(conn, ctx, :session_end)
+  def session_exit(conn, ctx), do: request(conn, ctx, :session_exit)
   def file_use(conn, ctx), do: request(conn, ctx, :file_use)
   def advisory_ack(conn, ctx), do: request(conn, ctx, :advisory_ack)
 
@@ -235,6 +238,20 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
        when operation in [:chat_close, :shared_answer_receipt],
     do: Errors.send_error(conn, "not_found")
 
+  defp dispatch_write(conn, ctx, :session_exit, key, body) do
+    session = ctx.params.session
+
+    with :ok <- Writes.only_members(body, @members.session_exit),
+         :ok <- session(%{"session" => session}),
+         true <- Message.nonempty?(body["run_id"]) || {:error, "invalid_field", "run_id"} do
+      digest = write_digest(conn, get_req_header(conn, "if-match"), body)
+      result = call(ctx, {:session_exit, ctx.principal, session, body["run_id"], key, digest})
+      Writes.respond(conn, replay_success(ctx, :session_exit, result))
+    else
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+    end
+  end
+
   defp dispatch_write(conn, ctx, operation, key, body) do
     with :ok <- Writes.only_members(body, members(ctx, operation, body)) do
       precondition = get_req_header(conn, "if-match")
@@ -374,6 +391,33 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   @doc false
+  def handle_call({:session_exit, %{person: person, key: agent} = principal, session, run_id, key, digest},
+         _from, state) do
+    scope = {person, agent}
+    receipt_scope = receipt_scope(scope)
+
+    with :ok <- authorize(state, scope),
+         {:ok, nil} <- lookup(state, receipt_scope, key) do
+      {reply, next} = Relay.apply_agent_exit(state, principal, session, run_id, key, digest)
+      response =
+        case reply do
+          {:ok, response} -> {:ok, 200, response, false}
+          error -> refusal(error)
+        end
+
+      {:reply, response, next}
+    else
+      {:ok, %{digest: ^digest, status: status, body: stored}} ->
+        {:reply, {:stored, status, stored}, state}
+
+      {:ok, %{}} ->
+        {:reply, refusal({:error, :idempotency_conflict}), state}
+
+      error ->
+        {:reply, refusal(error), state}
+    end
+  end
+
   def handle_call(:progress_seen?, _from, state),
     do: {:reply, Map.get(state, :progress_seen, false) == true, state}
 
@@ -744,6 +788,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          {:ok, message} <- ProgressPlan.apply(message, %{}, body),
          :ok <- grouped_choices_shown(state, people, message, :shared),
          :ok <- session(body),
+         :ok <- origin_route(body),
          {:ok, policy} <- shared_answer_policy(message, body),
          id <- shared_id(scope, key),
          message <- Map.merge(message, %{"sender_id" => sender, "message_id" => id}),
@@ -761,7 +806,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         :files => files,
         "created_at_ms" => state.clock.()
       }
-      attrs = Map.merge(attrs, Map.take(body, ["session"]))
+      attrs = Map.merge(attrs, Map.take(body, ~w(session origin_route)))
       attrs = if group, do: Map.merge(attrs, %{group_id: group.id, group_name: group.name}), else: attrs
       case SharedMessages.create(engine, attrs, people, org) do
         {:ok, next, _record, outcomes} ->
@@ -890,7 +935,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp revision_files(record, _body, _staged), do: {:ok, Map.get(record, :files, [])}
 
   defp shared_send_fields(body) do
-    with :ok <- Writes.only_members(body, ~w(sender session message file_ids recipients answer_policy progress_plan)),
+    with :ok <- Writes.only_members(body, ~w(sender session message file_ids recipients answer_policy progress_plan origin_route)),
          true <- Message.sender_id?(body["sender"]) || {:error, "invalid_field", "sender"},
          do: files(body)
   end
@@ -1102,6 +1147,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          {:ok, message} <- content(body),
          {:ok, message} <- ProgressPlan.apply(message, %{}, body),
          :ok <- session(body),
+         :ok <- origin_route(body),
          :ok <- files(body),
          {:ok, due} <- progress_due(state, body),
          :ok <- grouped_choices_shown(state, [person], message, :person),
@@ -1117,6 +1163,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       frame =
         if body["session"], do: Map.put(frame, "session_handle", body["session"]), else: frame
 
+      frame = Map.put(frame, :origin_route, body["origin_route"])
       {:ok, {person, sender, id}, put_progress_due(frame, due), warnings}
     else
       false -> {:error, "invalid_field", "sender"}
@@ -1386,6 +1433,17 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp session(_body), do: :ok
 
+  defp origin_route(%{"session" => _, "origin_route" => %{"kind" => "tightbeam"} = route})
+       when map_size(route) == 1, do: :ok
+
+  defp origin_route(%{"session" => _, "origin_route" => %{"kind" => "plain", "run_id" => run_id} = route})
+       when map_size(route) == 2 do
+    if Message.nonempty?(run_id), do: :ok, else: {:error, "invalid_field", "origin_route"}
+  end
+
+  defp origin_route(%{"origin_route" => _}), do: {:error, "invalid_field", "origin_route"}
+  defp origin_route(_body), do: :ok
+
   defp files(body) do
     case Map.get(body, "file_ids", []) do
       ids when is_list(ids) ->
@@ -1435,6 +1493,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp command_result({:error, {:typed_message, _code, reason}, field, _terminal}, operation),
     do: {:error, engine_error(reason, operation), field}
+
+  defp command_result({:error, "asking_agent_exited", _, _}, _operation),
+    do: {:error, :asking_agent_exited}
 
   defp command_result({:error, reason, field, _terminal}, operation),
     do: {:error, engine_error(reason, operation), field}

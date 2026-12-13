@@ -294,7 +294,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   # Chat stays open 10 minutes after the item closes (AttentionServer.ChatWindow).
   defp chat_window(chat, record),
-    do: ChatWindow.put_chat(chat, ChatWindow.record_closes_at(record), false, ChatWindow.now())
+    do: ChatWindow.put_chat(chat, ChatWindow.record_closes_at(record), ChatWindow.exit_retracted?(record), ChatWindow.now())
 
   @doc false
   def put_progress_dismissal(item, message, %{progress_dismissed_revision: revision})
@@ -488,6 +488,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_present("answer_input", answer_input(terminal))
     |> put_present("selections", Map.get(terminal, "selections"))
     |> put_present("retracted_by", Conversation.retracted_by(person, terminal))
+    |> put_present("retraction_cause", terminal["retraction_cause"])
   end
 
   def answer_author(%{state: "answered"} = terminal),
@@ -1465,6 +1466,7 @@ defmodule AttentionServer.ClientAPI.Resources do
         |> Map.merge(%{"kind" => "lifecycle", "author" => "origin", "state" => "retracted"})
         # The retraction fact records when it happened, even before cut-over.
         |> put_present("at_ms", time_ms(payload["retracted_at"]))
+        |> put_present("retraction_cause", payload["retraction_cause"])
 
       _ ->
         nil

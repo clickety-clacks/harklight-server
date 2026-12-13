@@ -253,6 +253,30 @@ defmodule AttentionServer.SharedMessages do
     end
   end
 
+  @doc false
+  def retract_origin_run(engine, {person, origin}, session, run_id, now) do
+    route = %{"kind" => "plain", "run_id" => run_id}
+
+    ids =
+      for {id, %{"origin_route" => ^route, "session" => ^session, sender_person: ^person, sender_key: ^origin} = record} <-
+            engine.shared_messages,
+          not Map.has_key?(record, :sender_frozen_revision),
+          not Map.has_key?(record, :answer_id),
+          not Map.has_key?(record, :terminal),
+          SharedAnswers.answer_ids(engine, record) == [],
+          do: id
+
+    terminal = %{"state" => "retracted", "at_ms" => now, "retraction_cause" => "asking_agent_exited"}
+
+    next =
+      Enum.reduce(ids, engine, fn id, acc ->
+        record = engine.shared_messages[id]
+        Engine.put_row(acc, :shared_messages, id, %{record | chat_open: false} |> Map.put(:terminal, terminal))
+      end)
+
+    {next, Enum.sort(ids)}
+  end
+
   defp writable_sender(%{sender_frozen_revision: _}), do: {:error, :not_found}
   defp writable_sender(%{terminal: %{"state" => "retracted"}}), do: {:error, :already_retracted}
   defp writable_sender(_record), do: :ok
@@ -302,6 +326,9 @@ defmodule AttentionServer.SharedMessages do
   When the shared message's Chat closes: the Chat window after the message closes
   (its resolved answer, clearing or retraction), or nil while it is open.
   """
+  def chat_closes_at(_engine, %{terminal: %{"retraction_cause" => "asking_agent_exited", "at_ms" => at}}),
+    do: at
+
   def chat_closes_at(engine, record), do: ChatWindow.closes_at(terminal_at(engine, record))
 
   @doc "Whether the shared Chat accepts entries now."
@@ -315,6 +342,9 @@ defmodule AttentionServer.SharedMessages do
   end
 
   @doc "Whether Chat accepts an entry at `now`: not closed by the agent, and within its window."
+  def replyable(_engine, %{terminal: %{"retraction_cause" => "asking_agent_exited"}}, _now),
+    do: {:error, :asking_agent_exited}
+
   def replyable(_engine, %{chat_open: false}, _now), do: {:error, :already_closed}
 
   def replyable(engine, record, now) do
