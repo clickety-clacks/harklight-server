@@ -6,6 +6,11 @@
   before. Older clients never receive a URL show.
 - Dark mode uses the Plum black palette on the self-hosted owner dashboard
   and the Connections sign-in page. Light mode is unchanged.
+- Every self-hosted sign-in page is now themed, light and dark: the owner
+  sign-in, passkey set-up, sign-in help and link sign-in pages use the same
+  styling as the Connections sign-in page. They used to leave colours to the
+  browser, which could show dark text on a dark background in an embedded
+  browser pane.
 - Bundles Harklight Web 0.2.42, with the Plum black dark theme and support
   for URL shows.
 
