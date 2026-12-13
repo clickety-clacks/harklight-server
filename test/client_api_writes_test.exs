@@ -328,12 +328,11 @@ defmodule AttentionServer.ClientAPIWritesTest do
                })
 
       # The agent stops listening; Chat is within its window and the reply is held for it.
-      assert :ok = GenServer.call(relay, {:origin_session_gone, "origin", @handle, :agent_v2})
 
       for id <- ["one", "answered", "cleared", "retracted"] do
         item = item_id(relay, id)
         assert {:ok, %{"item" => before}} = Reads.item(relay, "reader", item)
-        assert before["availability"]["state"] in ["not_listening", "gone", "unsupported"]
+        assert before["availability"]["state"] in ["not_listening", "unsupported"]
 
         assert {:ok, 200, %{"entry" => %{"text" => "Still there?"}}, false} =
                  Writes.reply(relay, "reader", item, "Still there?", key())

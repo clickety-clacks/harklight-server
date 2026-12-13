@@ -517,47 +517,39 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert cached == decode(get(ctx, "a2", "/v2/items/#{id}"))["item"]
   end
 
-  test "only a new scoped SSE or accepted send reopens an ended session", ctx do
-    closed = item_id(send_message(ctx, @origin, 1))
-    open = item_id(send_message(ctx, @origin, 2))
-
-    assert request(ctx, "a2", "POST", answer_path(closed), %{"request_revision" => 1}, 3).status ==
-             200
-
-    end_path = "/v2/agent/sessions/#{@session}/end"
-    assert request(ctx, @origin, "POST", end_path, %{}, 4).status == 200
-    assert availability(ctx, "a2", closed) == "gone"
-    assert availability(ctx, "a2", open) == "gone"
-
+  test "legacy session end refuses even a prior success key and keeps delivery coverage intact", ctx do
+    item = item_id(send_message(ctx, @origin, 1))
     head = agent_head(ctx)
-    broad_path = "/v2/agent/changes?after=#{head}"
-    scoped_path = broad_path <> "&session=#{@session}"
-    assert get(ctx, @origin, scoped_path).status == 200
-    assert get(ctx, @origin, broad_path).status == 200
-    {unscoped, _feed} = open_agent_feed(ctx, head)
-    assert item_id(send_message(ctx, @origin, 1)) == closed
-    assert :ok = Relay.setup_sender(ctx.relay, ctx.keys["a2"], "app:test")
-    assert send_message(ctx, "a2", 5).status == 200
-    assert availability(ctx, "a2", closed) == "gone"
-    assert availability(ctx, "a2", open) == "gone"
-    Mint.HTTP.close(unscoped)
-
     {scoped, _feed} = open_agent_feed(ctx, head, @session)
-    assert eventually(fn -> availability(ctx, "a2", closed) == "listening" end)
-    assert availability(ctx, "a2", open) == "listening"
+    assert eventually(fn -> availability(ctx, "a2", item) == "listening" end)
 
-    assert request(ctx, @origin, "POST", end_path, %{}, 6).status == 200
-    assert availability(ctx, "a2", closed) == "gone"
-    assert availability(ctx, "a2", open) == "gone"
+    cursor = person_head(ctx, ctx.person)
+    end_path = "/v2/agent/sessions/#{@session}/end"
+    assert_error(request(ctx, "a2", "POST", end_path, %{}, 2), 404, "not_found")
+    assert_error(request(ctx, @origin, "POST", "/v2/agent/sessions/unknown/end", %{}, 2), 400, "invalid_field")
+
+    # A previous Server could store a successful receipt for this exact call.
+    :sys.replace_state(ctx.relay, fn state ->
+      alias AttentionServer.ClientAPI.Idempotency
+      scope = Idempotency.agent_scope(ctx.person, ctx.keys[@origin])
+      digest = Idempotency.digest("POST", String.split(end_path, "/", trim: true), %{"body" => %{}, "if_match" => []})
+      assert :ok = Idempotency.save(state.store, scope, op(2), digest, 200, %{"rev" => head})
+      state
+    end)
+
+    for n <- [2, 3, 3] do
+      refused = request(ctx, @origin, "POST", end_path, %{}, n)
+      assert_error(refused, 403, "forbidden")
+      assert %{
+               "reason" => "session_end_disabled",
+               "message" => "Harklight no longer ends conversations. Nothing was closed: replies to your messages will still reach you. To withdraw a message, retract or supersede it.",
+               "retryable" => false
+             } = decode(refused)
+    end
+    assert %{"changes" => []} = decode(get(ctx, "a2", "/v2/changes?after=#{cursor}"))
+    assert availability(ctx, "a2", item) == "listening"
     Mint.HTTP.close(scoped)
-
-    assert send_message(ctx, @origin, 7).status == 200
-    assert availability(ctx, "a2", closed) == "listening"
-    assert :ok = stop_supervised(Server)
-    server = start_supervised!({Server, ctx.server_opts})
-    reopened = %{ctx | relay: Server.relay(server), port: Server.port(server)}
-    assert availability(reopened, "a2", closed) == "not_listening"
-    assert availability(reopened, "a2", open) == "not_listening"
+    assert eventually(fn -> availability(ctx, "a2", item) == "not_listening" end)
   end
 
   test "overlapping coverage and lease renewal emit only effective changes", ctx do
@@ -610,11 +602,11 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert %{"entry" => %{"entry_id" => reply_id}} = decode(original_reply)
 
     assert request(ctx, @origin, "POST", "/v2/agent/sessions/#{@ended_session}/end", %{}, 6).status ==
-             200
+             403
 
     assert availability(ctx, "a2", first) != "gone"
     assert availability(ctx, "a2", second) != "gone"
-    assert availability(ctx, "a2", ended) == "gone"
+    assert availability(ctx, "a2", ended) != "gone"
 
     cursor = person_head(ctx, ctx.person)
     other_cursor = person_head(ctx, "B")
@@ -651,7 +643,7 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
   end
 
   defp assert_gone_items(ctx, cursor, first, second, ended, other_origin) do
-    assert Enum.sort(gone_changes(ctx, "a2", cursor)) == Enum.sort([first, second])
+    assert Enum.sort(gone_changes(ctx, "a2", cursor)) == Enum.sort([first, second, ended])
 
     for id <- [first, second, ended] do
       assert availability(ctx, "a2", id) == "gone"

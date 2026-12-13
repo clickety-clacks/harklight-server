@@ -460,6 +460,30 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   def handle_call(
+        {:execute, {%{person: person, key: agent}, :session_end, %{session: session}, key, digest, _, _}, _, _},
+        _from,
+        state
+      ) do
+    scope = {person, agent}
+
+    # A legacy success receipt must not be replayed. Older Agents purge their
+    # local reply routes when they see a successful settlement.
+    result =
+      with :ok <- authorize(state, scope, :session_end),
+           :ok <- check_session_end_key(state, receipt_scope(scope), key, digest),
+           true <- Message.uuid_v4?(session) || {:error, "invalid_field", "session"},
+           true <- Map.has_key?(state.store.engine.origin_sessions, {person, agent, session}) ||
+                     {:error, :not_found} do
+        {:error, {"forbidden", %{
+          "reason" => "session_end_disabled",
+          "message" => "Harklight no longer ends conversations. Nothing was closed: replies to your messages will still reach you. To withdraw a message, retract or supersede it."
+        }}, nil}
+      end
+
+    {:reply, refusal(result), state}
+  end
+
+  def handle_call(
         {:execute, {%{person: person, key: agent}, operation, item_id, key, digest, match, body},
          op_id, uploads},
         _from,
@@ -996,6 +1020,15 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp lookup(state, scope, key), do: AgentShow.lookup(state, scope, key)
 
+  defp check_session_end_key(state, scope, key, digest) do
+    case lookup(state, scope, key) do
+      {:ok, nil} -> :ok
+      {:ok, %{digest: ^digest}} -> :ok
+      {:ok, %{}} -> {:error, :idempotency_conflict}
+      error -> error
+    end
+  end
+
   defp apply_operation(
          state,
          {_, agent} = scope,
@@ -1063,13 +1096,6 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     {reply, next}
   end
 
-  defp apply_frame(state, agent, _operation, {:session_end, session}, _op_id, _sources, _key) do
-    {:reply, reply, next} =
-      Relay.apply_agent_command(state, {:origin_session_gone, agent, session, :agent_v2})
-
-    {if(reply == :ok, do: {:ok, %{}}, else: reply), next}
-  end
-
   defp apply_frame(
          state,
          agent,
@@ -1088,12 +1114,6 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp apply_frame(state, agent, _operation, {:advisory_ack, item, id}, _op_id, _sources, _key),
     do: Relay.apply_agent_advisory_ack(state, item, agent, id)
-
-  defp frame(_state, _scope, :session_end, %{session: session}, _op, _match, _body) do
-    if Message.uuid_v4?(session),
-      do: {:ok, nil, {:session_end, session}, nil},
-      else: {:error, "invalid_field", "session"}
-  end
 
   defp frame(state, {person, agent} = scope, :send, _, op_id, _match, body) do
     sender = body["sender"]
@@ -1503,7 +1523,6 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp receipt_fields(:reply, %{"seq" => seq}, _extras), do: {false, seq, %{}}
   defp receipt_fields(:result, %{"seq" => seq}, _extras), do: {true, seq, %{}}
-  defp receipt_fields(:session_end, _fields, _extras), do: {false, nil, %{}}
 
   defp receipt_fields(:answer_receipt, fields, _extras),
     do: {true, nil, Map.take(fields, ~w(status stage_outcome))}

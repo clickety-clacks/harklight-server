@@ -655,7 +655,8 @@ defmodule AttentionServer.Relay do
 
         initialized =
           with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
-               {:ok, marked} <- backfill_agent_connections(cleaned),
+               {:ok, restored} <- restore_ended_origin_sessions(cleaned),
+               {:ok, marked} <- backfill_agent_connections(restored),
                :ok <- AttentionServer.BrowserPush.initialize(marked, opts[:browser_push]),
                do: initialize_shared_affiliation(marked, opts)
 
@@ -741,6 +742,22 @@ defmodule AttentionServer.Relay do
 
       {:error, reason} ->
         {:stop, reason}
+    end
+  end
+
+  defp restore_ended_origin_sessions(store) do
+    engine = store.engine
+    next = Conversation.reopen_ended(engine)
+
+    if next === engine do
+      {:ok, store}
+    else
+      audit = %{person: "system", actor: "local_operator", action: "restore_ended_origin_sessions"}
+
+      case Store.commit(store, next, audit) do
+        {:ok, restored} -> {:ok, restored}
+        {:error, reason, _} -> {:error, reason}
+      end
     end
   end
 
@@ -1403,35 +1420,6 @@ defmodule AttentionServer.Relay do
 
       _ ->
         {:reply, {:error, :session_ended}, state}
-    end
-  end
-
-  defp dispatch_call({:origin_session_gone, key, handle, :agent_v2}, _from, state) do
-    case Engine.origin_session_gone(state.store.engine, key, handle) do
-      {:ok, next} ->
-        {:ok, person} = Engine.authorized_person(next, key)
-        scope = {person, key, handle}
-
-        case commit(
-               state.store,
-               next,
-               audit(state.store.engine, key, "origin_session_gone")
-             ) do
-          {:ok, store} ->
-            next =
-              AttentionServer.AgentAPI.FeedActivity.refresh_session(
-                %{state | store: store},
-                scope
-              )
-
-            {:reply, :ok, next}
-
-          _ ->
-            {:reply, {:error, :storage_unavailable}, state}
-        end
-
-      error ->
-        {:reply, error, state}
     end
   end
 
