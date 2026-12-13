@@ -314,6 +314,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       self_hosted_page_request?(conn.request_path) ->
         conn
+        |> connections_sign_in_csp()
         |> put_resp_content_type("text/html", "utf-8")
         |> send_resp(401, self_hosted_sign_in_help_page())
 
@@ -339,7 +340,11 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp self_hosted_sign_in_help_page do
-    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Harklight</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Sign in to Harklight</h1>#{self_hosted_sign_in_help_copy()}<p><a href="/sign-in">Open a sign-in link</a></p></main></body></html>)
+    ConnectionsSignInPage.html(
+      ~s(<div class="alternatives">#{self_hosted_sign_in_help_copy()}<p><a href="/sign-in">Open a sign-in link</a></p></div>),
+      "",
+      heading: "Sign in to Harklight"
+    )
   end
 
   defp self_hosted_sign_in_help_copy do
@@ -476,6 +481,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp route(%{method: "GET", request_path: "/devices/passkey"} = conn, opts, _principal) do
     if local_code_available?(opts) do
       conn
+      |> connections_sign_in_csp()
       |> put_resp_content_type("text/html", "utf-8")
       |> send_resp(200, LocalSignInPage.setup_html())
     else
@@ -1631,7 +1637,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       signed_out? = conn.query_params["signed_out"] == "1"
 
       connections? = conn.query_params["return"] == "connections"
-      conn = if connections?, do: connections_sign_in_csp(conn), else: conn
+      conn = connections_sign_in_csp(conn)
 
       conn
       |> put_resp_content_type("text/html", "utf-8")
@@ -1653,11 +1659,17 @@ defmodule AttentionServer.DashboardReadHTTP do
           ""
       end
 
-    self_hosted_help = if opts.hosted, do: "", else: self_hosted_sign_in_help_copy()
+    self_hosted_help =
+      if opts.hosted, do: "", else: ~s(<div class="alternatives">#{self_hosted_sign_in_help_copy()}</div>)
 
     html =
-      ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Harklight</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Sign in to Harklight</h1><p id="status">Checking your one-use link…</p>#{again}#{self_hosted_help}</main><script src="/sign-in.js" defer></script></body></html>)
+      ConnectionsSignInPage.html(
+        ~s(<p id="status" role="status">Checking your one-use link…</p>#{again}#{self_hosted_help}),
+        ~s(<script src="/sign-in.js" defer></script>),
+        heading: "Sign in to Harklight"
+      )
 
+    conn = if opts.hosted, do: conn, else: connections_sign_in_csp(conn)
     conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(200, html)
   end
 

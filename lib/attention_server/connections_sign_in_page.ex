@@ -23,14 +23,17 @@ defmodule AttentionServer.ConnectionsSignInPage do
     )
   end
 
-  def html(content, scripts) do
+  def html(content, scripts, opts \\ []) do
+    title = Keyword.get(opts, :title, "Sign in")
+    heading = Keyword.get(opts, :heading, "Sign in")
+
     """
     <!doctype html>
     <html lang="en">
     <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Sign in · Harklight</title>
+      <title>#{title} · Harklight</title>
       #{DashboardBrand.favicon()}
       <style>
         @font-face { font-family: Fraunces; src: url("#{@font_uri}") format("woff2"); font-display: swap; }
@@ -91,7 +94,7 @@ defmodule AttentionServer.ConnectionsSignInPage do
     <body>
       <header>#{DashboardBrand.picture()}</header>
       <main>
-        <h1>Sign in</h1>
+        <h1>#{heading}</h1>
         #{content}
       </main>
       #{scripts}

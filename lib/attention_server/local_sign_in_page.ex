@@ -1,7 +1,7 @@
 defmodule AttentionServer.LocalSignInPage do
   @moduledoc false
 
-  alias AttentionServer.{ConnectionsSignInPage, DashboardBrand}
+  alias AttentionServer.ConnectionsSignInPage
 
   def html(native_passkeys?, signed_out?, connections?) do
     status = if signed_out?, do: "You are signed out.", else: ""
@@ -29,42 +29,8 @@ defmodule AttentionServer.LocalSignInPage do
     if connections? do
       ConnectionsSignInPage.html(form, scripts)
     else
-      default_html(form, scripts)
+      ConnectionsSignInPage.html(form, scripts, heading: "Sign in to Harklight")
     end
-  end
-
-  defp default_html(form, scripts) do
-    """
-    <!doctype html>
-    <html lang="en">
-    <head>
-      <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Sign in · Harklight</title>
-      #{DashboardBrand.favicon()}
-      <style>
-        :root { color-scheme: light dark; font: 1rem / 1.55 system-ui, sans-serif; }
-        body { margin: 0; }
-        main { max-width: 25rem; margin: 11vh auto; padding: 1.5rem; }
-        h1 { font-size: 1.6rem; line-height: 1.2; }
-        label { display: block; }
-        input, button { font: inherit; }
-        input[name=code] { width: 100%; box-sizing: border-box; padding: .65rem; margin: .35rem 0 1rem; }
-        button { padding: .45rem .75rem; cursor: pointer; }
-        .preferences { margin-top: 1.25rem; }
-        #last-used { font-size: .8rem; margin-inline: .35rem; }
-      </style>
-    </head>
-    <body>
-      <main>
-        #{DashboardBrand.lockup(decorative: true)}
-        <h1>Sign in to Harklight</h1>
-        #{form}
-      </main>
-      #{scripts}
-    </body>
-    </html>
-    """
   end
 
   def script do
@@ -155,32 +121,16 @@ defmodule AttentionServer.LocalSignInPage do
   end
 
   def setup_html do
-    """
-    <!doctype html>
-    <html lang="en">
-    <head>
-      <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Set up a passkey · Harklight</title>
-      #{DashboardBrand.favicon()}
-      <style>
-        :root { color-scheme: light dark; font: 1rem / 1.55 system-ui, sans-serif; }
-        main { max-width: 25rem; margin: 11vh auto; padding: 1.5rem; }
-        button { font: inherit; padding: .45rem .75rem; }
-      </style>
-    </head>
-    <body>
-      <main>
-        #{DashboardBrand.lockup(decorative: true)}
-        <h1>Set up a passkey</h1>
-        <button id="create-passkey" type="button">Create passkey</button>
-        <p id="sign-in-status" role="status"></p>
-        <p><a href="/connections">Back to Connections</a></p>
-      </main>
-      <script src="/sign-in/passkey.js" defer></script>
-    </body>
-    </html>
-    """
+    ConnectionsSignInPage.html(
+      """
+      <button class="primary" id="create-passkey" type="button">Create passkey</button>
+      <p id="sign-in-status" role="status"></p>
+      <p class="alternatives"><a href="/connections">Back to Connections</a></p>
+      """,
+      ~s(<script src="/sign-in/passkey.js" defer></script>),
+      title: "Set up a passkey",
+      heading: "Set up a passkey"
+    )
   end
 
   def passkey_script do
