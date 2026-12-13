@@ -2452,6 +2452,15 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  # Agents connect through web sign-in; an invitation joins a phone or iPad.
+  # Agent CLIs that still redeem one are told to run setup without it.
+  defp dispatch_call(
+         {:invited_enroll, _token, _certificate, _label, _secret, "agent"},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :refused}, state}
+
   defp dispatch_call(
          {:invited_enroll, token, certificate, label, status_secret, kind},
          _from,

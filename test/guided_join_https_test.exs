@@ -108,6 +108,17 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
     assert %{"ok" => true, "invitation" => invitation} =
              owner(c, "a1", %{"type" => "invite_create"})
 
+    # An agent says it is one and is sent to web sign-in instead.
+    assert {404, %{"error" => "refused"}} =
+             post(c, "/enroll", %{
+               "invite_token" => invitation["invite_token"],
+               "status_secret" => String.duplicate("b", 64),
+               "public_certificate" => File.read!(Path.join(c.certs, "a2.pem")),
+               "enrollment_kind" => "agent"
+             })
+
+    # An older Agent CLI names no kind, as an older phone does, so the Server
+    # cannot tell them apart; that request still waits for the owner.
     {request, approval} = request_agent_enrollment(c, invitation, "a2")
 
     # No sender IDs are needed; older owner CLIs that send them are ignored.
@@ -116,7 +127,7 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
   end
 
   @tag mode: :saas
-  test "S1 Hosted owner can approve Agent enrollment from the signed-in dashboard", c do
+  test "S1 Hosted creates no invitation and refuses an agent invitation", c do
     {:ok, person} = Relay.hosted_account_create(c.relay, "synthetic-agent-fixture")
     transaction = BrowserAuth.new_secret()
     {:ok, grant} = Relay.hosted_browser_grant(c.relay, person, transaction, "email_code")
@@ -133,27 +144,7 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
         skill_path: __ENV__.file
       )
 
-    signed_in_history = fn ->
-      %{Plug.Test.conn(:get, "/api/connect-agent") | scheme: :https, port: 443}
-      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
-      |> DashboardReadHTTP.call(dashboard)
-    end
-
-    assert {:ok, %{"agent_connected" => false}} =
-             JSON.decode_line(signed_in_history.().resp_body <> "\n")
-
-    {:ok, browser_owner} = DashboardBackend.resolve_session(backend, cookie)
-    request_id = "00000000-0000-4000-8000-000000000001"
-    {:ok, invitation} = DashboardBackend.create_invitation(backend, {browser_owner, request_id})
-    {request, approval} = request_agent_enrollment(c, invitation, "a2", %{"enrollment_kind" => "agent"})
-    fields = %{
-      "key" => approval["expected_device_id"],
-      "deadline" => "",
-      "senders" => ""
-    }
-
-    approve = fn code, fields ->
-      path = "/devices/waiting/" <> code <> "/approve"
+    post_form = fn path, fields ->
       %{Plug.Test.conn(:post, path, URI.encode_query(fields)) | scheme: :https, port: 443}
       |> Plug.Conn.put_req_header("origin", origin)
       |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
@@ -161,8 +152,26 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
       |> DashboardReadHTTP.call(dashboard)
     end
 
+    request_id = "00000000-0000-4000-8000-000000000001"
+    new_invitation = %{"confirm" => "new_invitation", "request_id" => request_id}
+    assert post_form.("/devices/invitation/new", new_invitation).status == 404
+    assert post_form.("/devices/add", %{"confirm" => "invite"}).status == 404
+
+    # An invitation made before the upgrade no longer enrolls an agent.
+    {:ok, browser_owner} = DashboardBackend.resolve_session(backend, cookie)
+    {:ok, invitation} = DashboardBackend.create_invitation(backend, {browser_owner, request_id})
+
+    agent_request = %{
+      "invite_token" => invitation["invite_token"],
+      "status_secret" => String.duplicate("b", 64),
+      "public_certificate" => File.read!(Path.join(c.certs, "a2.pem")),
+      "enrollment_kind" => "agent"
+    }
+
+    assert {404, %{"error" => "refused"}} = post(c, "/enroll", agent_request)
+
     anonymous_request = %{
-      "public_certificate" => request["public_certificate"],
+      "public_certificate" => agent_request["public_certificate"],
       "label" => "Unassigned requester"
     }
 
@@ -176,14 +185,9 @@ defmodule AttentionServer.GuidedJoinHTTPSTest do
       "senders" => "app:fixture"
     }
 
-    assert approve.(c.legacy_pending.approval_code, old_fields).status == 409
+    waiting = "/devices/waiting/" <> c.legacy_pending.approval_code <> "/approve"
+    assert post_form.(waiting, old_fields).status == 409
     assert {:error, :unauthorized} = Relay.certificate_device_person(c.relay, c.legacy_pending.key)
-
-    # Sender IDs are no longer needed to approve an agent connection.
-    assert approve.(approval["approval_code"], fields).status == 303
-    assert_agent_enrollment(c, request, person, approval["expected_device_id"])
-    assert {:ok, %{"agent_connected" => true}} =
-             JSON.decode_line(signed_in_history.().resp_body <> "\n")
   end
 
   defp request_agent_enrollment(c, invitation, identity, fields \\ %{}) do

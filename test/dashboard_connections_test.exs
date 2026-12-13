@@ -38,7 +38,7 @@ defmodule AttentionServer.DashboardConnectionsTest do
     person: person,
     owner: owner
   } do
-    agent = approve(relay, certs, person, owner, "a1", "Laptop agent", "agent", 1)
+    agent = approve(relay, certs, person, owner, "a1", "Laptop agent", nil, 1)
     grant = uuid(10)
     provision(relay, grant, "Claude")
     # First use creates the grant's agent connection device row.
@@ -64,7 +64,7 @@ defmodule AttentionServer.DashboardConnectionsTest do
     owner: owner,
     other_owner: other_owner
   } do
-    agent = approve(relay, certs, person, owner, "a1", "Laptop agent", "agent", 1)
+    agent = approve(relay, certs, person, owner, "a1", "Laptop agent", nil, 1)
     grant = uuid(10)
     provision(relay, grant, "Claude")
     assert {:ok, ^person, connection} = Relay.connector_principal(relay, grant)
@@ -98,7 +98,7 @@ defmodule AttentionServer.DashboardConnectionsTest do
     owner: owner,
     other_owner: other_owner
   } do
-    agent = approve(relay, certs, person, owner, "a1", "Laptop agent", "agent", 1)
+    agent = approve(relay, certs, person, owner, "a1", "Laptop agent", nil, 1)
     grant = uuid(10)
     provision(relay, grant, "Claude")
 
@@ -121,6 +121,8 @@ defmodule AttentionServer.DashboardConnectionsTest do
     assert Relay.owner_connection_remove(relay, person, owner, uuid(99)) == {:error, :not_found}
   end
 
+  # A request that names no kind is approved as an agent connection, as an
+  # older Agent CLI's was; one that says "agent" is refused.
   defp approve(relay, certs, person, owner, cert, label, kind, n) do
     {:ok, %{"invite_token" => token}} = Relay.owner_invite_create(relay, person, owner, uuid(100 + n))
     secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)

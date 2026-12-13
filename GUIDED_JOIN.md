@@ -107,6 +107,9 @@ The same invitation, device SPKI and status secret return the same live pending
 code after a lost reply, concurrent retry or restart. A retry does
 not replace the certificate/label. A different binding gets HTTP 409 `used`.
 Unknown, wrong-destination or retired-owner invitations get HTTP 404 `refused`.
+A request that sends `enrollment_kind: "agent"` also gets HTTP 404 `refused`:
+an invitation joins a phone or iPad, and an agent connects through web sign-in.
+A Hosted Server creates no invitations.
 
 Matching retries of approved, declined or cancelled requests return their truthful terminal
 state. `POST /enroll/status` with only `status_secret` preserves existing status
@@ -214,9 +217,11 @@ SELF_HOST.md for the complete command and session behavior. Device invitation
 and status tokens are not browser login credentials. Metadata visibility does
 not grant cross-person approval, sender authority or private message access.
 
-## Authorized agent invitation result
+## Invitation result for an owner's agent
 
-The owner-agent product action is `bin/harklight owner invite` with its existing
+An agent acting for the owner can create a phone or iPad invitation and deliver
+it to the joining person. The invitation cannot enroll an agent. The product
+action is `bin/harklight owner invite` with its existing
 owner TLS connection/certificate/key/person options, plus `--handoff` and a
 stable `--request-id UUID`. This is a dedicated sensitive JSON result channel:
 it returns `state: ready`, destination, account and expiry directly to its

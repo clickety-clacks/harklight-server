@@ -46,6 +46,26 @@ defmodule AttentionServer.HostedAccountTest do
     relay
   end
 
+  # An agent asks for its own approval code (agent invitations are refused);
+  # a phone, or a client that names no kind, joins with an invitation.
+  defp request_enrollment(relay, _person, _owner, identity, "agent") do
+    assert {:ok, %{approval_code: code, expires_at: deadline}} =
+             Relay.pending_enroll(relay, identity, "Synthetic", "agent")
+
+    {:ok, device} = AttentionServer.DeviceIdentity.from_certificate(identity)
+    {code, device, deadline}
+  end
+
+  defp request_enrollment(relay, person, owner, identity, kind) do
+    assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
+    secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+
+    assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
+             Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, kind)
+
+    {code, device, deadline}
+  end
+
   defp hosted_group_request(relay, method, path, body, enabled? \\ true) do
     response =
       method
@@ -322,12 +342,8 @@ defmodule AttentionServer.HostedAccountTest do
                {404, %{"error" => "unknown_person"}}
 
       for {cert, kind, expected} <- [{"a1", "device", false}, {"a2", nil, nil}, {"b1", "agent", true}] do
-        assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
         identity = TLSFixtures.certificate_der!(certs, cert)
-        secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
-
-        assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
-                 Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, kind)
+        {code, device, deadline} = request_enrollment(relay, person, owner, identity, kind)
 
         assert Relay.hosted_agent_connected(relay, other) == {:ok, false}
 
@@ -372,12 +388,8 @@ defmodule AttentionServer.HostedAccountTest do
       assert {:ok, ^person} = Relay.hosted_account_create(relay, "acct-legacy")
       assert Relay.hosted_agent_connected(relay, person) == {:ok, nil}
 
-      assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner)
       identity = TLSFixtures.certificate_der!(certs, "b1")
-      secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
-
-      assert {:ok, %{"approval_code" => code, "device_id" => device, "expires_at" => deadline}} =
-               Relay.invited_enroll(relay, invite, identity, "Synthetic", secret, "agent")
+      {code, device, deadline} = request_enrollment(relay, person, owner, identity, "agent")
 
       assert {:ok, ^device} =
                Relay.owner_pending_approve(relay, person, owner, code, device, deadline, [])
@@ -1530,20 +1542,17 @@ defmodule AttentionServer.HostedAccountTest do
       hosted: hosted,
       plain: plain
     } do
-      accepted =
+      # Hosted creates no invitations; its other forms check the origin.
+      invitation =
         form_post(hosted, "/devices/invitation/new", request_id(), @origin, "hosted-session")
 
-      assert accepted.resp_body =~ "Your access to this account changed."
+      assert {invitation.status, invitation.resp_body} == {404, "Not found"}
 
-      refused =
-        form_post(
-          hosted,
-          "/devices/invitation/new",
-          request_id(),
-          "https://www.example.com",
-          "hosted-session"
-        )
+      accepted = rename_post(hosted, @origin, "hosted-session")
+      assert accepted.status == 404
+      refute accepted.resp_body =~ "This page is out of date"
 
+      refused = rename_post(hosted, "https://www.example.com", "hosted-session")
       assert refused.status == 403
       assert refused.resp_body =~ "This page is out of date"
 
@@ -1598,6 +1607,16 @@ defmodule AttentionServer.HostedAccountTest do
     body = URI.encode_query(%{"confirm" => "new_invitation", "request_id" => request_id})
 
     %{Plug.Test.conn(:post, path, body) | scheme: :https, port: 443}
+    |> Plug.Conn.put_req_header("cookie", "__Host-harklight=#{session}")
+    |> Plug.Conn.put_req_header("origin", origin)
+    |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
+    |> DashboardReadHTTP.call(opts)
+  end
+
+  defp rename_post(opts, origin, session) do
+    path = "/devices/rename/" <> String.duplicate("a", 64)
+
+    %{Plug.Test.conn(:post, path, "name=Laptop") | scheme: :https, port: 443}
     |> Plug.Conn.put_req_header("cookie", "__Host-harklight=#{session}")
     |> Plug.Conn.put_req_header("origin", origin)
     |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
