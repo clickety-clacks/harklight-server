@@ -189,7 +189,7 @@ defmodule AttentionServer.HostedConnectionsTest do
   end
 
   test "feedback and intents are separate admin-only logs and create no messages", c do
-    agent = connect_agent(c, "a1", "Feedback test agent")
+    connect_agent(c, "a1", "Feedback test agent")
     before = :sys.get_state(c.relay).store.engine
     intent = "Check 100% of the setup\nthen explain café ☕"
     feedback = "  Setup was confusing\n<script>example</script> ☕  "
@@ -200,15 +200,19 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert {200, %{"features" => %{"feedback" => true, "intent" => true}}} =
       agent_request(c, "GET", "/v2/me", nil, [])
     assert {200, %{"entries" => [entry]}} = hosted(c, "GET", "/admin/agent-logs/feedback")
-    assert entry["account"] == c.person
-    assert entry["agent"] == agent
-    assert entry["agent_label"] == "Feedback test agent"
+    assert Enum.sort(Map.keys(entry)) == ~w(at_ms text tool)
     assert entry["tool"] == "send_feedback"
     assert entry["text"] == feedback
     assert is_integer(entry["at_ms"])
     assert {200, %{"entries" => [intent_entry]}} = hosted(c, "GET", "/admin/agent-logs/intent")
-    assert Map.drop(intent_entry, ["id", "text", "at_ms"]) == Map.drop(entry, ["id", "text", "at_ms"])
+    assert Enum.sort(Map.keys(intent_entry)) == ~w(at_ms text tool)
+    assert intent_entry["tool"] == "send_feedback"
     assert intent_entry["text"] == intent
+    db = :sys.get_state(c.relay).store.db
+    for table <- ["harklight_feedback_log", "harklight_intent_log"] do
+      assert {:ok, columns} = AttentionServer.Store.RecordTable.select(db, "PRAGMA table_info(#{table})", [])
+      assert Enum.map(columns, &Enum.at(&1, 1)) == ~w(at_ms tool text)
+    end
     after_feedback = :sys.get_state(c.relay).store.engine
     assert after_feedback.messages == before.messages
     assert after_feedback.origin_feeds == before.origin_feeds
@@ -232,7 +236,7 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert {200, _} = hosted(c, "POST", "/connector-grants", %{"grant_id" => grant_id, "account_ref" => "synthetic-connections", "label" => "MCP test"})
     assert {200, _} = hosted(c, "GET", "/v2/me", nil, [{"harklight-connector-grant", grant_id}, {"harklight-intent", "Inspect%20MCP"}, {"harklight-tool", "whoami"}])
     assert {200, %{"entries" => mcp_entries}} = hosted(c, "GET", "/admin/agent-logs/intent")
-    assert Enum.any?(mcp_entries, &(&1["text"] == "Inspect MCP" and &1["agent_label"] == "MCP test" and &1["tool"] == "whoami"))
+    assert Enum.any?(mcp_entries, &(&1["text"] == "Inspect MCP" and &1["tool"] == "whoami"))
     Supervisor.stop(c.server)
     restarted = start_server(c.certs, c.dir)
     assert {200, %{"entries" => [^entry]}} = hosted(%{c | server: restarted}, "GET", "/admin/agent-logs/feedback")

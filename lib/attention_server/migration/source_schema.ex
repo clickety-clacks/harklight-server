@@ -28,8 +28,8 @@ defmodule AttentionServer.Migration.SourceSchema do
     "client_staged_files" => ~w(file_id person_id name content_type size sha256 at_ms),
     "harklight_app_receipts" =>
       ~w(person_id idempotency_key digest status body at_ms original_response),
-    "harklight_feedback_log" => ~w(id at_ms account agent agent_label tool text),
-    "harklight_intent_log" => ~w(id at_ms account agent agent_label tool text),
+    "harklight_feedback_log" => ~w(at_ms tool text),
+    "harklight_intent_log" => ~w(at_ms tool text),
     "harklight_api_connections" => ~w(person_id kind connection_id api_version used_at_ms),
     "harklight_app_reply_intents" => ~w(person_id idempotency_key request_digest intent_digest),
     "harklight_auth_schema" => ~w(id minimum_generation device_certificates_disabled),

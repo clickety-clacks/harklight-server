@@ -316,7 +316,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -394,7 +394,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -486,7 +486,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -545,7 +545,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -619,7 +619,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -865,7 +865,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -907,7 +907,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -934,7 +934,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -967,7 +967,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1000,7 +1000,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1026,7 +1026,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1078,7 +1078,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1110,7 +1110,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1140,7 +1140,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1165,7 +1165,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1214,7 +1214,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1257,7 +1257,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1296,7 +1296,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1335,7 +1335,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1382,7 +1382,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1397,7 +1397,7 @@
         "properties": {
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1412,7 +1412,7 @@
         "properties": {
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1427,7 +1427,7 @@
         "properties": {
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1461,7 +1461,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1490,7 +1490,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1526,7 +1526,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1581,7 +1581,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1620,7 +1620,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1671,7 +1671,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1709,7 +1709,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1755,7 +1755,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [
@@ -1808,7 +1808,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": []
@@ -1817,7 +1817,7 @@
     },
     {
       "name": "send_feedback",
-      "description": "Send free-text feedback about Harklight itself (confusing, broken, or wished-for). The Harklight team records and reads feedback; on a self-hosted Server, its administrators do. Creates no message, digest or notification. Returns an acknowledgement only.",
+      "description": "Send free-text feedback about Harklight itself (confusing, broken, or wished-for). Creates no message, digest or notification. Returns an acknowledgement only. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1826,7 +1826,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "Optional free text explaining why you are making this call. The Harklight team records and reads intents; on a self-hosted Server, its administrators do."
+            "description": "Optional free text explaining why you are making this call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server."
           }
         },
         "required": [

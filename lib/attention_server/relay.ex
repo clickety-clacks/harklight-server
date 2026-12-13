@@ -358,8 +358,8 @@ defmodule AttentionServer.Relay do
     do: GenServer.call(server, {:hosted_agent_connected, person})
 
   @doc "Hosted: the person's devices, agent connections and waiting requests."
-  def agent_log_append(server, kind, principal, tool, text),
-    do: GenServer.call(server, {:agent_log_append, kind, principal, tool, text}, :infinity)
+  def agent_log_append(server, kind, tool, text),
+    do: GenServer.call(server, {:agent_log_append, kind, tool, text}, :infinity)
 
   def agent_logs(server, kind), do: GenServer.call(server, {:agent_logs, kind}, :infinity)
 
@@ -1666,8 +1666,8 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:hosted_agent_connected, person}, _from, state),
     do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
 
-  defp dispatch_call({:agent_log_append, kind, principal, tool, text}, _from, state) do
-    result = AttentionServer.AgentLogs.append(state.store.db, kind, state.store.engine, principal, tool, text, state.clock.())
+  defp dispatch_call({:agent_log_append, kind, tool, text}, _from, state) do
+    result = AttentionServer.AgentLogs.append(state.store.db, kind, tool, text, state.clock.())
     {:reply, result, state}
   end
 

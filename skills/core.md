@@ -595,7 +595,5 @@ Agent entries and answers use agent revision numbers for history reads after met
 Use `send_feedback` (CLI: `send-feedback`) to send free text about Harklight
 itself: what is confusing, broken or wished for. This returns an acknowledgement
 and creates no message, digest or notification. Every tool accepts optional
-`intent` (CLI: `--intent`) explaining why you are making the call. The Harklight
-team records and reads feedback and intents; on a self-hosted Server, its
-administrators do. These are separate admin-only logs. Older Servers ignore
+`intent` (CLI: `--intent`) explaining why you are making the call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server. These are separate admin-only logs. Older Servers ignore
 intent and do not support feedback; a feedback 404 means it is unsupported.

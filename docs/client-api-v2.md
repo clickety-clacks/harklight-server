@@ -2765,15 +2765,19 @@ operation is `METHOD /path`. There is no new dated API version. `/v2/me` adverti
 `200 {"acknowledged":true}`. It creates no message, digest, feed entry or
 notification. A 404 from an older Server means feedback is unsupported.
 
-The Harklight team records and reads feedback and intents; on a self-hosted
-Server, its administrators do. They are stored as given in separate logs,
-separate also from request logs. Entries contain `id`, `at_ms` (Unix milliseconds),
-`account` (person ID), `agent` (connection ID), `agent_label`, `tool` and `text`.
+Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server.
+Feedback and intents are stored as given in separate anonymous logs, separate
+also from request logs. Entries contain only `at_ms` (Unix milliseconds), `tool`
+and `text`; no account, user or agent is recorded.
 
 Only administrators can read these logs. Self-hosted owners use
 `/admin/agent-logs/feedback` and `/admin/agent-logs/intent` in the owner dashboard.
 Hosted Admin uses `GET /admin/agent-logs/feedback` and
 `GET /admin/agent-logs/intent` on the existing Hosted internal loopback listener,
-returning `{"entries":[...]}` across accounts. Hosted must authorize its Admin
+returning `{"entries":[...]}` for the Server. Hosted must authorize its Admin
 pages before using this internal API, as for other privileged internal calls.
 No agent or person API offers log reads.
+
+The isolated PostgreSQL runtime reports these features as false. Feedback/intent
+capture, log import and admin reads follow the PostgreSQL rollout when it serves
+agents. FORMAT32 exports include the separate log tables.

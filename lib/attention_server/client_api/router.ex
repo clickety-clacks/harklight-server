@@ -541,7 +541,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(conn, opts, segments, route, request_id) do
     case authenticate(conn, opts) do
       {:ok, principal} ->
-        :ok = AttentionServer.ClientAPI.AgentFeedback.note_intent(conn, opts.relay, principal)
+        :ok = AttentionServer.ClientAPI.AgentFeedback.note_intent(conn, opts.relay)
         paused = paused?(conn, opts, segments, principal)
 
         cond do

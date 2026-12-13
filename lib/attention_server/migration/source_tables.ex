@@ -19,8 +19,6 @@ defmodule AttentionServer.Migration.SourceTables do
     "client_resource_revs" => ~w(person_id resource_id),
     "client_staged_file_owners" => ~w(file_id),
     "client_staged_files" => ~w(file_id),
-    "harklight_feedback_log" => ~w(id),
-    "harklight_intent_log" => ~w(id),
     "harklight_app_receipts" => ~w(person_id idempotency_key),
     "harklight_app_reply_intents" => ~w(person_id idempotency_key),
     "harklight_auth_schema" => ~w(id),
@@ -45,12 +43,14 @@ defmodule AttentionServer.Migration.SourceTables do
     "sqlite_sequence" => ~w(name)
   }
   @derived ~w(relay_advisories relay_authority relay_entries relay_feed relay_index_state relay_items relay_sessions relay_upload_refs)
+  # Anonymous feedback/intent remain in the FORMAT32 export; their PostgreSQL
+  # capture, import and admin projections follow the PostgreSQL agent rollout.
   # The account Agent log is not carried into PostgreSQL, which does not serve
   # the account feed; declared readers take a new baseline there.
   # API version usage per connection is evidence rebuilt by use; it is not
   # carried either. PostgreSQL does not serve browser push, so its tables
   # (present once browser push has been configured) are not carried.
-  @source_only ~w(harklight_api_connections harklight_browser_push_bindings harklight_browser_push_deliveries harklight_browser_push_intents harklight_browser_push_sessions agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
+  @source_only ~w(harklight_feedback_log harklight_intent_log harklight_api_connections harklight_browser_push_bindings harklight_browser_push_deliveries harklight_browser_push_intents harklight_browser_push_sessions agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
 
   def disposition(table) do
     cond do

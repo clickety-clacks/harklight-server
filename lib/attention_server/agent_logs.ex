@@ -1,32 +1,19 @@
 defmodule AttentionServer.AgentLogs do
-  @moduledoc "Separate administrator-only feedback and intent records."
+  @moduledoc "Separate anonymous administrator-only feedback and intent records."
   alias AttentionServer.Store.RecordTable
 
   def table(:feedback), do: "harklight_feedback_log"
   def table(:intent), do: "harklight_intent_log"
 
-  def append(nil, _kind, _engine, _principal, _tool, _text, _at),
-    do: {:error, :storage_unavailable}
+  def append(nil, _kind, _tool, _text, _at), do: {:error, :storage_unavailable}
 
-  def append(db, kind, engine, principal, tool, text, at) do
-    device = Map.get(engine.devices, principal.key, %{})
-
-    row = [
-      AttentionServer.ConversationFiles.new_upload_id(),
-      at,
-      principal.person,
-      principal.key,
-      Map.get(device, :label) || principal.key,
-      tool,
-      text
-    ]
-
+  def append(db, kind, tool, text, at) do
     with :ok <- ensure_table(db, kind) do
-      RecordTable.run(
-        db,
-        "INSERT INTO #{table(kind)} (id, at_ms, account, agent, agent_label, tool, text) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        row
-      )
+      RecordTable.run(db, "INSERT INTO #{table(kind)} (at_ms, tool, text) VALUES (?, ?, ?)", [
+        at,
+        tool,
+        text
+      ])
     end
   end
 
@@ -37,18 +24,17 @@ defmodule AttentionServer.AgentLogs do
          {:ok, rows} <-
            RecordTable.select(
              db,
-             "SELECT id, at_ms, account, agent, agent_label, tool, text FROM #{table(kind)} ORDER BY at_ms, id",
+             "SELECT at_ms, tool, text FROM #{table(kind)} ORDER BY at_ms, rowid",
              []
            ) do
-      {:ok,
-       Enum.map(rows, &Map.new(Enum.zip(~w(id at_ms account agent agent_label tool text), &1)))}
+      {:ok, Enum.map(rows, &Map.new(Enum.zip(~w(at_ms tool text), &1)))}
     end
   end
 
   defp ensure_table(db, kind) do
     RecordTable.run(
       db,
-      "CREATE TABLE IF NOT EXISTS #{table(kind)} (id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, account TEXT NOT NULL, agent TEXT NOT NULL, agent_label TEXT NOT NULL, tool TEXT NOT NULL, text TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS #{table(kind)} (at_ms INTEGER NOT NULL, tool TEXT NOT NULL, text TEXT NOT NULL)",
       []
     )
   end

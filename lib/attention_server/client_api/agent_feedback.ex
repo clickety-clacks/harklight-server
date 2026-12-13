@@ -11,9 +11,9 @@ defmodule AttentionServer.ClientAPI.AgentFeedback do
       List.first(get_req_header(conn, "harklight-tool")) ||
         conn.method <> " " <> conn.request_path
 
-  def note_intent(conn, relay, principal) do
+  def note_intent(conn, relay) do
     case get_req_header(conn, "harklight-intent") do
-      [text] -> Relay.agent_log_append(relay, :intent, principal, tool(conn), URI.decode(text))
+      [text] -> Relay.agent_log_append(relay, :intent, tool(conn), URI.decode(text))
       [] -> :ok
     end
   end
@@ -21,7 +21,7 @@ defmodule AttentionServer.ClientAPI.AgentFeedback do
   def send_feedback(conn, ctx) do
     with {:ok, %{"feedback" => text}, conn} when is_binary(text) <-
            AgentWrites.json_body(conn, []),
-         :ok <- Relay.agent_log_append(ctx.relay, :feedback, ctx.principal, tool(conn), text) do
+         :ok <- Relay.agent_log_append(ctx.relay, :feedback, tool(conn), text) do
       Errors.send_json(conn, 200, %{"acknowledged" => true})
     else
       {:ok, _, conn} -> Errors.send_error(conn, "invalid_field", field: "feedback")
