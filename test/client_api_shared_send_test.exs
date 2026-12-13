@@ -24,6 +24,50 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     %{certs: certs, server_opts: server_opts}
   end
 
+  test "shared message mementos remain on agent reads and revisions only", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, person, other} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, person, other])
+    headers = [{"harklight-features", "shared_messages"}]
+    content = put_in(body([person])["message"]["mementos"], ["topline:shared", "", "topline:shared"])
+    assert {200, %{"message" => %{"item_id" => id, "message" => %{"mementos" => values}}}, _} =
+      send_request(ctx, server, @key, content, true)
+    assert values == ["topline:shared", "", "topline:shared"]
+    assert {200, %{"revision" => %{"message" => %{"mementos" => ^values}}}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/1", headers)
+    assert {200, %{"items" => [item], "rev" => head, "continuation" => continuation}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
+    refute Map.has_key?(item["message"], "mementos")
+    assert {200, %{"revision" => revision}, _} =
+      get_request(ctx, server, "a2", "/v2/items/" <> item["item_id"] <> "/revisions/1", headers)
+    refute Map.has_key?(revision["message"], "mementos")
+    person_path = "/v2/items/" <> item["item_id"]
+    before = get_request(ctx, server, "a2", person_path, headers)
+    update = %{"message" => Map.put(content["message"], "mementos", ["shared:after"])}
+    assert {200, %{"message" => %{"revision" => 2}}, _} =
+      write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, @another_key, update, [{"if-match", "1"} | headers])
+    assert {200, before_body, _} = before
+    assert {200, ^before_body, _} = get_request(ctx, server, "a2", person_path, headers)
+    assert {200, %{"changes" => [], "rev" => ^head}, _} =
+      get_request(ctx, server, "a2", "/v2/changes?after=#{head}", [{"harklight-continuation", continuation} | headers])
+    assert {200, %{"revision" => %{"message" => %{"mementos" => ["shared:after"]}}}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/2", headers)
+    visible = put_in(update["message"]["title"], "Visible shared content")
+    assert {200, %{"message" => %{"revision" => 3}}, _} =
+      write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(90), visible, [{"if-match", "2"} | headers])
+    assert {200, %{"rev" => agent_head, "continuation" => agent_token}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
+    assert {200, _, _} =
+      write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(91),
+        %{"request_revision" => 2, "comment" => "Done"}, headers)
+    assert {200, %{"changes" => changes}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/changes?after=#{agent_head}", [{"harklight-continuation", agent_token} | headers])
+    answer = Enum.find(changes, &(&1["kind"] == "answer"))["data"]
+    assert answer["request_revision"] == 3
+    assert {200, %{"revision" => %{"message" => %{"title" => "Visible shared content"}}}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/#{answer["request_revision"]}", headers)
+  end
+
   test "people manage accepted group membership and Agents only see their own joined group IDs", ctx do
     server = start_supervised!({Server, [shared_messages: true, groups: true] ++ ctx.server_opts})
     relay = Server.relay(server)

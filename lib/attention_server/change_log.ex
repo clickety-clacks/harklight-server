@@ -288,9 +288,11 @@ defmodule AttentionServer.ChangeLog do
   @agent_only ["item_advisories", "progress_reminder_cycle", "progress_reminder_start_revision"]
 
   defp person_message_changed?(old, next, key) do
-    Map.drop(Map.get(old.messages, key, %{}), @agent_only) !=
-      Map.drop(Map.get(next.messages, key, %{}), @agent_only)
+    person_record(Map.get(old.messages, key)) != person_record(Map.get(next.messages, key))
   end
+
+  defp person_record(nil), do: nil
+  defp person_record(record), do: record |> AttentionServer.Mementos.person_record() |> Map.drop(@agent_only)
 
   defp log_rows(old, next, item_keys, entry_keys, counts, settings) do
     items =

@@ -112,6 +112,7 @@ defmodule AttentionServer.FeatureFlagsTest do
       "progress_plan" => true,
       "progress_kind" => true,
       "alarm" => true,
+      "mementos" => true,
       "choice_notes" => true,
       "ui1_selections" => true,
       "choice_groups" => true,

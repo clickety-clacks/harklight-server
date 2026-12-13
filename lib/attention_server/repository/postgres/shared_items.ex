@@ -37,7 +37,9 @@ defmodule AttentionServer.Repository.Postgres.SharedItems do
 
   def revision_scope(_person, _item, _groups?), do: {:error, :not_found}
 
-  def revision(%{id: id, limit: limit, head: head}, revision)
+  def revision(scope, revision, agent? \\ false)
+
+  def revision(%{id: id, limit: limit, head: head}, revision, agent?)
       when is_integer(revision) and revision > 0 and revision <= limit do
     with {:ok, %{rows: [[body, stored_files]]}} <-
            Transaction.query(
@@ -54,13 +56,14 @@ defmodule AttentionServer.Repository.Postgres.SharedItems do
          {:ok, files} when is_list(files) <- Attributes.decode(stored_files),
          true <- Enum.all?(files, &is_map/1) do
       payload = SharedMessages.revision(%{revision: revision, message: message, files: files})
+      payload = if agent?, do: payload, else: Map.update!(payload, "message", &AttentionServer.Message.for_person/1)
       {:ok, %{"rev" => head, "revision" => payload}}
     else
       _ -> {:error, :storage_unavailable}
     end
   end
 
-  def revision(_scope, _revision), do: {:error, :not_found}
+  def revision(_scope, _revision, _agent?), do: {:error, :not_found}
 
   defp revision_limit(encoded, current, groups?) do
     case Attributes.decode(encoded) do

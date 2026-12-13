@@ -131,12 +131,13 @@ defmodule AttentionServer.SharedMessages do
     {Map.merge(recipient, %{seen_revision: revision, seen_at_ms: now}), event}
   end
 
-  def seen_event(event) do
+  def seen_event(event, record \\ %{}) do
     %{
       "item_id" => event.shared_id, "event_id" => event.id,
       "request_revision" => event.request_revision, "at_ms" => event.at_ms,
       "speaker" => event.speaker
     }
+    |> then(&AttentionServer.Mementos.agent_entry(record, &1))
   end
 
   def valid_seen?(%Engine{} = engine, id, %{
@@ -163,7 +164,12 @@ defmodule AttentionServer.SharedMessages do
     with :ok <- writable_sender(record),
          true <- not Map.has_key?(record, :answer_id) and not Map.has_key?(record, :terminal) ||
                    {:error, :already_closed},
-         true <- record.revision == revision || {:error, :precondition_failed} do
+         true <- AttentionServer.Mementos.agent_revision(record) == revision || {:error, :precondition_failed} do
+      metadata_only? = AttentionServer.Mementos.only?(record.message, Map.get(record, :files, []), message, files)
+      if metadata_only? do
+        updated = record |> Map.put(:message, message) |> then(&AttentionServer.Mementos.advance(record, &1, true))
+        {:ok, Engine.put_row(engine, :shared_messages, record.id, updated)}
+      else
       history = Map.get(record, :history, %{})
       previous = Map.take(record, [:revision, :message]) |> Map.put(:files, Map.get(record, :files, []))
       progress? = BounceDecision.progress_only?(record.message, previous.files, message, files)
@@ -171,13 +177,14 @@ defmodule AttentionServer.SharedMessages do
 
       updated =
         record
-        |> Map.put(:history, Map.put(history, revision, previous))
-        |> Map.put(:revision, revision + 1)
+        |> Map.put(:history, Map.put(history, record.revision, previous))
+        |> Map.put(:revision, record.revision + 1)
         |> Map.put(:revision_accepted_at_ms, now)
         |> Map.put(:substantive_accepted_at_ms, substantive_at)
         |> Map.put(:message, message)
         |> Map.put(:files, files)
 
+      updated = AttentionServer.Mementos.advance(record, updated, false)
       next = Engine.put_row(engine, :shared_messages, record.id, updated)
       next = carry_seen(next, record, updated, progress?)
 
@@ -189,6 +196,7 @@ defmodule AttentionServer.SharedMessages do
           else: next
 
       {:ok, next}
+      end
     end
   end
 
@@ -347,6 +355,7 @@ defmodule AttentionServer.SharedMessages do
 
   def sender_entry(%Engine{} = engine, record, entry, rev) do
     entry_wire(record.id, entry.id, entry, rev)
+    |> then(&AttentionServer.Mementos.agent_entry(record, &1))
     |> add_sender_delivery(entry)
     |> Via.put_entry(via(engine, record))
     |> put_chat_window(engine, record, entry)
@@ -612,7 +621,7 @@ defmodule AttentionServer.SharedMessages do
     end)
   end
 
-  def person_item(engine, person, record, recipient, rev) do
+  def person_item(engine, person, record, recipient, rev, agent? \\ false) do
     frozen = Map.get(recipient, :frozen)
     record = historical_record(record, frozen && frozen.revision)
     record = if frozen, do: replace_terminal(record, frozen.terminal), else: record
@@ -629,7 +638,7 @@ defmodule AttentionServer.SharedMessages do
       "rev" => rev,
       "sender" => record.sender_id,
       "request_revision" => record.revision,
-      "message" => Message.normalize_kind(record.message),
+      "message" => if(agent?, do: Message.normalize_kind(record.message), else: Message.for_person(Message.normalize_kind(record.message))),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "acknowledged" => recipient.seen_revision == record.revision,
       "chat" =>
@@ -721,7 +730,7 @@ defmodule AttentionServer.SharedMessages do
       "item_id" => record.id,
       "rev" => rev,
       "sender" => record.sender_id,
-      "revision" => record.revision,
+      "revision" => AttentionServer.Mementos.agent_revision(record),
       "message" => Message.normalize_kind(record.message),
       "files" => SharedAttachments.wire(Map.get(record, :files, [])),
       "acknowledged" => if(frozen, do: record.sender_frozen_seen, else: sender_seen?(engine, record)),

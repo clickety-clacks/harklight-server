@@ -9,12 +9,13 @@ defmodule AttentionServer.ClientAPI.Search do
 
   def query(params) do
     with :ok <- validate(params, "q", &(is_binary(&1) and byte_size(&1) <= 1_024)),
+         :ok <- validate(params, "memento", &is_binary/1),
          :ok <- validate(params, "sender", &Message.sender_id?/1),
          :ok <- validate(params, "message_id", &Message.nonempty?/1),
          :ok <- validate(params, "session", &Message.uuid_v4?/1),
          :ok <- validate(params, "state", &(&1 in @states)),
          {:ok, limit} <- limit(params["limit"]) do
-      {:ok, Map.take(params, ~w(q sender message_id state session)), limit}
+      {:ok, Map.take(params, ~w(q sender message_id state session memento)), limit}
     end
   end
 
@@ -92,8 +93,9 @@ defmodule AttentionServer.ClientAPI.Search do
         is_nil(filters["sender"]) or sender == filters["sender"],
         is_nil(filters["message_id"]) or id == filters["message_id"],
         is_nil(filters["session"]) or Map.get(record, :session_handle) == filters["session"],
-        state_matches?(record, filters["state"]) do
-      {seq, key, if(filters["q"], do: record.message)}
+        state_matches?(record, filters["state"]),
+        is_nil(filters["memento"]) or filters["memento"] in Map.get(record.message, "mementos", []) do
+      {seq, key, if(filters["q"], do: Message.for_person(record.message))}
     end
   end
 

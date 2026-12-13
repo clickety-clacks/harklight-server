@@ -2123,13 +2123,17 @@ defmodule AttentionServer.Store do
 
   defp shared_send_log(log, _engine, _audit), do: log
 
-  defp shared_mutation_log(log, engine, %{shared_mutation_receipt: {scope, _, _, id}}) do
+  defp shared_mutation_log(log, engine, %{shared_mutation_receipt: {scope, _, _, id}} = audit) do
     session = Map.get(Map.fetch!(engine.shared_messages, id), "session")
     log = AgentChangeLog.append_shared_message(log, scope, id, session)
 
-    Enum.reduce(SharedMessages.live_recipients(engine, id), log, fn person, acc ->
-      shared_item_change(acc, engine, person, id)
-    end)
+    if Map.get(audit, :mementos_only, false) do
+      log
+    else
+      Enum.reduce(SharedMessages.live_recipients(engine, id), log, fn person, acc ->
+        shared_item_change(acc, engine, person, id)
+      end)
+    end
   end
 
   defp shared_mutation_log(log, _engine, _audit), do: log
@@ -3108,7 +3112,10 @@ defmodule AttentionServer.Store do
               upload.op_id == entry["op_id"] and
                 upload.sender_id == entry["sender_id"] and
                 upload.message_id == entry["message_id"] and
-                upload.revision == entry["request_revision"] and
+                upload.revision == AttentionServer.Mementos.person_revision(
+                  Map.get(engine.messages, {person, entry["sender_id"], entry["message_id"]}, %{}),
+                  entry["request_revision"]
+                ) and
                 upload.name == file["name"] and upload.size == file["size"] and
                 upload.sha256 == file["sha256"]
 

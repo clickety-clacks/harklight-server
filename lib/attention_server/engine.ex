@@ -2757,6 +2757,7 @@ defmodule AttentionServer.Engine do
 
     entry
     |> Map.take(~w(event_id op_id terminal_seq session_handle request_revision))
+    |> then(&AttentionServer.Mementos.person_event(record, &1))
     |> Map.merge(%{
       "kind" => "delivery_ack",
       "stage" => stage,
@@ -2786,6 +2787,7 @@ defmodule AttentionServer.Engine do
           "op_id" => op_id
         }
 
+        payload = AttentionServer.Mementos.person_event(next.messages[message_key], payload)
         {next, _seq} = append_conversation_fact(next, person, message_key, payload)
         {:ok, next, reply}
       end
@@ -4713,6 +4715,9 @@ defmodule AttentionServer.Engine do
   end
 
   defp conversation_reply(engine, %{person: person, key: actor} = principal, frame) do
+    record = Map.get(engine.messages, {person, frame["sender_id"], frame["message_id"]}, %{})
+    frame = if frame[:agent_api_v2], do: frame, else: Map.update(frame, "request_revision", nil, &AttentionServer.Mementos.person_revision(record, &1))
+
     with :ok <- valid_op(frame),
          :ok <- valid_global_id(frame),
          {:ok, files} <- ConversationFiles.normalize(frame, engine, person, actor),
@@ -4941,118 +4946,177 @@ defmodule AttentionServer.Engine do
              :ok <- v2_answer_ui(frame, revised_message, names) do
           {revised_message, screen_warnings} = Message.admit_answer_ui(revised_message, names)
 
-          if record.revision != frame["base_revision"] do
-            failure("stale_revision", "base_revision", %{"current_revision" => record.revision})
+          if AttentionServer.Mementos.agent_revision(record) != frame["base_revision"] do
+            failure("stale_revision", "base_revision", %{
+              "current_revision" => AttentionServer.Mementos.agent_revision(record)
+            })
           else
-            case maybe_act_person_entry_for_delivery(engine, person, actor, key, frame) do
-              {:ok, acted} ->
-                {next, seq} = next_conversation_seq(acted, person)
-                revision = record.revision + 1
-                revisions = Map.get(record, :revisions, %{1 => record.message})
+            previous_files = get_in(record, [:files_by_revision, record.revision]) || []
 
-                {message, normalized_warnings} =
-                  Message.normalize_optional_fields(revised_message, accepted_at)
-
-                message =
-                  if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
-
-                message = Message.normalize_kind(message)
-                field_warnings = normalized_warnings ++ screen_warnings
-
-                updated =
-                  Map.merge(record, %{
-                    message: message,
-                    revision: revision,
-                    revisions: Map.put(revisions, revision, message),
-                    revision_accepted_at: accepted_at,
-                    field_warnings: field_warnings,
-                    files_by_revision:
-                      Map.put(Map.get(record, :files_by_revision, %{}), revision, files)
-                  })
-
-                updated =
-                  if Map.has_key?(updated, :progress_dismissed_revision) and
-                       (not Message.progress_message?(message) or
-                          BounceDecision.progress_changed?(record.message, message)),
-                    do: Map.delete(updated, :progress_dismissed_revision),
-                    else: updated
-
-                updated = ProgressReminders.put_update(updated, frame[:progress_due], accepted_at)
-
-                entry =
-                  %{
-                    "kind" => "revision",
-                    "author" => "origin",
-                    "sender_id" => frame["sender_id"],
-                    "message_id" => frame["message_id"],
-                    "session_handle" => handle,
-                    "request_revision" => revision,
-                    "op_id" => frame["op_id"],
-                    "message" => message
-                  }
-                  |> then(fn entry ->
-                    if is_integer(frame["in_reply_to"]),
-                      do: Map.put(entry, "in_reply_to", Integer.to_string(frame["in_reply_to"])),
-                      else: entry
-                  end)
-                  |> ConversationFiles.put_entry(uploaded)
-                  |> then(fn entry ->
-                    if Map.has_key?(frame, :agent_file_order),
-                      do: Map.put(entry, "agent_api_v2_files", true),
-                      else: entry
-                  end)
-
-                {next, feed_entry} = Conversation.append_entry(next, person, actor, entry)
-
-                fields =
-                  %{"seq" => seq, "event_id" => feed_entry["event_id"], "revision" => revision}
-                  |> put_field_warnings(field_warnings)
-
-                {next, _substantive_revision, _changed?} =
-                  BounceDecision.record_revision(
-                    next,
-                    key,
-                    record,
-                    revision,
-                    message,
-                    files,
-                    accepted_at,
-                    seq,
-                    in_reply_to: frame["in_reply_to"]
+            if not Map.get(frame, :progress_due_explicit, false) and AttentionServer.Mementos.only?(
+                 record.message,
+                 previous_files,
+                 revised_message,
+                 files
+               ) do
+              updated =
+                record
+                |> Map.put(:message, revised_message)
+                |> Map.put(
+                  :revisions,
+                  Map.put(
+                    Map.get(record, :revisions, %{1 => record.message}),
+                    record.revision,
+                    revised_message
                   )
+                )
+                |> then(&AttentionServer.Mementos.advance(record, &1, true))
 
-                next =
-                  next
-                  |> put_message(key, updated)
-                  |> put_conversation_event(person, seq, key, feed_entry)
-                  |> queue_conversation_hint(person, seq)
-                  |> save_receipt(person, actor, frame["op_id"], semantic, fields)
+              {next, entry} =
+                Conversation.append_entry(engine, person, actor, %{
+                  "kind" => "revision",
+                  "author" => "origin",
+                  "sender_id" => elem(key, 1),
+                  "message_id" => elem(key, 2),
+                  "session_handle" => handle,
+                  "request_revision" => AttentionServer.Mementos.agent_revision(updated),
+                  "agent_request_revision" => AttentionServer.Mementos.agent_revision(updated),
+                  "op_id" => frame["op_id"],
+                  "message" => revised_message
+                })
 
-                next =
-                  if is_integer(frame["in_reply_to"]) do
-                    acted_turn =
-                      engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
+              fields = %{
+                "revision" => AttentionServer.Mementos.agent_revision(updated),
+                "event_id" => entry["event_id"]
+              }
 
-                    {state, _acted_seq} =
-                      append_acted_fact(
-                        next,
-                        person,
-                        key,
-                        acted_turn["event_id"],
-                        feed_entry["event_id"],
-                        revision,
-                        handle
-                      )
+              next =
+                next
+                |> put_message(key, updated)
+                |> save_receipt(person, actor, frame["op_id"], semantic, fields)
 
-                    state
-                  else
+              {:ok, next, fields}
+            else
+              case maybe_act_person_entry_for_delivery(engine, person, actor, key, frame) do
+                {:ok, acted} ->
+                  {next, seq} = next_conversation_seq(acted, person)
+                  revision = record.revision + 1
+                  revisions = Map.get(record, :revisions, %{1 => record.message})
+
+                  {message, normalized_warnings} =
+                    Message.normalize_optional_fields(revised_message, accepted_at)
+
+                  message =
+                    if frame[:agent_api_v2], do: Message.type_seen_only(message), else: message
+
+                  message = Message.normalize_kind(message)
+                  field_warnings = normalized_warnings ++ screen_warnings
+
+                  updated =
+                    Map.merge(record, %{
+                      message: message,
+                      revision: revision,
+                      revisions: Map.put(revisions, revision, message),
+                      revision_accepted_at: accepted_at,
+                      field_warnings: field_warnings,
+                      files_by_revision:
+                        Map.put(Map.get(record, :files_by_revision, %{}), revision, files)
+                    })
+
+                  updated = AttentionServer.Mementos.advance(record, updated, false)
+
+                  updated =
+                    if Map.has_key?(updated, :progress_dismissed_revision) and
+                         (not Message.progress_message?(message) or
+                            BounceDecision.progress_changed?(record.message, message)),
+                       do: Map.delete(updated, :progress_dismissed_revision),
+                       else: updated
+
+                  updated = ProgressReminders.put_update(updated, frame[:progress_due], accepted_at)
+
+                  entry =
+                    %{
+                      "kind" => "revision",
+                      "author" => "origin",
+                      "sender_id" => frame["sender_id"],
+                      "message_id" => frame["message_id"],
+                      "session_handle" => handle,
+                      "request_revision" => revision,
+                      "op_id" => frame["op_id"],
+                      "message" => message
+                    }
+                    |> then(fn entry ->
+                      if AttentionServer.Mementos.agent_revision(updated) != revision,
+                        do: Map.put(entry, "agent_request_revision", AttentionServer.Mementos.agent_revision(updated)), else: entry
+                    end)
+                    |> then(fn entry ->
+                      if is_integer(frame["in_reply_to"]),
+                        do: Map.put(entry, "in_reply_to", Integer.to_string(frame["in_reply_to"])),
+                        else: entry
+                    end)
+                    |> ConversationFiles.put_entry(uploaded)
+                    |> then(fn entry ->
+                      if Map.has_key?(frame, :agent_file_order),
+                        do: Map.put(entry, "agent_api_v2_files", true),
+                        else: entry
+                    end)
+
+                  {next, feed_entry} = Conversation.append_entry(next, person, actor, entry)
+
+                  fields =
+                    %{
+                      "seq" => seq,
+                      "event_id" => feed_entry["event_id"],
+                      "revision" => AttentionServer.Mementos.agent_revision(updated)
+                    }
+                    |> put_field_warnings(field_warnings)
+
+                  {next, _substantive_revision, _changed?} =
+                    BounceDecision.record_revision(
+                      next,
+                      key,
+                      record,
+                      revision,
+                      message,
+                      files,
+                      accepted_at,
+                      seq,
+                      in_reply_to: frame["in_reply_to"]
+                    )
+
+                  next =
                     next
-                  end
+                    |> put_message(key, updated)
+                    |> put_conversation_event(person, seq, key, feed_entry)
+                    |> queue_conversation_hint(person, seq)
+                    |> save_receipt(person, actor, frame["op_id"], semantic, fields)
 
-                {:ok, next, fields}
+                  next =
+                    if is_integer(frame["in_reply_to"]) do
+                      acted_turn =
+                        engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
 
-              {:error, reason} ->
-                failure(Atom.to_string(reason))
+                      {state, _acted_seq} =
+                        append_acted_fact(
+                          next,
+                          person,
+                          key,
+                          acted_turn["event_id"],
+                          feed_entry["event_id"],
+                          revision,
+                          handle
+                        )
+
+                      state
+                    else
+                      next
+                    end
+
+                  {:ok, next, fields}
+
+                {:error, reason} ->
+                  failure(Atom.to_string(reason))
+              end
             end
           end
         else
@@ -5078,6 +5142,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp effective_revised_message(stored, revised) do
+    revised = Map.merge(Map.take(stored, ["mementos"]), revised)
     revised =
       if Message.alarm?(stored), do: Map.put_new(revised, "alarm", true), else: revised
 
@@ -6063,7 +6128,7 @@ defmodule AttentionServer.Engine do
     %{kind: kind, key: key} = event = engine.events[{person, seq}]
     record = engine.messages[key]
 
-    case kind do
+    projected = case kind do
       :delivery ->
         {_, sender, id} = key
 
@@ -6105,7 +6170,7 @@ defmodule AttentionServer.Engine do
           files = Map.get(record, :files_by_revision, %{}) |> Map.get(1, [])
 
           base
-          |> Map.merge(%{"as" => mode, "message" => original_message})
+          |> Map.merge(%{"as" => mode, "message" => Message.for_person(original_message)})
           |> ConversationFiles.put_entry(files)
           |> project_delivery_retraction(record)
         end
@@ -6113,6 +6178,7 @@ defmodule AttentionServer.Engine do
       :lifecycle ->
         Map.merge(project_terminal(record, key, device), Map.get(event, :payload, %{}))
     end
+    if device == record.origin, do: AttentionServer.Mementos.agent_entry(record, projected), else: projected
   end
 
   defp project_delivery_retraction(delivery, %{terminal: %{state: "retracted", at: at}}),
@@ -6150,13 +6216,15 @@ defmodule AttentionServer.Engine do
             ~w(author event_id acting_event_id in_reply_to availability last_detached_at session_handle listening_support unsupported_reason delivered acted file_transfers file status reason op_id terminal_seq terminal_state retracted_at delivery_acks stage at_ms acknowledger ack2_expected outcome rerouted)
           )
         )
+        |> then(&AttentionServer.Mementos.agent_entry(record, &1, event.payload["agent_request_revision"]))
       else
         Map.merge(
           base,
           Map.drop(
             event.payload,
-            ~w(sender_id message_id feed_seq r25_served stream_served delivery_baseline_attempt listener_received)
+            ~w(sender_id message_id feed_seq r25_served stream_served delivery_baseline_attempt listener_received agent_request_revision)
           )
+          |> then(fn payload -> if is_map(payload["message"]), do: Map.update!(payload, "message", &Message.for_person/1), else: payload end)
         )
       end
     end

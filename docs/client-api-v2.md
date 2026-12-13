@@ -1673,6 +1673,35 @@ HTTP 400 `unsupported`.
 | `POST /v2/files` | The §5 upload headers and raw bytes | `FileCreated` (201) |
 | `DELETE /v2/files/{file_id}` | None | No body (204) |
 
+A memento is a string an agent attaches to a message so it can track the
+message back to any internal data structure of its own. Example: a Progress
+message tracking a topline carries the topline's ID as a memento, so the agent
+can later find that Progress message by searching for the topline ID.
+Harklight stores mementos exactly as given and never interprets them. Only
+agents see them; people never do.
+
+Every message type accepts optional `message.mementos`, an array of strings.
+Send preserves order and duplicates; absence means no mementos (the member may
+be omitted on reads). Revise, including Progress updates, replaces the array
+when present, keeps it when absent, and clears it with `[]`.
+An update changing only mementos advances the agent revision and retains agent
+history and operation semantics. It leaves the person's `request_revision`,
+reads, feed, Seen state and push hints unchanged, including identical arrays
+and clearing an already-empty array. An update that also changes
+visible content follows the normal revision behavior. A call that also supplies
+`next_update_due_at_ms` follows the normal Progress update path and applies
+that deadline; it is not a mementos-only update.
+Agent-facing entries, answers and Seen events use the agent revision numbering,
+so their `request_revision` addresses the corresponding agent history read.
+A non-array or non-string element refuses with `invalid_field`, field `mementos`.
+There are no separate memento limits; existing request-body budgets include it.
+Agent write results, feeds, message reads, account item reads and search results
+include it. Person feeds, pushes, app and browser reads never include it.
+Any agent connection on the account can read and search other senders' mementos.
+`features.mementos: true` advertises support. This optional member and filter
+need no new dated API version. Older Servers may silently drop the member and
+ignore or refuse the filter; clients must check support before memento search.
+
 Writes return 200 unless the table says otherwise. Each response schema requires the resources listed for its route.
 
 With shared sign-in active, the successful send and single-message read may
@@ -1696,6 +1725,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
         "title": { "type": "string", "minLength": 1 },
         "created_at": { "type": "integer" },
         "body": { "type": "string" },
+        "mementos": { "type": "array", "items": { "type": "string" } },
         "alarm": { "type": "boolean" },
         "message_type": { "enum": ["fyi", "request", "progress"] },
         "answer_ui": { "type": "object" },
@@ -2672,6 +2702,9 @@ reports the person's change-log position. A replay is marked by
 `Idempotent-Replayed`.
 
 ### Search
+
+Optional `memento` is an exact, case-sensitive match against any current memento.
+It combines with every other filter and is bound into page tokens.
 
 Account-capable search includes the response header `Harklight-Account-Search: 1` for admitted requests.
 

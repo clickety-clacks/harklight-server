@@ -24,7 +24,9 @@ defmodule AttentionServer.Repository.Postgres.Items do
 
   # The caller rechecks authority and keeps both indexed reads in the same
   # committed snapshot. A revision never needs the current message's history.
-  def recipient_revision(person, "i" <> _ = item, revision) when revision in 1..@max_revision do
+  def recipient_revision(person, item, revision, agent? \\ false)
+
+  def recipient_revision(person, "i" <> _ = item, revision, agent?) when revision in 1..@max_revision do
     case Transaction.query(
            """
            SELECT recipient.attributes, revision.body, coalesce(stream.head, identity.cursor_epoch)
@@ -47,7 +49,7 @@ defmodule AttentionServer.Repository.Postgres.Items do
              {:ok, message} when is_map(message) and not is_struct(message) <- Attributes.decode(body),
              {:ok, files} <- file_metadata("ordinary_revision_files", person, item, revision) do
           {:ok, %{"rev" => head, "revision" => %{
-            "request_revision" => revision, "message" => message, "files" => files
+            "request_revision" => revision, "message" => if(agent?, do: message, else: AttentionServer.Message.for_person(message)), "files" => files
           }}}
         else
           {:error, :not_found} = error -> error
@@ -59,7 +61,7 @@ defmodule AttentionServer.Repository.Postgres.Items do
     end
   end
 
-  def recipient_revision(_person, _item, _revision), do: {:error, :not_found}
+  def recipient_revision(_person, _item, _revision, _agent?), do: {:error, :not_found}
 
   # Read the current body and its exact display metadata only. The caller has
   # already fixed the request revision in the authorized item snapshot.

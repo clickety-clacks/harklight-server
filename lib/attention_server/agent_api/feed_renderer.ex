@@ -57,7 +57,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
     with %{shared_id: message_id} = answer <- engine.shared_answers[id],
          %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[message_id],
          true <- shared_visible?(state, record) do
-      {:ok, SharedAnswers.event(answer)}
+      {:ok, SharedAnswers.event(answer, record)}
     else
       _ -> :skip
     end
@@ -68,7 +68,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
     with %{shared_id: message_id} = event <- engine.shared_seen[id],
          %{sender_person: ^person, sender_key: ^origin} = record <- engine.shared_messages[message_id],
          true <- shared_visible?(state, record) do
-      {:ok, SharedMessages.seen_event(event)}
+      {:ok, SharedMessages.seen_event(event, record)}
     else
       _ -> :skip
     end

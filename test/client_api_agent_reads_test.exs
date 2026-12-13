@@ -25,7 +25,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     %{certs: certs, defs: defs}
   end
 
-  setup %{certs: certs} do
+  setup %{certs: certs} = ctx do
     dir = Path.join(System.tmp_dir!(), "agent-reads-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -38,6 +38,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       port: 0,
       enrollment_enabled: false,
       agent_fixture_mode: true,
+      progress_seen: Map.get(ctx, :progress_seen, false),
       ip: {127, 0, 0, 1}
     ]
 
@@ -1320,6 +1321,255 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
 
       refute contract(ctx, "AgentWriteResult", other_key)["message"]["item_id"] ==
                message["item_id"]
+    end
+
+    test "mementos survive agent writes, revisions, feeds and account search but never person reads", ctx do
+      path = "/v2/agent/messages"
+      original = %{"title" => "Tracked", "created_at" => 1, "mementos" => ["topline:7", "", "topline:7"]}
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => original}
+      assert %{"features" => %{"mementos" => true}} = decode_response(get(ctx, "a1", "/v2/me"))
+
+      for {bad, n} <- [{"wrong", 20}, {[1], 21}, {nil, 22}] do
+        response = request(ctx, "a1", "POST", path, put_in(body["message"]["mementos"], bad), n)
+        assert_error(response, 400, "invalid_field")
+        assert decode_response(response)["field"] == "mementos"
+      end
+
+      sent = request(ctx, "a1", "POST", path, body, 1)
+      assert sent.status == 200, sent.body
+      message = decode_response(sent)["message"]
+      id = message["item_id"]
+      assert message["message"]["mementos"] == original["mementos"]
+      assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id)), ["message", "message", "mementos"]) == original["mementos"]
+      assert %{"items" => [found]} = decode_response(get(ctx, "a2", "/v2/search?memento=topline%3A7"))
+      assert found["item_id"] == id
+      assert found["message"]["mementos"] == original["mementos"]
+      assert %{"items" => []} = decode_response(get(ctx, "a2", "/v2/search?memento=Topline%3A7"))
+      assert %{"items" => []} = decode_response(get(ctx, "b1", "/v2/search?memento=topline%3A7"))
+
+      for {fields, expected, revision} <- [
+        {%{"mementos" => ["replacement"]}, ["replacement"], 1},
+        {%{}, ["replacement"], 2},
+        {%{"mementos" => []}, [], 3}
+      ] do
+        revised = %{"message" => Map.merge(Map.delete(original, "mementos"), fields)}
+        response = request(ctx, "a1", "PUT", path <> "/" <> id, revised, revision + 1, [{"if-match", ~s("#{revision}")}])
+        assert response.status == 200, response.body
+        assert get_in(decode_response(response), ["message", "message", "mementos"]) == expected
+      end
+      assert %{"items" => []} = decode_response(get(ctx, "a2", "/v2/search?memento=replacement"))
+
+      progress = %{"sender" => "app:test", "message" => %{"title" => "Work", "created_at" => 2,
+        "message_type" => "progress", "answer_ui" => AttentionServer.Message.seen_descriptor(), "progress" => %{"percent" => 10}, "mementos" => ["progress:9"]}}
+      response = request(ctx, "a1", "POST", path, progress, 5)
+      assert response.status == 200, response.body
+      progress_id = decode_response(response)["message"]["item_id"]
+      assert get_in(decode_response(response), ["message", "message", "mementos"]) == ["progress:9"]
+      agent_feed = get(ctx, "a1", "/v2/agent/changes?after=0")
+      assert agent_feed.status == 200, agent_feed.body
+      assert agent_feed.body =~ "progress:9"
+
+      # Person feeds and inboxes exclude mementos even when an agent reads them.
+      for route <- ["/v2/inbox", "/v2/changes?after=0"] do
+        response = get(ctx, "a2", route)
+        assert response.status == 200, response.body
+        refute response.body =~ "mementos"
+      end
+
+      # Turn the second connection into a person device, retaining account reads.
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      for route <- ["/v2/items/" <> progress_id, "/v2/items/" <> id,
+                    "/v2/items/" <> progress_id <> "/revisions/1",
+                    "/v2/inbox", "/v2/changes?after=0"] do
+        response = get(ctx, "a2", route)
+        assert response.status == 200, response.body
+        refute response.body =~ "mementos"
+        refute response.body =~ "progress:9"
+      end
+    end
+
+    test "memento-only Progress updates preserve person reads, feed and Seen", ctx do
+      path = "/v2/agent/messages"
+      content = %{"title" => "Work", "created_at" => 1, "message_type" => "progress",
+        "progress" => %{"percent" => 10}, "answer_ui" => AttentionServer.Message.seen_descriptor(),
+        "mementos" => ["before"]}
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => content}
+      sent = request(ctx, "a1", "POST", path, body, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      person_path = "/v2/items/" <> id
+      seen = request(ctx, "a2", "POST", person_path <> "/seen", %{}, 2)
+      assert seen.status == 200, seen.body
+      before = decode_response(get(ctx, "a2", person_path))
+      assert before["item"]["seen"] == true
+      head = decode_response(get(ctx, "a2", "/v2/changes?after=0"))["rev"]
+      pushes = :sys.get_state(ctx.relay).store.engine.push_bindings
+
+      update = %{"message" => Map.put(content, "mementos", ["after", "", "after"])}
+      revised = request(ctx, "a1", "PUT", path <> "/" <> id, update, 3, [{"if-match", ~s("1")}])
+      assert revised.status == 200, revised.body
+      assert decode_response(revised)["message"]["revision"] == 2
+      assert decode_response(get(ctx, "a2", person_path)) == before
+      assert %{"rev" => ^head, "changes" => []} = decode_response(get(ctx, "a2", "/v2/changes?after=#{head}"))
+      assert :sys.get_state(ctx.relay).store.engine.push_bindings == pushes
+      assert %{"items" => [%{"message" => %{"mementos" => ["after", "", "after"]}}]} =
+        decode_response(get(ctx, "a1", "/v2/search?memento=after"))
+      assert %{"items" => []} = decode_response(get(ctx, "a1", "/v2/search?memento=before"))
+      assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/1")), ["revision", "message", "mementos"]) == ["before"]
+      assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/2")), ["revision", "message", "mementos"]) == ["after", "", "after"]
+      assert_error(request(ctx, "a1", "PUT", path <> "/" <> id, update, 4, [{"if-match", ~s("1")}]), 412, "precondition_failed")
+      assert request(ctx, "a1", "PUT", path <> "/" <> id, update, 3, [{"if-match", ~s("1")}]).body == revised.body
+
+      # Repeating the same tags and clearing an already-empty array stay agent-only.
+      for {mementos, base, op_id} <- [{["after", "", "after"], 2, 6}, {[], 3, 7}, {[], 4, 8}] do
+        metadata = %{"message" => Map.put(content, "mementos", mementos)}
+        response = request(ctx, "a1", "PUT", path <> "/" <> id, metadata, op_id, [{"if-match", ~s("#{base}")}])
+        assert response.status == 200, response.body
+        assert decode_response(response)["message"]["revision"] == base + 1
+        assert decode_response(get(ctx, "a2", person_path)) == before
+        assert %{"rev" => ^head, "changes" => []} = decode_response(get(ctx, "a2", "/v2/changes?after=#{head}"))
+        assert :sys.get_state(ctx.relay).store.engine.push_bindings == pushes
+      end
+
+      mixed = put_in(update["message"]["title"], "Visible edit")
+      changed = request(ctx, "a1", "PUT", path <> "/" <> id, mixed, 5, [{"if-match", ~s("5")}])
+      assert changed.status == 200, changed.body
+      assert decode_response(changed)["message"]["revision"] == 6
+      after_visible = decode_response(get(ctx, "a2", person_path))["item"]
+      assert after_visible["request_revision"] == 2
+      assert after_visible["message"]["title"] == "Visible edit"
+      assert after_visible["seen"] == false
+    end
+
+    test "agent answer and revision entries address agent history after metadata diverges", ctx do
+      path = "/v2/agent/messages"
+      content = %{"title" => "First content", "created_at" => 1, "mementos" => ["before"],
+        "message_type" => "request", "answer_ui" => %{"schema" => "attention-client.actions/1",
+          "actions" => [%{"id" => "yes", "label" => "Yes", "kind" => "value", "value" => %{"ok" => true}}]}}
+      sent = request(ctx, "a1", "POST", path, %{"sender" => "app:test", "session" => @first_session, "message" => content}, 1)
+      assert sent.status == 200, sent.body
+      item = decode_response(sent)["message"]
+      id = item["item_id"]
+      content = Map.put(item["message"], "mementos", ["after"])
+      metadata = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => content}, 2, [{"if-match", ~s("1")}])
+      assert metadata.status == 200, metadata.body
+      visible = Map.put(content, "title", "Second content")
+      staged = upload(ctx, "a1", 5, "Visible attachment")
+      assert staged.status == 201, staged.body
+      file_id = decode_response(staged)["file_id"]
+      edited = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => visible, "file_ids" => [file_id]}, 3, [{"if-match", ~s("2")}])
+      assert edited.status == 200, edited.body
+      assert decode_response(edited)["message"]["revision"] == 3
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      answer = request(ctx, "a2", "POST", "/v2/items/" <> id <> "/answer", %{"request_revision" => 2, "choice" => "yes"}, 4)
+      assert answer.status == 200, answer.body
+
+      entries = decode_response(get(ctx, "a1", path <> "/" <> id <> "/entries"))["entries"]
+      assert Enum.any?(entries, &(&1["kind"] == "revision" and &1["request_revision"] == 3))
+      # The origin feed is agent-facing; person answers use its agent numbering too.
+      feed = :sys.get_state(ctx.relay).store.engine.origin_feeds[{"A", ctx.keys["a1"]}]
+      origin_answer = Enum.find(Map.values(feed.entries), &(&1["kind"] == "terminal"))
+      assert origin_answer["request_revision"] == 3
+      assert Enum.any?(Map.values(feed.entries), &(&1["kind"] == "revision" and &1["request_revision"] == 3))
+      historical = decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/#{origin_answer["request_revision"]}"))
+      assert historical["revision"]["message"]["title"] == "Second content"
+      assert historical["revision"]["message"]["mementos"] == ["after"]
+    end
+
+    test "acks and file-use keep both revision references after a later visible edit", ctx do
+      path = "/v2/agent/messages"
+      content = %{"title" => "First", "created_at" => 1, "mementos" => ["before"]}
+      sent = request(ctx, "a1", "POST", path, %{"sender" => "app:test", "session" => @first_session, "message" => content}, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      content = Map.put(content, "mementos", ["after"])
+      updated = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => content}, 2, [{"if-match", ~s("1")}])
+      assert updated.status == 200, updated.body
+      staged = upload(ctx, "a2", 3, "Person attachment")
+      assert staged.status == 201, staged.body
+      handle = decode_response(staged)["file_id"]
+      reply = request(ctx, "a2", "POST", "/v2/items/" <> id <> "/replies",
+        %{"text" => "A file", "file_ids" => [handle]}, 4)
+      assert reply.status == 200, reply.body
+      turn = decode_response(reply)["entry"]
+      entry_id = turn["entry_id"]
+      agent_turn = path <> "/" <> id <> "/entries/" <> entry_id
+      receipt = request(ctx, "a1", "POST", agent_turn <> "/receipt", %{"outcome" => "handed"}, 5)
+      assert receipt.status == 200, receipt.body
+      report = request(ctx, "a1", "POST", agent_turn <> "/file-use",
+        %{"file_id" => hd(turn["files"])["file_id"], "use" => "used"}, 6)
+      assert report.status == 200, report.body
+
+      visible = request(ctx, "a1", "PUT", path <> "/" <> id,
+        %{"message" => Map.put(content, "title", "Second")}, 7, [{"if-match", ~s("2")}])
+      assert visible.status == 200, visible.body
+      engine = :sys.get_state(ctx.relay).store.engine
+      assert {:ok, person_facts, _} = AttentionServer.Engine.conversation_events(engine, ctx.keys["a2"], 0)
+      assert {:ok, agent_facts, _} = AttentionServer.Engine.conversation_events(engine, ctx.keys["a1"], 0)
+      for {facts, revision} <- [{person_facts, 1}, {agent_facts, 2}] do
+        relevant = Enum.filter(facts, &(&1["kind"] in ["delivery_ack", "file_use"]))
+        assert Enum.any?(relevant, &(&1["kind"] == "delivery_ack"))
+        assert Enum.any?(relevant, &(&1["kind"] == "file_use"))
+        assert Enum.all?(relevant, &(&1["request_revision"] == revision))
+        assert Enum.all?(relevant, &(not Map.has_key?(&1, "agent_request_revision")))
+      end
+      assert Enum.all?(engine.origin_feeds[{"A", ctx.keys["a1"]}].delivery_acks,
+        fn {seq, _} -> AttentionServer.Conversation.valid_delivery_ack?(engine, {"A", ctx.keys["a1"]}, seq) end)
+      agent_entries = decode_response(get(ctx, "a1", path <> "/" <> id <> "/entries"))["entries"]
+      assert Enum.find(agent_entries, &(&1["entry_id"] == entry_id))["request_revision"] == 2
+      person_entries = decode_response(get(ctx, "a2", "/v2/items/" <> id <> "/entries"))["entries"]
+      assert Enum.find(person_entries, &(&1["entry_id"] == entry_id))["request_revision"] == 1
+    end
+
+    @tag progress_seen: true
+    test "a deadline accompanying mementos follows the normal Progress update path", ctx do
+      path = "/v2/agent/messages"
+      first_due = System.system_time(:millisecond) + 500_000
+      new_due = first_due + 500_000
+      content = %{"title" => "Deadline", "created_at" => 1, "message_type" => "progress",
+        "answer_ui" => AttentionServer.Message.seen_descriptor(), "progress" => %{"percent" => 10},
+        "mementos" => ["before"]}
+      sent = request(ctx, "a1", "POST", path,
+        %{"sender" => "app:test", "session" => @first_session, "message" => content, "next_update_due_at_ms" => first_due}, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      content = Map.put(content, "mementos", ["after"])
+      metadata = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => content}, 2, [{"if-match", ~s("1")}])
+      assert metadata.status == 200, metadata.body
+      assert decode_response(metadata)["message"]["next_update_due_at_ms"] == first_due
+      updated = request(ctx, "a1", "PUT", path <> "/" <> id,
+        %{"message" => content, "next_update_due_at_ms" => new_due}, 3, [{"if-match", ~s("2")}])
+      assert updated.status == 200, updated.body
+      assert decode_response(updated)["message"]["next_update_due_at_ms"] == new_due
+      assert decode_response(updated)["message"]["revision"] == 3
+      person = decode_response(get(ctx, "a2", "/v2/items/" <> id))["item"]
+      assert person["request_revision"] == 2
+      assert person["next_update_due_at_ms"] == new_due
+    end
+
+    test "memento search combines filters and binds paging to the exact value", ctx do
+      path = "/v2/agent/messages"
+      for n <- 1..3 do
+        body = %{"sender" => "app:test", "message" => %{"title" => "Tracked #{n}", "created_at" => n, "mementos" => ["page:7", "page:8"]}}
+        response = request(ctx, "a1", "POST", path, body, n)
+        assert response.status == 200, response.body
+      end
+      first = decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&limit=1"))
+      assert [%{"message" => %{"title" => "Tracked 3"}}] = first["items"]
+      token = URI.encode_www_form(first["next_page"])
+      second = decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&limit=1&page=" <> token))
+      assert [%{"message" => %{"title" => "Tracked 2"}}] = second["items"]
+      assert_error(get(ctx, "a2", "/v2/search?memento=page%3A8&limit=1&page=" <> token), 400, "invalid_field")
+      assert %{"items" => []} = decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&sender=Other"))
+      assert %{"items" => [%{"message" => %{"title" => "Tracked 1"}}]} =
+        decode_response(get(ctx, "a2", "/v2/search?memento=page%3A7&q=Tracked%201"))
     end
 
     test "Alarm is additive, survives a revision omission and replay, and can be cleared", ctx do

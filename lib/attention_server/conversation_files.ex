@@ -148,7 +148,7 @@ defmodule AttentionServer.ConversationFiles do
               sha256: ^hash
             } ->
               op == frame["op_id"] and
-                {sender, message, revision} == target(frame)
+                {sender, message, revision} == target(frame, engine, person)
 
             _ ->
               false
@@ -208,12 +208,19 @@ defmodule AttentionServer.ConversationFiles do
 
   defp normalize_files(_, _, _, _, _), do: {:error, "files"}
 
+  defp target(%{"type" => "conversation_revise"} = frame, engine, person) do
+    key = {person, frame["sender_id"], frame["message_id"]}
+    revision = case engine.messages[key] do
+      %{revision: current} -> current
+      _ -> frame["base_revision"]
+    end
+    {frame["sender_id"], frame["message_id"], revision + 1}
+  end
+
+  defp target(frame, _engine, _person), do: target(frame)
+
   defp target(%{"type" => "forward", "message" => message}) when is_map(message),
     do: {message["sender_id"], message["message_id"], 1}
-
-  defp target(%{"type" => "conversation_revise", "base_revision" => revision} = frame)
-       when is_integer(revision),
-       do: {frame["sender_id"], frame["message_id"], revision + 1}
 
   defp target(frame),
     do: {frame["sender_id"], frame["message_id"], frame["request_revision"]}

@@ -32,6 +32,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
 
     case Reads.client_principal(engine, who) do
       {:ok, principal} ->
+        principal = Map.put(principal, :agent?, false)
         decoded = Enum.map(rows, &{&1, ChangeLog.decode_resource(&1.resource_id)})
         seqs = for {_row, {:entry, seq}} <- decoded, do: seq
         entries = Resources.entries_by_fact(engine, principal.person, seqs, context.view)

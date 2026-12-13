@@ -123,7 +123,7 @@ defmodule AttentionServer.BouncePolicy do
   def select_level(_, _), do: {:error, :invalid_score}
 
   def substantive_content(message, files) when is_map(message) and is_list(files) do
-    {canonical_value(message),
+    {canonical_value(AttentionServer.Message.for_person(message)),
      files
      |> Enum.map(&Map.take(&1, ["name", "size", "sha256"]))
      |> canonical_value()}
