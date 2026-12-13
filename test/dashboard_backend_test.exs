@@ -145,6 +145,20 @@ defmodule AttentionServer.DashboardBackendTest do
 
     page = request(cookie) |> DashboardReadHTTP.call(opts)
     assert page.status == 200
+    assert page.resp_body =~ "/admin/agent-logs/feedback"
+    principal = %AttentionServer.ClientAPI.Principal{person: person, key: device_key, kind: :device}
+    :ok = Relay.agent_log_append(relay, :feedback, principal, "send_feedback", "<script>feedback</script>")
+    :ok = Relay.agent_log_append(relay, :intent, principal, "read", "Read the result")
+    for {kind, text} <- [{"feedback", "&lt;script&gt;feedback&lt;/script&gt;"}, {"intent", "Read the result"}] do
+      log_page = Plug.Test.conn(:get, "https://www.example.com/admin/agent-logs/#{kind}")
+        |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
+        |> DashboardReadHTTP.call(opts)
+      assert log_page.status == 200
+      assert log_page.resp_body =~ text
+      assert log_page.resp_body =~ device_key
+    end
+    assert {:error, :forbidden} = Relay.dashboard_agent_logs(relay, person, device_key, person, :feedback)
+    assert {:error, :forbidden} = Relay.dashboard_agent_logs(relay, person, owner_key, "other-person", :intent)
     refute page.resp_body =~ "/devices/focus/"
     refute page.resp_body =~ "See what you're looking at"
     refute page.resp_body =~ "Open things on your screen"

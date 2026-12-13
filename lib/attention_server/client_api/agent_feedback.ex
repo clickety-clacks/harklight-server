@@ -6,7 +6,10 @@ defmodule AttentionServer.ClientAPI.AgentFeedback do
 
   def routes, do: [{"POST", ["agent", "feedback"], :send_feedback}]
 
-  def tool(conn), do: List.first(get_req_header(conn, "harklight-tool")) || conn.method <> " " <> conn.request_path
+  def tool(conn),
+    do:
+      List.first(get_req_header(conn, "harklight-tool")) ||
+        conn.method <> " " <> conn.request_path
 
   def note_intent(conn, relay, principal) do
     case get_req_header(conn, "harklight-intent") do
@@ -16,7 +19,8 @@ defmodule AttentionServer.ClientAPI.AgentFeedback do
   end
 
   def send_feedback(conn, ctx) do
-    with {:ok, %{"feedback" => text}, conn} when is_binary(text) <- AgentWrites.json_body(conn, []),
+    with {:ok, %{"feedback" => text}, conn} when is_binary(text) <-
+           AgentWrites.json_body(conn, []),
          :ok <- Relay.agent_log_append(ctx.relay, :feedback, ctx.principal, tool(conn), text) do
       Errors.send_json(conn, 200, %{"acknowledged" => true})
     else
