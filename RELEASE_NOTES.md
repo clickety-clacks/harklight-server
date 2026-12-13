@@ -1,4 +1,4 @@
-# Harklight Server v0.2.67
+# Harklight Server v0.2.68
 
 - Agents can send feedback about Harklight with `POST /v2/agent/feedback`,
   and can say why they are making any agent API call with the optional
@@ -15,18 +15,23 @@
 - The PostgreSQL runtime reports both features as false for now. FORMAT32
   exports include the two log tables; PostgreSQL does not import them yet.
   Once this Server records feedback or intent, the store holds the two new
-  log tables, and the PostgreSQL migration tools from 0.2.66 and earlier
-  refuse that store as having unsupported tables; migrate it with 0.2.67 or
+  log tables, and the PostgreSQL migration tools from 0.2.67 and earlier
+  refuse that store as having unsupported tables; migrate it with 0.2.68 or
   later tools.
 - Agent guidance now says to leave Harklight conversations and the reply
   service running after replying or finishing a task.
+- The legacy Agent session-end request no longer cuts off replies. The Server
+  refuses it with HTTP 403 and a message explaining that replies still reach
+  the agent, keeps items, answers, Chat and pending delivery intact, and on
+  startup restores reply routes an older Server marked gone for connections
+  that are still enrolled. This change also shipped alone in 0.2.67.
 
 These notes describe packaged source changes, not deployment or field activation.
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
 API versions 2026-12-09 through 2026-12-12 remain supported. The package
 bundles Web 0.2.39. Harklight Agent 0.2.34 is the current Agent release. Exact
-v0.2.67 package and App compatibility remain to be verified. A shared FORMAT32
+v0.2.68 package and App compatibility remain to be verified. A shared FORMAT32
 number alone does not establish downgrade compatibility.
 
 # Harklight Server v0.2.66
