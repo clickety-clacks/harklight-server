@@ -1,3 +1,20 @@
+# Harklight Server v0.2.66
+
+- A mementos-only Progress update no longer adds an update to the person's
+  feed. In 0.2.64 and 0.2.65 the first such update on a Progress message
+  stored it as an FYI, which produced one extra item event for the person
+  although nothing visible changed. A message already stored that way gets one
+  last item event on its next mementos-only update, as it is set back to
+  Progress; nothing visible changes.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.39. Harklight Agent 0.2.34 is the current Agent release. Exact
+v0.2.66 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.65
 
 - On Hosted, a sign-in started from the iPhone or iPad app now waits up to 60
