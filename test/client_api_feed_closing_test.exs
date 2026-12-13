@@ -384,7 +384,7 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       end
     end
 
-    test "browser SSE and JSON replace an ended closed chat at a saved revision", ctx do
+    test "browser SSE and JSON refresh a closed chat when its agent returns", ctx do
       agent = connect(ctx.port, ctx.certs, "a2")
 
       {agent, sent} =
@@ -409,7 +409,7 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       browser = connect(ctx.web_port, ctx.certs)
       {browser, 200, cached} = batch(browser, "?after=0", headers)
 
-      assert [%{"data" => %{"availability" => %{"state" => "gone"}} = gone}] =
+      assert [%{"data" => %{"availability" => %{"state" => "not_listening"}} = away}] =
                Enum.filter(cached["changes"], &(&1["kind"] == "item"))
 
       cursor = cached["rev"]
@@ -427,9 +427,9 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       assert agent_feed.status == 200
 
       {browser, feed, [%{event: "item", id: rev, data: updated}]} = events(browser, feed, 1)
-      assert rev == updated["rev"] and rev > gone["rev"]
+      assert rev == updated["rev"] and rev > away["rev"]
       assert updated["availability"] == %{"state" => "listening"}
-      assert Map.drop(updated, ~w(rev availability)) == Map.drop(gone, ~w(rev availability))
+      assert Map.drop(updated, ~w(rev availability)) == Map.drop(away, ~w(rev availability))
 
       json = connect(ctx.web_port, ctx.certs)
       {json, 200, %{"changes" => [%{"kind" => "item", "rev" => latest_rev, "data" => latest}]}} =

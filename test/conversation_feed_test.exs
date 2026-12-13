@@ -1713,10 +1713,10 @@ defmodule AttentionServer.ConversationFeedTest do
                op(8)
              )
 
-    assert %{"availability" => %{"state" => "gone"}} = agent_message(restarted, "request-1")
+    refute agent_message(restarted, "request-1")["availability"]
     GenServer.stop(restarted)
     assert {:ok, again} = Relay.start_link(store_path: path)
-    assert %{"availability" => %{"state" => "gone"}} = agent_message(again, "request-1")
+    refute agent_message(again, "request-1")["availability"]
     GenServer.stop(again)
   end
 
@@ -2876,16 +2876,16 @@ defmodule AttentionServer.ConversationFeedTest do
                )
     end
 
-    assert %{"state" => "gone"} = item_availability(relay)
+    assert %{"state" => "not_listening"} = item_availability(relay)
     assert {:ok, [], 0} = RelayReaders.events(relay, "other", 0)
 
     GenServer.stop(relay)
     assert {:ok, restarted} = Relay.start_link(store_path: path)
     assert {:ok, [initial], 1} = RelayReaders.events(restarted, "reader", 0)
     assert {:ok, [], 0} = RelayReaders.conversation_events(restarted, "reader", 0)
-    assert %{"state" => "gone"} = item_availability(restarted)
+    assert %{"state" => "not_listening"} = item_availability(restarted)
 
-    assert %{"availability" => %{"state" => "gone"}} = agent_message(restarted, "availability")
+    refute agent_message(restarted, "availability")["availability"]
 
     GenServer.stop(restarted)
   end

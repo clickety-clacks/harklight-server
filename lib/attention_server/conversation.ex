@@ -373,7 +373,7 @@ defmodule AttentionServer.Conversation do
   end
 
   def reopen(engine, {person, origin, handle} = scope, act)
-      when is_binary(handle) and act in [:accepted_send, :scoped_stream] do
+      when is_binary(handle) and act in [:accepted_send, :scoped_stream, :startup] do
     with {:ok, ^person} <- Engine.authorized_person(engine, origin),
          %{gone: true} = session <- Map.get(engine.origin_sessions, scope) do
       Engine.put_row(engine, :origin_sessions, scope, %{session | gone: false})

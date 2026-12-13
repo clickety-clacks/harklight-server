@@ -2068,9 +2068,10 @@ send replay. It leaves the acceptance of the write and the Agent reply
   present.
 - **Advisory acknowledgment.** Supply the advisory's ID from the item.
   The response reports whether it was already marked delivered.
-- **End session.** `404 not_found` for an unknown session of this enrolled
-  key. Otherwise it marks the session gone for the person. The affected
-  messages change availability on the feed and keep their conversations.
+- **End session (legacy compatibility).** A known session of this enrolled
+  key returns `200 {rev}`. The call leaves the sent messages' availability,
+  answer and Chat behavior, and pending delivery intact. An unknown session
+  of this key returns `404 not_found`.
 - **Show.** An enrolled device can show an item from its account on one
   viewer device or browser session in that account. Supply at most one of
   `device_id` and `device_name`. A browser requires the exact opaque

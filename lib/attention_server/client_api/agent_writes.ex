@@ -1063,12 +1063,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     {reply, next}
   end
 
-  defp apply_frame(state, agent, _operation, {:session_end, session}, _op_id, _sources, _key) do
-    {:reply, reply, next} =
-      Relay.apply_agent_command(state, {:origin_session_gone, agent, session, :agent_v2})
-
-    {if(reply == :ok, do: {:ok, %{}}, else: reply), next}
-  end
+  defp apply_frame(state, _agent, :session_end, :unchanged, _op_id, _sources, _key),
+    do: {{:ok, %{}}, state}
 
   defp apply_frame(
          state,
@@ -1089,10 +1085,17 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp apply_frame(state, agent, _operation, {:advisory_ack, item, id}, _op_id, _sources, _key),
     do: Relay.apply_agent_advisory_ack(state, item, agent, id)
 
-  defp frame(_state, _scope, :session_end, %{session: session}, _op, _match, _body) do
-    if Message.uuid_v4?(session),
-      do: {:ok, nil, {:session_end, session}, nil},
-      else: {:error, "invalid_field", "session"}
+  defp frame(state, {person, agent}, :session_end, %{session: session}, _op, _match, _body) do
+    cond do
+      not Message.uuid_v4?(session) ->
+        {:error, "invalid_field", "session"}
+
+      Map.has_key?(state.store.engine.origin_sessions, {person, agent, session}) ->
+        {:ok, nil, :unchanged, nil}
+
+      true ->
+        {:error, :not_found}
+    end
   end
 
   defp frame(state, {person, agent} = scope, :send, _, op_id, _match, body) do

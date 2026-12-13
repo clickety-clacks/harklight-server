@@ -239,6 +239,54 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
   describe "delivery baseline" do
     @baseline "/v2/agent/delivery-baseline"
 
+    test "an idle agent's messages and pending replies survive cursor retention and restart", ctx do
+      chat_item = forward(ctx, "a1", 1, @first_session)
+      waiting = forward(ctx, "a1", 2, @first_session)
+      end_path = "/v2/agent/sessions/#{@first_session}/end"
+      assert request(ctx, "a1", "POST", end_path, %{}, 3).status == 200
+
+      entry = person_reply(ctx, chat_item, 4)
+
+      answer = %{"request_revision" => 1, "comment" => "Saved while away"}
+      assert request(ctx, "a2", "POST", "/v2/items/#{chat_item}/answer", answer, 5).status == 200
+
+      # Persist the state left by the older session-end implementation.
+      :sys.replace_state(ctx.relay, fn state ->
+        alias AttentionServer.{Engine, Store}
+        origin = ctx.keys["a1"]
+        assert {:ok, engine} = Engine.origin_session_gone(state.store.engine, origin, @first_session)
+        assert {:ok, store} = Store.commit(state.store, engine, %{person: "A", actor: origin, action: "test_legacy_end"})
+        %{state | store: store}
+      end)
+
+      cursor = "/v2/agent/changes?session=#{@first_session}&after=0"
+      assert get(ctx, "a1", cursor, [{"harklight-ack2", "observe"}]).status == 200
+      cutoff = System.system_time(:millisecond) + 45 * 24 * 60 * 60 * 1000
+      :sys.replace_state(ctx.relay, &%{&1 | clock: fn -> cutoff end})
+      send(ctx.relay, :change_log_prune)
+      :sys.get_state(ctx.relay)
+      assert_error(get(ctx, "a1", cursor), 410, "cursor_expired")
+
+      assert :ok = stop_supervised(Server)
+      server = start_supervised!({Server, ctx.server_opts})
+      ctx = %{ctx | server: server, relay: Server.relay(server), port: Server.port(server)}
+
+      assert %{"item" => %{"terminal" => nil, "availability" => %{"state" => availability}}} =
+               decode_response(get(ctx, "a2", "/v2/items/#{waiting}"))
+      assert availability in ["not_listening", "unsupported"]
+      assert request(ctx, "a2", "POST", "/v2/items/#{waiting}/answer", answer, 6).status == 200
+
+      path = @baseline <> "?session=#{@first_session}&limit=50"
+      headers = [{"harklight-ack2", "true"}]
+      assert %{"next_page" => page} = decode_response(get(ctx, "a1", path, headers))
+      {_, %{"changes" => changes}} = next_delivery_page(ctx, path, page, headers)
+
+      assert Enum.any?(changes, &match?(%{"kind" => "entry", "data" => %{"entry_id" => ^entry, "text" => "Person turn"}}, &1))
+      assert Enum.any?(changes, fn change ->
+               match?(%{"kind" => "message", "data" => %{"item_id" => ^chat_item, "terminal" => %{"state" => "answered", "answer" => "Saved while away"}}}, change)
+             end)
+    end
+
     test "pages pending terminal Chat and answers, and retries the served page", ctx do
       item = forward(ctx, "a1", 1, @first_session)
       entry = person_reply(ctx, item, 2)
@@ -2653,8 +2701,8 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
              end)
 
       if unquote(scenario) == :ended do
-        assert %{"message" => %{"availability" => %{"state" => "gone"}}} =
-                 decode_response(get(ctx, "a1", "/v2/agent/messages/" <> id))
+        assert %{"message" => message} = decode_response(get(ctx, "a1", "/v2/agent/messages/" <> id))
+        refute message["availability"]
       end
 
       path = "/v2/agent/messages/" <> id <> "/advisories/ack"
