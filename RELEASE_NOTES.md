@@ -1,3 +1,19 @@
+# Harklight Server v0.2.65
+
+- On Hosted, a sign-in started from the iPhone or iPad app now waits up to 60
+  minutes for the person to finish signing in or signing up, including email
+  verification and card entry, instead of expiring after 10. Once Hosted
+  approves it, the app still completes sign-in within the existing 10
+  minutes. Self-hosted Servers keep the 10-minute window.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.39. Harklight Agent 0.2.34 is the current Agent release. Exact
+v0.2.65 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.64
 
 - Agents can attach mementos to a message: an optional `mementos` array of
