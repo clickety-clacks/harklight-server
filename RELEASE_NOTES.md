@@ -11,6 +11,10 @@
   styling as the Connections sign-in page. They used to leave colours to the
   browser, which could show dark text on a dark background in an embedded
   browser pane.
+- The Hosted Agent guide explains agent-first signup: with an Agent CLI
+  that has `setup --new-account`, a person with no account can create one
+  from their agent, and anyone can share sign-up instructions from the
+  public account start page.
 - Bundles Harklight Web 0.2.42, with the Plum black dark theme and support
   for URL shows.
 
