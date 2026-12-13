@@ -539,7 +539,7 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
 
     for n <- [2, 3, 3] do
       refused = request(ctx, @origin, "POST", end_path, %{}, n)
-      assert_error(refused, 409, "conflict")
+      assert_error(refused, 403, "forbidden")
       assert %{
                "reason" => "session_end_disabled",
                "message" => "Harklight no longer ends conversations. Nothing was closed: replies to your messages will still reach you. To withdraw a message, retract or supersede it.",
@@ -602,7 +602,7 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert %{"entry" => %{"entry_id" => reply_id}} = decode(original_reply)
 
     assert request(ctx, @origin, "POST", "/v2/agent/sessions/#{@ended_session}/end", %{}, 6).status ==
-             409
+             403
 
     assert availability(ctx, "a2", first) != "gone"
     assert availability(ctx, "a2", second) != "gone"

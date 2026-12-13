@@ -1668,7 +1668,7 @@ HTTP 400 `unsupported`.
 | `POST /v2/agent/messages/{item_id}/entries/{entry_id}/receipt` | `AgentReceiptBody` | `AgentEntryReceiptResult` |
 | `POST /v2/agent/messages/{item_id}/entries/{entry_id}/file-use` | `AgentFileUseBody` | `AgentFileUseResult` |
 | `POST /v2/agent/messages/{item_id}/advisories/ack` | `AgentAdvisoryAckBody` | `AgentAdvisoryAckResult` |
-| `POST /v2/agent/sessions/{session}/end` | `EmptyBody` | `Error` (409 for a known session) |
+| `POST /v2/agent/sessions/{session}/end` | `EmptyBody` | `Error` (403 for a known session) |
 | `POST /v2/agent/show` | `AgentShowBody` | `AgentShowResult` |
 | `POST /v2/files` | The §5 upload headers and raw bytes | `FileCreated` (201) |
 | `DELETE /v2/files/{file_id}` | None | No body (204) |
@@ -2068,7 +2068,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
 - **Advisory acknowledgment.** Supply the advisory's ID from the item.
   The response reports whether it was already marked delivered.
 - **End session (legacy compatibility).** A known session of this enrolled
-  key returns `409 conflict` with `reason: "session_end_disabled"`. This
+  key returns `403 forbidden` with `reason: "session_end_disabled"`. This
   includes retries that received a success from an earlier Server. The call
   leaves availability, answers, Chat, and pending delivery intact. An
   unknown session of this key returns `404 not_found`. A malformed session

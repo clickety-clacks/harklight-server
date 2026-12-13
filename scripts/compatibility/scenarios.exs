@@ -230,7 +230,7 @@ defmodule AttentionServer.CompatibilityScenarios do
       request(ctx, :agent, :post, "/v2/agent/sessions/#{@session}/end", "{}", json_headers(26))
 
     check!(
-      body!(ended, 409)["reason"] == "session_end_disabled",
+      body!(ended, 403)["reason"] == "session_end_disabled",
       "legacy end refuses without changing the conversation"
     )
     current = get(ctx, :phone, "/v2/items/#{item}")["item"]

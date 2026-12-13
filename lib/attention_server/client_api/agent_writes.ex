@@ -473,7 +473,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
            true <- Message.uuid_v4?(session) || {:error, "invalid_field", "session"},
            true <- Map.has_key?(state.store.engine.origin_sessions, {person, agent, session}) ||
                      {:error, :not_found} do
-        {:error, {"conflict", %{
+        {:error, {"forbidden", %{
           "reason" => "session_end_disabled",
           "message" => "Harklight no longer ends conversations. Nothing was closed: replies to your messages will still reach you. To withdraw a message, retract or supersede it."
         }}, nil}

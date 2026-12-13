@@ -1702,7 +1702,7 @@ defmodule AttentionServer.ConversationFeedTest do
     assert [%{"kind" => "result"}, %{"kind" => "result"}] =
              agent_entries(restarted, "request-1")
 
-    assert {:error, {"conflict", %{"reason" => "session_end_disabled"}}, nil, false} =
+    assert {:error, {"forbidden", %{"reason" => "session_end_disabled"}}, nil, false} =
              AgentAPIInProcess.write(
                restarted,
                "A",
@@ -2864,7 +2864,7 @@ defmodule AttentionServer.ConversationFeedTest do
     assert is_integer(stamp)
 
     for n <- [52, 53] do
-      assert {:error, {"conflict", %{"reason" => "session_end_disabled"}}, nil, false} =
+      assert {:error, {"forbidden", %{"reason" => "session_end_disabled"}}, nil, false} =
                AgentAPIInProcess.write(
                  relay,
                  "A",
