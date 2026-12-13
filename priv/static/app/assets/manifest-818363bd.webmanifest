@@ -4,8 +4,8 @@
   "start_url": "/inbox",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#341E37",
-  "theme_color": "#341E37",
+  "background_color": "#1C191E",
+  "theme_color": "#1C191E",
   "icons": [
     {
       "src": "/app/assets/harklight-192-84ac7ffd.png",
