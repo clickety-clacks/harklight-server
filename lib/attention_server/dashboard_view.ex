@@ -753,7 +753,9 @@ defmodule AttentionServer.DashboardView do
     do:
       refusal(
         "#{name} was not renamed",
-        "Harklight couldn’t save the change just now. Nothing was changed.", tone: :bad)
+        "Harklight couldn’t save the change just now. Nothing was changed.",
+        tone: :bad
+      )
 
   def invitation(person, invitation, new_request_id, chrome \\ []) do
     join_url = invitation["join_url"] || ""
