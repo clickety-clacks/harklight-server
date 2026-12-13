@@ -1648,10 +1648,13 @@ defmodule AttentionServer.DashboardReadHTTP do
       connections? = conn.query_params["return"] == "connections"
       conn = connections_sign_in_csp(conn)
 
+      code_path = "/sign-in?" <> URI.encode_query(Map.put(conn.query_params, "method", "code"))
+
       page =
-        if backend_call(opts.backend, :local_passkey, {:unclaimed, nil}) == {:ok, true},
-          do: LocalSignInPage.create_html(connections?),
-          else: LocalSignInPage.html("passkey" in methods, signed_out?, connections?)
+        if conn.query_params["method"] != "code" and
+             backend_call(opts.backend, :local_passkey, {:unclaimed, nil}) == {:ok, true},
+           do: LocalSignInPage.create_html(connections?, code_path),
+           else: LocalSignInPage.html("passkey" in methods, signed_out?, connections?)
 
       conn
       |> put_resp_content_type("text/html", "utf-8")

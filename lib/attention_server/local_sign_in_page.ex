@@ -120,10 +120,11 @@ defmodule AttentionServer.LocalSignInPage do
     """
   end
 
-  def create_html(connections?) do
+  def create_html(connections?, code_path) do
     ConnectionsSignInPage.html(
       """
       <button class="primary" id="create-passkey" data-claim="true" data-connections="#{connections?}" type="button">Create a passkey</button>
+      <p class="alternatives"><a href="#{Plug.HTML.html_escape(code_path)}">Sign in with a one-time code</a></p>
       <p id="sign-in-status" role="status"></p>
       <noscript>Enable JavaScript to create your account.</noscript>
       """,
