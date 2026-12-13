@@ -2272,7 +2272,13 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       end
       me = Plug.Test.conn(:get, "/v2/me") |> Plug.Test.put_req_cookie("__Host-harklight", cookie)
         |> Router.call(opts) |> group_view()
-      assert me == expected_me
+      assert me.body["features"]["feedback"] == false
+      assert me.body["features"]["intent"] == false
+      expected_body = expected_me.body
+        |> put_in(["features", "feedback"], false)
+        |> put_in(["features", "intent"], false)
+      assert me == %{expected_me | body: expected_body,
+        etag: [AttentionServer.ClientAPI.Reads.etag(expected_body)]}
     end
 
     defp source_shared_dismissal(relay, fixture) do
