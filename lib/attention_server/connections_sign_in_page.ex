@@ -43,8 +43,8 @@ defmodule AttentionServer.ConnectionsSignInPage do
         }
         @media (prefers-color-scheme: dark) {
           :root {
-            --background: #341e37; --text: #faf6e9; --muted: #dee4d9;
-            --line: #5b405a; --header: #40243f; --card: #40243f;
+            --background: #1c191e; --text: #faf6e9; --muted: #dee4d9;
+            --line: #5b405a; --header: #2b272d; --card: #2b272d;
             --accent: #ffb980; --on-accent: #351f37; --accent-hover: #ffc79a;
           }
         }
