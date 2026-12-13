@@ -37,7 +37,7 @@ defmodule AttentionServer.NativeSignIn do
 
   def create_tables(db), do: Sqlite3.execute(db, @schema)
 
-  def begin(db, verifier_hash, now) do
+  def begin(db, verifier_hash, now, pending_window_ms) do
     if DeviceProof.hash?(verifier_hash) do
       reference = BrowserAuth.new_secret()
 
@@ -57,7 +57,7 @@ defmodule AttentionServer.NativeSignIn do
                INSERT INTO harklight_native_transactions (transaction_id, verifier_hash, expires_ms)
                VALUES (?, ?, ?)
                """,
-               [reference, verifier_hash, now + @window_ms]
+               [reference, verifier_hash, now + pending_window_ms]
              ) do
         {:ok, reference}
       end

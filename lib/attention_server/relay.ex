@@ -2005,9 +2005,12 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:create_native_transaction, verifier_hash}, _from, state) do
+    pending_window_ms = if state.deployment_mode == :saas, do: 60 * 60 * 1_000, else: 10 * 60 * 1_000
+
     result =
       case state.store do
-        %{auth_schema: %{}, db: db} -> NativeSignIn.begin(db, verifier_hash, state.clock.())
+        %{auth_schema: %{}, db: db} ->
+          NativeSignIn.begin(db, verifier_hash, state.clock.(), pending_window_ms)
         _ -> {:error, :disabled}
       end
 
