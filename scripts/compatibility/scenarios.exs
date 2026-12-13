@@ -226,9 +226,13 @@ defmodule AttentionServer.CompatibilityScenarios do
       25
     )
 
-    # End the synthetic session before taking durable snapshots. Active feed
-    # availability is intentionally transient and resets on a node restart.
-    write(ctx, :agent, :post, "/v2/agent/sessions/#{@session}/end", %{}, 26)
+    ended =
+      request(ctx, :agent, :post, "/v2/agent/sessions/#{@session}/end", "{}", json_headers(26))
+
+    check!(
+      body!(ended, 409)["reason"] == "session_end_disabled",
+      "legacy end refuses without changing the conversation"
+    )
     current = get(ctx, :phone, "/v2/items/#{item}")["item"]
     check!(current["message"]["title"] == "Revised question", "revised content retained")
 

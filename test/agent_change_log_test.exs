@@ -285,7 +285,7 @@ defmodule AttentionServer.AgentChangeLogTest do
     forward(relay, "origin", "unaffected", 2, @other_session)
     assert {:ok, _, false, previous} = read(relay, "origin")
 
-    assert {:ok, 200, _, false} =
+    assert {:error, {"conflict", %{"reason" => "session_end_disabled"}}, nil, false} =
              AgentAPIInProcess.write(
                relay,
                "A",

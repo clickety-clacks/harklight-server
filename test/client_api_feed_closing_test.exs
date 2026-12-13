@@ -402,8 +402,7 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
 
       item = sent["message"]["item_id"]
 
-      {agent, _} = json_request(agent, "POST", "/v2/agent/messages/#{item}/retract", %{}, 2)
-      {agent, ended} = json_request(agent, "POST", "/v2/agent/sessions/#{@handle}/end", %{}, 3)
+      {agent, retracted} = json_request(agent, "POST", "/v2/agent/messages/#{item}/retract", %{}, 2)
 
       headers = [cookie(ctx)]
       browser = connect(ctx.web_port, ctx.certs)
@@ -417,7 +416,7 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       {browser, feed} = await_open(browser, feed)
       assert feed.status == 200
 
-      path = "/v2/agent/changes?session=#{@handle}&after=#{ended["rev"]}"
+      path = "/v2/agent/changes?session=#{@handle}&after=#{retracted["rev"]}"
 
       assert {:ok, agent, ref} =
                Mint.HTTP.request(agent, "GET", path, [{"accept", "text/event-stream"}], nil)

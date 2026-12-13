@@ -1668,7 +1668,7 @@ HTTP 400 `unsupported`.
 | `POST /v2/agent/messages/{item_id}/entries/{entry_id}/receipt` | `AgentReceiptBody` | `AgentEntryReceiptResult` |
 | `POST /v2/agent/messages/{item_id}/entries/{entry_id}/file-use` | `AgentFileUseBody` | `AgentFileUseResult` |
 | `POST /v2/agent/messages/{item_id}/advisories/ack` | `AgentAdvisoryAckBody` | `AgentAdvisoryAckResult` |
-| `POST /v2/agent/sessions/{session}/end` | `EmptyBody` | `AgentSessionEndResult` |
+| `POST /v2/agent/sessions/{session}/end` | `EmptyBody` | `Error` (409 for a known session) |
 | `POST /v2/agent/show` | `AgentShowBody` | `AgentShowResult` |
 | `POST /v2/files` | The §5 upload headers and raw bytes | `FileCreated` (201) |
 | `DELETE /v2/files/{file_id}` | None | No body (204) |
@@ -1908,7 +1908,6 @@ send replay. It leaves the acceptance of the write and the Agent reply
     "AgentResultWriteResult": {"$ref": "#/$defs/AgentWriteResult", "type": "object", "required": ["rev", "message", "entry"], "properties": {"rev": {}, "message": {}, "entry": {}}, "additionalProperties": false},
     "AgentAnswerReceiptResult": {"$ref": "#/$defs/AgentReceiptResult", "type": "object", "required": ["rev", "message"], "properties": {"rev": {}, "status": {}, "stage_outcome": {}, "message": {}}, "additionalProperties": false},
     "AgentEntryReceiptResult": {"$ref": "#/$defs/AgentReceiptResult", "type": "object", "required": ["rev", "entry"], "properties": {"rev": {}, "status": {}, "stage_outcome": {}, "entry": {}}, "additionalProperties": false},
-    "AgentSessionEndResult": {"$ref": "#/$defs/AgentWriteResult", "type": "object", "required": ["rev"], "properties": {"rev": {}}, "additionalProperties": false},
     "AgentWriteResult": {
       "type": "object",
       "required": ["rev"],
@@ -2069,9 +2068,11 @@ send replay. It leaves the acceptance of the write and the Agent reply
 - **Advisory acknowledgment.** Supply the advisory's ID from the item.
   The response reports whether it was already marked delivered.
 - **End session (legacy compatibility).** A known session of this enrolled
-  key returns `200 {rev}`. The call leaves the sent messages' availability,
-  answer and Chat behavior, and pending delivery intact. An unknown session
-  of this key returns `404 not_found`.
+  key returns `409 conflict` with `reason: "session_end_disabled"`. This
+  includes retries that received a success from an earlier Server. The call
+  leaves availability, answers, Chat, and pending delivery intact. An
+  unknown session of this key returns `404 not_found`. A malformed session
+  ID returns `400 invalid_field`.
 - **Show.** An enrolled device can show an item from its account on one
   viewer device or browser session in that account. Supply at most one of
   `device_id` and `device_name`. A browser requires the exact opaque

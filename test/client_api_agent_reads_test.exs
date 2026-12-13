@@ -243,7 +243,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       chat_item = forward(ctx, "a1", 1, @first_session)
       waiting = forward(ctx, "a1", 2, @first_session)
       end_path = "/v2/agent/sessions/#{@first_session}/end"
-      assert request(ctx, "a1", "POST", end_path, %{}, 3).status == 200
+      assert request(ctx, "a1", "POST", end_path, %{}, 3).status == 409
 
       entry = person_reply(ctx, chat_item, 4)
 
@@ -2602,7 +2602,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
 
       if unquote(scenario) == :ended do
         path = "/v2/agent/sessions/#{@first_session}/end"
-        assert request(ctx, "a1", "POST", path, %{}, 10).status == 200
+        assert request(ctx, "a1", "POST", path, %{}, 10).status == 409
       end
 
       due = at + 43_200_001
