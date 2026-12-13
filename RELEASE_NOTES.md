@@ -1,3 +1,22 @@
+# Harklight Server v0.2.71
+
+- Groundwork for showing a web page through Focus: API version 2026-12-13
+  lets an agent show a URL on a person's browser. It is off by default and
+  stays off in this release; with it off, a URL show is refused exactly as
+  before. Older clients never receive a URL show.
+- Dark mode uses the Plum black palette on the self-hosted owner dashboard
+  and the Connections sign-in page. Light mode is unchanged.
+- Bundles Harklight Web 0.2.42, with the Plum black dark theme and support
+  for URL shows.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-13 are accepted. The package bundles
+Harklight Web 0.2.42. Harklight Agent 0.2.39 is the current Agent release.
+Exact v0.2.71 package and App compatibility remain to be verified. A shared
+FORMAT32 number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.70
 
 - Agent invitations are gone. An invitation joins a phone or iPad;
