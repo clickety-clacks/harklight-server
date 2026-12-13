@@ -56,10 +56,15 @@ defmodule AttentionServer.HostedConnectionsTest do
     browser = cookie |> BrowserAuth.hash() |> Base.encode16(case: :lower)
     assert {200, _} = web(c, "GET", "/v2/me", nil, [{"cookie", "__Host-harklight=" <> cookie}])
 
-    # A Tightbeam gateway asks to join with an invitation made on the Server's
-    # invitation page, and waits for approval.
-    invitation = create_invitation(c, cookie)
-    pending = request_enrollment(c, invitation, "a2")
+    # Hosted makes no invitations: agents connect through web sign-in.
+    new_invitation =
+      URI.encode_query(%{
+        "confirm" => "new_invitation",
+        "request_id" => ConversationFiles.new_upload_id()
+      })
+
+    assert {404, _} =
+             web(c, "POST", "/devices/invitation/new", new_invitation, form_headers(cookie), :raw)
 
     {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
 
@@ -96,10 +101,6 @@ defmodule AttentionServer.HostedConnectionsTest do
 
     assert is_integer(browser_used)
 
-    # A request still waiting for approval is not listed.
-    refute Map.has_key?(by_id, pending["device_id"])
-    code = pending["approval_code"]
-
     # Another account sees none of them and cannot change them.
     assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.other}/connections")
 
@@ -124,28 +125,7 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert {404, %{"error" => "not_found"}} =
              hosted(c, "PUT", "/persons/#{c.person}/connections/#{browser}/name", %{"name" => "x"})
 
-    # The owner approves the waiting request on the Server's review page.
-    assert {303, _} =
-             web(
-               c,
-               "POST",
-               "/devices/waiting/" <> code <> "/approve",
-               URI.encode_query(%{
-                 "key" => pending["device_id"],
-                 "deadline" => "",
-                 "senders" => ""
-               }),
-               form_headers(cookie)
-             )
-
     {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
-
-    assert %{"kind" => "agent", "name" => "Tightbeam on build box", "last_active_at" => nil} =
-             Enum.find(rows, &(&1["id"] == pending["device_id"]))
-
-    assert {:ok, person} = Relay.certificate_device_person(c.relay, pending["device_id"])
-    assert person == c.person
-
     assert Enum.find(rows, &(&1["id"] == agent))["name"] == "Build box"
 
     # Remove: the agent's certificate and the phone's session are refused.
@@ -165,7 +145,7 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert {401, _} = web(c, "GET", "/v2/me", nil, [{"cookie", "__Host-harklight=" <> cookie}])
 
     {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
-    assert Enum.map(rows, & &1["id"]) == [pending["device_id"]]
+    assert rows == []
   end
 
   for {field, expected} <- [
@@ -343,40 +323,12 @@ defmodule AttentionServer.HostedConnectionsTest do
     cookie
   end
 
-  # The same form the Server's Connections page posts for "Create Agent invitation".
-  defp create_invitation(c, cookie) do
-    body =
-      URI.encode_query(%{
-        "confirm" => "new_invitation",
-        "request_id" => ConversationFiles.new_upload_id()
-      })
-
-    assert {200, html} =
-             web(c, "POST", "/devices/invitation/new", body, form_headers(cookie), :raw)
-
-    [_, token] = Regex.run(~r"/join#([0-9a-f]{64})", html)
-    token
-  end
-
   defp form_headers(cookie) do
     [
       {"origin", @origin},
       {"content-type", "application/x-www-form-urlencoded"},
       {"cookie", "__Host-harklight=" <> cookie}
     ]
-  end
-
-  defp request_enrollment(c, token, name) do
-    request = %{
-      "invite_token" => token,
-      "status_secret" => String.duplicate("b", 64),
-      "public_certificate" => File.read!(Path.join(c.certs, name <> ".pem")),
-      "label" => "Tightbeam on build box",
-      "enrollment_kind" => "agent"
-    }
-
-    assert {200, %{"state" => "pending"} = pending} = enroll(c, "/enroll", request)
-    pending
   end
 
   defp proof(dir, bytes) do

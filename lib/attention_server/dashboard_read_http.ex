@@ -805,6 +805,12 @@ defmodule AttentionServer.DashboardReadHTTP do
     |> send_resp(200, components_script())
   end
 
+  # Hosted phones sign in and agents connect through web sign-in, so a Hosted
+  # invitation could only enroll an agent: Hosted creates none.
+  defp route(%{method: "POST", request_path: path} = conn, %{hosted: true}, _principal)
+       when path in ["/devices/add", "/devices/invitation/new"],
+       do: send_resp(conn, 404, "Not found")
+
   defp route(%{method: "POST", request_path: "/devices/add"} = conn, opts, principal) do
     case form(conn, opts, ~w(confirm)) do
       {:ok, %{"confirm" => "invite"}, conn} ->

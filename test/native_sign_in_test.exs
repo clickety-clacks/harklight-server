@@ -27,6 +27,7 @@ defmodule AttentionServer.NativeSignInTest do
         deployment_mode: :saas,
         sign_in_s1: true,
         dashboard_origin: "https://example.test",
+        hosted_agent_connect_origin: "https://example.test",
         join_configuration: join,
         first_agent_socket: socket_path
       )
@@ -100,12 +101,23 @@ defmodule AttentionServer.NativeSignInTest do
     ambiguous = AttentionServer.TLSFixtures.certificate_der!(certs, "a1")
     agent = AttentionServer.TLSFixtures.certificate_der!(certs, "a2")
     assert {:ok, _} = Relay.setup_device_certificate(relay, person, ambiguous)
-    owner = :sys.get_state(relay).store.engine.owners[person]
-    assert {:ok, %{"invite_token" => invite}} = Relay.owner_invite_create(relay, person, owner.key)
-    secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
-    assert {:ok, %{"approval_code" => code, "device_id" => key, "expires_at" => deadline}} =
-             Relay.invited_enroll(relay, invite, agent, "Fixture Agent", secret, "agent")
-    assert {:ok, ^key} = Relay.owner_pending_approve(relay, person, owner.key, code, key, deadline, [])
+    # The agent connects through Hosted's web sign-in.
+    start = %{
+      "request_id" => "00000000-0000-4000-8000-000000000002",
+      "public_certificate" => :public_key.pem_encode([{:Certificate, agent, :not_encrypted}]),
+      "label" => "Fixture Agent",
+      "status_secret_hash" =>
+        Base.encode16(:crypto.hash(:sha256, :crypto.strong_rand_bytes(32)), case: :lower)
+    }
+
+    assert {:ok, %{"approval_url" => url}} = Relay.hosted_agent_connect(relay, :start, start)
+    ref = url |> URI.parse() |> Map.fetch!(:path) |> Path.basename()
+
+    assert {:ok, %{"connection_id" => _}} =
+             Relay.hosted_agent_connect(relay, :approve, %{
+               "browser_attempt_ref" => ref,
+               "person_id" => person
+             })
     device_router = Router.init(relay: relay)
 
     for {der, status} <- [{ambiguous, 401}, {agent, 403}] do
