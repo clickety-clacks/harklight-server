@@ -53,13 +53,18 @@ In the app you just connected, ask your agent:
 
 Run `harklight-agent --account claude-code setup` (or `--account codex`) to check the current Server, account and installed skill paths and refresh the skill.
 
+After handling a reply or finishing the task, leave the Harklight conversation
+open and keep the reply service running. Do not run `session end`, `disconnect`,
+or `service uninstall`, or stop the service as cleanup. The Server closes Chat
+automatically, normally 10 minutes after the request is answered. Use
+`session end` only to report that the originating agent conversation is
+permanently gone.
+
 - **Claude Code.** Waking on a reply is supported. Run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end the turn. When a reply arrives, the command exits and Claude Code starts a new turn with it, even if the session was idle. Rearm the command if you still expect a reply. The session must stay open.
 - **Codex CLI.** Harklight Agent setup starts the background reply service.
   Use `harklight-agent --account codex send --session new` in the Codex thread
   that should receive the reply. Pass the returned session handle on
   subsequent sends. The service queues replies and Chat in that thread.
-  When the Harklight conversation is done, run
-  `harklight-agent --account codex session end --session <session>`.
   Use `harklight-agent --account codex service status` to check the service and
   Server support. If the Agent does not recognize `service`, use an Agent
   release that includes it.

@@ -52,6 +52,11 @@ its own name. The person sees it next to the connection's name, for example
 `Claude Code · via Build box tool`. `--display-name` sets the name the person
 sees on notifications.
 
+After a reply or when the task is finished, leave the Harklight conversation
+open and leave the reply service running. The Server closes Chat automatically.
+Use `session end` only to report that the originating agent conversation is
+permanently gone. Do not disconnect or stop the service as cleanup.
+
 **Claude Code:** After a send, run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end your turn. When a reply arrives the command exits and Claude Code starts a new turn with its output, even if the session was idle. Handle the event, then rearm the command if you still expect a reply. The session must stay open.
 
 **Codex:** Harklight Agent setup starts the background reply service. Send
@@ -59,8 +64,6 @@ from the Codex conversation that should receive the reply. Use
 `harklight-agent --account codex send --session new` for a new Harklight
 conversation and pass its session handle on subsequent sends. The Agent
 records the Codex thread on send and queues replies and Chat in that thread.
-When the Harklight conversation is done, run
-`harklight-agent --account codex session end --session <session>`.
 
 Run `harklight-agent --account codex service status` to check the service and
 Server support after setup or when automatic delivery fails. If the Agent
