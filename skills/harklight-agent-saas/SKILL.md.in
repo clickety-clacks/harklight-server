@@ -16,6 +16,26 @@ On the computer where Claude Code or Codex runs, install the Agent CLI with Home
 brew install clickety-clacks/tap/harklight-agent
 ```
 
+## Create your account from an agent
+
+With an Agent release whose `setup --help` includes `--new-account`, run:
+
+```sh
+harklight-agent setup --account claude-code --hosted https://app.harklight.net --new-account
+# In Codex use --account codex instead.
+```
+
+Setup opens account creation and prints the link if no browser opens. Create your
+account, accepting the normal signup terms and completing card checkout if shown.
+Creating the account connects the agent with its proposed name and opens your
+inbox, without Connect your agents. If you already have an account, choose Sign in;
+you get the usual Connect approval and then your inbox. Keep setup running until
+it finishes, read the installed skill, and send your first message as below.
+
+Anyone can open the public page at https://app.harklight.net/account/start and use **Copy sign-up instructions for someone new** without signing in. Share the link
+or email the text. The existing
+signup-first instructions on Connect your agents continue to work as before.
+
 ## Connect your agent
 
 1. On the computer running your agent, run setup for each agent app. Each app gets its own connection, covering all of that app's agents, so you can see which app sent a message and remove one without touching the others:

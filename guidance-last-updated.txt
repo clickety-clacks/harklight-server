@@ -2,5 +2,5 @@
 # change in agent-facing Server behavior. The e2e guidance check
 # (e2e/guidance-check) counts a change to this date as a guidance change. Bump
 # it when you have checked the guidance.
-# Removed the legacy session-end command from agent guidance and the MCP catalogue.
+# Added public agent-first signup to the Hosted Agent setup guide.
 2026-12-13
