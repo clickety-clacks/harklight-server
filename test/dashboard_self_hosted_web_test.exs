@@ -231,11 +231,13 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
       assert response.status == 401
       assert response.resp_body =~ "bin/harklight owner browser-sign-in"
       assert Plug.Conn.get_resp_header(response, "content-type") == ["text/html; charset=utf-8"]
+      assert_themed_sign_in(response)
     end
 
     sign_in = get("/sign-in", nil, opts)
     assert sign_in.status == 200
     assert sign_in.resp_body =~ "bin/harklight owner browser-sign-in"
+    assert_themed_sign_in(sign_in)
 
     script = get("/sign-in.js", nil, opts)
     assert script.status == 200
@@ -285,6 +287,15 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     profile = get("/api/profile", "active", opts)
     assert profile.status == 200
     assert {:ok, %{"display_name" => "Local owner"}} = JSON.decode_line(profile.resp_body <> "\n")
+  end
+
+  # Sign-in pages paint their own Plum black colours, light and dark, so an
+  # embedded browser with a transparent canvas still shows legible text.
+  defp assert_themed_sign_in(response) do
+    assert response.resp_body =~ "body { margin: 0; background: var(--background); color: var(--text); }"
+    assert response.resp_body =~ "--background: #1c191e; --text: #faf6e9;"
+    assert [csp] = Plug.Conn.get_resp_header(response, "content-security-policy")
+    assert csp =~ "font-src data:"
   end
 
   defp get(path, cookie, opts) do

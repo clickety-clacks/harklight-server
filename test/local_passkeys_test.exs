@@ -24,9 +24,20 @@ defmodule AttentionServer.LocalPasskeysTest do
     dashboard = DashboardReadHTTP.init(backend: {DashboardBackend, backend}, skill_path: __ENV__.file, expected_origin: @origin)
 
     assert %{status: 401} = post(dashboard, "/devices/passkey/options", %{})
+
     assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(relay, @person, @owner)
     assert %{status: 200} = signed_in = post(dashboard, "/sign-in/code", %{"code" => code})
     cookie = signed_in.resp_cookies["__Host-harklight"].value
+
+    # The owner sign-in and passkey set-up pages carry the Plum black theme.
+    for page <- ["/sign-in", "/devices/passkey"] do
+      response = page_get(dashboard, page, cookie)
+      assert response.status == 200
+      assert response.resp_body =~ "body { margin: 0; background: var(--background); color: var(--text); }"
+      assert response.resp_body =~ "--background: #1c191e; --text: #faf6e9;"
+      assert [csp] = Plug.Conn.get_resp_header(response, "content-security-policy")
+      assert csp =~ "font-src data:"
+    end
 
     assert %{status: 200} = registration = post(dashboard, "/devices/passkey/options", %{}, cookie)
     assert %{"reference" => reference, "publicKey" => %{"challenge" => challenge,
@@ -90,6 +101,14 @@ defmodule AttentionServer.LocalPasskeysTest do
 
   defp bytes(value), do: %CBOR.Tag{tag: :bytes, value: value}
   defp encode(value), do: Base.url_encode64(value, padding: false)
+
+  defp page_get(dashboard, path, cookie) do
+    Plug.Test.conn(:get, path)
+    |> Map.put(:scheme, :https)
+    |> Map.put(:port, 443)
+    |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
+    |> DashboardReadHTTP.call(dashboard)
+  end
 
   defp post(dashboard, path, payload, cookie \\ nil) do
     conn =
