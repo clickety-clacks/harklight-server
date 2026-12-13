@@ -3650,6 +3650,27 @@ defmodule AttentionServer.Relay do
   end
 
   @doc false
+  def apply_agent_exit(state, %{person: person, key: origin} = principal, session, run_id, key, digest) do
+    at = state.clock.()
+    scope = {person, origin}
+    {engine, keys} = Engine.retract_origin_run(state.store.engine, principal, session, run_id, at)
+    {engine, shared_ids} =
+      AttentionServer.SharedMessages.retract_origin_run(engine, scope, session, run_id, at)
+    item_ids = Enum.map(keys, &AttentionServer.ClientAPI.Resources.item_id(engine.messages[&1]))
+    response = %{"retracted_item_ids" => item_ids ++ shared_ids}
+    receipt_scope = AttentionServer.ClientAPI.Idempotency.agent_scope(person, origin)
+
+    capture = fn store ->
+      AttentionServer.ClientAPI.Idempotency.save(store, receipt_scope, key, digest, 200, response)
+    end
+
+    finish_request(
+      state, origin, engine, {:ok, response}, key, [scope], "agent_session_exit", %{},
+      capture, %{agent_exit_shared: {scope, shared_ids}}
+    )
+  end
+
+  @doc false
   def apply_agent_file_use(state, key, seq, name, outcome, op_id) do
     case Engine.origin_file_report(state.store.engine, key, seq, name, outcome, op_id) do
       {:ok, engine, reply} ->
@@ -3821,11 +3842,15 @@ defmodule AttentionServer.Relay do
   end
 
   defp finish_request(state, key, next_engine, reply, operation_id, targets, action, original,
-         receipt_capture \\ nil) do
+         receipt_capture \\ nil, extra_audit \\ %{}) do
     if next_engine == state.store.engine and is_nil(receipt_capture) do
       {reply, state}
     else
-      audit = Map.put(audit(state.store.engine, key, action), :operation_id, operation_id)
+      audit =
+        audit(state.store.engine, key, action)
+        |> Map.put(:operation_id, operation_id)
+        |> Map.merge(extra_audit)
+
       audit = if receipt_capture, do: Map.put(audit, :app_receipt_capture, receipt_capture), else: audit
 
       case commit_request(state.store, next_engine, audit, original) do

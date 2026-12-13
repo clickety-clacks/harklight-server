@@ -2,5 +2,5 @@
 # change in agent-facing Server behavior. The e2e guidance check
 # (e2e/guidance-check) counts a change to this date as a guidance change. Bump
 # it when you have checked the guidance.
-# Message mementos guidance checked for legacy Progress metadata-only feed behavior.
+# Agent-exit reporting and retraction projections documented in docs/client-api-v2.md.
 2026-12-13

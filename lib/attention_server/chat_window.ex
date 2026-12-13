@@ -20,7 +20,17 @@ defmodule AttentionServer.ChatWindow do
   def closes_at(at) when is_integer(at), do: at + window_ms()
   def closes_at(_at), do: nil
 
+  @doc false
+  def exit_retracted?(%{terminal: %{"retraction_cause" => "asking_agent_exited"}}), do: true
+  def exit_retracted?(_record), do: false
+
+  @doc false
+  def check_exit(record) do
+    if exit_retracted?(record), do: {:error, :asking_agent_exited}, else: :ok
+  end
+
   @doc "The deadline of an ordinary item record, from its terminal."
+  def record_closes_at(%{terminal: %{"retraction_cause" => "asking_agent_exited", at: at}}), do: at
   def record_closes_at(%{terminal: %{at: at}}), do: closes_at(at)
   def record_closes_at(_record), do: nil
 

@@ -33,7 +33,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       "message" => current["message"],
       "files" => current["files"],
       "acknowledged" => acknowledged,
-      "chat" => ChatWindow.sent_chat(ChatWindow.record_closes_at(record), false, ChatWindow.now())
+      "chat" => ChatWindow.sent_chat(ChatWindow.record_closes_at(record), ChatWindow.exit_retracted?(record), ChatWindow.now())
     }
     |> put("session", Map.get(record, :session_handle))
     |> put("created_at_ms", Map.get(record, :accepted_at))
@@ -221,6 +221,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       |> put("answer_input", Resources.answer_input(terminal))
       |> put("selections", Map.get(terminal, "selections"))
       |> put("retracted_by", Conversation.retracted_by(person, terminal))
+      |> put("retraction_cause", terminal["retraction_cause"])
 
     base =
       if terminal.answer_present, do: Map.put(base, "answer", terminal.answer), else: base

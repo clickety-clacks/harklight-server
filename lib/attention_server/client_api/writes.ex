@@ -866,6 +866,8 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp apply_reply({:error, {:typed_message, _code, reason}, field, _terminal}),
     do: refusal(reason, %{"field" => field})
 
+  defp apply_reply({:error, "asking_agent_exited", _, _}), do: {:error, :asking_agent_exited}
+
   defp apply_reply({:error, reason, field, _terminal}), do: refusal(reason, %{"field" => field})
 
   defp apply_reply({:error, :forbidden}), do: {:error, "unauthorized"}
@@ -1739,7 +1741,8 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp frame(engine, principal, key, {:reply, item_id, text, _file_ids}) do
     with {:ok, {_person, sender, message_id}, record} <-
            RecipientItems.fetch(engine, principal.person, item_id),
-         :ok <- has_conversation(record) do
+         :ok <- has_conversation(record),
+         :ok <- AttentionServer.ChatWindow.check_exit(record) do
       {:ok,
        %{
          "type" => "discussion",
@@ -2415,6 +2418,13 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   def respond(conn, {:error, {token, details}, field, replayed?}) when is_map(details),
     do: conn |> replayed(replayed?) |> Errors.send_error(token, field: field, details: details)
+
+  def respond(conn, {:error, "asking_agent_exited", _field, _replayed?}) do
+    Errors.send_error(conn, "already_retracted", details: %{
+      "reason" => "asking_agent_exited",
+      "message" => "The asking agent exited, so this conversation can't receive new replies."
+    })
+  end
 
   def respond(conn, {:error, token, field, replayed?}),
     do: conn |> replayed(replayed?) |> Errors.send_error(token, field: field)

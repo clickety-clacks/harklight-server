@@ -2123,11 +2123,20 @@ defmodule AttentionServer.Store do
 
   defp shared_send_log(log, _engine, _audit), do: log
 
-  defp shared_mutation_log(log, engine, %{shared_mutation_receipt: {scope, _, _, id}} = audit) do
+  defp shared_mutation_log(log, engine, %{agent_exit_shared: {scope, ids}}) do
+    Enum.reduce(ids, log, &shared_mutation_log(&2, engine, scope, &1, false))
+  end
+
+  defp shared_mutation_log(log, engine, %{shared_mutation_receipt: {scope, _, _, id}} = audit),
+    do: shared_mutation_log(log, engine, scope, id, Map.get(audit, :mementos_only, false))
+
+  defp shared_mutation_log(log, _engine, _audit), do: log
+
+  defp shared_mutation_log(log, engine, scope, id, mementos_only?) do
     session = Map.get(Map.fetch!(engine.shared_messages, id), "session")
     log = AgentChangeLog.append_shared_message(log, scope, id, session)
 
-    if Map.get(audit, :mementos_only, false) do
+    if mementos_only? do
       log
     else
       Enum.reduce(SharedMessages.live_recipients(engine, id), log, fn person, acc ->
@@ -2135,8 +2144,6 @@ defmodule AttentionServer.Store do
       end)
     end
   end
-
-  defp shared_mutation_log(log, _engine, _audit), do: log
 
   defp shared_freeze_log(nil, _old, _next, _touched), do: nil
 

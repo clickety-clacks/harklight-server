@@ -117,8 +117,7 @@ defmodule AttentionServer.Conversation do
   end
 
   # The first answer settles a request, but the conversation about it stays open
-  # after every terminal outcome: the person can keep writing and the agent can
-  # keep replying. Chat has no open/closed state of its own.
+  # after ordinary terminal outcomes. Agent exit closes the retracted item immediately.
 
   # Request and lifecycle facts stay on the reply channel; chat contains only side-conversation turns.
   defp channel(%{"kind" => "discussion"}), do: "chat"
@@ -159,6 +158,7 @@ defmodule AttentionServer.Conversation do
         do: Map.put(entry, "terminal_kind", "no_comment"),
         else: entry
 
+    entry = Map.merge(entry, Map.take(terminal, ["retraction_cause"]))
     if terminal.answer_present, do: Map.put(entry, "answer", terminal.answer), else: entry
   end
 
