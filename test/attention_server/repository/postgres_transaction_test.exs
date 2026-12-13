@@ -120,6 +120,39 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       :ok
     end
 
+    test "Hosted loopback first-message counts read retained PostgreSQL messages" do
+      alias AttentionServer.{ClientAPIFeedClient, HostedHTTP, JSON, Message}
+
+      notice = Message.hosted_notice_sender()
+      rows = [
+        {"first-cli", "first-cli-key", "device", %{"agent_connection" => true}, ~U[2026-12-03 00:00:00Z]},
+        {"first-connector", "hosted-connector:fixture", "agent", %{}, ~U[2026-12-05 00:00:00Z]},
+        {"first-notice", notice, "agent", %{}, ~U[2026-12-01 23:59:59Z]},
+        {"first-phone", "first-phone-key", "device", %{}, ~U[2026-12-01 00:00:00Z]}
+      ]
+      for {person, key, kind, attributes, time} <- rows do
+        assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+        assert {:ok, _} = Transaction.query(
+          "INSERT INTO harklight.principals (key,person_id,kind,revision,attributes) VALUES ($1,$2,$3,1,$4)",
+          [key, person, kind, Attributes.encode(attributes)])
+        for {suffix, offset} <- [{"early", 0}, {"later", 86400000}] do
+          assert {:ok, _} = Transaction.query(
+            "INSERT INTO harklight.messages (id,person_id,origin_key,sender_id,message_id,revision,accepted_at_ms) VALUES ($1,$2,$3,$5,$1,1,$4)",
+            [person <> suffix, person, key, DateTime.to_unix(time, :millisecond) + offset, if(key == notice, do: notice, else: "app:test")])
+        end
+      end
+      listener = start_supervised!({HostedHTTP, relay: :postgres, ip: {127, 0, 0, 1}, port: 0})
+      {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", HostedHTTP.port(listener), mode: :passive)
+      body = JSON.encode!(%{"person_ids" => Enum.map(rows, &elem(&1, 0)) ++ ["first-cli", "unknown"]})
+      {:ok, conn, ref} = Mint.HTTP.request(conn, "POST", "/admin/first-messages", [{"content-type", "application/json"}], body)
+      {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+      Mint.HTTP.close(conn)
+      assert response.status == 200
+      assert {:ok, %{"accounts_sent" => 2, "days" => [
+        %{"day" => "2026-12-03", "accounts" => 1}, %{"day" => "2026-12-05", "accounts" => 1}
+      ]}} = JSON.decode_line(response.body <> "\n")
+    end
+
     test "PostgreSQL listener serves enabled groups and refuses revoked devices on open and new connections" do
       alias AttentionServer.{ClientAPI, DeviceIdentity, JSON, TLSFixtures}
       alias AttentionServer.Repository.Postgres.Certificates

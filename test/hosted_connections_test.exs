@@ -248,6 +248,74 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert {200, %{"entries" => [^entry]}} = hosted(%{c | server: restarted}, "GET", "/admin/agent-logs/feedback")
   end
 
+  test "first-message counts use retained agent sends and exclude service notices", c do
+    connect_agent(c, "a1", "CLI")
+    {:ok, notice_only} = Relay.hosted_account_create(c.relay, "notice-only")
+    {:ok, unsent} = Relay.hosted_account_create(c.relay, "connected-unsent")
+    grant = ConversationFiles.new_upload_id()
+    assert {200, _} = hosted(c, "POST", "/connector-grants", %{
+      "grant_id" => grant, "account_ref" => "synthetic-other"
+    })
+    assert {200, _} = hosted(c, "POST", "/connector-grants", %{
+      "grant_id" => ConversationFiles.new_upload_id(), "account_ref" => "connected-unsent"
+    })
+
+    set_clock = fn date ->
+      time = DateTime.to_unix(date, :millisecond)
+      :sys.replace_state(c.relay, &%{&1 | clock: fn -> time end})
+    end
+
+    set_clock.(~U[2026-12-01 23:59:59Z])
+    for person <- [c.person, notice_only] do
+      assert {200, _} = hosted(c, "POST", "/persons/#{person}/notices", %{
+        "key" => "welcome", "title" => "Welcome", "body" => "Service notice"
+      })
+    end
+
+    set_clock.(~U[2026-12-03 00:00:00Z])
+    send_cli = fn ->
+      assert {200, _} = agent_request(c, "POST", "/v2/agent/messages", %{
+        "sender" => "app:test", "message" => %{"title" => "Agent authored", "created_at" => 1}
+      }, [{"idempotency-key", ConversationFiles.new_upload_id()}])
+    end
+    send_cli.()
+    set_clock.(~U[2026-12-05 00:00:00Z])
+    send_cli.()
+    assert {200, _} = hosted(c, "POST", "/connector-grants/#{grant}/send", %{
+      "op_id" => ConversationFiles.new_upload_id(),
+      "message" => %{"title" => "Connector authored", "created_at" => 1}
+    })
+    # Revoking a connection does not erase its retained messages.
+    assert {204, _} = hosted(c, "DELETE", "/connector-grants/#{grant}")
+
+    expected = %{"accounts_sent" => 2, "days" => [
+      %{"day" => "2026-12-03", "accounts" => 1},
+      %{"day" => "2026-12-05", "accounts" => 1}
+    ]}
+    assert {200, ^expected} = hosted(c, "POST", "/admin/first-messages", %{
+      "person_ids" => [c.other, c.person, notice_only, unsent, "unknown", c.person]
+    })
+    assert {200, %{"accounts_sent" => 0, "days" => []}} =
+      hosted(c, "POST", "/admin/first-messages", %{"person_ids" => []})
+    # The roster read is not restricted by the small Hosted write-body limit.
+    assert {200, ^expected} = hosted(c, "POST", "/admin/first-messages", %{
+      "person_ids" => List.duplicate(c.person, 200) ++ [c.other]
+    })
+  end
+
+  test "shared sends count their author rather than their recipients", c do
+    connect_agent(c, "a1", "CLI")
+    assert :ok = Relay.replace_hosted_organization(c.relay, "first-message-org", [c.person, c.other])
+    time = DateTime.to_unix(~U[2026-12-02 23:59:59Z], :millisecond)
+    :sys.replace_state(c.relay, &%{&1 | clock: fn -> time end})
+    assert {200, _} = agent_request(c, "POST", "/v2/agent/messages", %{
+      "sender" => "app:test", "message" => %{"title" => "Shared", "created_at" => 1},
+      "recipients" => %{"kind" => "people", "people" => [c.other]}
+    }, [{"idempotency-key", ConversationFiles.new_upload_id()}, {"harklight-features", "shared_messages"}])
+    assert {200, %{"accounts_sent" => 1, "days" => [%{"day" => "2026-12-02", "accounts" => 1}]}} =
+      hosted(c, "POST", "/admin/first-messages", %{"person_ids" => [c.person, c.other]})
+  end
+
   defp agent_request(c, method, path, data, headers) do
     conn = ClientAPIFeedClient.connect(Server.port(c.server), c.certs, "a1")
     body = if data, do: JSON.encode!(data), else: nil
@@ -392,6 +460,7 @@ defmodule AttentionServer.HostedConnectionsTest do
         port: device_port,
         enroll_port: enrollment_port,
         sign_in_s1: true,
+        shared_messages: true,
         hosted_phone_configure: true,
         hosted_port: 0,
         dashboard: [port: 0, ip: {127, 0, 0, 1}, skill_path: Path.join(dir, "SKILL.md")],
