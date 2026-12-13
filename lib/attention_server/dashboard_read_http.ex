@@ -20,7 +20,18 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   import Plug.Conn
 
-  alias AttentionServer.{BrowserAuth, ConnectionsSignInPage, DashboardBrand, DashboardConnections, DashboardView, DeviceProof, Diagnostics, JSON, LocalSignInPage, Message}
+  alias AttentionServer.{
+    BrowserAuth,
+    ConnectionsSignInPage,
+    DashboardBrand,
+    DashboardConnections,
+    DashboardView,
+    DeviceProof,
+    Diagnostics,
+    JSON,
+    LocalSignInPage,
+    Message
+  }
 
   @cookie "__Host-harklight"
   @invite_cookie "__Host-harklight-invite"
@@ -50,7 +61,8 @@ defmodule AttentionServer.DashboardReadHTTP do
     hosted = Keyword.get(opts, :hosted, false) == true
 
     skill_path_saas =
-      Keyword.get(opts, :skill_path_saas) || sibling_skill_path(skill_path, "harklight-agent-saas")
+      Keyword.get(opts, :skill_path_saas) ||
+        sibling_skill_path(skill_path, "harklight-agent-saas")
 
     %{
       backend: backend,
@@ -136,14 +148,18 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       conn.method == "GET" and conn.request_path == "/sign-in/code.js" ->
         if local_code_available?(opts) do
-          conn |> put_resp_content_type("text/javascript", "utf-8") |> send_resp(200, LocalSignInPage.script())
+          conn
+          |> put_resp_content_type("text/javascript", "utf-8")
+          |> send_resp(200, LocalSignInPage.script())
         else
           send_resp(conn, 404, "")
         end
 
       conn.method == "GET" and conn.request_path == "/sign-in/passkey.js" ->
         if local_code_available?(opts) do
-          conn |> put_resp_content_type("text/javascript", "utf-8") |> send_resp(200, LocalSignInPage.passkey_script())
+          conn
+          |> put_resp_content_type("text/javascript", "utf-8")
+          |> send_resp(200, LocalSignInPage.passkey_script())
         else
           send_resp(conn, 404, "")
         end
@@ -374,6 +390,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp chrome(opts) do
     local_code? = local_code_available?(opts)
+
     [
       prioritization: true,
       invitations_configured: opts.invitations_configured,
@@ -423,7 +440,8 @@ defmodule AttentionServer.DashboardReadHTTP do
         "webClient" => true,
         "attachments" => true,
         "answerForms" => true,
-        "progressSeen" => opts.web_progress_supported and web_progress_enabled?(opts.backend, principal)
+        "progressSeen" =>
+          opts.web_progress_supported and web_progress_enabled?(opts.backend, principal)
       }
     }
 
@@ -457,7 +475,9 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp route(%{method: "GET", request_path: "/devices/passkey"} = conn, opts, _principal) do
     if local_code_available?(opts) do
-      conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(200, LocalSignInPage.setup_html())
+      conn
+      |> put_resp_content_type("text/html", "utf-8")
+      |> send_resp(200, LocalSignInPage.setup_html())
     else
       send_resp(conn, 404, "")
     end
@@ -471,7 +491,10 @@ defmodule AttentionServer.DashboardReadHTTP do
             {:ok, %{"code" => code}} ->
               conn
               |> put_resp_content_type("text/html", "utf-8")
-              |> send_resp(200, DashboardView.one_time_code(display_name(principal), code, chrome(opts)))
+              |> send_resp(
+                200,
+                DashboardView.one_time_code(display_name(principal), code, chrome(opts))
+              )
 
             _ ->
               send_resp(conn, 503, "One-time code unavailable")
@@ -499,7 +522,9 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp route(%{method: "GET", request_path: "/connections"} = conn, opts, principal) do
     conn = fetch_query_params(conn)
 
-    case send_devices_page(conn, opts, principal, 200, notice: &devices_notice(conn.query_params, &1)) do
+    case send_devices_page(conn, opts, principal, 200,
+           notice: &devices_notice(conn.query_params, &1)
+         ) do
       :error -> send_resp(conn, 403, "Connections unavailable")
       conn -> conn
     end
@@ -514,7 +539,10 @@ defmodule AttentionServer.DashboardReadHTTP do
       {:ok, device} ->
         conn
         |> put_resp_content_type("text/html", "utf-8")
-        |> send_resp(200, DashboardView.rename_device(display_name(principal), device, chrome(opts)))
+        |> send_resp(
+          200,
+          DashboardView.rename_device(display_name(principal), device, chrome(opts))
+        )
 
       :error ->
         connection_failure(conn, opts, principal, 404, :not_found, nil, :rename)
@@ -542,14 +570,29 @@ defmodule AttentionServer.DashboardReadHTTP do
               connection_failure(conn, opts, principal, 404, :not_found, device, :rename)
 
             _ ->
-              connection_failure(conn, opts, principal, 503, :storage_unavailable, device, :rename)
+              connection_failure(
+                conn,
+                opts,
+                principal,
+                503,
+                :storage_unavailable,
+                device,
+                :rename
+              )
           end
 
         :error ->
           connection_failure(conn, opts, principal, 404, :not_found, nil, :rename)
       end
     else
-      {_, _, conn} -> devices_refusal(conn, opts, principal, 403, DashboardView.approval_refusal(:invalid_form, nil))
+      {_, _, conn} ->
+        devices_refusal(
+          conn,
+          opts,
+          principal,
+          403,
+          DashboardView.approval_refusal(:invalid_form, nil)
+        )
     end
   end
 
@@ -583,21 +626,47 @@ defmodule AttentionServer.DashboardReadHTTP do
           case backend_call(opts.backend, :revoke_device, {principal, device_key}) do
             :ok ->
               conn
-              |> put_resp_header("location", "/connections?removed=" <> URI.encode_www_form(device_key))
+              |> put_resp_header(
+                "location",
+                "/connections?removed=" <> URI.encode_www_form(device_key)
+              )
               |> send_resp(303, "")
 
             {:error, reason} when reason in [:not_found, :forbidden] ->
-              connection_failure(conn, opts, principal, 409, :not_found, device, {:remove, device_key})
+              connection_failure(
+                conn,
+                opts,
+                principal,
+                409,
+                :not_found,
+                device,
+                {:remove, device_key}
+              )
 
             _ ->
-              connection_failure(conn, opts, principal, 503, :storage_unavailable, device, {:remove, device_key})
+              connection_failure(
+                conn,
+                opts,
+                principal,
+                503,
+                :storage_unavailable,
+                device,
+                {:remove, device_key}
+              )
           end
 
         :error ->
           connection_failure(conn, opts, principal, 409, :not_found, nil, {:remove, device_key})
       end
     else
-      {_, _, conn} -> devices_refusal(conn, opts, principal, 409, DashboardView.approval_refusal(:invalid_form, nil))
+      {_, _, conn} ->
+        devices_refusal(
+          conn,
+          opts,
+          principal,
+          409,
+          DashboardView.approval_refusal(:invalid_form, nil)
+        )
     end
   end
 
@@ -828,7 +897,12 @@ defmodule AttentionServer.DashboardReadHTTP do
              conn,
              opts,
              {:one_of,
-              [~w(key deadline), ~w(key deadline label), ~w(key deadline senders), ~w(key deadline label senders)]},
+              [
+                ~w(key deadline),
+                ~w(key deadline label),
+                ~w(key deadline senders),
+                ~w(key deadline label senders)
+              ]},
              32_768
            ),
          {:ok, request} <- approval_request(opts, principal, code, action, fields) do
@@ -909,20 +983,40 @@ defmodule AttentionServer.DashboardReadHTTP do
        ) do
     case form(conn, opts, {:one_of, [~w(decision), ~w(decision connection_name)]}, 32_768) do
       {:ok, %{"decision" => decision} = fields, conn} when decision in ["approve", "decline"] ->
-        agent_connect_decision(conn, opts, principal, ref, String.to_existing_atom(decision), fields["connection_name"])
+        agent_connect_decision(
+          conn,
+          opts,
+          principal,
+          ref,
+          String.to_existing_atom(decision),
+          fields["connection_name"]
+        )
 
       {_, _, conn} ->
         send_resp(conn, 403, "Connection refused")
     end
   end
 
-  defp route(%{method: "GET", path_info: ["admin", "agent-logs", kind]} = conn, %{hosted: false} = opts, principal)
+  defp route(
+         %{method: "GET", path_info: ["admin", "agent-logs", kind]} = conn,
+         %{hosted: false} = opts,
+         principal
+       )
        when kind in ["feedback", "intent"] do
     case backend_call(opts.backend, :agent_logs, {principal, String.to_existing_atom(kind)}) do
       {:ok, rows} ->
-        conn |> put_resp_content_type("text/html") |> send_resp(200, DashboardView.agent_logs(display_name(principal), kind, rows, chrome(opts)))
-      {:error, :forbidden} -> send_resp(conn, 403, "Forbidden")
-      _ -> send_resp(conn, 503, "Logs unavailable")
+        conn
+        |> put_resp_content_type("text/html")
+        |> send_resp(
+          200,
+          DashboardView.agent_logs(display_name(principal), kind, rows, chrome(opts))
+        )
+
+      {:error, :forbidden} ->
+        send_resp(conn, 403, "Forbidden")
+
+      _ ->
+        send_resp(conn, 503, "Logs unavailable")
     end
   end
 
@@ -933,7 +1027,10 @@ defmodule AttentionServer.DashboardReadHTTP do
       {:ok, %{"state" => "pending", "label" => label}} when operation == :inspect ->
         conn
         |> put_resp_content_type("text/html", "utf-8")
-        |> send_resp(200, DashboardView.agent_connect(display_name(principal), ref, label, chrome(opts)))
+        |> send_resp(
+          200,
+          DashboardView.agent_connect(display_name(principal), ref, label, chrome(opts))
+        )
 
       {:ok, %{"state" => state}} ->
         agent_connect_result(conn, opts, principal, state)
@@ -947,7 +1044,8 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp agent_connect_result(conn, opts, principal, outcome) do
-    {status, html} = DashboardView.agent_connect_result(display_name(principal), outcome, chrome(opts))
+    {status, html} =
+      DashboardView.agent_connect_result(display_name(principal), outcome, chrome(opts))
 
     conn
     |> put_resp_content_type("text/html", "utf-8")
@@ -981,7 +1079,12 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp save_approval(conn, opts, principal, code, action, request, fields) do
     result =
       if action == "decline",
-        do: backend_call(opts.backend, :decline_pending, {principal, code, request.key, request.expires_at}),
+        do:
+          backend_call(
+            opts.backend,
+            :decline_pending,
+            {principal, code, request.key, request.expires_at}
+          ),
         else:
           backend_call(
             opts.backend,
@@ -1025,7 +1128,9 @@ defmodule AttentionServer.DashboardReadHTTP do
       |> put_resp_content_type("text/html", "utf-8")
       |> send_resp(
         409,
-        DashboardView.review_pending(display_name(principal), code, request, chrome(opts), refusal: refusal)
+        DashboardView.review_pending(display_name(principal), code, request, chrome(opts),
+          refusal: refusal
+        )
       )
     else
       _ -> devices_refusal(conn, opts, principal, 409, refusal)
@@ -1040,7 +1145,9 @@ defmodule AttentionServer.DashboardReadHTTP do
         |> put_resp_content_type("text/html", "utf-8")
         |> send_resp(
           status,
-          DashboardView.devices(display_name(principal), [], [], nil, chrome(opts), refusal: refusal)
+          DashboardView.devices(display_name(principal), [], [], nil, chrome(opts),
+            refusal: refusal
+          )
         )
 
       conn ->
@@ -1112,7 +1219,15 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp connection_failure(conn, opts, principal, status, reason, device, operation, page \\ []) do
     name = if device, do: device_label(device), else: "That connection"
-    devices_refusal(conn, opts, principal, status, DashboardView.connection_refusal(reason, name, operation), page)
+
+    devices_refusal(
+      conn,
+      opts,
+      principal,
+      status,
+      DashboardView.connection_refusal(reason, name, operation),
+      page
+    )
   end
 
   defp agent_connected({module, _} = backend, principal) do
@@ -1478,7 +1593,10 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
-  defp sign_in_get(conn, %{hosted: true, hosted_addresses: %{sign_in: url}, backend: {module, _}} = opts)
+  defp sign_in_get(
+         conn,
+         %{hosted: true, hosted_addresses: %{sign_in: url}, backend: {module, _}} = opts
+       )
        when is_binary(url) do
     conn = fetch_query_params(conn)
 
@@ -2010,7 +2128,9 @@ defmodule AttentionServer.DashboardReadHTTP do
 
         case backend_call(opts.backend, :local_passkey, {operation, payload}) do
           {:ok, %{cookie: cookie, method: method}} ->
-            conn |> BrowserAuth.put_cookie(cookie, true) |> send_levels_json(%{"method" => method}, 200)
+            conn
+            |> BrowserAuth.put_cookie(cookie, true)
+            |> send_levels_json(%{"method" => method}, 200)
 
           {:ok, %{transaction: reference}} ->
             send_levels_json(conn, %{"transaction" => reference}, 200)
@@ -2037,11 +2157,14 @@ defmodule AttentionServer.DashboardReadHTTP do
       with [content_type] <- get_req_header(conn, "content-type"),
            true <- json_content_type?(content_type),
            {:ok, raw, conn} <- read_body(conn, length: 1024, read_length: 1024),
-           {:ok, %{"code" => code} = request} when is_binary(code) <- JSON.decode_line(raw <> "\n"),
+           {:ok, %{"code" => code} = request} when is_binary(code) <-
+             JSON.decode_line(raw <> "\n"),
            {:ok, transaction} <- local_code_context(conn, opts, request) do
         case backend_call(opts.backend, :redeem_owner_code, {code, transaction}) do
           {:ok, %{cookie: cookie, method: method}} ->
-            conn |> BrowserAuth.put_cookie(cookie, true) |> send_levels_json(%{"method" => method}, 200)
+            conn
+            |> BrowserAuth.put_cookie(cookie, true)
+            |> send_levels_json(%{"method" => method}, 200)
 
           {:ok, %{transaction: reference}} ->
             send_levels_json(conn, %{"transaction" => reference}, 200)
@@ -2069,9 +2192,14 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp local_code_context(conn, opts, %{"transaction" => ref} = request)
        when is_binary(ref) and map_size(request) == 2 do
     case get_req_header(conn, "origin") do
-      [] -> {:ok, ref}
-      [origin] -> if origin == expected_origin(conn, opts), do: {:ok, ref}, else: {:error, :origin}
-      _ -> {:error, :origin}
+      [] ->
+        {:ok, ref}
+
+      [origin] ->
+        if origin == expected_origin(conn, opts), do: {:ok, ref}, else: {:error, :origin}
+
+      _ ->
+        {:error, :origin}
     end
   end
 

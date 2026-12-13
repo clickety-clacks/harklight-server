@@ -108,7 +108,14 @@ defmodule AttentionServer.Relay do
 
   def save_dashboard_levels(:postgres, person, owner_key, levels) do
     actor = %{kind: :owner, person: person, key: owner_key}
-    Command.execute(:postgres, actor, {:dashboard_levels, levels}, nil, AttentionServer.Clock.now_ms())
+
+    Command.execute(
+      :postgres,
+      actor,
+      {:dashboard_levels, levels},
+      nil,
+      AttentionServer.Clock.now_ms()
+    )
   end
 
   def save_dashboard_levels(server, person, owner_key, levels),
@@ -324,7 +331,12 @@ defmodule AttentionServer.Relay do
     do: GenServer.call(server, {:first_agent_binding, principal})
 
   def authorize_hosted_native_transaction(server, person, transaction, method),
-    do: GenServer.call(server, {:authorize_hosted_native_transaction, person, transaction, method}, :infinity)
+    do:
+      GenServer.call(
+        server,
+        {:authorize_hosted_native_transaction, person, transaction, method},
+        :infinity
+      )
 
   def owner_invite_create(server, person, owner_key),
     do: GenServer.call(server, {:owner_invite_create, person, owner_key}, :infinity)
@@ -475,7 +487,12 @@ defmodule AttentionServer.Relay do
   person's current owner key.
   """
   def owner_connection_remove(server, person, verified_owner_key, id),
-    do: GenServer.call(server, {:owner_connection_remove, person, verified_owner_key, id}, :infinity)
+    do:
+      GenServer.call(
+        server,
+        {:owner_connection_remove, person, verified_owner_key, id},
+        :infinity
+      )
 
   @doc "Renames one of the person's connections. Requires the current owner key."
   def owner_connection_rename(server, person, verified_owner_key, id, name),
@@ -717,7 +734,8 @@ defmodule AttentionServer.Relay do
               hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
               hosted_phone_links: %{},
               native_passkeys: Keyword.get(opts, :native_passkeys, false),
-              hosted_sign_in_methods: Keyword.get(opts, :hosted_sign_in_methods) || ~w(google apple email_code),
+              hosted_sign_in_methods:
+                Keyword.get(opts, :hosted_sign_in_methods) || ~w(google apple email_code),
               first_agent_socket: Keyword.get(opts, :first_agent_socket),
               hosted_test_account: Keyword.get(opts, :hosted_test_account),
               deployment_mode: Keyword.get(opts, :deployment_mode, :self_hosted),
@@ -766,7 +784,12 @@ defmodule AttentionServer.Relay do
          Keyword.get(opts, :deployment_mode, :self_hosted) == :self_hosted and
          not Map.has_key?(store.engine.local_organizations, :default) do
       next = Engine.initialize_local_organization(store.engine)
-      audit = %{person: "system", actor: "local_operator", action: "initialize_local_organization"}
+
+      audit = %{
+        person: "system",
+        actor: "local_operator",
+        action: "initialize_local_organization"
+      }
 
       case Store.commit(store, next, audit) do
         {:ok, initialized} -> {:ok, initialized}
@@ -824,10 +847,14 @@ defmodule AttentionServer.Relay do
       end
 
     case result do
-      {:ok, ready} -> enable_change_log(ready, opts)
+      {:ok, ready} ->
+        enable_change_log(ready, opts)
+
       {:error, reason} ->
         Store.close(store)
-        {:error, startup_reason(opts, :store_initialization_failed, {:storage_unavailable, reason})}
+
+        {:error,
+         startup_reason(opts, :store_initialization_failed, {:storage_unavailable, reason})}
     end
   end
 
@@ -879,7 +906,8 @@ defmodule AttentionServer.Relay do
     else
       audit = %{person: "system", actor: "bounce_decision", action: "resume_bounces"}
 
-      with {:ok, engine} <- AttentionServer.AgentAPI.Advisories.stamp_decisions(store, engine, keys),
+      with {:ok, engine} <-
+             AttentionServer.AgentAPI.Advisories.stamp_decisions(store, engine, keys),
            {:ok, updated} <- commit(store, engine, audit) do
         if counts.backfilled > 0 do
           Logger.info(
@@ -910,6 +938,7 @@ defmodule AttentionServer.Relay do
       {pid, _monitor} = worker
       Process.exit(pid, :shutdown)
     end
+
     Store.close(store)
   end
 
@@ -965,7 +994,8 @@ defmodule AttentionServer.Relay do
          state
        )
        when map_size(request) == 3 and is_binary(person) and byte_size(person) > 0 and
-              is_binary(name) and byte_size(name) > 0 and is_binary(email) and byte_size(email) > 0 do
+              is_binary(name) and byte_size(name) > 0 and is_binary(email) and
+              byte_size(email) > 0 do
     case hosted_record(state.store.engine, person) do
       {:ok, _} ->
         now = state.clock.()
@@ -975,7 +1005,13 @@ defmodule AttentionServer.Relay do
         grant = %{person: person, name: name, email: email, expires: expires}
         links = Map.reject(state.hosted_phone_links, fn {_, grant} -> grant.expires <= now end)
         links = Map.put(links, digest, grant)
-        Process.send_after(self(), {:expire_hosted_phone_link, digest, expires}, @hosted_phone_link_window_ms)
+
+        Process.send_after(
+          self(),
+          {:expire_hosted_phone_link, digest, expires},
+          @hosted_phone_link_window_ms
+        )
+
         {:reply, {:ok, token}, %{state | hosted_phone_links: links}}
 
       error ->
@@ -986,7 +1022,13 @@ defmodule AttentionServer.Relay do
   defp issue_hosted_phone_link_request(_, state), do: {:reply, {:error, :invalid_request}, state}
 
   defp redeem_hosted_phone_link(
-         %{"token" => token, "public_key" => _, "label" => _, "session_hash" => _, "signature" => _} = request,
+         %{
+           "token" => token,
+           "public_key" => _,
+           "label" => _,
+           "session_hash" => _,
+           "signature" => _
+         } = request,
          state
        )
        when map_size(request) == 6 do
@@ -1042,7 +1084,8 @@ defmodule AttentionServer.Relay do
         notify_native_recovery(redemption)
         {:reply, {:ok, response}, %{state | store: store}}
 
-      _ -> {:reply, {:error, :storage_unavailable}, state}
+      _ ->
+        {:reply, {:error, :storage_unavailable}, state}
     end
   end
 
@@ -1253,7 +1296,12 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_call({:refresh_push_claim, claim}, _from, state) do
     result =
-      case Engine.refresh_push_claim(state.store.engine, claim, state.shared_messages, Map.get(state, :groups, false)) do
+      case Engine.refresh_push_claim(
+             state.store.engine,
+             claim,
+             state.shared_messages,
+             Map.get(state, :groups, false)
+           ) do
         {:ok, refreshed} -> put_push_revision(state.store, refreshed)
         :skip -> :skip
       end
@@ -1553,8 +1601,12 @@ defmodule AttentionServer.Relay do
     {:reply, result, state}
   end
 
-  defp dispatch_call({:owner_browser_sign_in_create, _, _}, _from, %{store: %{auth_schema: %{}}} = state),
-    do: {:reply, {:error, :not_found}, state}
+  defp dispatch_call(
+         {:owner_browser_sign_in_create, _, _},
+         _from,
+         %{store: %{auth_schema: %{}}} = state
+       ),
+       do: {:reply, {:error, :not_found}, state}
 
   defp dispatch_call({:owner_browser_sign_in_create, person, owner}, _from, state) do
     case issue_browser_sign_in(state, state.store.engine, person, owner, owner) do
@@ -1573,17 +1625,34 @@ defmodule AttentionServer.Relay do
     commit_hosted_organization(state, result, "hosted_organization_delete")
   end
 
-  defp dispatch_call({:replace_hosted_group, ref, name, people, version}, _from,
-         %{deployment_mode: :saas, groups: true, shared_messages: true, store: %{mode: :keyed}} = state) do
-    result = AttentionServer.Groups.replace_hosted(state.store.engine, ref, random_uuid_v4(), name, people, version)
+  defp dispatch_call(
+         {:replace_hosted_group, ref, name, people, version},
+         _from,
+         %{deployment_mode: :saas, groups: true, shared_messages: true, store: %{mode: :keyed}} =
+           state
+       ) do
+    result =
+      AttentionServer.Groups.replace_hosted(
+        state.store.engine,
+        ref,
+        random_uuid_v4(),
+        name,
+        people,
+        version
+      )
+
     commit_hosted_group(state, result, "hosted_group_replace")
   end
 
   defp dispatch_call({:replace_hosted_group, _, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
 
-  defp dispatch_call({:delete_hosted_group, ref}, _from,
-         %{deployment_mode: :saas, groups: true, shared_messages: true, store: %{mode: :keyed}} = state) do
+  defp dispatch_call(
+         {:delete_hosted_group, ref},
+         _from,
+         %{deployment_mode: :saas, groups: true, shared_messages: true, store: %{mode: :keyed}} =
+           state
+       ) do
     result = AttentionServer.Groups.delete_hosted(state.store.engine, ref)
     commit_hosted_organization(state, result, "hosted_group_delete")
   end
@@ -1593,7 +1662,11 @@ defmodule AttentionServer.Relay do
 
   # Revoking a grant removes its connection the way Devices does, which
   # revokes the grant in the same commit.
-  defp dispatch_call({:connector_grant, :revoke, id, nil}, _from, %{deployment_mode: :saas} = state)
+  defp dispatch_call(
+         {:connector_grant, :revoke, id, nil},
+         _from,
+         %{deployment_mode: :saas} = state
+       )
        when is_binary(id) do
     key = ConnectorGrants.connection_key(id)
 
@@ -1606,8 +1679,12 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp dispatch_call({:connector_grant, operation, id, body}, _from, %{deployment_mode: :saas} = state),
-    do: connector_grant_transition(state, operation, id, body)
+  defp dispatch_call(
+         {:connector_grant, operation, id, body},
+         _from,
+         %{deployment_mode: :saas} = state
+       ),
+       do: connector_grant_transition(state, operation, id, body)
 
   defp dispatch_call({:connector_grant, _, _, _}, _from, state),
     do: {:reply, {:error, :not_found}, state}
@@ -1640,9 +1717,14 @@ defmodule AttentionServer.Relay do
               end)
 
             with :ok <- result,
-                 next = if(state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next),
+                 next =
+                   if(state.store.mode == :keyed, do: %{next | touched_keys: touched}, else: next),
                  {:ok, store} <-
-                   commit(state.store, next, %{person: person, actor: "hosted_component", action: "connector_connection"}) do
+                   commit(state.store, next, %{
+                     person: person,
+                     actor: "hosted_component",
+                     action: "connector_connection"
+                   }) do
               next_state = ensure_priority_view_if_missing(%{state | store: store}, person)
               {:reply, {:ok, person, key}, next_state}
             else
@@ -1696,9 +1778,14 @@ defmodule AttentionServer.Relay do
   # component does not hold. A browser is signed out as Sign out does.
   defp dispatch_call({:hosted_connection_remove, person, id}, from, state) do
     case HostedConnections.lookup(state.store.engine, state.store.db, person, id) do
-      {:device, key} -> remove_device(state, person, key, "hosted_component", "hosted_connection_remove")
-      {:browser, session} -> dispatch_call({:end_browser_session, session}, from, state)
-      :not_found -> {:reply, {:error, :not_found}, state}
+      {:device, key} ->
+        remove_device(state, person, key, "hosted_component", "hosted_connection_remove")
+
+      {:browser, session} ->
+        dispatch_call({:end_browser_session, session}, from, state)
+
+      :not_found ->
+        {:reply, {:error, :not_found}, state}
     end
   end
 
@@ -1775,14 +1862,21 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp dispatch_call({:delete_hosted_person, person}, _from, %{deployment_mode: :saas, store: %{db: db}} = state)
+  defp dispatch_call(
+         {:delete_hosted_person, person},
+         _from,
+         %{deployment_mode: :saas, store: %{db: db}} = state
+       )
        when not is_nil(db) do
     engine = state.store.engine
 
     if Engine.hosted_account(engine, person) do
       keys = for {key, %{person: ^person}} <- engine.devices, do: key
       agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
-      {next_engine, :deleted, touched} = AttentionServer.HostedPersonDeletion.prepare(engine, person)
+
+      {next_engine, :deleted, touched} =
+        AttentionServer.HostedPersonDeletion.prepare(engine, person)
+
       files = AttentionServer.Store.PersonDeletion.files_before_commit(engine, next_engine)
 
       audit = %{
@@ -1793,7 +1887,9 @@ defmodule AttentionServer.Relay do
       }
 
       next_engine =
-        if state.store.mode == :keyed, do: %{next_engine | touched_keys: touched}, else: next_engine
+        if state.store.mode == :keyed,
+          do: %{next_engine | touched_keys: touched},
+          else: next_engine
 
       case commit(state.store, next_engine, audit) do
         {:ok, store} ->
@@ -1930,7 +2026,15 @@ defmodule AttentionServer.Relay do
 
         %{auth_schema: schema, db: db, engine: engine} ->
           with %{person: person, revoked: false} <- engine.devices[key],
-               true <- certificate_device_allowed?(state.deployment_mode, schema, db, engine, person, key) do
+               true <-
+                 certificate_device_allowed?(
+                   state.deployment_mode,
+                   schema,
+                   db,
+                   engine,
+                   person,
+                   key
+                 ) do
             {:ok, person}
           else
             false when diagnostic? -> {:error, :certificate_disabled_by_migration}
@@ -1944,7 +2048,8 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:migration_grant, principal}, _from, state) do
     result =
       with %{kind: :device, session_id: nil, key: key, person: person} <- principal,
-           %{auth_schema: %{device_certificates_disabled: false}, db: db, engine: engine} <- state.store,
+           %{auth_schema: %{device_certificates_disabled: false}, db: db, engine: engine} <-
+             state.store,
            :self_hosted <- state.deployment_mode,
            %{person: ^person, revoked: false} <- engine.devices[key],
            "https://" <> _ = origin <- state.dashboard_origin do
@@ -1959,7 +2064,8 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:finish_migration, principal, signature}, _from, state) do
     result =
       with %{kind: :device, session_id: hash} when is_binary(hash) <- principal,
-           %{auth_schema: %{device_certificates_disabled: false}, db: db, engine: engine} <- state.store,
+           %{auth_schema: %{device_certificates_disabled: false}, db: db, engine: engine} <-
+             state.store,
            :self_hosted <- state.deployment_mode do
         DeviceMigration.activate(db, engine, hash, signature)
       else
@@ -1971,12 +2077,19 @@ defmodule AttentionServer.Relay do
         ChangeLog.notify_closing([{{:device_certificate, device}, :revoked}])
         {:reply, :ok, state}
 
-      {:ok, _, false} -> {:reply, :ok, state}
-      error -> {:reply, error, state}
+      {:ok, _, false} ->
+        {:reply, :ok, state}
+
+      error ->
+        {:reply, error, state}
     end
   end
 
-  defp dispatch_call({:redeem_native_transaction, %{"method" => "link_token"} = request}, _from, state) do
+  defp dispatch_call(
+         {:redeem_native_transaction, %{"method" => "link_token"} = request},
+         _from,
+         state
+       ) do
     if hosted_phone_configure?(state) do
       redeem_hosted_phone_link(request, state)
     else
@@ -2021,7 +2134,8 @@ defmodule AttentionServer.Relay do
     methods =
       case methods do
         {:ok, available} ->
-          {:ok, if(hosted_phone_configure?(state), do: available ++ ["link_token"], else: available)}
+          {:ok,
+           if(hosted_phone_configure?(state), do: available ++ ["link_token"], else: available)}
 
         error ->
           error
@@ -2031,13 +2145,16 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:create_native_transaction, verifier_hash}, _from, state) do
-    pending_window_ms = if state.deployment_mode == :saas, do: 60 * 60 * 1_000, else: 10 * 60 * 1_000
+    pending_window_ms =
+      if state.deployment_mode == :saas, do: 60 * 60 * 1_000, else: 10 * 60 * 1_000
 
     result =
       case state.store do
         %{auth_schema: %{}, db: db} ->
           NativeSignIn.begin(db, verifier_hash, state.clock.(), pending_window_ms)
-        _ -> {:error, :disabled}
+
+        _ ->
+          {:error, :disabled}
       end
 
     {:reply, result, state}
@@ -2054,7 +2171,14 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:redeem_native_transaction, request}, _from, state) do
     case state.store do
       %{auth_schema: %{}, db: db, engine: engine} ->
-        result = NativeSignIn.prepare_redemption(db, engine, request, state.clock.(), state.deployment_mode)
+        result =
+          NativeSignIn.prepare_redemption(
+            db,
+            engine,
+            request,
+            state.clock.(),
+            state.deployment_mode
+          )
 
         case result do
           {:ok, next, redemption, response} ->
@@ -2088,7 +2212,8 @@ defmodule AttentionServer.Relay do
         {:error, reason} when reason not in [:unauthorized, :forbidden] ->
           {:error, :storage_unavailable}
 
-        _ -> {:error, :unauthorized}
+        _ ->
+          {:error, :unauthorized}
       end
 
     {:reply, result, state}
@@ -2127,7 +2252,11 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:first_agent_binding, _principal}, _from, state),
     do: {:reply, {:error, :unsupported}, state}
 
-  defp dispatch_call({:authorize_hosted_native_transaction, person, transaction, method}, _from, state) do
+  defp dispatch_call(
+         {:authorize_hosted_native_transaction, person, transaction, method},
+         _from,
+         state
+       ) do
     result =
       with :saas <- state.deployment_mode,
            %{auth_schema: %{}, db: db, engine: engine} <- state.store,
@@ -2173,7 +2302,11 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:browser_push_claim, claim}, _from, state) do
-    result = if state.browser_push, do: AttentionServer.BrowserPush.Intents.dispatch(state, claim), else: :skip
+    result =
+      if state.browser_push,
+        do: AttentionServer.BrowserPush.Intents.dispatch(state, claim),
+        else: :skip
+
     {:reply, result, state}
   end
 
@@ -2182,19 +2315,43 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:browser_push_gone, binding}, _from, state) do
-    result = AttentionServer.Store.RecordTable.run(state.store.db,
-      "DELETE FROM harklight_browser_push_bindings WHERE subscription_id = ?", [binding])
+    result =
+      AttentionServer.Store.RecordTable.run(
+        state.store.db,
+        "DELETE FROM harklight_browser_push_bindings WHERE subscription_id = ?",
+        [binding]
+      )
+
     {:reply, result, state}
   end
 
   defp dispatch_call({:browser_push, principal, operation}, _from, state) do
-    result = case operation do
-      {:intent, id} ->
-        with {:ok, %{"supported" => true}} <- AttentionServer.BrowserPush.request(state.store, state.browser_push, principal, :get),
-          do: AttentionServer.BrowserPush.Intents.resolve(state, principal, id)
-      _ -> AttentionServer.BrowserPush.request(state.store, state.browser_push, principal, operation)
-    end
-    result = if match?({:ok, %{"supported" => false}}, result) and is_tuple(operation), do: {:error, :not_found}, else: result
+    result =
+      case operation do
+        {:intent, id} ->
+          with {:ok, %{"supported" => true}} <-
+                 AttentionServer.BrowserPush.request(
+                   state.store,
+                   state.browser_push,
+                   principal,
+                   :get
+                 ),
+               do: AttentionServer.BrowserPush.Intents.resolve(state, principal, id)
+
+        _ ->
+          AttentionServer.BrowserPush.request(
+            state.store,
+            state.browser_push,
+            principal,
+            operation
+          )
+      end
+
+    result =
+      if match?({:ok, %{"supported" => false}}, result) and is_tuple(operation),
+        do: {:error, :not_found},
+        else: result
+
     {:reply, result, state}
   end
 
@@ -2209,7 +2366,8 @@ defmodule AttentionServer.Relay do
         {:error, reason} when reason not in [:invalid_session, :forbidden] ->
           {:error, :storage_unavailable}
 
-        _ -> {:error, :invalid_session}
+        _ ->
+          {:error, :invalid_session}
       end
 
     {:reply, result, state}
@@ -2306,7 +2464,11 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp dispatch_call({:invited_enroll, token, certificate, label, status_secret, kind}, _from, state) do
+  defp dispatch_call(
+         {:invited_enroll, token, certificate, label, status_secret, kind},
+         _from,
+         state
+       ) do
     with {:ok, hash} <- secret_hash(token), {:ok, status_hash} <- secret_hash(status_secret) do
       case guided_pending(
              state.store.engine,
@@ -2377,7 +2539,9 @@ defmodule AttentionServer.Relay do
       operation,
       %{"browser_attempt_ref" => ref, "person_id" => person}
       |> then(fn request ->
-        if operation == :approve, do: Map.put(request, "connection_name", connection_name), else: request
+        if operation == :approve,
+          do: Map.put(request, "connection_name", connection_name),
+          else: request
       end)
     )
   end
@@ -2968,12 +3132,17 @@ defmodule AttentionServer.Relay do
       case state.store do
         %{auth_schema: %{}, db: db} when is_binary(browser_session_id) ->
           BrowserAuth.remove_session(db, browser_session_id)
-        _ -> :ok
+
+        _ ->
+          :ok
       end
 
     case result do
       :ok ->
-        AttentionServer.ChangeLog.notify_closing([{{:browser_session, browser_session_id}, :revoked}])
+        AttentionServer.ChangeLog.notify_closing([
+          {{:browser_session, browser_session_id}, :revoked}
+        ])
+
         key = {:browser, browser_session_id}
         next = end_focus(state, key)
         {:reply, :ok, %{next | held_shows: Map.delete(next.held_shows, key)}}
@@ -3216,6 +3385,7 @@ defmodule AttentionServer.Relay do
 
         with {:ok, previous} <- previous do
           view = Map.get(state.priority_views, person)
+
           ranks =
             AttentionServer.ClientAPI.Resources.ranks(
               store.engine,
@@ -3226,12 +3396,17 @@ defmodule AttentionServer.Relay do
 
           basis =
             case view do
-              %{algorithm: "baseline", basis: "selected"} -> :baseline
-              %{algorithm: "jev-set", basis: "fallback"} -> :jev_fallback
+              %{algorithm: "baseline", basis: "selected"} ->
+                :baseline
+
+              %{algorithm: "jev-set", basis: "fallback"} ->
+                :jev_fallback
+
               %{algorithm: "jev-set", basis: "selected", engine_entries: entries} ->
                 {:jev_selected, entries}
 
-              _ -> nil
+              _ ->
+                nil
             end
 
           ChangeLog.put_ranks(store, person, ranks, cache, basis)
@@ -3272,23 +3447,31 @@ defmodule AttentionServer.Relay do
     if AttentionServer.BrowserPush.Transport.enabled?(state.browser_push) do
       relay = self()
       config = state.browser_push
-      {pid, monitor} = spawn_monitor(fn ->
-        case AttentionServer.BrowserPush.drain(relay, config) do
-          :ok -> :ok
-          _ -> exit(:browser_push_unavailable)
-        end
-      end)
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          case AttentionServer.BrowserPush.drain(relay, config) do
+            :ok -> :ok
+            _ -> exit(:browser_push_unavailable)
+          end
+        end)
+
       {:noreply, %{state | browser_push_worker: {pid, monitor}}}
     else
       {:noreply, state}
     end
   end
+
   defp dispatch_info(:browser_push_dispatch, state), do: {:noreply, state}
 
-  defp dispatch_info({:DOWN, ref, :process, pid, reason}, %{browser_push_worker: {pid, ref}} = state) do
+  defp dispatch_info(
+         {:DOWN, ref, :process, pid, reason},
+         %{browser_push_worker: {pid, ref}} = state
+       ) do
     # A commit can arrive after the worker's last empty read. Re-read once
     # at its completion, without a timer or an idle dispatch loop.
     next = %{state | browser_push_worker: nil}
+
     if reason == :normal do
       case AttentionServer.BrowserPush.Intents.next(state.store) do
         {:ok, %{} = _claim} -> send(self(), :browser_push_dispatch)
@@ -3297,6 +3480,7 @@ defmodule AttentionServer.Relay do
     else
       Diagnostics.failure(:browser_push, :dispatch, :storage_unavailable, :unavailable)
     end
+
     {:noreply, next}
   end
 
@@ -3400,8 +3584,11 @@ defmodule AttentionServer.Relay do
       |> Map.new()
 
     next_engine = Engine.sweep_due_defaults(old_engine, now_ms, due_index)
+
     {next_engine, shared_ids} =
-      if state.shared_messages, do: SharedAnswers.apply_defaults(next_engine, now_ms, state.groups), else: {next_engine, []}
+      if state.shared_messages,
+        do: SharedAnswers.apply_defaults(next_engine, now_ms, state.groups),
+        else: {next_engine, []}
 
     if next_engine == old_engine do
       if map_size(due_index) == 0,
@@ -3728,7 +3915,12 @@ defmodule AttentionServer.Relay do
   # Acknowledging an item (the flag, or an answer with the Seen action) also
   # marks it Seen at its current request revision, in the same commit
   # (docs/progress-seen.md "State").
-  defp acknowledged_seen(state, key, %{"type" => type, "sender_id" => sender, "message_id" => id}, next)
+  defp acknowledged_seen(
+         state,
+         key,
+         %{"type" => type, "sender_id" => sender, "message_id" => id},
+         next
+       )
        when type in ["message_open", "answer"] do
     old = state.store.engine
 
@@ -3751,7 +3943,10 @@ defmodule AttentionServer.Relay do
     AttentionServer.ClientAPI.Resources.acknowledged?(engine, item, record) or
       case record do
         %{terminal: %{state: "answered"} = terminal} ->
-          match?(%{"kind" => "acknowledged"}, AttentionServer.ClientAPI.Resources.answer_outcome(record, terminal))
+          match?(
+            %{"kind" => "acknowledged"},
+            AttentionServer.ClientAPI.Resources.answer_outcome(record, terminal)
+          )
 
         _ ->
           false
@@ -3792,7 +3987,11 @@ defmodule AttentionServer.Relay do
 
   defp committed_app_response(state, receipt, reply) do
     with {:ok, %{digest: digest, body: encoded, status: status, original_response: true}} <-
-           AttentionServer.ClientAPI.Idempotency.lookup_retained(state.store.db, receipt.person, receipt.key),
+           AttentionServer.ClientAPI.Idempotency.lookup_retained(
+             state.store.db,
+             receipt.person,
+             receipt.key
+           ),
          true <- digest == receipt.digest,
          {:ok, body} <- JSON.decode_line(encoded <> "\n") do
       {:retained, status, body, false}
@@ -3812,7 +4011,12 @@ defmodule AttentionServer.Relay do
                AttentionServer.ClientAPI.Writes.materialize_app_receipt(durable, reply, snapshot),
              :ok <-
                AttentionServer.ClientAPI.Idempotency.save_retained(
-                 store.db, durable.person, durable.key, durable.digest, status, body
+                 store.db,
+                 durable.person,
+                 durable.key,
+                 durable.digest,
+                 status,
+                 body
                ) do
           :ok
         else
@@ -3823,13 +4027,24 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp finish_request(state, key, next_engine, reply, operation_id, targets, action, original,
-         receipt_capture \\ nil) do
+  defp finish_request(
+         state,
+         key,
+         next_engine,
+         reply,
+         operation_id,
+         targets,
+         action,
+         original,
+         receipt_capture \\ nil
+       ) do
     if next_engine == state.store.engine and is_nil(receipt_capture) do
       {reply, state}
     else
       audit = Map.put(audit(state.store.engine, key, action), :operation_id, operation_id)
-      audit = if receipt_capture, do: Map.put(audit, :app_receipt_capture, receipt_capture), else: audit
+
+      audit =
+        if receipt_capture, do: Map.put(audit, :app_receipt_capture, receipt_capture), else: audit
 
       case commit_request(state.store, next_engine, audit, original) do
         {:ok, store} ->
@@ -3885,7 +4100,8 @@ defmodule AttentionServer.Relay do
       with true <- JevClient.key_configured?(),
            {:ok, endpoint} when is_binary(endpoint) <-
              JevClient.normalize_endpoint(Keyword.get(opts, :jev_endpoint)),
-           {:ok, model} when is_binary(model) <- JevClient.normalize_model(Keyword.get(opts, :jev_model)) do
+           {:ok, model} when is_binary(model) <-
+             JevClient.normalize_model(Keyword.get(opts, :jev_model)) do
         {endpoint, model}
       else
         _ -> {nil, nil}
@@ -4030,9 +4246,10 @@ defmodule AttentionServer.Relay do
   end
 
   defp refresh_pending_set(previous, next, person) do
-    if pending_signature(previous.store.engine, person) != pending_signature(next.store.engine, person),
-      do: pending_set_changed(next, person),
-      else: next
+    if pending_signature(previous.store.engine, person) !=
+         pending_signature(next.store.engine, person),
+       do: pending_set_changed(next, person),
+       else: next
   end
 
   defp pending_signature(engine, person) do
@@ -4214,7 +4431,8 @@ defmodule AttentionServer.Relay do
 
                 put_scored_priority_view(state, person, items, entries, reply_summary)
               else
-                {put_priority_view(state, person, Placement.fallback_view(items), reply_summary), false}
+                {put_priority_view(state, person, Placement.fallback_view(items), reply_summary),
+                 false}
               end
 
             state =
@@ -4735,14 +4953,24 @@ defmodule AttentionServer.Relay do
 
   defp notify_native_recovery(_), do: :ok
 
-  defp authorize_device_management(state, %{kind: :browser, person: person, key: key, owner_revision: revision}) do
+  defp authorize_device_management(state, %{
+         kind: :browser,
+         person: person,
+         key: key,
+         owner_revision: revision
+       }) do
     case Engine.owner_revision(state.store.engine, person, key) do
       {:ok, ^revision} -> :ok
       _ -> {:error, :unauthorized}
     end
   end
 
-  defp authorize_device_management(state, %{kind: :device, person: person, key: key, session_id: hash})
+  defp authorize_device_management(state, %{
+         kind: :device,
+         person: person,
+         key: key,
+         session_id: hash
+       })
        when is_binary(hash) do
     with {:ok, %{device_id: ^key, person_id: ^person, pending: false}} <-
            NativeSignIn.lookup_session(state.store.db, hash),
@@ -4806,17 +5034,34 @@ defmodule AttentionServer.Relay do
       end)
 
     scopes = MapSet.new(keys, &AttentionServer.ClientAPI.Idempotency.agent_scope(person, &1))
-    receipts = Map.reject(state.agent_show_receipts, fn {{scope, _}, _} -> MapSet.member?(scopes, scope) end)
-    phone_links = Map.reject(state.hosted_phone_links, fn {_, grant} -> grant[:person] == person end)
-    store = %{state.store | change_log_touched: MapSet.delete(state.store.change_log_touched, person)}
+
+    receipts =
+      Map.reject(state.agent_show_receipts, fn {{scope, _}, _} ->
+        MapSet.member?(scopes, scope)
+      end)
+
+    phone_links =
+      Map.reject(state.hosted_phone_links, fn {_, grant} -> grant[:person] == person end)
+
+    store = %{
+      state.store
+      | change_log_touched: MapSet.delete(state.store.change_log_touched, person)
+    }
 
     state =
-      %{state | store: store, active_uploads: active_uploads, agent_show_receipts: receipts, hosted_phone_links: phone_links}
+      %{
+        state
+        | store: store,
+          active_uploads: active_uploads,
+          agent_show_receipts: receipts,
+          hosted_phone_links: phone_links
+      }
       |> invalidate_priority_work(person)
       |> clear_priority_cache(person)
 
     Enum.reduce(~w(client_rank_cache priority_views priority_recorded_scores priority_generations
-                   priority_cache_epochs priority_sequences priority_jobs)a, state, fn field, current ->
+                   priority_cache_epochs priority_sequences priority_jobs)a, state, fn field,
+                                                                                       current ->
       Map.update!(current, field, &Map.delete(&1, person))
     end)
   end
@@ -4827,10 +5072,14 @@ defmodule AttentionServer.Relay do
         next_engine = revoke_origin_sessions(next_engine, person, device)
 
         case commit_device_removal(state, next_engine, person, device, actor, action) do
-          {:ok, next} -> {:reply, :ok, remove_focus_device(next, device, person)}
+          {:ok, next} ->
+            {:reply, :ok, remove_focus_device(next, device, person)}
+
           {:error, _, next, :committed} ->
             {:reply, {:error, :storage_unavailable}, remove_focus_device(next, device, person)}
-          {:error, _, _, :not_committed} -> {:reply, {:error, :storage_unavailable}, state}
+
+          {:error, _, _, :not_committed} ->
+            {:reply, {:error, :storage_unavailable}, state}
         end
 
       _ ->
@@ -4842,7 +5091,10 @@ defmodule AttentionServer.Relay do
     engine = state.store.engine
 
     {next, result, touched} =
-      Engine.with_touches(engine, &ConnectorGrants.transition(&1, operation, id, body, state.clock.()))
+      Engine.with_touches(
+        engine,
+        &ConnectorGrants.transition(&1, operation, id, body, state.clock.())
+      )
 
     if MapSet.size(touched) == 0 do
       {:reply, result, state}
@@ -4855,17 +5107,19 @@ defmodule AttentionServer.Relay do
       case commit(state.store, next, audit) do
         {:ok, store} ->
           next_state = %{state | store: store}
+
           next_state =
             if operation in [:send, :reply],
               do: refresh_pending_set(state, next_state, grant.person),
               else: next_state
 
           {:reply, result, next_state}
-        _ -> {:reply, {:error, :storage_unavailable}, state}
+
+        _ ->
+          {:reply, {:error, :storage_unavailable}, state}
       end
     end
   end
-
 
   defp commit_device_removal(state, next_engine, person, key, actor, action) do
     engine = state.store.engine
@@ -5046,7 +5300,12 @@ defmodule AttentionServer.Relay do
       activity = AttentionServer.AgentAPI.FeedActivity.activity(state)
 
       listening =
-        AttentionServer.AgentAPI.FeedActivity.listening?(engine, activity, {person, key, handle}, message["sender_id"])
+        AttentionServer.AgentAPI.FeedActivity.listening?(
+          engine,
+          activity,
+          {person, key, handle},
+          message["sender_id"]
+        )
 
       Engine.agent_feed_delivery_availability(engine, person, seq, listening)
     else
@@ -5119,7 +5378,9 @@ defmodule AttentionServer.Relay do
     }
 
     legacy = Enum.min(Map.values(index), fn -> nil end)
-    shared = if state.shared_messages, do: SharedAnswers.next_default(state.store.engine, state.groups)
+
+    shared =
+      if state.shared_messages, do: SharedAnswers.next_default(state.store.engine, state.groups)
 
     case Enum.min(Enum.reject([legacy, shared], &is_nil/1), fn -> nil end) do
       at when is_integer(at) ->
@@ -5141,13 +5402,20 @@ defmodule AttentionServer.Relay do
   defp sweep_shared_reminders(%{shared_messages: false} = state, _now_ms), do: {:ok, state}
 
   defp sweep_shared_reminders(state, now_ms) do
-    {next, notices, changed} = AttentionServer.SharedReminders.evaluate_due(state.store.engine, now_ms, state.groups)
+    {next, notices, changed} =
+      AttentionServer.SharedReminders.evaluate_due(state.store.engine, now_ms, state.groups)
 
     if changed == [] do
       {:ok, state}
     else
-      audit = %{person: "system", actor: "shared_reminders", action: "shared_reminder_due",
-                shared_reminders: notices, shared_reminder_recipients: changed}
+      audit = %{
+        person: "system",
+        actor: "shared_reminders",
+        action: "shared_reminder_due",
+        shared_reminders: notices,
+        shared_reminder_recipients: changed
+      }
+
       with {:ok, next} <- stamp_shared_reminders(state.store, next, notices),
            {:ok, store} <- commit(state.store, next, audit) do
         {:ok, %{state | store: store}}
@@ -5167,7 +5435,8 @@ defmodule AttentionServer.Relay do
     else
       audit = %{person: "system", actor: "progress_reminders", action: "progress_reminder_due"}
 
-      with {:ok, next} <- AttentionServer.AgentAPI.Advisories.stamp_decisions(state.store, next, changed),
+      with {:ok, next} <-
+             AttentionServer.AgentAPI.Advisories.stamp_decisions(state.store, next, changed),
            {:ok, store} <- commit(state.store, next, audit) do
         {:ok, %{state | store: store}}
       else
@@ -5192,7 +5461,9 @@ defmodule AttentionServer.Relay do
         {:ok, rev} ->
           record = put_in(record[:shared_advisories][advisory]["decided_at_rev"], rev)
           {:cont, {:ok, Engine.put_row(current, :shared_messages, id, record)}}
-        error -> {:halt, error}
+
+        error ->
+          {:halt, error}
       end
     end)
   end
@@ -5236,8 +5507,13 @@ defmodule AttentionServer.Relay do
 
     engine = state.store.engine
     legacy = BounceDecision.next_deadline(engine)
-    shared = if state.shared_messages, do: AttentionServer.SharedReminders.next_deadline(engine, state.groups)
-    progress = if Map.get(state, :progress_seen) == true, do: ProgressReminders.next_deadline(engine)
+
+    shared =
+      if state.shared_messages,
+        do: AttentionServer.SharedReminders.next_deadline(engine, state.groups)
+
+    progress =
+      if Map.get(state, :progress_seen) == true, do: ProgressReminders.next_deadline(engine)
 
     case Enum.min(Enum.reject([legacy, shared, progress], &is_nil/1), fn -> nil end) do
       due_at when is_integer(due_at) ->
@@ -5261,8 +5537,10 @@ defmodule AttentionServer.Relay do
   end
 
   defp put_push_revision(_store, nil), do: {:ok, nil}
-  defp put_push_revision(_store, %{locator: nil, stream: stream} = claim) when stream in [:shared, :badge],
-    do: {:ok, claim}
+
+  defp put_push_revision(_store, %{locator: nil, stream: stream} = claim)
+       when stream in [:shared, :badge],
+       do: {:ok, claim}
 
   defp put_push_revision(store, %{person: person, locator: locator} = claim)
        when is_map(locator) do
@@ -5303,14 +5581,26 @@ defmodule AttentionServer.Relay do
     transaction = Map.get(request, "transaction")
 
     if is_nil(transaction) or state.native_passkeys do
-      LocalPasskeys.assertion_options(state.store.db, state.dashboard_origin, transaction, state.clock.())
+      LocalPasskeys.assertion_options(
+        state.store.db,
+        state.dashboard_origin,
+        transaction,
+        state.clock.()
+      )
     else
       {:error, :invalid_passkey}
     end
   end
 
   defp local_passkey_operation(state, :assertion_finish, request),
-    do: LocalPasskeys.authenticate(state.store.db, state.store.engine, request, state.clock.(), state.native_passkeys)
+    do:
+      LocalPasskeys.authenticate(
+        state.store.db,
+        state.store.engine,
+        request,
+        state.clock.(),
+        state.native_passkeys
+      )
 
   defp local_passkey_operation(state, operation, {cookie, request})
        when operation in [:registration_options, :registration_finish] and is_binary(cookie) do
@@ -5321,7 +5611,13 @@ defmodule AttentionServer.Relay do
          {:ok, ^revision} <- Engine.owner_revision(state.store.engine, person, key) do
       case operation do
         :registration_options ->
-          LocalPasskeys.registration_options(state.store.db, state.dashboard_origin, hash, person, state.clock.())
+          LocalPasskeys.registration_options(
+            state.store.db,
+            state.dashboard_origin,
+            hash,
+            person,
+            state.clock.()
+          )
 
         :registration_finish ->
           LocalPasskeys.register(state.store.db, hash, principal, request, state.clock.())
@@ -5340,7 +5636,12 @@ defmodule AttentionServer.Relay do
       case commit(state.store, next, audit) do
         {:ok, committed} ->
           principal = with_hosted_label(principal, :display_name, next)
-          principal = if Map.has_key?(audit, :browser_session), do: Map.put(principal, :persistent, true), else: principal
+
+          principal =
+            if Map.has_key?(audit, :browser_session),
+              do: Map.put(principal, :persistent, true),
+              else: principal
+
           {:reply, {:ok, principal}, %{state | store: committed}}
 
         _ ->
@@ -5352,7 +5653,11 @@ defmodule AttentionServer.Relay do
   end
 
   defp browser_fragment_audit(state, principal, hash) do
-    audit = %{person: principal.person_id, actor: principal.owner_key, action: "browser_sign_in_consume"}
+    audit = %{
+      person: principal.person_id,
+      actor: principal.owner_key,
+      action: "browser_sign_in_consume"
+    }
 
     case {state.store.auth_schema, state.deployment_mode, hash} do
       {nil, _, _} ->
@@ -5925,7 +6230,10 @@ defmodule AttentionServer.Relay do
     case request do
       %{"target_device_name" => name} ->
         wanted = normalized_device_name(name)
-        Enum.find(native, fn {_key, client} -> normalized_device_name(client["device_name"]) == wanted end)
+
+        Enum.find(native, fn {_key, client} ->
+          normalized_device_name(client["device_name"]) == wanted
+        end)
 
       _ ->
         List.first(native)
@@ -6093,7 +6401,8 @@ defmodule AttentionServer.Relay do
   end
 
   @doc false
-  def refresh_shared_upload_index(state), do: %{state | upload_index: build_upload_index(state.store.engine)}
+  def refresh_shared_upload_index(state),
+    do: %{state | upload_index: build_upload_index(state.store.engine)}
 
   defp build_upload_index(engine) do
     empty = %{
@@ -6126,6 +6435,7 @@ defmodule AttentionServer.Relay do
     references =
       Enum.reduce(engine.shared_entries, references, fn {_id, entry}, index ->
         ids = AttentionServer.ClientAPI.SharedAttachments.entry_upload_ids(entry)
+
         Enum.reduce(ids, index, fn id, acc ->
           upload = Map.fetch!(engine.uploads, id)
           add_upload_references(acc, upload.person, MapSet.new([id]))
@@ -6284,7 +6594,13 @@ defmodule AttentionServer.Relay do
     engine = state.store.engine
     configuration = Map.put(configuration, :native, state.join_configuration)
 
-    case AttentionServer.HostedAgentConnect.execute(engine, configuration, operation, request, state.clock.()) do
+    case AttentionServer.HostedAgentConnect.execute(
+           engine,
+           configuration,
+           operation,
+           request,
+           state.clock.()
+         ) do
       {:ok, ^engine, response} ->
         {:reply, {:ok, response}, state}
 
@@ -6300,7 +6616,9 @@ defmodule AttentionServer.Relay do
             next = %{state | store: store}
 
             next =
-              if operation == :approve, do: ensure_priority_view_if_missing(next, person), else: next
+              if operation == :approve,
+                do: ensure_priority_view_if_missing(next, person),
+                else: next
 
             {:reply, {:ok, response}, next}
 

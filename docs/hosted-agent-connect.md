@@ -64,8 +64,7 @@ an optional `connection_name`.
   Inspection does not bind or approve a connection.
 - `/agent-connect/approve` accepts optional `connection_name` to name the
   connection on approval. Leading and trailing whitespace is trimmed; a blank
-  or missing name keeps the agent's proposed label. The browser field allows
-  up to 200 characters, like pending approval. It responds with
+  or missing name keeps the agent's proposed label. It responds with
   `{"state":"approved","connection_id":"<connection>"}` on approval. Repeating
   approval for the same account returns the same connection ID. A different
   account cannot adopt a bound attempt. Terminal refusal returns its state.
