@@ -278,14 +278,14 @@ defmodule AttentionServer.AgentChangeLogTest do
     GenServer.stop(relay)
   end
 
-  test "ending a session revises only messages from the affected session", ctx do
+  test "the legacy end call leaves agent feed revisions alone", ctx do
     relay = start(ctx)
     setup_people(relay)
     forward(relay, "origin", "affected", 1, @session)
     forward(relay, "origin", "unaffected", 2, @other_session)
     assert {:ok, _, false, previous} = read(relay, "origin")
 
-    assert {:ok, 200, _, false} =
+    assert {:error, {"forbidden", %{"reason" => "session_end_disabled"}}, nil, false} =
              AgentAPIInProcess.write(
                relay,
                "A",
@@ -295,9 +295,7 @@ defmodule AttentionServer.AgentChangeLogTest do
                %{}
              )
 
-    assert {:ok, rows, false, next} = read(relay, "origin", previous)
-    assert [{"affected", rev}] = messages(rows)
-    assert previous < rev and rev <= next
+    assert {:ok, [], false, ^previous} = read(relay, "origin", previous)
     GenServer.stop(relay)
   end
 

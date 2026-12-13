@@ -372,8 +372,15 @@ defmodule AttentionServer.Conversation do
       match?(%{gone: false}, Map.get(after_engine.origin_sessions, scope))
   end
 
+  def reopen_ended(engine) do
+    Enum.reduce(engine.origin_sessions, engine, fn
+      {scope, %{gone: true}}, current -> reopen(current, scope, :startup)
+      _, current -> current
+    end)
+  end
+
   def reopen(engine, {person, origin, handle} = scope, act)
-      when is_binary(handle) and act in [:accepted_send, :scoped_stream] do
+      when is_binary(handle) and act in [:accepted_send, :scoped_stream, :startup] do
     with {:ok, ^person} <- Engine.authorized_person(engine, origin),
          %{gone: true} = session <- Map.get(engine.origin_sessions, scope) do
       Engine.put_row(engine, :origin_sessions, scope, %{session | gone: false})

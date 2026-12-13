@@ -239,6 +239,46 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
   describe "delivery baseline" do
     @baseline "/v2/agent/delivery-baseline"
 
+    test "restoring an earlier ended route keeps pending answers and Chat", ctx do
+      chat_item = forward(ctx, "a1", 1, @first_session)
+      waiting = forward(ctx, "a1", 2, @first_session)
+      end_path = "/v2/agent/sessions/#{@first_session}/end"
+      assert request(ctx, "a1", "POST", end_path, %{}, 3).status == 403
+
+      entry = person_reply(ctx, chat_item, 4)
+
+      answer = %{"request_revision" => 1, "comment" => "Saved while away"}
+      assert request(ctx, "a2", "POST", "/v2/items/#{chat_item}/answer", answer, 5).status == 200
+
+      # Persist the state left by the older session-end implementation.
+      :sys.replace_state(ctx.relay, fn state ->
+        alias AttentionServer.{Engine, Store}
+        origin = ctx.keys["a1"]
+        assert {:ok, engine} = Engine.origin_session_gone(state.store.engine, origin, @first_session)
+        assert {:ok, store} = Store.commit(state.store, engine, %{person: "A", actor: origin, action: "test_legacy_end"})
+        %{state | store: store}
+      end)
+
+      assert :ok = stop_supervised(Server)
+      server = start_supervised!({Server, ctx.server_opts})
+      ctx = %{ctx | server: server, relay: Server.relay(server), port: Server.port(server)}
+
+      assert %{"item" => %{"terminal" => nil, "availability" => %{"state" => availability}}} =
+               decode_response(get(ctx, "a2", "/v2/items/#{waiting}"))
+      assert availability in ["not_listening", "unsupported"]
+      assert request(ctx, "a2", "POST", "/v2/items/#{waiting}/answer", answer, 6).status == 200
+
+      path = @baseline <> "?session=#{@first_session}&limit=50"
+      headers = [{"harklight-ack2", "true"}]
+      assert %{"next_page" => page} = decode_response(get(ctx, "a1", path, headers))
+      {_, %{"changes" => changes}} = next_delivery_page(ctx, path, page, headers)
+
+      assert Enum.any?(changes, &match?(%{"kind" => "entry", "data" => %{"entry_id" => ^entry, "text" => "Person turn"}}, &1))
+      assert Enum.any?(changes, fn change ->
+               match?(%{"kind" => "message", "data" => %{"item_id" => ^chat_item, "terminal" => %{"state" => "answered", "answer" => "Saved while away"}}}, change)
+             end)
+    end
+
     test "pages pending terminal Chat and answers, and retries the served page", ctx do
       item = forward(ctx, "a1", 1, @first_session)
       entry = person_reply(ctx, item, 2)
@@ -2562,7 +2602,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
 
       if unquote(scenario) == :ended do
         path = "/v2/agent/sessions/#{@first_session}/end"
-        assert request(ctx, "a1", "POST", path, %{}, 10).status == 200
+        assert request(ctx, "a1", "POST", path, %{}, 10).status == 403
       end
 
       due = at + 43_200_001
@@ -2653,8 +2693,8 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
              end)
 
       if unquote(scenario) == :ended do
-        assert %{"message" => %{"availability" => %{"state" => "gone"}}} =
-                 decode_response(get(ctx, "a1", "/v2/agent/messages/" <> id))
+        assert %{"message" => message} = decode_response(get(ctx, "a1", "/v2/agent/messages/" <> id))
+        refute message["availability"]
       end
 
       path = "/v2/agent/messages/" <> id <> "/advisories/ack"
