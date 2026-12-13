@@ -1,3 +1,18 @@
+# Harklight Server v0.2.68
+
+- A legacy Agent session-end request is refused with an explanation. The
+  refusal lets older Agents keep their local wake bindings and pending replies.
+- The Server restores reply routes marked gone by earlier versions for
+  connections that are still enrolled. Existing answers and Chat remain
+  available through their normal delivery paths.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Harklight Web 0.2.39. Released Harklight Agent 0.2.21, 0.2.35 and
+0.2.36 displayed the session-end refusal in packaged Server tests. App builds
+use the existing item and Chat API. The release-specific App binary
+compatibility remains unverified.
+
 # Harklight Server v0.2.67
 
 - Agents can send feedback about Harklight with `POST /v2/agent/feedback`,
