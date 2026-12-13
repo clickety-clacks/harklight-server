@@ -105,6 +105,7 @@ defmodule AttentionServer.ClientAPI.Router do
     AttentionServer.ClientAPI.AgentReads,
     AttentionServer.ClientAPI.AgentShow,
     AttentionServer.ClientAPI.AgentWrites,
+    AttentionServer.ClientAPI.AgentFeedback,
     AttentionServer.ClientAPI.Writes,
     AttentionServer.ClientAPI.Feed,
     AttentionServer.AgentAPI.Feed,
@@ -540,6 +541,7 @@ defmodule AttentionServer.ClientAPI.Router do
   defp authenticated(conn, opts, segments, route, request_id) do
     case authenticate(conn, opts) do
       {:ok, principal} ->
+        :ok = AttentionServer.ClientAPI.AgentFeedback.note_intent(conn, opts.relay)
         paused = paused?(conn, opts, segments, principal)
 
         cond do

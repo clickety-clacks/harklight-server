@@ -512,6 +512,8 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
              "progress_kind" => true,
              "alarm" => true,
       "mementos" => true,
+      "feedback" => true,
+      "intent" => true,
              "choice_notes" => true,
              "ui1_selections" => true,
              "choice_groups" => true,
@@ -539,6 +541,8 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     assert features == %{
              "alarm" => true,
       "mementos" => true,
+      "feedback" => true,
+      "intent" => true,
              "bulk_seen" => true,
              "progress_dismissal" => true,
              "progress_blocked" => true,

@@ -53,6 +53,12 @@ defmodule AttentionServer.HostedRequests do
       {_, _, ["organizations", _, "groups" | _]} ->
         send_resp(conn, 404, "")
 
+      {"GET", _, ["admin", "agent-logs", kind]} when kind in ["feedback", "intent"] ->
+        case Relay.agent_logs(opts.relay, String.to_existing_atom(kind)) do
+          {:ok, entries} -> conn |> put_resp_content_type("application/json") |> send_resp(200, JSON.encode!(%{"entries" => entries}))
+          _ -> send_resp(conn, 503, "")
+        end
+
       {"POST", "/accounts", _} -> with_request(conn, &create_account(&1, &2, opts))
 
       {"POST", _, ["agent-connect", operation]} when operation in ["inspect", "approve", "decline"] ->

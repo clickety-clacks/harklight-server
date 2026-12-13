@@ -78,6 +78,11 @@ defmodule AttentionServer.DashboardBackend do
 
   def list_devices(_, _), do: {:error, :forbidden}
 
+  def agent_logs(%__MODULE__{} = backend, {%{person_id: person, owner_key: key}, kind}),
+    do: Relay.dashboard_agent_logs(backend.relay, person, key, backend.configured_owner_person, kind)
+
+  def agent_logs(_, _), do: {:error, :forbidden}
+
   def prioritization(
         %__MODULE__{relay: relay, configured_owner_person: configured_owner_person},
         %{person_id: person, owner_key: key}

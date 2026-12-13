@@ -314,6 +314,8 @@ defmodule AttentionServer.ClientAPI.Reads do
           response =
             principal
             |> me_base(view.instance, view.paused?, flags, upload_cap)
+            |> put_in(["features", "feedback"], false)
+            |> put_in(["features", "intent"], false)
             |> me_postgres_bulk_acknowledge(principal)
             # PostgreSQL recipient writes use the persistent item change stream.
             |> me_progress_dismissal(principal, %{change_log: true})
@@ -949,6 +951,8 @@ defmodule AttentionServer.ClientAPI.Reads do
       "features" =>
         @client_features
         |> Map.new(&{&1, Map.get(flags, &1) == true})
+        |> Map.put("feedback", true)
+        |> Map.put("intent", true)
         |> Map.put("mementos", true)
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)

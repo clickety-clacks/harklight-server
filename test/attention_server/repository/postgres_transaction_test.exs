@@ -4067,6 +4067,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert {:ok, observed} = JSON.decode_line(new.resp_body <> "\n")
             assert observed["features"]["bulk_seen"] == true
             assert observed["features"]["progress_dismissal"] == true
+            # Feedback and intent follow the separate PostgreSQL agent rollout.
+            assert observed["features"]["feedback"] == false
+            assert observed["features"]["intent"] == false
+            expected = expected |> put_in(["features", "feedback"], false) |> put_in(["features", "intent"], false)
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
             assert observed["server"] == %{"id" => "fixture"}

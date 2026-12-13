@@ -358,6 +358,14 @@ defmodule AttentionServer.Relay do
     do: GenServer.call(server, {:hosted_agent_connected, person})
 
   @doc "Hosted: the person's devices, agent connections and waiting requests."
+  def agent_log_append(server, kind, tool, text),
+    do: GenServer.call(server, {:agent_log_append, kind, tool, text}, :infinity)
+
+  def agent_logs(server, kind), do: GenServer.call(server, {:agent_logs, kind}, :infinity)
+
+  def dashboard_agent_logs(server, person, key, owner, kind),
+    do: GenServer.call(server, {:dashboard_agent_logs, person, key, owner, kind}, :infinity)
+
   def hosted_connections(server, person),
     do: GenServer.call(server, {:hosted_connections, person}, :infinity)
 
@@ -1657,6 +1665,24 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_call({:hosted_agent_connected, person}, _from, state),
     do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
+
+  defp dispatch_call({:agent_log_append, kind, tool, text}, _from, state) do
+    result = AttentionServer.AgentLogs.append(state.store.db, kind, tool, text, state.clock.())
+    {:reply, result, state}
+  end
+
+  defp dispatch_call({:agent_logs, kind}, _from, state) do
+    {:reply, AttentionServer.AgentLogs.list(state.store.db, kind), state}
+  end
+
+  defp dispatch_call({:dashboard_agent_logs, person, key, owner, kind}, _from, state) do
+    if state.deployment_mode == :self_hosted and person == owner and
+         match?({:ok, ^person, _}, Engine.owner_identity(state.store.engine, key)) do
+      {:reply, AttentionServer.AgentLogs.list(state.store.db, kind), state}
+    else
+      {:reply, {:error, :forbidden}, state}
+    end
+  end
 
   defp dispatch_call({:hosted_connections, person}, _from, state) do
     engine = state.store.engine

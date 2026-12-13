@@ -188,6 +188,80 @@ defmodule AttentionServer.HostedConnectionsTest do
              hosted(c, "PUT", "/persons/#{c.person}/connections/#{key}/name", %{"name" => "x"})
   end
 
+  test "feedback and intents are separate admin-only logs and create no messages", c do
+    connect_agent(c, "a1", "Feedback test agent")
+    before = :sys.get_state(c.relay).store.engine
+    intent = "Check 100% of the setup\nthen explain café ☕"
+    feedback = "  Setup was confusing\n<script>example</script> ☕  "
+    headers = [{"harklight-intent", URI.encode(intent, &URI.char_unreserved?/1)}, {"harklight-tool", "send_feedback"}]
+
+    assert {200, %{"acknowledged" => true}} =
+      agent_request(c, "POST", "/v2/agent/feedback", %{"feedback" => feedback}, headers)
+    assert {200, %{"features" => %{"feedback" => true, "intent" => true}}} =
+      agent_request(c, "GET", "/v2/me", nil, [])
+    assert {200, %{"entries" => [entry]}} = hosted(c, "GET", "/admin/agent-logs/feedback")
+    assert Enum.sort(Map.keys(entry)) == ~w(at_ms text tool)
+    assert entry["tool"] == "send_feedback"
+    assert entry["text"] == feedback
+    assert is_integer(entry["at_ms"])
+    assert {200, %{"entries" => [intent_entry]}} = hosted(c, "GET", "/admin/agent-logs/intent")
+    assert Enum.sort(Map.keys(intent_entry)) == ~w(at_ms text tool)
+    assert intent_entry["tool"] == "send_feedback"
+    assert intent_entry["text"] == intent
+    db = :sys.get_state(c.relay).store.db
+    for table <- ["harklight_feedback_log", "harklight_intent_log"] do
+      assert {:ok, columns} = AttentionServer.Store.RecordTable.select(db, "PRAGMA table_info(#{table})", [])
+      assert Enum.map(columns, &Enum.at(&1, 1)) == ~w(at_ms tool text)
+    end
+    after_feedback = :sys.get_state(c.relay).store.engine
+    assert after_feedback.messages == before.messages
+    assert after_feedback.origin_feeds == before.origin_feeds
+    assert after_feedback.events == before.events
+
+    # Empty intent is present; a missing tool header names the API operation.
+    assert {200, _} = agent_request(c, "GET", "/v2/me", nil, [{"harklight-intent", ""}])
+    assert {200, %{"entries" => entries}} = hosted(c, "GET", "/admin/agent-logs/intent")
+    assert Enum.any?(entries, &(&1["text"] == "" and &1["tool"] == "GET /v2/me"))
+
+    # Optional intent metadata must not break the underlying request.
+    for headers <- [
+      [{"harklight-intent", "%FF"}],
+      [{"harklight-intent", "one"}, {"harklight-intent", "two"}]
+    ] do
+      assert {200, _} = agent_request(c, "GET", "/v2/me", nil, headers)
+    end
+    assert {200, %{"entries" => ^entries}} = hosted(c, "GET", "/admin/agent-logs/intent")
+    assert {200, _} = agent_request(c, "GET", "/v2/me", nil, [{"harklight-intent", "%"}])
+
+    cookie = browser_cookie(c, c.person)
+    for kind <- ["feedback", "intent"] do
+      assert {404, _} = agent_request(c, "GET", "/v2/agent/#{kind}", nil, [])
+      assert {404, _} = agent_request(c, "GET", "/v2/admin/agent-logs/#{kind}", nil, [])
+      assert {404, _} = web(c, "GET", "/v2/admin/agent-logs/#{kind}", nil, [{"cookie", "__Host-harklight=" <> cookie}])
+      assert {404, _} = web(c, "GET", "/admin/agent-logs/#{kind}", nil, [{"cookie", "__Host-harklight=" <> cookie}], :raw)
+    end
+
+    # Connector MCP calls traverse the same capture point as CLI certificate calls.
+    grant_id = ConversationFiles.new_upload_id()
+    assert {200, _} = hosted(c, "POST", "/connector-grants", %{"grant_id" => grant_id, "account_ref" => "synthetic-connections", "label" => "MCP test"})
+    assert {200, _} = hosted(c, "GET", "/v2/me", nil, [{"harklight-connector-grant", grant_id}, {"harklight-intent", "Inspect%20MCP"}, {"harklight-tool", "whoami"}])
+    assert {200, %{"entries" => mcp_entries}} = hosted(c, "GET", "/admin/agent-logs/intent")
+    assert Enum.any?(mcp_entries, &(&1["text"] == "Inspect MCP" and &1["tool"] == "whoami"))
+    Supervisor.stop(c.server)
+    restarted = start_server(c.certs, c.dir)
+    assert {200, %{"entries" => [^entry]}} = hosted(%{c | server: restarted}, "GET", "/admin/agent-logs/feedback")
+  end
+
+  defp agent_request(c, method, path, data, headers) do
+    conn = ClientAPIFeedClient.connect(Server.port(c.server), c.certs, "a1")
+    body = if data, do: JSON.encode!(data), else: nil
+    {:ok, conn, ref} = Mint.HTTP.request(conn, method, path, [{"content-type", "application/json"} | headers], body)
+    {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+    Mint.HTTP.close(conn)
+    {:ok, body} = JSON.decode_line(response.body <> "\n")
+    {response.status, body}
+  end
+
   defp connect_agent(c, name, label) do
     raw = :crypto.strong_rand_bytes(32)
 
@@ -443,7 +517,7 @@ defmodule AttentionServer.HostedConnectionsTest do
   end
 
   # The Hosted management listener, as the Hosted component reaches it.
-  defp hosted(c, method, path, data \\ nil) do
+  defp hosted(c, method, path, data \\ nil, headers \\ []) do
     body = if data, do: JSON.encode!(data), else: ""
 
     {:ok, socket} =
@@ -452,6 +526,7 @@ defmodule AttentionServer.HostedConnectionsTest do
     :ok =
       :gen_tcp.send(socket, [
         "#{method} #{path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n",
+        Enum.map(headers, fn {key, value} -> "#{key}: #{value}\r\n" end),
         "Connection: close\r\nContent-Length: #{byte_size(body)}\r\n\r\n",
         body
       ])
