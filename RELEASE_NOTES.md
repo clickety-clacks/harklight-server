@@ -5,12 +5,13 @@
   refused, and current Agent CLIs point to web sign-in. A Hosted Server no
   longer creates invitations. Requests that name no kind still work for older
   phones.
+- Bundles Harklight Web 0.2.40, with Seen-mode keyboard focus fixes.
 
 These notes describe packaged source changes, not deployment or field activation.
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
 API versions 2026-12-09 through 2026-12-12 remain supported. The package
-bundles Harklight Web 0.2.39. Harklight Agent 0.2.38 is the current Agent
+bundles Harklight Web 0.2.40. Harklight Agent 0.2.38 is the current Agent
 release. Exact v0.2.70 package and App compatibility remain to be verified. A
 shared FORMAT32 number alone does not establish downgrade compatibility.
 
