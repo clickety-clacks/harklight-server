@@ -54,9 +54,10 @@ In the app you just connected, ask your agent:
 Run `harklight-agent --account claude-code setup` (or `--account codex`) to check the current Server, account and installed skill paths and refresh the skill.
 
 After handling a reply or finishing the task, leave the Harklight conversation
-open and keep the reply service running. Do not run `session end`, `disconnect`,
-or `service uninstall`, or stop the service as cleanup. The Server closes Chat
-automatically, normally 10 minutes after the request is answered. Use
+open and keep the reply service running. Do not run `session end` or
+`service uninstall`, disconnect the account, or stop the service as cleanup.
+The Server closes Chat automatically, normally 10 minutes after the request
+is answered. Use
 `session end` only to report that the originating agent conversation is
 permanently gone.
 

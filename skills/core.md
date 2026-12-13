@@ -367,9 +367,10 @@ requested revision is no longer retained; it is gone.
 ## Handle events and outcomes
 
 After handling a reply or finishing the task, leave the Harklight conversation
-open and keep the background reply service running. Do not run `session end`,
-`disconnect`, or `service uninstall`, or stop the service as cleanup. The Server
-closes Chat automatically, normally 10 minutes after the request is answered.
+open and keep the background reply service running. Do not run `session end`
+or `service uninstall`, disconnect the account, or stop the service as cleanup.
+The Server closes Chat automatically, normally 10 minutes after the request is
+answered.
 Use `session end --session HANDLE` only to report that the originating agent
 conversation is permanently gone.
 
