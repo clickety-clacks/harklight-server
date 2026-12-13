@@ -164,6 +164,12 @@ defmodule AttentionServer.DashboardReadHTTP do
           send_resp(conn, 404, "")
         end
 
+      conn.method == "POST" and conn.request_path == "/sign-in/create/options" ->
+        local_passkey_request(conn, opts, :claim_options)
+
+      conn.method == "POST" and conn.request_path == "/sign-in/create/finish" ->
+        local_passkey_request(conn, opts, :claim_finish)
+
       conn.method == "POST" and conn.request_path == "/sign-in/passkey/options" ->
         local_passkey_request(conn, opts, :assertion_options)
 
@@ -1639,9 +1645,14 @@ defmodule AttentionServer.DashboardReadHTTP do
       connections? = conn.query_params["return"] == "connections"
       conn = connections_sign_in_csp(conn)
 
+      page =
+        if backend_call(opts.backend, :local_passkey, {:unclaimed, nil}) == {:ok, true},
+          do: LocalSignInPage.create_html(connections?),
+          else: LocalSignInPage.html("passkey" in methods, signed_out?, connections?)
+
       conn
       |> put_resp_content_type("text/html", "utf-8")
-      |> send_resp(200, LocalSignInPage.html("passkey" in methods, signed_out?, connections?))
+      |> send_resp(200, page)
     else
       sign_in_page(conn, opts)
     end
@@ -1660,7 +1671,9 @@ defmodule AttentionServer.DashboardReadHTTP do
       end
 
     self_hosted_help =
-      if opts.hosted, do: "", else: ~s(<div class="alternatives">#{self_hosted_sign_in_help_copy()}</div>)
+      if opts.hosted,
+        do: "",
+        else: ~s(<div class="alternatives">#{self_hosted_sign_in_help_copy()}</div>)
 
     html =
       ConnectionsSignInPage.html(

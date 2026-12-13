@@ -42,8 +42,21 @@ localhost works. Install into a directory you own and run:
 
     PACKAGE="$PWD/harklight-server-0.2.71-linux-x86_64"
     STATE="$HOME/.local/share/harklight-server"
-    "$PACKAGE/bin/harklight-bootstrap" "$STATE" localhost
+    "$PACKAGE/bin/harklight-bootstrap" "$STATE" localhost https://localhost:18447
     cat "$STATE/person-id"
+
+The third argument is the HTTPS web address. An interactive bootstrap asks for it
+when omitted; a two-argument scripted bootstrap retains the legacy configuration.
+Bootstrap writes the dashboard port, public origin, owner person, skill path and
+S1 settings into `server.env`. The dashboard listens on all IPv4 interfaces;
+arrange routing to the chosen address and use a browser-trusted certificate
+(the generated local CA can be trusted for a local preview).
+
+After starting, open that address at `/sign-in`. Choose **Create a passkey** on
+**Create your Harklight account**. This saves the owner's passkey and opens the
+signed-in inbox. Later visits use **Use a passkey** on the normal sign-in page.
+Account creation is available only while the owner is unclaimed. Recovery
+continues to use `harklight owner sign-in-code` over the owner TLS connection.
 
 Bootstrap refuses any existing state directory. It creates private owner and CA
 keys, a public trust root, hostname-bound server certificate, first person and
@@ -267,7 +280,11 @@ timeout per batch. Delivery and push continue independently of ranking.
 
 ## S1 sign-in for the app and browser
 
-S1 is off by default. Before the first activation on a self-hosted Server:
+Bootstrap with a web address enables S1 from the first start. Create the owner
+account in the browser as described above; no initial command-issued code is
+needed. Existing installations and their configuration remain unchanged.
+
+For an existing Server where S1 is off, before the first activation:
 
 1. Collect the exact IDs of existing phones and iPads that need certificate
    overlap. Each device's authenticated `GET /v2/me` reports its ID in
@@ -298,7 +315,7 @@ S1 is off by default. Before the first activation on a self-hosted Server:
    the existing database. Later starts use the recorded roster.
    Removing the activation setting after that start leaves S1 active.
 
-Use the existing owner TLS connection to run `harklight owner sign-in-code`
+For recovery, use the existing owner TLS connection to run `harklight owner sign-in-code`
 with the owner connection options and the target person's ID. Give the
 person only the displayed code. It works once within ten minutes. An owner
 can also issue a code from the signed-in **Connections** page. The person enters
@@ -333,8 +350,8 @@ The dashboard shows device status and agent skill guidance. A signed-in person
 owner can create a one-use invitation, review a pending request, and approve or
 decline its exact device key. These actions use that person's
 current owner authority; account-wide metadata visibility grants no
-cross-person approval or sender rights. It is off until the operator sets the
-required dashboard values below in the private `server.env` and restarts the
+cross-person approval or sender rights. Bootstrap with a web address sets the required values. On existing installations,
+it is off until the operator sets the required dashboard values below in the private `server.env` and restarts the
 server. Use the same certificate hostname chosen at bootstrap; the browser must
 trust that server certificate's CA.
 The dashboard has its own HTTPS port and defaults to loopback binding.
@@ -371,7 +388,8 @@ or device authority.
 
 Open `/connections` on the Server where you want to add the connection.
 If the browser is signed out, follow that Server’s sign-in instructions.
-With S1 enabled, use an owner-issued one-time code or your existing browser passkey.
+With S1 enabled, create a passkey if the owner is unclaimed; otherwise use your
+existing browser passkey or an owner-issued recovery code.
 Before S1, the current owner issues a one-use browser sign-in link over the
 authenticated owner TLS channel.
 
