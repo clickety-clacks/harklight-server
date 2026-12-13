@@ -1,3 +1,22 @@
+# Harklight Server v0.2.69
+
+- When a person approves an agent connection in the browser, they can name the
+  connection. The self-hosted owner dashboard's approve page has an editable
+  connection name, pre-filled with the agent's proposed label, and the Hosted
+  approval request accepts an optional `connection_name`. Leaving it blank or
+  out keeps the proposed label. Only the label changes.
+- The retired session-end operation is removed from the Agent skills,
+  self-host guidance and MCP tool catalogue. Guidance now points to retracting
+  or superseding individual messages.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Harklight Web 0.2.39. Harklight Agent 0.2.37 is the current Agent
+release. Exact v0.2.69 package and App compatibility remain to be verified. A
+shared FORMAT32 number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.68
 
 - A legacy Agent session-end request is refused with an explanation. The
