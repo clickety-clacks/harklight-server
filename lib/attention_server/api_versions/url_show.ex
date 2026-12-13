@@ -5,7 +5,7 @@ defmodule AttentionServer.ApiVersions.UrlShow do
   def version, do: "2026-12-13"
 
   @impl true
-  def summary, do: "Focus shows can open a URL on the addressed client."
+  def summary, do: "Focus shows can open a URL on the addressed client when the Server's Focus URL flag is enabled."
 
   @impl true
   def older(:event, %{"event" => "show", "data" => %{"target" => "url"}}), do: nil

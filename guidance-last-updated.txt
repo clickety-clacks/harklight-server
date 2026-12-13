@@ -3,5 +3,4 @@
 # (e2e/guidance-check) counts a change to this date as a guidance change. Bump
 # it when you have checked the guidance.
 # Removed the legacy session-end command from agent guidance and the MCP catalogue.
-# Added Focus URL shows to the agent guidance and MCP catalogue.
-2026-12-14
+2026-12-13

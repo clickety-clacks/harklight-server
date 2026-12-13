@@ -83,7 +83,7 @@ rule and the changelog).
 | `2026-12-09` | Baseline. |
 | `2026-12-10` | Unknown content is shown as a placeholder. Clients at or after it show a message type, answer format or entry kind they do not recognise as "Can't show this message. Please update Harklight." Nothing on the wire changes. |
 | `2026-12-12` | Seen is split ([progress-seen.md](progress-seen.md), "Versions"). The checkmark is Acknowledged: `Item.acknowledged` and `SentMessage.acknowledged` (earlier: `seen`), answer outcome kind `acknowledged` (earlier: `seen`), the shared items' Agent change kind `acknowledged` (earlier: `seen`), `POST /v2/items/{item_id}/acknowledge` and `POST /v2/items/acknowledge` (earlier: `POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`), bulk outcome `already_acknowledged` (earlier: `already_seen`) and `features.bulk_acknowledge` (earlier: `bulk_seen`). Seen now means the person viewed the item: `Item.seen`, `POST /v2/items/{item_id}/seen`, `POST /v2/items/seen` and `features.seen`, none of which exist earlier, and the push badge counts unseen items (earlier: open items). `Counts.unseen` is in every version. |
-| `2026-12-13` | Focus can show a URL. The SSE `show` event and the focus write's `show` member can carry `target: "url"` with a `url` instead of an `item_id`. Earlier client versions omit URL shows. |
+| `2026-12-13` | When the Server's Focus URL flag is enabled, the SSE `show` event and the focus write's `show` member can carry `target: "url"` with a `url` instead of an `item_id`. Earlier client versions omit URL shows. |
 
 ## 3. Resources
 
@@ -2103,7 +2103,9 @@ send replay. It leaves the acceptance of the write and the Agent reply
   request uses `target: "url"` and `url`. Any scheme is accepted. If the selected
   client last declared a version earlier than `2026-12-13`, the Server refuses
   the URL show with `400 unsupported`, `field: "target"` and
-  `reason: "url_show_unsupported"`.
+  `reason: "url_show_unsupported"`. The temporary Server flag
+  `ATTENTION_SERVER_FOCUS_URL_SHOW=1` enables this form. With the flag off
+  (the default), the endpoint returns `400 invalid_field` as before.
   Supply at most one of
   `device_id` and `device_name`. A browser requires the exact opaque
   `device_id` from Focus. Name matching and default selection use enrolled
