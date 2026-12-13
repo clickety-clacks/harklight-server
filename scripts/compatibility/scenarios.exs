@@ -4,7 +4,7 @@ defmodule AttentionServer.CompatibilityScenarios do
   Router/Plug. The manifest retains assigned IDs and full resource fields for
   same-history verification after restart, upgrade, or migration.
   """
-  alias AttentionServer.{JSON, Relay, TLSFixtures}
+  alias AttentionServer.{DeviceIdentity, JSON, Relay, TLSFixtures}
   alias AttentionServer.ClientAPI.Router
   @session "20000000-0000-4000-8000-000000000001"
   @features [{"harklight-features", "shared_messages,groups"}]
@@ -233,6 +233,15 @@ defmodule AttentionServer.CompatibilityScenarios do
       body!(ended, 403)["reason"] == "session_end_disabled",
       "legacy end refuses without changing the conversation"
     )
+
+    # Feed coverage is transient. Expire the synthetic batch's lease before
+    # capturing a snapshot that must match after restarting the Relay.
+    {:ok, sender} = DeviceIdentity.from_certificate(fixture.ders.agent)
+    scope = {person, sender, @session}
+    {_, token} = :sys.get_state(relay).agent_feed_activity.batches[scope]
+    send(relay, {:agent_feed_activity, {:expire, token}, scope})
+    :sys.get_state(relay)
+
     current = get(ctx, :phone, "/v2/items/#{item}")["item"]
     check!(current["message"]["title"] == "Revised question", "revised content retained")
 

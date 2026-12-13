@@ -460,7 +460,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   def handle_call(
-        {:execute, {%{person: person, key: agent}, :session_end, %{session: session}, _, _, _, _}, _, _},
+        {:execute, {%{person: person, key: agent}, :session_end, %{session: session}, key, digest, _, _}, _, _},
         _from,
         state
       ) do
@@ -470,6 +470,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     # local reply routes when they see a successful settlement.
     result =
       with :ok <- authorize(state, scope, :session_end),
+           :ok <- check_session_end_key(state, receipt_scope(scope), key, digest),
            true <- Message.uuid_v4?(session) || {:error, "invalid_field", "session"},
            true <- Map.has_key?(state.store.engine.origin_sessions, {person, agent, session}) ||
                      {:error, :not_found} do
@@ -1018,6 +1019,15 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   defp lookup(state, scope, key), do: AgentShow.lookup(state, scope, key)
+
+  defp check_session_end_key(state, scope, key, digest) do
+    case lookup(state, scope, key) do
+      {:ok, nil} -> :ok
+      {:ok, %{digest: ^digest}} -> :ok
+      {:ok, %{}} -> {:error, :idempotency_conflict}
+      error -> error
+    end
+  end
 
   defp apply_operation(
          state,
