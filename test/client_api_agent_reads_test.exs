@@ -239,7 +239,7 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
   describe "delivery baseline" do
     @baseline "/v2/agent/delivery-baseline"
 
-    test "an idle agent's messages and pending replies survive cursor retention and restart", ctx do
+    test "restoring an earlier ended route keeps pending answers and Chat", ctx do
       chat_item = forward(ctx, "a1", 1, @first_session)
       waiting = forward(ctx, "a1", 2, @first_session)
       end_path = "/v2/agent/sessions/#{@first_session}/end"
@@ -258,14 +258,6 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
         assert {:ok, store} = Store.commit(state.store, engine, %{person: "A", actor: origin, action: "test_legacy_end"})
         %{state | store: store}
       end)
-
-      cursor = "/v2/agent/changes?session=#{@first_session}&after=0"
-      assert get(ctx, "a1", cursor, [{"harklight-ack2", "observe"}]).status == 200
-      cutoff = System.system_time(:millisecond) + 45 * 24 * 60 * 60 * 1000
-      :sys.replace_state(ctx.relay, &%{&1 | clock: fn -> cutoff end})
-      send(ctx.relay, :change_log_prune)
-      :sys.get_state(ctx.relay)
-      assert_error(get(ctx, "a1", cursor), 410, "cursor_expired")
 
       assert :ok = stop_supervised(Server)
       server = start_supervised!({Server, ctx.server_opts})

@@ -54,7 +54,8 @@ sees on notifications.
 
 After a reply or when the task is finished, leave the Harklight conversation
 open and leave the reply service running. The Server closes Chat automatically.
-Do not disconnect or stop the service as cleanup.
+Use `session end` only to report that the originating agent conversation is
+permanently gone. Do not disconnect or stop the service as cleanup.
 
 **Claude Code:** After a send, run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end your turn. When a reply arrives the command exits and Claude Code starts a new turn with its output, even if the session was idle. Handle the event, then rearm the command if you still expect a reply. The session must stay open.
 
