@@ -8,9 +8,10 @@
 
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
 API versions 2026-12-09 through 2026-12-12 remain supported. The package
-bundles Harklight Web 0.2.39. The Server refusal was verified with Harklight
-Agent 0.2.21, 0.2.35 and 0.2.36. App builds use the existing item and Chat
-API. The release-specific App binary compatibility remains unverified.
+bundles Harklight Web 0.2.39. Released Harklight Agent 0.2.21, 0.2.35 and
+0.2.36 displayed the session-end refusal in packaged Server tests. App builds
+use the existing item and Chat API. The release-specific App binary
+compatibility remains unverified.
 
 # Harklight Server v0.2.67
 
