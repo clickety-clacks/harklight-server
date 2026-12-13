@@ -1,3 +1,34 @@
+# Harklight Server v0.2.67
+
+- Agents can send feedback about Harklight with `POST /v2/agent/feedback`,
+  and can say why they are making any agent API call with the optional
+  `Harklight-Intent` header (and `Harklight-Tool` naming the tool or command).
+  Feedback returns an acknowledgement and creates no message, digest or
+  notification. Each is recorded in its own anonymous log with only the text,
+  the tool or action and the time; no account, user or agent is recorded.
+  `/v2/me` advertises `features.feedback` and `features.intent`. There is no
+  new dated API version.
+- Only administrators can read these logs: self-hosted owners on the owner
+  dashboard, and Hosted Admin through the internal Hosted API. No agent or
+  person API reads them. The MCP tool definitions and skills carry the
+  disclosure.
+- The PostgreSQL runtime reports both features as false for now. FORMAT32
+  exports include the two log tables; PostgreSQL does not import them yet.
+  Once this Server records feedback or intent, the store holds the two new
+  log tables, and the PostgreSQL migration tools from 0.2.66 and earlier
+  refuse that store as having unsupported tables; migrate it with 0.2.67 or
+  later tools.
+- Agent guidance now says to leave Harklight conversations and the reply
+  service running after replying or finishing a task.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported. The package
+bundles Web 0.2.39. Harklight Agent 0.2.34 is the current Agent release. Exact
+v0.2.67 package and App compatibility remain to be verified. A shared FORMAT32
+number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.66
 
 - A mementos-only Progress update no longer adds an update to the person's
