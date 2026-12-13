@@ -1,3 +1,29 @@
+# Harklight Server v0.2.64
+
+- Agents can attach mementos to a message: an optional `mementos` array of
+  strings, stored as sent, for tracing a message back to the agent's own
+  records. Revise and Progress updates replace the array when supplied, keep
+  it when omitted and clear it with `[]`. A memento-only update does not
+  change what the person sees, notify them or count as a new revision for
+  them.
+- Agents see mementos in their writes, feeds, message reads and account item
+  reads, including mementos set by another sender on the account. People's
+  inboxes, feeds, app and browser reads and push payloads never include them.
+- Account search accepts an exact, case-sensitive `memento` filter, combined
+  with the existing filters. `features.mementos` advertises support. The API
+  docs, MCP tool schemas and Harklight skills describe the field.
+- PostgreSQL keeps mementos with each message. PostgreSQL account search is not
+  yet available, so the filter is SQLite-only for now.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-12 remain supported; mementos add only
+optional members and need no new API version. The package bundles Web 0.2.39.
+Harklight Agent 0.2.33 is the current Agent release. Exact v0.2.64 package and
+App compatibility remain to be verified. A shared FORMAT32 number alone does
+not establish downgrade compatibility.
+
 # Harklight Server v0.2.63
 
 - Hosted can delete a person. `DELETE /persons/{person_id}` on the Hosted
