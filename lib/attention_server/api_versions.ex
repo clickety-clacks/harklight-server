@@ -40,7 +40,8 @@ defmodule AttentionServer.ApiVersions do
   @changes [
              AttentionServer.ApiVersions.UnknownContentPlaceholder,
              AttentionServer.ApiVersions.ChoiceGroups,
-             AttentionServer.ApiVersions.SeenAcknowledgedSplit
+             AttentionServer.ApiVersions.SeenAcknowledgedSplit,
+             AttentionServer.ApiVersions.UrlShow
            ] ++ Application.compile_env(:attention_server, :api_version_test_changes, [])
 
   @header "harklight-api-version"
@@ -177,15 +178,18 @@ defmodule AttentionServer.ApiVersions do
       else: payload
   end
 
-  @doc "Rewrite one ephemeral feed event (`focus`, `show`, `closing`) into this request's shape."
+  @doc "Rewrite one ephemeral feed event into this request's shape, or return nil to omit it."
   def reply_event(conn, event, data) do
-    %{"event" => event, "data" => data} =
+    translated =
       conn
       |> version()
       |> translations()
       |> Enum.reduce(%{"event" => event, "data" => data}, &Walker.event(&2, &1))
 
-    {event, data}
+    case translated do
+      nil -> nil
+      %{"event" => event, "data" => data} -> {event, data}
+    end
   end
 
   @doc """

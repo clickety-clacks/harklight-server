@@ -16,6 +16,7 @@ defmodule AttentionServer.ApiVersions.Walker do
   | `:me` | the top-level body with `server`, `principal` and `features` |
   | `:error` | the top-level body with `error` and `request_id` |
   | `:answer_result` | the top-level body with `rev` and `terminal` (the reply to a shared answer) |
+  | `:focus_result` | the top-level body with `rev` and `show` (the reply to a focus write) |
   | `:item` | `item_id` and `rank` (person Item) |
   | `:sent_message` | `item_id`, `revision` and `message` (Agent SentMessage) |
   | `:entry` | `entry_id` (person Entry and Agent entry) |
@@ -36,6 +37,11 @@ defmodule AttentionServer.ApiVersions.Walker do
   @doc "Apply `change`'s `older/2` to one ephemeral feed event."
   def event(%{"event" => _, "data" => data} = event, change),
     do: change.older(:event, %{event | "data" => node(data, change)})
+
+  def event(nil, _change), do: nil
+
+  defp top(%{"rev" => _, "show" => %{}} = map, change),
+    do: change.older(:focus_result, map)
 
   defp top(%{} = map, change) when not is_struct(map) do
     cond do

@@ -6124,7 +6124,7 @@ defmodule AttentionServer.Relay do
   # takes the device's held show; a lapse of its ttl, or signed_out, ends
   # focus as today's disconnect does.
   # Returns {held_show | nil, state}.
-  def client_api_focus(state, {:report, key, person, browser, reported, token}) do
+  def client_api_focus(state, {:report, key, person, browser, reported, token, accepts_url?}) do
     now = state.clock.()
     existing = Map.get(state.focus_clients, key)
     changed = is_nil(existing) or focus_fields(existing) != reported
@@ -6147,6 +6147,7 @@ defmodule AttentionServer.Relay do
 
     case Map.pop(next.held_shows, key) do
       {nil, _shows} -> {nil, next}
+      {%{"target" => "url"}, _shows} when not accepts_url? -> {nil, next}
       {held, shows} -> {held, %{next | held_shows: shows}}
     end
   end
@@ -6178,14 +6179,16 @@ defmodule AttentionServer.Relay do
   end
 
   defp validate_and_send_show(state, person, request) do
+    url? = request["target"] == "url"
+
     cond do
-      not Message.sender_id?(request["sender_id"]) ->
+      not url? and not Message.sender_id?(request["sender_id"]) ->
         {{:error, {:invalid_field, "sender_id"}}, state}
 
-      not Message.nonempty?(request["message_id"]) ->
+      not url? and not Message.nonempty?(request["message_id"]) ->
         {{:error, {:invalid_field, "message_id"}}, state}
 
-      request["target"] not in ["message", "chat"] ->
+      request["target"] not in ["message", "chat", "url"] ->
         {{:error, {:invalid_field, "target"}}, state}
 
       Map.has_key?(request, "target_client") and Map.has_key?(request, "target_device_name") ->
@@ -6199,7 +6202,7 @@ defmodule AttentionServer.Relay do
           not Message.nonempty?(request["target_device_name"]) ->
         {{:error, {:invalid_field, "target_device_name"}}, state}
 
-      not Map.has_key?(
+      not url? and not Map.has_key?(
         state.store.engine.messages,
         {person, request["sender_id"], request["message_id"]}
       ) ->
@@ -6213,7 +6216,17 @@ defmodule AttentionServer.Relay do
             {{:error, {:not_found, "target_client"}}, state}
 
           {key, client} ->
-            hold_show(state, key, client, request)
+            if url? and
+                 not AttentionServer.ApiVersions.Connections.recipient_support?(
+                   state.store.db,
+                   person,
+                   key,
+                   AttentionServer.ApiVersions.UrlShow
+                 ) do
+              {{:error, :url_show_unsupported}, state}
+            else
+              hold_show(state, key, client, request)
+            end
         end
     end
   end
@@ -6241,12 +6254,13 @@ defmodule AttentionServer.Relay do
     do: name |> String.replace("’", "'") |> String.downcase()
 
   defp hold_show(state, key, client, request) do
-    held = %{
-      "item_id" => request["item_id"],
-      "target" => request["target"],
-      "show_id" => Map.fetch!(request, :show_id),
-      "accepted_at" => state.clock.()
-    }
+    held =
+      request
+      |> Map.take(["item_id", "url", "target"])
+      |> Map.merge(%{
+        "show_id" => Map.fetch!(request, :show_id),
+        "accepted_at" => state.clock.()
+      })
 
     next = %{state | held_shows: Map.put(state.held_shows, key, held)}
 
