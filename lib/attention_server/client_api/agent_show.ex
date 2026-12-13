@@ -18,11 +18,13 @@ defmodule AttentionServer.ClientAPI.AgentShow do
   def routes, do: [{"POST", ["agent", "show"], :show}]
 
   def show(conn, ctx) do
+    url_enabled? = Application.get_env(:attention_server, :focus_url_show, false)
+
     with :ok <- Writes.device_only(ctx.principal),
          {:ok, key} <- Writes.required_key(conn),
          {:ok, body, conn} <- AgentWrites.json_body(conn, []),
-         :ok <- Writes.only_members(body, ~w(item_id target device_id device_name)),
-         :ok <- validate_show(body) do
+         :ok <- Writes.only_members(body, show_members(url_enabled?)),
+         :ok <- validate_show(body, url_enabled?) do
       digest = Idempotency.digest("POST", conn.path_info, body)
       show_id = "s" <> Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
       Writes.respond(conn, execute(ctx, key, digest, body, show_id))
@@ -166,14 +168,7 @@ defmodule AttentionServer.ClientAPI.AgentShow do
   end
 
   defp create_show(state, person, agent, body, {show_id, result_ref, caller}, receipt_key, digest) do
-    with {:ok, {^person, sender, message_id}} <-
-           Resources.person_item_key(state.store.engine, person, body["item_id"]),
-         frame = %{
-           "item_id" => body["item_id"],
-           "sender_id" => sender,
-           "message_id" => message_id,
-           "target" => body["target"]
-         },
+    with {:ok, frame} <- show_frame(state, person, body),
          frame = device_selector(frame, body),
          {{:ok, target_key, resolved}, next} <- Relay.apply_agent_show(state, agent, frame, show_id) do
       response = %{
@@ -199,11 +194,35 @@ defmodule AttentionServer.ClientAPI.AgentShow do
       {:error, token} ->
         {:reply, {:error, to_string(token), nil, false}, state}
 
+      {{:error, :url_show_unsupported}, _} ->
+        details = %{
+          "reason" => "url_show_unsupported",
+          "message" => "The selected device cannot show URLs. Update Harklight on that device."
+        }
+
+        {:reply, {:error, {"unsupported", details}, "target", false}, state}
+
       {{:error, {token, _field}}, _} ->
         {:reply, {:error, to_string(token), nil, false}, state}
 
       {{:error, token}, _} ->
         {:reply, {:error, to_string(token), nil, false}, state}
+    end
+  end
+
+  defp show_frame(_state, _person, %{"target" => "url", "url" => url}),
+    do: {:ok, %{"target" => "url", "url" => url}}
+
+  defp show_frame(state, person, %{"item_id" => item_id, "target" => target}) do
+    with {:ok, {^person, sender, message_id}} <-
+           Resources.person_item_key(state.store.engine, person, item_id) do
+      {:ok,
+       %{
+         "item_id" => item_id,
+         "sender_id" => sender,
+         "message_id" => message_id,
+         "target" => target
+       }}
     end
   end
 
@@ -214,14 +233,39 @@ defmodule AttentionServer.ClientAPI.AgentShow do
 
   defp device_selector(frame, _), do: frame
 
-  defp validate_show(body) do
+  defp show_members(true), do: ~w(item_id target url device_id device_name)
+  defp show_members(false), do: ~w(item_id target device_id device_name)
+
+  defp validate_show(body, url_enabled?) do
+    with :ok <- validate_target(body, url_enabled?), do: validate_selector(body)
+  end
+
+  defp validate_target(%{"target" => "url"} = body, true) do
     cond do
+      Map.has_key?(body, "item_id") -> {:error, "invalid_field", "item_id"}
+      not absolute_url?(body["url"]) -> {:error, "invalid_field", "url"}
+      true -> :ok
+    end
+  end
+
+  defp validate_target(body, _url_enabled?) do
+    cond do
+      Map.has_key?(body, "url") ->
+        {:error, "invalid_field", "url"}
+
       not valid_id?(body["item_id"]) ->
         {:error, "invalid_field", "item_id"}
 
       body["target"] not in ["message", "chat"] ->
         {:error, "invalid_field", "target"}
 
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_selector(body) do
+    cond do
       Map.has_key?(body, "device_id") and
           (not Focus.valid_device_id?(body["device_id"]) or Map.has_key?(body, "device_name")) ->
         {:error, "invalid_field", "device_id"}
@@ -234,6 +278,11 @@ defmodule AttentionServer.ClientAPI.AgentShow do
         :ok
     end
   end
+
+  defp absolute_url?(url) when is_binary(url),
+    do: Regex.match?(~r/\A[A-Za-z][A-Za-z0-9+.-]*:/, url)
+
+  defp absolute_url?(_url), do: false
 
   defp valid_id?(id), do: is_binary(id) and byte_size(id) in 1..128
 

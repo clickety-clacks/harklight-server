@@ -12,8 +12,8 @@ defmodule AttentionServer.ClientAPI.Focus do
     if the recipient holds an open feed, as an ephemeral `show` event. Both carry
     the same `show_id`, so the client applies it once.
 
-  Shows are `{show_id, device_id, item_id, target, held_ms}`, where `held_ms`
-  is the show's age when it is written.
+  Shows carry an item ID for message and chat targets or a URL for a URL
+  target. `held_ms` is the show's age when it is written.
 
   The feed (C5) calls `subscribe_shows/1` for a device or browser principal. An agent's
   show is offered to one subscribed feed as
@@ -105,18 +105,23 @@ defmodule AttentionServer.ClientAPI.Focus do
   end
 
   @doc "The wire form of an accepted show, even if its item has been removed."
-  def show(key, %{"accepted_at" => accepted_at, "item_id" => item_id} = held, now) do
+  def show(key, %{"target" => "url", "url" => url} = held, now),
+    do: Map.put(envelope(key, held, now), "url", url)
+
+  def show(key, %{"item_id" => item_id} = held, now) do
     Projection.run({:item, item_id}, fn ->
       Projection.probe({:show_projection, item_id})
-
-      %{
-        "show_id" => Map.fetch!(held, "show_id"),
-        "device_id" => device_id(key),
-        "item_id" => item_id,
-        "target" => held["target"],
-        "held_ms" => max(now - accepted_at, 0)
-      }
+      Map.put(envelope(key, held, now), "item_id", item_id)
     end)
+  end
+
+  defp envelope(key, held, now) do
+    %{
+      "show_id" => Map.fetch!(held, "show_id"),
+      "device_id" => device_id(key),
+      "target" => held["target"],
+      "held_ms" => max(now - Map.fetch!(held, "accepted_at"), 0)
+    }
   end
 
   @doc false
