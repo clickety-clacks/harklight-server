@@ -3,4 +3,4 @@
 # (e2e/guidance-check) counts a change to this date as a guidance change. Bump
 # it when you have checked the guidance.
 # Message mementos, metadata-only updates and agent revision guidance checked below.
-2026-12-12
+2026-12-13

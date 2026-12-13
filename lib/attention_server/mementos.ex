@@ -48,6 +48,15 @@ defmodule AttentionServer.Mementos do
       do: agent_revision(record), else: agent_for_person(record, person_revision)
   end
 
+  # Facts in the person log retain the visible revision, with an explicit
+  # agent reference so later projections never translate that number twice.
+  def person_event(record, event) do
+    agent = event["request_revision"]
+    person = person_revision(record, agent)
+    event = Map.put(event, "request_revision", person)
+    if agent != person, do: Map.put(event, "agent_request_revision", agent), else: event
+  end
+
   def person_revision(record, agent_revision) do
     case agent_snapshot(record, agent_revision) do
       %{"person_revision" => revision} -> revision

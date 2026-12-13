@@ -500,7 +500,8 @@ defmodule AttentionServer.Conversation do
           engine.messages[fact.key].origin == origin and
           payload["kind"] == "delivery_ack" and payload["stage"] == Atom.to_string(stage) and
           payload["event_id"] == entry["event_id"] and
-          payload["request_revision"] == entry["request_revision"] and
+          payload["request_revision"] == AttentionServer.Mementos.person_revision(engine.messages[fact.key], entry["request_revision"]) and
+          Map.get(payload, "agent_request_revision", payload["request_revision"]) == entry["request_revision"] and
           payload["session_handle"] == entry["session_handle"] and
           (stage == :ack1 or seq > stages.ack1)
       end)

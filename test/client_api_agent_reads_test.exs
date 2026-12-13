@@ -1483,6 +1483,51 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert historical["revision"]["message"]["mementos"] == ["after"]
     end
 
+    test "acks and file-use keep both revision references after a later visible edit", ctx do
+      path = "/v2/agent/messages"
+      content = %{"title" => "First", "created_at" => 1, "mementos" => ["before"]}
+      sent = request(ctx, "a1", "POST", path, %{"sender" => "app:test", "session" => @first_session, "message" => content}, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      content = Map.put(content, "mementos", ["after"])
+      updated = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => content}, 2, [{"if-match", ~s("1")}])
+      assert updated.status == 200, updated.body
+      staged = upload(ctx, "a2", 3, "Person attachment")
+      assert staged.status == 201, staged.body
+      handle = decode_response(staged)["file_id"]
+      reply = request(ctx, "a2", "POST", "/v2/items/" <> id <> "/replies",
+        %{"text" => "A file", "file_ids" => [handle]}, 4)
+      assert reply.status == 200, reply.body
+      turn = decode_response(reply)["entry"]
+      entry_id = turn["entry_id"]
+      agent_turn = path <> "/" <> id <> "/entries/" <> entry_id
+      receipt = request(ctx, "a1", "POST", agent_turn <> "/receipt", %{"outcome" => "handed"}, 5)
+      assert receipt.status == 200, receipt.body
+      report = request(ctx, "a1", "POST", agent_turn <> "/file-use",
+        %{"file_id" => hd(turn["files"])["file_id"], "use" => "used"}, 6)
+      assert report.status == 200, report.body
+
+      visible = request(ctx, "a1", "PUT", path <> "/" <> id,
+        %{"message" => Map.put(content, "title", "Second")}, 7, [{"if-match", ~s("2")}])
+      assert visible.status == 200, visible.body
+      engine = :sys.get_state(ctx.relay).store.engine
+      assert {:ok, person_facts, _} = AttentionServer.Engine.conversation_events(engine, ctx.keys["a2"], 0)
+      assert {:ok, agent_facts, _} = AttentionServer.Engine.conversation_events(engine, ctx.keys["a1"], 0)
+      for {facts, revision} <- [{person_facts, 1}, {agent_facts, 2}] do
+        relevant = Enum.filter(facts, &(&1["kind"] in ["delivery_ack", "file_use"]))
+        assert Enum.any?(relevant, &(&1["kind"] == "delivery_ack"))
+        assert Enum.any?(relevant, &(&1["kind"] == "file_use"))
+        assert Enum.all?(relevant, &(&1["request_revision"] == revision))
+        assert Enum.all?(relevant, &(not Map.has_key?(&1, "agent_request_revision")))
+      end
+      assert Enum.all?(engine.origin_feeds[{"A", ctx.keys["a1"]}].delivery_acks,
+        fn {seq, _} -> AttentionServer.Conversation.valid_delivery_ack?(engine, {"A", ctx.keys["a1"]}, seq) end)
+      agent_entries = decode_response(get(ctx, "a1", path <> "/" <> id <> "/entries"))["entries"]
+      assert Enum.find(agent_entries, &(&1["entry_id"] == entry_id))["request_revision"] == 2
+      person_entries = decode_response(get(ctx, "a2", "/v2/items/" <> id <> "/entries"))["entries"]
+      assert Enum.find(person_entries, &(&1["entry_id"] == entry_id))["request_revision"] == 1
+    end
+
     @tag progress_seen: true
     test "a deadline accompanying mementos follows the normal Progress update path", ctx do
       path = "/v2/agent/messages"

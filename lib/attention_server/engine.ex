@@ -2757,6 +2757,7 @@ defmodule AttentionServer.Engine do
 
     entry
     |> Map.take(~w(event_id op_id terminal_seq session_handle request_revision))
+    |> then(&AttentionServer.Mementos.person_event(record, &1))
     |> Map.merge(%{
       "kind" => "delivery_ack",
       "stage" => stage,
@@ -2786,6 +2787,7 @@ defmodule AttentionServer.Engine do
           "op_id" => op_id
         }
 
+        payload = AttentionServer.Mementos.person_event(next.messages[message_key], payload)
         {next, _seq} = append_conversation_fact(next, person, message_key, payload)
         {:ok, next, reply}
       end
