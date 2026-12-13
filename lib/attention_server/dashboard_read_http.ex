@@ -143,6 +143,9 @@ defmodule AttentionServer.DashboardReadHTTP do
       conn.scheme != :https ->
         send_resp(conn, 403, "HTTPS required")
 
+      conn.method == "GET" and conn.request_path == "/" and local_code_available?(opts) ->
+        conn |> put_resp_header("location", "/inbox") |> send_resp(303, "")
+
       conn.method == "GET" and conn.request_path == "/sign-in" ->
         sign_in_get(conn, opts)
 
