@@ -2997,6 +2997,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp assert_device_me_parity(expected, observed) do
       assert observed["features"]["bulk_seen"] == true
       assert observed["features"]["progress_dismissal"] == true
+      assert observed["features"]["feedback"] == false
+      assert observed["features"]["intent"] == false
+      expected = expected |> put_in(["features", "feedback"], false) |> put_in(["features", "intent"], false)
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
 

@@ -278,6 +278,8 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
         assert decode(me)["features"] == %{
                  "bulk_seen" => true,
              "mementos" => true,
+      "feedback" => true,
+      "intent" => true,
                  "progress_dismissal" => true,
                  "progress_blocked" => true,
                  "progress_plan" => true,
