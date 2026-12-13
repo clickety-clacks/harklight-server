@@ -391,8 +391,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   @doc false
-  def handle_call({:session_exit, %{person: person, key: agent} = principal, session, run_id, key, digest},
-         _from, state) do
+  def handle_call(
+        {:session_exit, %{person: person, key: agent} = principal, session, run_id, key, digest},
+        _from,
+        %{store: %{mode: :keyed}} = state
+      ) do
     scope = {person, agent}
     receipt_scope = receipt_scope(scope)
 
@@ -417,6 +420,9 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         {:reply, refusal(error), state}
     end
   end
+
+  def handle_call({:session_exit, _, _, _, _, _}, _from, state),
+    do: {:reply, refusal({:error, :not_found}), state}
 
   def handle_call(:progress_seen?, _from, state),
     do: {:reply, Map.get(state, :progress_seen, false) == true, state}

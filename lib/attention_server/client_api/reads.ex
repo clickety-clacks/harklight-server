@@ -823,6 +823,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> me_base(engine.relay_instance_id, Engine.delivery_stopped?(engine, person), flags, state.upload_cap)
         |> me_bulk_acknowledge(principal)
         |> me_progress_dismissal(principal, state.store)
+        |> me_agent_exit_retraction(principal, state.store)
         |> me_seen(principal, state)
         |> me_progress_seen(state)
         |> update_in(["features"], &migration_feature(&1, state, key))
@@ -987,6 +988,11 @@ defmodule AttentionServer.ClientAPI.Reads do
        do: put_in(response, ["features", "progress_dismissal"], true)
 
   defp me_progress_dismissal(response, _principal, _store), do: response
+
+  defp me_agent_exit_retraction(response, %{kind: :device}, %{mode: :keyed, change_log: true}),
+    do: put_in(response, ["features", "agent_exit_retraction"], true)
+
+  defp me_agent_exit_retraction(response, _principal, _store), do: response
 
   # Seen: its writes, `Item.seen`, `Counts.unseen` and the unseen push badge
   # (docs/progress-seen.md). The PostgreSQL path does not advertise it.

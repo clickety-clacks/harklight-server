@@ -82,6 +82,9 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     body = %{"run_id" => "original-run"}
     terminal = %{"state" => "retracted", "retraction_cause" => "asking_agent_exited"}
 
+    assert %{"features" => %{"agent_exit_retraction" => true}} =
+             contract(ctx, "Me", get(ctx, "a1", "/v2/me"))
+
     first = routed_send(ctx, "a1", 1, @first_session, plain)
     second = routed_send(ctx, "a1", 2, @first_session, plain)
     answered = routed_send(ctx, "a1", 3, @first_session, plain)

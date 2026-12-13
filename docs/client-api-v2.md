@@ -2045,7 +2045,10 @@ send replay. It leaves the acceptance of the write and the Agent reply
   position. `retracted_by` identifies an actor within the account only. It
   cannot be looked up through another route or used to identify that actor
   in another account.
-- **Agent exit.** Sends may bind a `session` UUIDv4 to an `origin_route`.
+- **Agent exit.** When the device-authenticated `GET /v2/me` returns
+  `features.agent_exit_retraction: true`, sends may bind a `session` UUIDv4
+  to an `origin_route`. Without an explicit `true`, the Agent uses its ordinary
+  send body and skips exit reports.
   A plain route carries the opaque `run_id` of the owning local process
   incarnation. Tightbeam-managed sends use `{"kind":"tightbeam"}`.
   After a confirmed exit, the local reply service posts the run ID to
