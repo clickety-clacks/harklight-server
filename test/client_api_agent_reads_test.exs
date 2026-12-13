@@ -279,6 +279,48 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
              end)
     end
 
+    test "pending messages and replies survive an idle session past replay retention", ctx do
+      replied = forward(ctx, "a1", 1, @first_session)
+      waiting = forward(ctx, "a1", 2, @first_session)
+      entry = person_reply(ctx, replied, 3)
+      answer = %{"request_revision" => 1, "comment" => "Saved while away"}
+      assert request(ctx, "a2", "POST", "/v2/items/#{replied}/answer", answer, 4).status == 200
+
+      # Age the change journal without fetching or acknowledging pending replies.
+      cutoff = System.system_time(:millisecond) + 45 * 24 * 60 * 60 * 1000
+      :sys.replace_state(ctx.relay, &%{&1 | clock: fn -> cutoff end})
+      send(ctx.relay, :change_log_prune)
+      :sys.get_state(ctx.relay)
+
+      cursor = "/v2/agent/changes?session=#{@first_session}&after=0"
+      assert_error(get(ctx, "a1", cursor, [{"harklight-ack2", "observe"}]), 410, "cursor_expired")
+
+      assert :ok = stop_supervised(Server)
+      server = start_supervised!({Server, ctx.server_opts})
+      ctx = %{ctx | server: server, relay: Server.relay(server), port: Server.port(server)}
+
+      assert %{"item" => %{"terminal" => nil}} =
+               decode_response(get(ctx, "a2", "/v2/items/#{waiting}"))
+
+      assert request(ctx, "a2", "POST", "/v2/items/#{waiting}/answer", answer, 5).status == 200
+
+      path = @baseline <> "?session=#{@first_session}&limit=50"
+      headers = [{"harklight-ack2", "true"}]
+      assert %{"next_page" => page} = decode_response(get(ctx, "a1", path, headers))
+      {_, %{"changes" => changes}} = next_delivery_page(ctx, path, page, headers)
+
+      assert Enum.any?(changes, fn change ->
+               match?(%{"kind" => "entry", "data" => %{"entry_id" => ^entry, "text" => "Person turn"}}, change)
+             end)
+
+      assert Enum.any?(changes, fn change ->
+               match?(%{
+                 "kind" => "message",
+                 "data" => %{"item_id" => ^replied, "terminal" => %{"state" => "answered", "answer" => "Saved while away"}}
+               }, change)
+             end)
+    end
+
     test "pages pending terminal Chat and answers, and retries the served page", ctx do
       item = forward(ctx, "a1", 1, @first_session)
       entry = person_reply(ctx, item, 2)
