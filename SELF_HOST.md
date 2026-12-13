@@ -506,9 +506,7 @@ The service queues replies and Chat in the originating Codex thread, even
 when Codex is closed. After handling a reply or finishing the task, leave the
 Harklight conversation open and keep the reply service running. The Server
 closes Chat automatically, normally 10 minutes after the request is answered.
-Do not disconnect the account or stop the service as cleanup. Use
-`harklight-agent --account codex session end --session <session>` only to
-report that the originating agent conversation is permanently gone.
+Do not disconnect the account or stop the service as cleanup.
 
 Run `harklight-agent --account codex service status` to check the service and
 Server support. If the Agent does not recognize `service`, install an Agent
