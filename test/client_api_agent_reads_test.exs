@@ -296,13 +296,15 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert_error(get(ctx, "a1", cursor, [{"harklight-ack2", "observe"}]), 410, "cursor_expired")
 
       assert :ok = stop_supervised(Server)
-      server = start_supervised!({Server, ctx.server_opts})
+      server = start_supervised!({Server, Keyword.put(ctx.server_opts, :clock, fn -> cutoff end)})
       ctx = %{ctx | server: server, relay: Server.relay(server), port: Server.port(server)}
 
       assert %{"item" => %{"terminal" => nil}} =
                decode_response(get(ctx, "a2", "/v2/items/#{waiting}"))
 
-      assert request(ctx, "a2", "POST", "/v2/items/#{waiting}/answer", answer, 5).status == 200
+      late_answer = %{"request_revision" => 1, "comment" => "Answered after restart"}
+      assert request(ctx, "a2", "POST", "/v2/items/#{waiting}/answer", late_answer, 5).status ==
+               200
 
       path = @baseline <> "?session=#{@first_session}&limit=50"
       headers = [{"harklight-ack2", "true"}]
@@ -317,6 +319,16 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                match?(%{
                  "kind" => "message",
                  "data" => %{"item_id" => ^replied, "terminal" => %{"state" => "answered", "answer" => "Saved while away"}}
+               }, change)
+             end)
+
+      assert Enum.any?(changes, fn change ->
+               match?(%{
+                 "kind" => "message",
+                 "data" => %{
+                   "item_id" => ^waiting,
+                   "terminal" => %{"state" => "answered", "answer" => "Answered after restart"}
+                 }
                }, change)
              end)
     end

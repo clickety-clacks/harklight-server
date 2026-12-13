@@ -1038,8 +1038,8 @@ explicitly addressed browser session on that account.
   Its `reported_at` rule is today's: the first report, or a change to an
   in-front screen. An unchanged refresh maintains liveness without changing
   rank or default-target order. A lapsed `ttl_s` ends focus, listing and
-  targetability immediately, like today's
-  session end. A fresh accepted report restores listing and targetability.
+  targetability immediately. A fresh accepted report restores listing and
+  targetability.
   An accepted report makes the device available to receive a show.
   A `signed_out` report ends that availability.
 - **Held shows** are memory-only. They are **never change-log rows**, and
