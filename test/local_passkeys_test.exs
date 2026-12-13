@@ -90,6 +90,35 @@ defmodule AttentionServer.LocalPasskeysTest do
     refute Map.has_key?(approved.resp_cookies, "__Host-harklight")
   end
 
+  test "a first web code sign-in claims the owner even after sign-out and restart",
+       %{tmp_dir: directory} do
+    path = Path.join(directory, "relay.sqlite3")
+    {:ok, store} = Store.open_relay(path)
+    store = Store.track_relay_writes(store)
+    {:ok, engine} = Engine.operator_bootstrap(store.engine, @person, @owner)
+    {:ok, store} = Store.commit(store, engine, %{person: @person, actor: @owner, action: "fixture"})
+    :ok = Store.close(store)
+    {:ok, relay} = Relay.start_link(store_path: path, sign_in_s1: true, dashboard_origin: @origin)
+    {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+    backend = %DashboardBackend{relay: relay, sessions: sessions, configured_owner_person: @person}
+    dashboard = DashboardReadHTTP.init(backend: {DashboardBackend, backend}, skill_path: __ENV__.file, expected_origin: @origin)
+    assert %{status: 200} = post(dashboard, "/sign-in/create/options", %{})
+    assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(relay, @person, @owner)
+    signed_in = post(dashboard, "/sign-in/code", %{"code" => code})
+    assert signed_in.status == 200
+    cookie = signed_in.resp_cookies["__Host-harklight"].value
+    assert :ok = DashboardBrowserSession.end_session(sessions, cookie)
+    assert %{status: 401} = post(dashboard, "/sign-in/create/options", %{})
+    assert %{status: 401} = post(dashboard, "/sign-in/create/finish", %{})
+    :ok = GenServer.stop(sessions)
+    :ok = GenServer.stop(relay)
+    {:ok, relay} = Relay.start_link(store_path: path, dashboard_origin: @origin)
+    backend = %{backend | relay: relay}
+    dashboard = DashboardReadHTTP.init(backend: {DashboardBackend, backend}, skill_path: __ENV__.file, expected_origin: @origin)
+    assert %{status: 401} = post(dashboard, "/sign-in/create/options", %{})
+    :ok = GenServer.stop(relay)
+  end
+
   defp assertion(request, auth, private, challenge, origin) do
     client = client_data("webauthn.get", challenge, origin)
     signature = :crypto.sign(:ecdsa, :sha256, auth <> :crypto.hash(:sha256, client), [private, :secp256r1])

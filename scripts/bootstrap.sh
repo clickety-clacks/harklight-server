@@ -8,7 +8,8 @@ state_dir=$1
 hostname=$2
 web_address=${3:-}
 if [[ -z "$web_address" && -t 0 ]]; then
-  read -r -p "Web address (for example https://$hostname:18447): " web_address
+  read -r -p "Web address [https://$hostname:18447]: " web_address
+  web_address=${web_address:-https://$hostname:18447}
 fi
 # Two-argument scripted callers retain their existing configuration.
 web_port=443
