@@ -13,9 +13,17 @@ defmodule AttentionServer.ClientAPI.AgentFeedback do
 
   def note_intent(conn, relay) do
     case get_req_header(conn, "harklight-intent") do
-      [text] -> Relay.agent_log_append(relay, :intent, tool(conn), URI.decode(text))
-      [] -> :ok
+      [encoded] ->
+        case :unicode.characters_to_binary(URI.decode(encoded), :utf8, :utf8) do
+          text when is_binary(text) -> Relay.agent_log_append(relay, :intent, tool(conn), text)
+          _ -> :ok
+        end
+
+      _ ->
+        :ok
     end
+  rescue
+    ArgumentError -> :ok
   end
 
   def send_feedback(conn, ctx) do

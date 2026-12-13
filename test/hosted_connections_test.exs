@@ -223,6 +223,16 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert {200, %{"entries" => entries}} = hosted(c, "GET", "/admin/agent-logs/intent")
     assert Enum.any?(entries, &(&1["text"] == "" and &1["tool"] == "GET /v2/me"))
 
+    # Optional intent metadata must not break the underlying request.
+    for headers <- [
+      [{"harklight-intent", "%FF"}],
+      [{"harklight-intent", "one"}, {"harklight-intent", "two"}]
+    ] do
+      assert {200, _} = agent_request(c, "GET", "/v2/me", nil, headers)
+    end
+    assert {200, %{"entries" => ^entries}} = hosted(c, "GET", "/admin/agent-logs/intent")
+    assert {200, _} = agent_request(c, "GET", "/v2/me", nil, [{"harklight-intent", "%"}])
+
     cookie = browser_cookie(c, c.person)
     for kind <- ["feedback", "intent"] do
       assert {404, _} = agent_request(c, "GET", "/v2/agent/#{kind}", nil, [])
