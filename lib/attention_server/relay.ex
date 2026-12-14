@@ -776,7 +776,11 @@ defmodule AttentionServer.Relay do
     if next === engine do
       {:ok, store}
     else
-      audit = %{person: "system", actor: "local_operator", action: "restore_ended_origin_sessions"}
+      audit = %{
+        person: "system",
+        actor: "local_operator",
+        action: "restore_ended_origin_sessions"
+      }
 
       case Store.commit(store, next, audit) do
         {:ok, restored} -> {:ok, restored}
@@ -5583,6 +5587,29 @@ defmodule AttentionServer.Relay do
   defp commit_hosted_organization(state, {:error, reason}, _action),
     do: {:reply, {:error, reason}, state}
 
+  defp local_passkey_operation(state, operation, {person, request})
+       when operation in [:unclaimed, :claim_options, :claim_finish] do
+    with {:ok, principal} <-
+           LocalPasskeys.unclaimed_owner(state.store.db, state.store.engine, person) do
+      case operation do
+        :unclaimed ->
+          {:ok, true}
+
+        :claim_options ->
+          LocalPasskeys.registration_options(
+            state.store.db,
+            state.dashboard_origin,
+            nil,
+            person,
+            state.clock.()
+          )
+
+        :claim_finish ->
+          LocalPasskeys.claim(state.store.db, principal, request, state.clock.())
+      end
+    end
+  end
+
   defp local_passkey_operation(state, :assertion_options, request) do
     transaction = Map.get(request, "transaction")
 
@@ -6211,10 +6238,11 @@ defmodule AttentionServer.Relay do
           not Message.nonempty?(request["target_device_name"]) ->
         {{:error, {:invalid_field, "target_device_name"}}, state}
 
-      not url? and not Map.has_key?(
-        state.store.engine.messages,
-        {person, request["sender_id"], request["message_id"]}
-      ) ->
+      not url? and
+          not Map.has_key?(
+            state.store.engine.messages,
+            {person, request["sender_id"], request["message_id"]}
+          ) ->
         {{:error, {:not_found, "message_id"}}, state}
 
       true ->

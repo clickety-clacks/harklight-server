@@ -44,6 +44,13 @@ defmodule AttentionServer.DashboardBackend do
   def redeem_owner_code(%__MODULE__{relay: relay}, {code, transaction}),
     do: Relay.redeem_owner_code(relay, code, transaction)
 
+  def local_passkey(
+        %__MODULE__{relay: relay, configured_owner_person: person},
+        {operation, payload}
+      )
+      when operation in [:unclaimed, :claim_options, :claim_finish],
+      do: Relay.local_passkey(relay, operation, {person, payload})
+
   def local_passkey(%__MODULE__{relay: relay}, {operation, payload}),
     do: Relay.local_passkey(relay, operation, payload)
 

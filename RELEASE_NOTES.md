@@ -1,3 +1,11 @@
+# Unreleased
+
+- A fresh self-hosted owner can create an account with a passkey on the web and
+  arrive signed in. Once claimed, the owner uses the normal sign-in page.
+  Command-issued one-time codes remain available for recovery.
+- Bootstrap accepts an HTTPS web address (or asks interactively) and writes the
+  settings needed to serve sign-in at first start.
+
 # Harklight Server v0.2.73
 
 - Agents can show a web page through Focus. A show with a URL (API version

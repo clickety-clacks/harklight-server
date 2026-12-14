@@ -3,4 +3,5 @@
 # (e2e/guidance-check) counts a change to this date as a guidance change. Bump
 # it when you have checked the guidance.
 # Documented opening URLs with Focus in the agent skill and MCP show tool.
+# Added self-hosted owner account creation and recovery sign-in to the Agent guide.
 2026-12-14

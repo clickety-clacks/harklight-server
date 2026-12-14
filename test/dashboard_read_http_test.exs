@@ -18,6 +18,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     def resolve_session(:agent_only, session), do: resolve_session(session)
     def local_methods(:agent_only, nil), do: {:ok, ["email_code"]}
     def local_methods(:standalone_s1, nil), do: {:ok, ["owner_code", "passkey"]}
+    def local_passkey(:standalone_s1, {:unclaimed, nil}), do: {:error, :invalid_passkey}
 
     def resolve_invitation("a" <> _ = token) when byte_size(token) == 64,
       do: {:error, :reissue_required}

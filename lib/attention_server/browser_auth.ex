@@ -40,7 +40,8 @@ defmodule AttentionServer.BrowserAuth do
   def hash(value) when is_binary(value), do: :crypto.hash(:sha256, value)
 
   def issue_hosted(db, transaction, person, key, revision, method, now)
-      when is_binary(transaction) and byte_size(transaction) in 1..256 and method in @hosted_methods do
+      when is_binary(transaction) and byte_size(transaction) in 1..256 and
+             method in @hosted_methods do
     grant = new_secret()
     grant_hash = {:blob, hash(grant)}
 
@@ -55,7 +56,16 @@ defmodule AttentionServer.BrowserAuth do
                SELECT 1 FROM harklight_browser_grants WHERE transaction_id = ? AND expires_ms = 0
              )
              """,
-             [grant_hash, transaction, person, key, revision, method, now + @grant_lifetime_ms, transaction]
+             [
+               grant_hash,
+               transaction,
+               person,
+               key,
+               revision,
+               method,
+               now + @grant_lifetime_ms,
+               transaction
+             ]
            ),
          {:ok, 1} <- Sqlite3.changes(db) do
       {:ok, grant}
@@ -119,15 +129,24 @@ defmodule AttentionServer.BrowserAuth do
 
   # The caller may compose session issuance with relay changes in the same transaction.
   def add_session(db, hash, person, key, revision, issuer) do
-    RecordTable.run(
-      db,
-      """
-      INSERT INTO harklight_browser_sessions
-        (session_hash, person_id, owner_key, owner_revision, issuer)
-      VALUES (?, ?, ?, ?, ?)
-      """,
-      [{:blob, hash}, person, key, revision, issuer]
-    )
+    with :ok <-
+           RecordTable.run(
+             db,
+             """
+             INSERT INTO harklight_browser_sessions
+               (session_hash, person_id, owner_key, owner_revision, issuer)
+             VALUES (?, ?, ?, ?, ?)
+             """,
+             [{:blob, hash}, person, key, revision, issuer]
+           ),
+         :ok <-
+           RecordTable.run(
+             db,
+             "INSERT INTO relay_audit (person_id, actor_id, action, at_ms) VALUES (?, ?, ?, ?)",
+             [person, key, "browser_sign_in", System.system_time(:millisecond)]
+           ) do
+      :ok
+    end
   end
 
   def session(db, hash) do
