@@ -2628,7 +2628,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
     defp source_entry_views(fixture, opts, history) do
       path = "/v2/items/#{history["item_id"]}/entries"
-      source = Enum.find(history["observations"], &(&1["role"] == "phone" and &1["path"] == path))
+      source = Enum.find(history["observations"], &(&1["role"] == "tablet" and &1["path"] == path))
       entries = source["body"]["entries"]
       entry_id = history["file_report_entry_id"]
       assert %{"files" => [%{"file_id" => file}, %{}], "delivery" => %{"file_uses" => reports}} =
@@ -2644,8 +2644,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       missing = "/v2/items/i999999/entries?limit=0"
 
       requests = [
-        {:phone, path, nil, 200},
-        {:phone, path, "shared_messages", 200},
+        {:tablet, path, nil, 200},
+        {:tablet, path, "shared_messages", 200},
         {:tablet, "#{path}?limit=1", "shared_messages,groups", 200},
         {:tablet, "#{path}?before=#{last}&limit=1", nil, 200},
         {:phone, "#{path}?before=#{first}", nil, 200},
@@ -2707,7 +2707,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp verify_manifest_catchup(fixture, opts, history) do
       expected = history["catchup"]
       conn =
-        device_conn(fixture, :phone, "/v2/changes?after=0&limit=1000")
+        device_conn(fixture, :tablet, "/v2/changes?after=0&limit=1000")
         |> Plug.Conn.put_req_header("last-event-id", to_string(history["saved_cursor"]))
         |> Router.call(opts)
 
@@ -3122,7 +3122,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       item = history["item_id"]
       path = "/v2/items/#{item}/entries"
-      source = Enum.find(history["observations"], &(&1["role"] == "phone" and &1["path"] == path))
+      source = Enum.find(history["observations"], &(&1["role"] == "tablet" and &1["path"] == path))
       assert %{"entries" => expected, "older" => false} = source["body"]
       head = history["baseline_final"]["rev"]
       assert Enum.any?(expected, &match?(%{"delivery" => %{"outcome" => "handed"}}, &1))
@@ -3153,8 +3153,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       conn = Router.call(device_conn(fixture, :phone, "#{path}?before=#{hidden}"), opts)
       assert %{status: 400, body: %{"error" => "invalid_field", "field" => "before"}} = read_view(conn)
 
-      %{etag: [etag]} = Map.fetch!(device_views, {:phone, path, nil})
-      conn = device_conn(fixture, :phone, path) |> Plug.Conn.put_req_header("if-none-match", etag)
+      %{etag: [etag]} = Map.fetch!(device_views, {:tablet, path, nil})
+      conn = device_conn(fixture, :tablet, path) |> Plug.Conn.put_req_header("if-none-match", etag)
       assert %{status: 304, resp_body: ""} = Router.call(conn, opts)
 
       address = Attributes.key({person, item})
