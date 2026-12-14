@@ -5,11 +5,11 @@ An authorized agent or script can send a request and read the person's reply.
 This repository contains the self-hosted Elixir server, packaged sender tools
 and optional APNs transport for the Harklight iOS/iPadOS app.
 
-For Tightbeam organizations using the engineering-kungfu bundle, the
-[Harklight for Tightbeam pack](https://github.com/clickety-clacks/harklight-tightbeam-pack)
-adds the Harklight Agent skill, elects it for the roles used by the reference
-installation, and includes a marked guidance section for reaching the operator
-through Harklight.
+Tightbeam includes native Harklight support. Follow
+[Tightbeam's Harklight connection guide](https://github.com/clickety-clacks/tightbeam/blob/main/docs/AGENTS-AND-SETTINGS.md#connecting-harklight)
+to connect a gateway to Harklight Hosted or a self-hosted server. The
+[people relay](https://github.com/clickety-clacks/tightbeam/blob/main/docs/feature-flags.md)
+is optional and off by default.
 
 ## Install the server
 
