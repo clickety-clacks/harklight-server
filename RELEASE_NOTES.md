@@ -1,3 +1,21 @@
+# Harklight Server v0.2.73
+
+- Agents can show a web page through Focus. A show with a URL (API version
+  2026-12-13) opens on the person's iPhone or iPad in an in-app browser sheet,
+  or in a new browser tab from the web app, which offers a link if the
+  browser blocks the tab. The MCP show tool and the agent skills now describe
+  it. Apps and browser tabs too old to open a URL get a "needs update"
+  refusal. The temporary setting that kept this off is removed.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-13 are accepted. The package bundles
+Harklight Web 0.2.42. Harklight Agent 0.2.40 is the current Agent release;
+the next Agent release adds `show --url`. Exact v0.2.73 package and App
+compatibility remain to be verified. A shared FORMAT32 number alone does not
+establish downgrade compatibility.
+
 # Harklight Server v0.2.72
 
 - Hosted can read how many of a given set of accounts have sent a first
