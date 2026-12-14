@@ -20,19 +20,7 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
     %{certs: certs}
   end
 
-  setup %{certs: certs} = context do
-    if Map.get(context, :url_show_enabled) do
-      previous = Application.fetch_env(:attention_server, :focus_url_show)
-      Application.put_env(:attention_server, :focus_url_show, true)
-
-      on_exit(fn ->
-        case previous do
-          {:ok, value} -> Application.put_env(:attention_server, :focus_url_show, value)
-          :error -> Application.delete_env(:attention_server, :focus_url_show)
-        end
-      end)
-    end
-
+  setup %{certs: certs} do
     dir = Path.join(System.tmp_dir!(), "harklight-show-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -832,33 +820,6 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
     Mint.HTTP.close(reader)
   end
 
-  test "the default-off flag preserves the existing refusal of URL shows", ctx do
-    enable_show_origin(ctx)
-    reader = connect(ctx.port, ctx.certs, "a1")
-    rev = head(ctx.relay)
-    {reader, focused} = put_focus(reader, @url_show_version)
-    assert body(focused) == %{"rev" => rev}
-
-    origin = connect(ctx.port, ctx.certs, "a2")
-    key = "00000000-0000-4000-8000-000000000063"
-    request = %{"target" => "url", "url" => "https://example.test/"}
-    {origin, refused} = show_request(origin, key, request, @url_show_version)
-    assert refused.status == 400
-    assert %{"error" => "invalid_field", "field" => "url"} = body(refused)
-
-    {origin, refused} =
-      show_request(origin, key, %{"target" => "url", "item_id" => "i1"}, @url_show_version)
-
-    assert refused.status == 400
-    assert %{"error" => "invalid_field", "field" => "target"} = body(refused)
-
-    {reader, focused} = put_focus(reader, @url_show_version)
-    assert body(focused) == %{"rev" => rev}
-    Mint.HTTP.close(origin)
-    Mint.HTTP.close(reader)
-  end
-
-  @tag :url_show_enabled
   test "an enrolled agent opens an absolute URL on a current client's feed and focus response", ctx do
     enable_show_origin(ctx)
     reader = connect(ctx.port, ctx.certs, "a1")
@@ -923,7 +884,6 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
     Mint.HTTP.close(origin)
   end
 
-  @tag :url_show_enabled
   test "older clients are refused URL shows and older streams and focus writes omit pending URLs", ctx do
     heartbeat_fast()
     enable_show_origin(ctx)

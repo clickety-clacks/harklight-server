@@ -6,6 +6,22 @@
 - Bootstrap accepts an HTTPS web address (or asks interactively) and writes the
   settings needed to serve sign-in at first start.
 
+# Harklight Server v0.2.72
+
+- Hosted can read how many of a given set of accounts have sent a first
+  message from an agent, and on which day each did, for its Admin funnel
+  page. The read is on the Hosted loopback interface
+  (docs/hosted-first-messages.md) and returns counts only: no per-account
+  records and no message content. Automatic service notices don't count.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+API versions 2026-12-09 through 2026-12-13 are accepted. The package bundles
+Harklight Web 0.2.42. Harklight Agent 0.2.40 is the current Agent release.
+Exact v0.2.72 package and App compatibility remain to be verified. A shared
+FORMAT32 number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.71
 
 - Groundwork for showing a web page through Focus: API version 2026-12-13

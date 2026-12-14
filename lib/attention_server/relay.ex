@@ -363,6 +363,12 @@ defmodule AttentionServer.Relay do
   def delete_hosted_group(server, ref),
     do: GenServer.call(server, {:delete_hosted_group, ref}, :infinity)
 
+  def hosted_first_messages(:postgres, people),
+    do: AttentionServer.HostedFirstMessages.postgres(people)
+
+  def hosted_first_messages(server, people),
+    do: GenServer.call(server, {:hosted_first_messages, people}, :infinity)
+
   # PostgreSQL does not yet project this history for browser reads.
   def hosted_agent_connected(:postgres, _person), do: {:error, :storage_unavailable}
 
@@ -1736,6 +1742,9 @@ defmodule AttentionServer.Relay do
 
   defp dispatch_call({:connector_principal, _}, _from, state),
     do: {:reply, {:error, :unauthorized}, state}
+
+  defp dispatch_call({:hosted_first_messages, people}, _from, state),
+    do: {:reply, {:ok, AttentionServer.HostedFirstMessages.read(state.store.engine, people)}, state}
 
   defp dispatch_call({:hosted_agent_connected, person}, _from, state),
     do: {:reply, Engine.hosted_agent_connected(state.store.engine, person), state}
