@@ -59,6 +59,9 @@ defmodule AttentionServer.HostedRequests do
           _ -> send_resp(conn, 503, "")
         end
 
+      {"POST", "/admin/first-messages", _} ->
+        first_messages_request(conn, opts.relay)
+
       {"POST", "/accounts", _} -> with_request(conn, &create_account(&1, &2, opts))
 
       {"POST", _, ["agent-connect", operation]} when operation in ["inspect", "approve", "decline"] ->
@@ -109,6 +112,25 @@ defmodule AttentionServer.HostedRequests do
     error ->
       Diagnostics.failure(:hosted_http, :request_dispatch, error, :outcome_unknown)
       reraise error, __STACKTRACE__
+  end
+
+  # This read accepts the supplied roster without the small write-body limit.
+  defp first_messages_request(conn, relay, chunks \\ []) do
+    case read_body(conn) do
+      {:more, chunk, conn} -> first_messages_request(conn, relay, [chunk | chunks])
+      {:ok, chunk, conn} ->
+        body = IO.iodata_to_binary(Enum.reverse([chunk | chunks]))
+        with {:ok, %{"person_ids" => people}} <- JSON.decode_line(body <> "\n", byte_size(body) + 1),
+             true <- is_list(people) and Enum.all?(people, &is_binary/1) do
+          case Relay.hosted_first_messages(relay, people) do
+            {:ok, counts} -> json(conn, 200, counts)
+            {:error, _} -> json(conn, 503, %{"error" => "storage_unavailable"})
+          end
+        else
+          _ -> json(conn, 400, %{"error" => "invalid_request"})
+        end
+      {:error, _} -> send_resp(conn, 400, "")
+    end
   end
 
   defp agent_connect(conn, relay, operation, body) do
