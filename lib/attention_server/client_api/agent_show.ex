@@ -18,13 +18,11 @@ defmodule AttentionServer.ClientAPI.AgentShow do
   def routes, do: [{"POST", ["agent", "show"], :show}]
 
   def show(conn, ctx) do
-    url_enabled? = Application.get_env(:attention_server, :focus_url_show, false)
-
     with :ok <- Writes.device_only(ctx.principal),
          {:ok, key} <- Writes.required_key(conn),
          {:ok, body, conn} <- AgentWrites.json_body(conn, []),
-         :ok <- Writes.only_members(body, show_members(url_enabled?)),
-         :ok <- validate_show(body, url_enabled?) do
+         :ok <- Writes.only_members(body, ~w(item_id target url device_id device_name)),
+         :ok <- validate_show(body) do
       digest = Idempotency.digest("POST", conn.path_info, body)
       show_id = "s" <> Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
       Writes.respond(conn, execute(ctx, key, digest, body, show_id))
@@ -233,14 +231,11 @@ defmodule AttentionServer.ClientAPI.AgentShow do
 
   defp device_selector(frame, _), do: frame
 
-  defp show_members(true), do: ~w(item_id target url device_id device_name)
-  defp show_members(false), do: ~w(item_id target device_id device_name)
-
-  defp validate_show(body, url_enabled?) do
-    with :ok <- validate_target(body, url_enabled?), do: validate_selector(body)
+  defp validate_show(body) do
+    with :ok <- validate_target(body), do: validate_selector(body)
   end
 
-  defp validate_target(%{"target" => "url"} = body, true) do
+  defp validate_target(%{"target" => "url"} = body) do
     cond do
       Map.has_key?(body, "item_id") -> {:error, "invalid_field", "item_id"}
       not absolute_url?(body["url"]) -> {:error, "invalid_field", "url"}
@@ -248,7 +243,7 @@ defmodule AttentionServer.ClientAPI.AgentShow do
     end
   end
 
-  defp validate_target(body, _url_enabled?) do
+  defp validate_target(body) do
     cond do
       Map.has_key?(body, "url") ->
         {:error, "invalid_field", "url"}
