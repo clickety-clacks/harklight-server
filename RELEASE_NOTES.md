@@ -1,10 +1,22 @@
-# Unreleased
+# Harklight Server v0.2.74
 
 - A fresh self-hosted owner can create an account with a passkey on the web and
   arrive signed in. Once claimed, the owner uses the normal sign-in page.
   Command-issued one-time codes remain available for recovery.
 - Bootstrap accepts an HTTPS web address (or asks interactively) and writes the
   settings needed to serve sign-in at first start.
+- The Hosted Agent guide now says agent-link signup ends with one Connect tap:
+  after creating the account, the person checks the connection name and
+  chooses Connect before the agent is connected.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+No store format change. API versions 2026-12-09 through 2026-12-13 are
+accepted. The package bundles Harklight Web 0.2.42. Harklight Agent 0.2.41 is
+the current Agent release. Exact v0.2.74 package and App compatibility remain
+to be verified. A shared FORMAT32 number alone does not establish downgrade
+compatibility.
 
 # Harklight Server v0.2.73
 
