@@ -3098,6 +3098,69 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     end
   end
 
+  test "identical person replies correlate on live and replayed SSE before the POST results", ctx do
+    item = forward(ctx, "a1", 90, @first_session)
+    path = "/v2/items/#{item}"
+    cursor = decode_response(get(ctx, "a2", "/v2/inbox"))["rev"]
+    query = "?after=#{cursor}"
+
+    feed_conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a2")
+    {feed_conn, feed} = ClientAPIFeedClient.open_feed(feed_conn, query)
+    {feed_conn, feed} = ClientAPIFeedClient.await_open(feed_conn, feed)
+    assert feed.status == 200
+
+    body = %{"text" => "Same prompt"}
+    keys = [op(91), op(92)]
+    pending =
+      for key <- keys do
+        conn = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a2")
+        headers = [{"content-type", "application/json"}, {"idempotency-key", key}]
+        assert {:ok, conn, ref} = Mint.HTTP.request(conn, "POST", path <> "/replies", headers, JSON.encode!(body))
+        {conn, ref}
+      end
+
+    {feed_conn, _feed, streamed} = ClientAPIFeedClient.reply_entries(feed_conn, feed, 2)
+    Mint.HTTP.close(feed_conn)
+    assert MapSet.new(Enum.map(streamed, & &1["client_operation_id"])) == MapSet.new(keys)
+    entries = decode_response(get(ctx, "a2", path <> "/entries"))["entries"]
+    assert MapSet.new(streamed) == MapSet.new(entries)
+
+    for {{conn, ref}, key} <- Enum.zip(pending, keys) do
+      {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+      Mint.HTTP.close(conn)
+      assert %{"entry" => %{"client_operation_id" => ^key} = entry} =
+               contract(ctx, "WriteResult", response)
+      assert entry in streamed
+    end
+
+    reconnected = ClientAPIFeedClient.connect(ctx.port, ctx.certs, "a2")
+    {reconnected, replay_feed} = ClientAPIFeedClient.open_feed(reconnected, query)
+    {reconnected, _, replayed} = ClientAPIFeedClient.reply_entries(reconnected, replay_feed, 2)
+    Mint.HTTP.close(reconnected)
+    assert replayed == streamed
+
+    batch = decode_response(get(ctx, "a2", "/v2/changes" <> query))
+    assert (for %{"kind" => "entry", "data" => %{"kind" => "reply"} = entry} <- batch["changes"], do: entry) == streamed
+
+    sibling = decode_response(get(ctx, "a1", path <> "/entries"))["entries"]
+    assert sibling == Enum.map(entries, &Map.delete(&1, "client_operation_id"))
+    agent = decode_response(get(ctx, "a1", "/v2/agent/messages/#{item}/entries"))["entries"]
+    refute Enum.any?(agent, &Map.has_key?(&1, "client_operation_id"))
+
+    retry = request(ctx, "a2", "POST", path <> "/replies", body, 91)
+    assert {"idempotent-replayed", "true"} in retry.headers
+    assert %{"entry" => %{"client_operation_id" => key}} = decode_response(retry)
+    assert key == op(91)
+    assert decode_response(get(ctx, "a2", path <> "/entries"))["entries"] == entries
+
+    assert :ok = stop_supervised(Server)
+    server = start_supervised!({Server, ctx.server_opts})
+    restarted = %{ctx | port: Server.port(server)}
+    assert decode_response(get(restarted, "a2", path <> "/entries"))["entries"] == entries
+    assert_error(request(restarted, "a2", "POST", path <> "/replies", %{"text" => "Different"}, 91),
+      409, "idempotency_conflict")
+  end
+
   defp person_reply(ctx, id, n) do
     path = "/v2/items/" <> id <> "/replies"
     response = request(ctx, "a2", "POST", path, %{"text" => "Person turn"}, n)

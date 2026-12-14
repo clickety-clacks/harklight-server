@@ -796,6 +796,7 @@ defmodule AttentionServer.ClientAPI.Reads do
             |> Resources.stamp(entry_rev(state, principal.person, entry))
             |> Resources.put_at(first_seen(state, principal.person, entry))
             |> then(&Resources.render(:entry, &1, principal))
+            |> AttentionServer.ClientAPI.ClientOperation.project(engine, principal)
           end)
 
         {:ok,
@@ -1141,6 +1142,13 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp principal(_engine, _who), do: {:error, :unauthorized}
+
+  defp browser_render_principal(%{person: person, session_id: session} = who)
+       when is_binary(session) and session != "" do
+    who
+    |> Resources.browser_principal()
+    |> Map.put(:client_actor, AttentionServer.ClientAPI.Writes.browser_actor_key(person, session))
+  end
 
   defp browser_render_principal(who), do: Resources.browser_principal(who)
 

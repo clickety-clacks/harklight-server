@@ -538,6 +538,93 @@ defmodule AttentionServer.ClientAPISharedSendTest do
              get_request(ctx, server, "b1", active_path, authority)
   end
 
+  test "only the originating client can correlate identical shared Chat replies", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert {:ok, _} =
+             Relay.setup_device_certificate(relay, first, TLSFixtures.certificate_der!(ctx.certs, "unknown"))
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+
+    assert {200, %{"message" => %{"item_id" => id}}, _} =
+             send_request(ctx, server, @key, body([first, second]), true)
+
+    engine = :sys.get_state(relay).store.engine
+    first_path = "/v2/items/" <> engine.shared_recipients[{id, first}].item_id
+    second_path = "/v2/items/" <> engine.shared_recipients[{id, second}].item_id
+    assert {200, %{"rev" => before, "continuation" => cursor}, _} =
+             get_request(ctx, server, "a2", "/v2/inbox", headers)
+    query = "?after=#{before}&features=shared_messages&continuation=#{cursor}"
+
+    feed_conn = ClientAPIFeedClient.connect(Server.port(server), ctx.certs, "a2")
+    {feed_conn, feed} = ClientAPIFeedClient.open_feed(feed_conn, query)
+    {feed_conn, feed} = ClientAPIFeedClient.await_open(feed_conn, feed)
+    assert feed.status == 200
+
+    payload = %{"text" => "Same prompt"}
+    keys = [op_key(91), op_key(92)]
+    pending =
+      for key <- keys do
+        conn = ClientAPIFeedClient.connect(Server.port(server), ctx.certs, "a2")
+        request_headers = [{"content-type", "application/json"}, {"idempotency-key", key} | headers]
+        assert {:ok, conn, ref} =
+                 Mint.HTTP.request(conn, "POST", first_path <> "/replies", request_headers, JSON.encode!(payload))
+        {conn, ref}
+      end
+
+    {feed_conn, _, streamed} = ClientAPIFeedClient.reply_entries(feed_conn, feed, 2)
+    Mint.HTTP.close(feed_conn)
+    assert MapSet.new(Enum.map(streamed, & &1["client_operation_id"])) == MapSet.new(keys)
+
+    for {{conn, ref}, key} <- Enum.zip(pending, keys) do
+      {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+      Mint.HTTP.close(conn)
+      assert response.status == 200
+      assert {:ok, %{"entry" => %{"client_operation_id" => ^key} = entry}} =
+               JSON.decode_line(response.body <> "\n")
+      assert entry in streamed
+    end
+
+    assert {200, %{"entries" => ^streamed}, _} =
+             get_request(ctx, server, "a2", first_path <> "/entries", headers)
+    assert {200, %{"changes" => batch}, _} =
+             get_request(ctx, server, "a2", "/v2/changes?after=#{before}",
+               [{"harklight-continuation", cursor} | headers])
+    assert (for %{"kind" => "entry", "data" => entry} <- batch, do: entry) == streamed
+
+    reconnected = ClientAPIFeedClient.connect(Server.port(server), ctx.certs, "a2")
+    {reconnected, feed} = ClientAPIFeedClient.open_feed(reconnected, query)
+    {reconnected, _, ^streamed} = ClientAPIFeedClient.reply_entries(reconnected, feed, 2)
+    Mint.HTTP.close(reconnected)
+
+    for {device, path} <- [{"unknown", first_path}, {"b1", second_path}, {"a1", "/v2/agent/messages/" <> id}] do
+      assert {200, %{"entries" => [_, _] = entries}, _} =
+               get_request(ctx, server, device, path <> "/entries", headers)
+      refute Enum.any?(entries, &Map.has_key?(&1, "client_operation_id"))
+    end
+
+    key = hd(keys)
+    original = Enum.find(streamed, &(&1["client_operation_id"] == key))
+    assert {200, %{"entry" => ^original}, replay_headers} =
+             write_request(ctx, server, "a2", "POST", first_path <> "/replies", key, payload, headers)
+    assert {"idempotent-replayed", "true"} in replay_headers
+    assert {200, %{"entry" => sibling}, replay_headers} =
+             write_request(ctx, server, "unknown", "POST", first_path <> "/replies", key, payload, headers)
+    assert {"idempotent-replayed", "true"} in replay_headers
+    assert sibling == Map.delete(original, "client_operation_id")
+    assert {200, %{"entries" => ^streamed}, _} =
+             get_request(ctx, server, "a2", first_path <> "/entries", headers)
+
+    assert :ok = stop_supervised(Server)
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    assert {200, %{"entries" => ^streamed}, _} =
+             get_request(ctx, server, "a2", first_path <> "/entries", headers)
+    assert {200, %{"entry" => ^sibling}, replay_headers} =
+             write_request(ctx, server, "unknown", "POST", first_path <> "/replies", key, payload, headers)
+    assert {"idempotent-replayed", "true"} in replay_headers
+  end
+
   test "shared Chat is replayable and recoverable with a stable speaker and receipt", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)

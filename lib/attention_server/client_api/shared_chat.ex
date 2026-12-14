@@ -16,6 +16,11 @@ defmodule AttentionServer.ClientAPI.SharedChat do
           {:answer_conflict, terminal} ->
             Errors.send_error(conn, "already_answered", details: %{"terminal" => terminal})
           _ ->
+            result =
+              if direction == :person and operation == :reply,
+                do: AttentionServer.ClientAPI.ClientOperation.response(ctx.relay, ctx.principal, result),
+                else: result
+
             Writes.respond(conn, result)
         end
 
@@ -212,6 +217,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
          id = entry_id(chat),
          attrs = %{id: id, at_ms: chat.now, text: text, notify_person_id: notify, speaker: speaker,
                    files: Map.get(chat, :files, [])},
+         attrs = reply_operation(attrs, chat),
          {:ok, next, _entry} <- SharedMessages.reply(engine, record, author, attrs) do
       {:ok, next, Map.put(chat, :entry_id, id)}
     end
@@ -273,6 +279,11 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
   # An observer never marks a page as served. A positive receipt can record
   # both stages for this exact turn in the same commit.
+  defp reply_operation(attrs, %{direction: :person, person: person, actor: actor, key: key}),
+    do: Map.put(attrs, "client_operation", [person, actor, key])
+
+  defp reply_operation(attrs, _chat), do: attrs
+
   defp received(turn, %{"outcome" => "handed"}, %{observed?: true}),
     do: Map.put(turn, :served, true)
 

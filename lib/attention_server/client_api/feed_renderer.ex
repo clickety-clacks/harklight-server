@@ -9,7 +9,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   """
 
   alias AttentionServer.{ChangeLog, SharedMessages}
-  alias AttentionServer.ClientAPI.{Projection, Reads, Resources}
+  alias AttentionServer.ClientAPI.{ClientOperation, Projection, Reads, Resources}
 
   @doc """
   Renders one row: `{:ok, data}`, `:skip` for a row with no client form, or
@@ -94,7 +94,8 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
          cutoff = get_in(recipient, [:frozen, :entry_high]),
          true <- is_nil(cutoff) or position <= cutoff do
       via = SharedMessages.via(engine, engine.shared_messages[message_id])
-      {:ok, SharedMessages.person_entry(recipient, principal.person, entry, rev, via)}
+      wire = SharedMessages.person_entry(recipient, principal.person, entry, rev, via)
+      {:ok, ClientOperation.project(wire, engine, principal)}
     else
       _ -> :skip
     end
@@ -118,7 +119,8 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
          entry
          |> Resources.stamp(rev)
          |> Resources.put_at(at_ms)
-         |> then(&Resources.render(:entry, &1, principal))}
+         |> then(&Resources.render(:entry, &1, principal))
+         |> ClientOperation.project(context.engine, principal)}
       end)
     else
       absent when absent in [nil, false] -> :skip

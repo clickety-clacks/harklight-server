@@ -700,12 +700,14 @@ defmodule AttentionServer.ClientAPI.Writes do
     body = %{"text" => text}
     body = if file_ids == [], do: body, else: Map.put(body, "file_ids", file_ids)
 
-    write(relay, who, idempotency_key, {:reply, item_id, text, file_ids}, %{
+    result = write(relay, who, idempotency_key, {:reply, item_id, text, file_ids}, %{
       method: "POST",
       path: ["items", item_id, "replies"],
       body: body,
       marked_retry: marked?
     })
+
+    AttentionServer.ClientAPI.ClientOperation.response(relay, who, result)
   end
 
   @doc """
@@ -1622,7 +1624,7 @@ defmodule AttentionServer.ClientAPI.Writes do
            context = %{engine: engine, store: state.store, view: view},
            row = %{rev: rev, kind: :entry, resource_id: ChangeLog.entry_resource(seq)},
            {:ok, rendered} <- FeedRenderer.render(context, who, row) do
-        {:ok, rendered}
+        {:ok, Map.delete(rendered, "client_operation_id")}
       else
         {:error, _} = error -> error
         _ -> {:error, :not_found}
@@ -1749,7 +1751,8 @@ defmodule AttentionServer.ClientAPI.Writes do
          "sender_id" => sender,
          "message_id" => message_id,
          "request_revision" => record.revision,
-         "text" => text
+         "text" => text,
+         :client_operation_id => key
        }}
     end
   end
