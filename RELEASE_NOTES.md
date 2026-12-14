@@ -5,6 +5,9 @@
   Command-issued one-time codes remain available for recovery.
 - Bootstrap accepts an HTTPS web address (or asks interactively) and writes the
   settings needed to serve sign-in at first start.
+- The Hosted Agent guide now says agent-link signup ends with one Connect tap:
+  after creating the account, the person checks the connection name and
+  chooses Connect before the agent is connected.
 
 These notes describe packaged source changes, not deployment or field activation.
 
