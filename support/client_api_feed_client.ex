@@ -132,6 +132,20 @@ defmodule AttentionServer.ClientAPIFeedClient do
     end
   end
 
+  @doc "Collects person Chat reply entries, skipping other change events."
+  def reply_entries(conn, feed, remaining, entries \\ [])
+  def reply_entries(conn, feed, 0, entries), do: {conn, feed, Enum.reverse(entries)}
+
+  def reply_entries(conn, feed, remaining, entries) do
+    case events(conn, feed, 1) do
+      {conn, feed, [%{event: "entry", data: %{"kind" => "reply", "author" => "person"} = entry}]} ->
+        reply_entries(conn, feed, remaining - 1, [entry | entries])
+
+      {conn, feed, [_]} ->
+        reply_entries(conn, feed, remaining, entries)
+    end
+  end
+
   @doc "Reads change events until one has an `id` of at least `rev`, skipping heartbeats."
   def changes_through(conn, feed, rev, acc \\ []) do
     {conn, feed, [event]} = events(conn, feed, 1)
