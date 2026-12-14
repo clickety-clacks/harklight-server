@@ -1,6 +1,6 @@
 # Harklight Server self-hosted installation
 
-Version: **Unreleased** (current package metadata: **0.2.72**). Package target: **Linux x86_64, glibc 2.39 or newer**, with OpenSSL 3 shared libraries and libstdc++6 (built on Ubuntu 24.04). The package bundles
+Version: **Unreleased** (current package metadata: **0.2.73**). Package target: **Linux x86_64, glibc 2.39 or newer**, with OpenSSL 3 shared libraries and libstdc++6 (built on Ubuntu 24.04). The package bundles
 Erlang/OTP and Elixir bytecode; users need no Mix, Hex, source checkout or
 Erlang installation. It needs Bash, OpenSSL CLI, tar and the platform libraries
 listed in BUILD_INFO. This is a single-process self-hosted server cut.
@@ -26,15 +26,15 @@ the request; a valid current-revision answer commits a payload-free
 ## Unreleased owner setup
 
 The web account-creation and bootstrap instructions below describe the next
-release after 0.2.72. Published 0.2.72 does not include them. For an existing
+release after 0.2.73. The 0.2.73 package does not include them. For an existing
 release, use its packaged guide; release preparation updates the package version
 and download examples together before publication.
 
 ## Download and verify
 
-After publication, download the v0.2.72 release from
-clickety-clacks/harklight-server, tag v0.2.72. Get
-harklight-server-0.2.72-linux-x86_64.tar.gz, SHA256SUMS and SELF_HOST.md from
+After publication, download the v0.2.73 release from
+clickety-clacks/harklight-server, tag v0.2.73. Get
+harklight-server-0.2.73-linux-x86_64.tar.gz, SHA256SUMS and SELF_HOST.md from
 that release. Run sha256sum -c SHA256SUMS and extract into an operator-owned
 versioned directory. BUILD_INFO identifies the source commit, build host,
 toolchain, source status and native dependencies.
@@ -47,7 +47,7 @@ runtime/dependency notices remain in their shipped distribution files.
 Choose the DNS hostname clients will validate. For a same-machine preview,
 localhost works. Install into a directory you own and run:
 
-    PACKAGE="$PWD/harklight-server-0.2.72-linux-x86_64"
+    PACKAGE="$PWD/harklight-server-0.2.73-linux-x86_64"
     STATE="$HOME/.local/share/harklight-server"
     "$PACKAGE/bin/harklight-bootstrap" "$STATE" localhost https://localhost:18447
     cat "$STATE/person-id"
