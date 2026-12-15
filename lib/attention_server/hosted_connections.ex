@@ -88,7 +88,7 @@ defmodule AttentionServer.HostedConnections do
   defp browser_sessions(db, person, now) do
     case BrowserAuth.list_sessions(db, person, now) do
       {:ok, rows} ->
-        Enum.map(rows, fn [hash, created] -> {Base.encode16(hash, case: :lower), created} end)
+        Enum.map(rows, fn [hash, created, _key, _revision] -> {Base.encode16(hash, case: :lower), created} end)
 
       _ ->
         []

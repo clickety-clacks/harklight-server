@@ -226,7 +226,7 @@ defmodule AttentionServer.BrowserAuth do
     RecordTable.select(
       db,
       """
-      SELECT session.session_hash, activity.created_at_ms
+      SELECT session.session_hash, activity.created_at_ms, session.owner_key, session.owner_revision
       #{@activity_join}
       WHERE session.person_id = ?
         AND (#{@activity_time} = -1 OR #{@activity_time} > ?)
