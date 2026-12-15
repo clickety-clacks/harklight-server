@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 || "$1" != /* || ! "${PERF_PROFILE:-0}" =~ ^[01]$ ]]; then
+  echo 'Usage: PERF_PROFILE=0|1 perf/run <absolute-output-directory>' >&2
+  exit 2
+fi
+
+cd -- "$(dirname -- "$0")/.."
+mkdir -p -- "$1/raw"
+output=$(cd -- "$1" && pwd -P)
+scratch=$(mktemp -d /tmp/harklight-perf.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+
+export ATTENTION_SERVER_ENABLE=0 MIX_ENV=prod TMPDIR="$scratch"
+export PERF_FIXTURE="$scratch" PERF_OUTPUT="$output" PERF_PROFILE="${PERF_PROFILE:-0}"
+printf 'journey\tmetric\tunit\tvalue\n' > "$output/samples.tsv"
+mix run perf/server.exs 2>&1 | tee "$output/raw/run.log"
