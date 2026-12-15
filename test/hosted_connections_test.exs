@@ -218,6 +218,34 @@ defmodule AttentionServer.HostedConnectionsTest do
     assert {200, _} = device_me(c, "a1")
   end
 
+  test "opens an existing auth store without browser activity tables", c do
+    cookie = browser_cookie(c, c.person)
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok = AttentionServer.Store.RecordTable.run(state.store.db, "DROP TABLE harklight_browser_activity", [])
+      :ok = AttentionServer.Store.RecordTable.run(state.store.db, "DROP TABLE harklight_api_connections", [])
+      state
+    end)
+
+    Supervisor.stop(c.server)
+    restarted = start_server(c.certs, c.dir)
+    c = %{c | server: restarted, relay: Server.relay(restarted)}
+    assert {200, %{"connections" => [%{"kind" => "web", "created_at" => nil, "added_at" => nil}]}} =
+      hosted(c, "GET", "/persons/#{c.person}/connections")
+
+    assert {200, _} = web(c, "GET", "/v2/me", nil, [{"cookie", "__Host-harklight=" <> cookie}])
+    db = :sys.get_state(c.relay).store.db
+
+    assert {:ok, [[nil, last_authenticated]]} =
+      AttentionServer.Store.RecordTable.select(
+        db,
+        "SELECT created_at_ms, authenticated_at_ms FROM harklight_browser_activity WHERE session_hash = ?",
+        [{:blob, BrowserAuth.hash(cookie)}]
+      )
+
+    assert is_integer(last_authenticated)
+  end
+
   for {field, expected} <- [
         {%{"connection_name" => "  Release   helper  "}, "Release   helper"},
         {%{}, "Proposed agent"},

@@ -873,10 +873,10 @@ defmodule AttentionServer.Relay do
         {:ok, store}
       end
 
-    case result do
-      {:ok, ready} ->
-        enable_change_log(ready, opts)
-
+    with {:ok, ready} <- result,
+         :ok <- prepare_browser_activity(ready) do
+      enable_change_log(ready, opts)
+    else
       {:error, reason} ->
         Store.close(store)
 
