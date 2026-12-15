@@ -1579,6 +1579,15 @@ defmodule AttentionServer.HostedAccountTest do
       unavailable = resolve.(String.duplicate("e", 64))
       assert {unavailable.status, unavailable.resp_body} == {404, "Invitation unavailable"}
 
+      hosted_join = "/join" |> secure_get() |> DashboardReadHTTP.call(hosted)
+      assert hosted_join.resp_body =~ "Open the Harklight app on your iPhone and sign in"
+      assert hosted_join.resp_body =~ "If you have an older device invitation"
+      refute hosted_join.resp_body =~ "approve that request separately"
+
+      hosted_script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
+      assert hosted_script.resp_body =~ "This older device link can no longer be used."
+      refute hosted_script.resp_body =~ "Ask for a new invitation"
+
       # Self-hosted keeps the listener's own host as the origin and its owner wording.
       own =
         form_post(
