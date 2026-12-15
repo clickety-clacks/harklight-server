@@ -33,6 +33,7 @@ defmodule AttentionServer.Migration.SourceSchema do
     "harklight_api_connections" => ~w(person_id kind connection_id api_version used_at_ms),
     "harklight_app_reply_intents" => ~w(person_id idempotency_key request_digest intent_digest),
     "harklight_auth_schema" => ~w(id minimum_generation device_certificates_disabled),
+    "harklight_browser_activity" => ~w(session_hash created_at_ms authenticated_at_ms),
     "harklight_browser_grants" =>
       ~w(grant_hash transaction_id person_id owner_key owner_revision method expires_ms),
     "harklight_browser_push_bindings" =>

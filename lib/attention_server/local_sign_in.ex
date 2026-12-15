@@ -66,10 +66,10 @@ defmodule AttentionServer.LocalSignIn do
 
   def redeem(_, _, _, _, _), do: {:error, :invalid_sign_in}
 
-  defp grant(db, nil, person, owner, revision, _now) do
+  defp grant(db, nil, person, owner, revision, now) do
     cookie = BrowserAuth.new_secret()
 
-    with :ok <- BrowserAuth.add_session(db, BrowserAuth.hash(cookie), person, owner, revision, "self_hosted"),
+    with :ok <- BrowserAuth.add_session(db, BrowserAuth.hash(cookie), person, owner, revision, "self_hosted", now),
          do: {:ok, %{cookie: cookie, method: "owner_code"}}
   end
 

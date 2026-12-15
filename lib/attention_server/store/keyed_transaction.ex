@@ -200,9 +200,9 @@ defmodule AttentionServer.Store.KeyedTransaction do
   def write_auth_changes(db, %{
         person: person,
         actor: owner,
-        browser_session: {hash, revision, issuer}
+        browser_session: {hash, revision, issuer, now}
       }),
-      do: BrowserAuth.add_session(db, hash, person, owner, revision, issuer)
+      do: BrowserAuth.add_session(db, hash, person, owner, revision, issuer, now)
 
   def write_auth_changes(db, %{native_redemption: redemption}),
     do: NativeSignIn.commit_redemption(db, redemption)

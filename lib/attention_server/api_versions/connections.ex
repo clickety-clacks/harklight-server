@@ -48,6 +48,8 @@ defmodule AttentionServer.ApiVersions.Connections do
   )
   """
 
+  def ensure_table(db), do: RecordTable.run(db, @schema, [])
+
   @doc "The table name, for the store's migration source schema."
   def table, do: @table
 
@@ -194,7 +196,7 @@ defmodule AttentionServer.ApiVersions.Connections do
 
   # No declared version: keep the recorded one, refresh only the time.
   defp write(db, person, kind, id, nil, now) do
-    with :ok <- RecordTable.run(db, @schema, []) do
+    with :ok <- ensure_table(db) do
       RecordTable.run(
         db,
         """
@@ -210,7 +212,7 @@ defmodule AttentionServer.ApiVersions.Connections do
   end
 
   defp write(db, person, kind, id, version, now) do
-    with :ok <- RecordTable.run(db, @schema, []) do
+    with :ok <- ensure_table(db) do
       RecordTable.run(
         db,
         """

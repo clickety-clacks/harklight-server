@@ -22,6 +22,7 @@ defmodule AttentionServer.Migration.SourceTables do
     "harklight_app_receipts" => ~w(person_id idempotency_key),
     "harklight_app_reply_intents" => ~w(person_id idempotency_key),
     "harklight_auth_schema" => ~w(id),
+    "harklight_browser_activity" => ~w(session_hash),
     "harklight_browser_grants" => ~w(grant_hash),
     "harklight_browser_sessions" => ~w(session_hash),
     "harklight_device_sessions" => ~w(session_hash),

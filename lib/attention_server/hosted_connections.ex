@@ -10,15 +10,14 @@ defmodule AttentionServer.HostedConnections do
   comes from the per-connection use record (`AttentionServer.ApiVersions.Connections`).
   """
 
-  alias AttentionServer.{DashboardConnections, Engine}
+  alias AttentionServer.{BrowserAuth, DashboardConnections, Engine}
   alias AttentionServer.ApiVersions.Connections
-  alias AttentionServer.Store.RecordTable
 
   @agent_marker "agent_connection"
   @web_name "Web browser"
 
   @doc "The person's connections."
-  def list(%Engine{} = engine, db, person) do
+  def list(%Engine{} = engine, db, person, now) do
     used = Connections.use_times(db, person)
 
     devices =
@@ -45,13 +44,14 @@ defmodule AttentionServer.HostedConnections do
       end
 
     browsers =
-      for id <- browser_sessions(db, person) do
+      for {id, created} <- browser_sessions(db, person, now) do
         %{
           "id" => id,
           "name" => @web_name,
           "kind" => "web",
           "platform" => nil,
-          "added_at" => nil,
+          "added_at" => created,
+          "created_at" => created,
           "last_active_at" => Map.get(used, {"browser", id})
         }
       end
@@ -64,34 +64,34 @@ defmodule AttentionServer.HostedConnections do
   or agent connection, `{:browser, session_hash}` for a signed-in browser, or
   `:not_found` (including removed connections and connector connections).
   """
-  def lookup(%Engine{} = engine, db, person, id) when is_binary(id) do
+  def lookup(%Engine{} = engine, db, person, id, now) when is_binary(id) do
     case Map.get(engine.devices, id) do
       %{person: ^person, revoked: false} = device ->
         if DashboardConnections.connector_connection?(device), do: :not_found, else: {:device, id}
 
       nil ->
-        if id in browser_sessions(db, person),
-          do: {:browser, Base.decode16!(id, case: :lower)},
-          else: :not_found
+        case List.keyfind(browser_sessions(db, person, now), id, 0) do
+          {^id, _created} -> {:browser, Base.decode16!(id, case: :lower)}
+          nil -> :not_found
+        end
 
       _ ->
         :not_found
     end
   end
 
-  def lookup(_engine, _db, _person, _id), do: :not_found
+  def lookup(_engine, _db, _person, _id, _now), do: :not_found
 
   # The person's browser sessions, by the lowercase hex of the session hash.
-  defp browser_sessions(nil, _person), do: []
+  defp browser_sessions(nil, _person, _now), do: []
 
-  defp browser_sessions(db, person) do
-    case RecordTable.select(
-           db,
-           "SELECT session_hash FROM harklight_browser_sessions WHERE person_id = ?",
-           [person]
-         ) do
-      {:ok, rows} -> Enum.map(rows, fn [hash] -> Base.encode16(hash, case: :lower) end)
-      _ -> []
+  defp browser_sessions(db, person, now) do
+    case BrowserAuth.list_sessions(db, person, now) do
+      {:ok, rows} ->
+        Enum.map(rows, fn [hash, created] -> {Base.encode16(hash, case: :lower), created} end)
+
+      _ ->
+        []
     end
   end
 

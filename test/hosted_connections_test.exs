@@ -95,11 +95,12 @@ defmodule AttentionServer.HostedConnectionsTest do
              "name" => "Web browser",
              "kind" => "web",
              "platform" => nil,
-             "added_at" => nil,
+             "added_at" => created,
+             "created_at" => created,
              "last_active_at" => browser_used
            } = by_id[browser]
 
-    assert is_integer(browser_used)
+    assert is_integer(browser_used) and is_integer(created)
 
     # Another account sees none of them and cannot change them.
     assert {200, %{"connections" => []}} = hosted(c, "GET", "/persons/#{c.other}/connections")
@@ -146,6 +147,75 @@ defmodule AttentionServer.HostedConnectionsTest do
 
     {200, %{"connections" => rows}} = hosted(c, "GET", "/persons/#{c.person}/connections")
     assert rows == []
+  end
+
+  test "expires idle browsers and keeps active, legacy and non-browser connections", c do
+    day = 86_400_000
+    created = AttentionServer.Clock.now_ms()
+    set_clock = fn now -> :sys.replace_state(c.relay, &%{&1 | clock: fn -> now end}) end
+    set_clock.(created)
+
+    idle = browser_cookie(c, c.person)
+    active = browser_cookie(c, c.person)
+    legacy = browser_cookie(c, c.person)
+    legacy_used = browser_cookie(c, c.person)
+    agent = connect_agent(c, "a1", "Continuity check")
+    cookie_header = fn cookie -> [{"cookie", "__Host-harklight=" <> cookie}] end
+    id = fn cookie -> Base.encode16(BrowserAuth.hash(cookie), case: :lower) end
+    path = "/persons/#{c.person}/connections"
+    legacy_id = id.(legacy)
+    legacy_used_id = id.(legacy_used)
+    active_id = id.(active)
+
+    assert {200, _} = web(c, "GET", "/v2/me", nil, cookie_header.(legacy_used))
+
+    # Old rows lack creation and exact authentication metadata. Leave the
+    # legacy API usage row on one of them to exercise that expiry fallback.
+    record = AttentionServer.Store.RecordTable
+    :sys.replace_state(c.relay, fn state ->
+      for cookie <- [legacy, legacy_used] do
+        :ok = record.run(state.store.db,
+          "DELETE FROM harklight_browser_activity WHERE session_hash = ?",
+          [{:blob, BrowserAuth.hash(cookie)}])
+      end
+      state
+    end)
+
+    assert {200, %{"connections" => rows}} = hosted(c, "GET", path)
+    by_id = Map.new(rows, &{&1["id"], &1})
+    assert %{"created_at" => nil, "added_at" => nil, "last_active_at" => legacy_api_time} = by_id[legacy_used_id]
+    assert is_integer(legacy_api_time)
+
+    set_clock.(created + 89 * day)
+    assert {200, _} = web(c, "GET", "/v2/me", nil, cookie_header.(active))
+
+    set_clock.(max(created, legacy_api_time) + 90 * day)
+    assert {200, %{"connections" => rows}} = hosted(c, "GET", path)
+    by_id = Map.new(rows, &{&1["id"], &1})
+    refute Map.has_key?(by_id, id.(idle))
+    refute Map.has_key?(by_id, legacy_used_id)
+    assert %{"created_at" => ^created, "added_at" => ^created} = by_id[active_id]
+    assert %{"created_at" => nil, "added_at" => nil, "last_active_at" => nil} = by_id[legacy_id]
+    assert %{"kind" => "agent"} = by_id[agent]
+    refute Map.has_key?(by_id[agent], "created_at")
+
+    assert {401, _} = web(c, "GET", "/v2/me", nil, cookie_header.(idle))
+    assert {401, _} = web(c, "GET", "/v2/me", nil, cookie_header.(legacy_used))
+    assert {200, _} = web(c, "GET", "/v2/me", nil, cookie_header.(legacy))
+    assert {200, _} = web(c, "GET", "/v2/me", nil, cookie_header.(active))
+
+    send(c.relay, :change_log_prune)
+    db = :sys.get_state(c.relay).store.db
+
+    assert {:ok, [[0]]} =
+      record.select(db, "SELECT count(*) FROM harklight_browser_sessions WHERE session_hash = ?",
+        [{:blob, BrowserAuth.hash(idle)}])
+
+    assert {:ok, [[1]]} =
+      record.select(db, "SELECT count(*) FROM harklight_api_connections WHERE kind = 'browser' AND connection_id = ?",
+        [legacy_used_id])
+
+    assert {200, _} = device_me(c, "a1")
   end
 
   for {field, expected} <- [

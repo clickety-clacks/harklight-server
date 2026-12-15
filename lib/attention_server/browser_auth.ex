@@ -1,11 +1,12 @@
 defmodule AttentionServer.BrowserAuth do
   @moduledoc false
 
-  alias AttentionServer.Store.RecordTable
+  alias AttentionServer.{Clock, Store.RecordTable}
   alias Exqlite.Sqlite3
 
   @cookie "__Host-harklight"
   @browser_max_age 10 * 365 * 24 * 60 * 60
+  @idle_ms 90 * 24 * 60 * 60 * 1_000
   @grant_lifetime_ms 10 * 60 * 1_000
   @hosted_methods ~w(google apple email_code passkey)
 
@@ -28,7 +29,40 @@ defmodule AttentionServer.BrowserAuth do
   );
   """
 
-  def create_tables(db), do: Sqlite3.execute(db, @schema)
+  # Older stores have no creation time. Keep their sessions and never backfill
+  # creation from the API use record or the audit log.
+  @activity_schema """
+  CREATE TABLE IF NOT EXISTS harklight_browser_activity (
+    session_hash BLOB PRIMARY KEY NOT NULL,
+    created_at_ms INTEGER,
+    authenticated_at_ms INTEGER
+  );
+  """
+
+  @activity_join """
+  FROM harklight_browser_sessions AS session
+  LEFT JOIN harklight_browser_activity AS activity USING (session_hash)
+  LEFT JOIN harklight_api_connections AS usage
+    ON usage.person_id = session.person_id AND usage.kind = 'browser'
+    AND usage.connection_id = lower(hex(session.session_hash))
+  """
+  @activity_time """
+  max(coalesce(activity.created_at_ms, -1),
+      coalesce(activity.authenticated_at_ms, -1),
+      coalesce(usage.used_at_ms, -1))
+  """
+
+  def create_tables(db) do
+    with :ok <- Sqlite3.execute(db, @schema), do: ensure_activity(db)
+  end
+
+  def ensure_activity(db) do
+    with :ok <- AttentionServer.ApiVersions.Connections.ensure_table(db),
+         do: Sqlite3.execute(db, @activity_schema)
+  end
+
+  def idle?(at, now) when is_integer(at), do: at <= now - @idle_ms
+  def idle?(_, _), do: false
 
   def put_cookie(conn, value, persistent?) do
     options = [secure: true, http_only: true, same_site: "Lax", path: "/"]
@@ -99,7 +133,7 @@ defmodule AttentionServer.BrowserAuth do
            :ok <- consume_transaction(db, transaction, grant_hash) do
         cookie = new_secret()
 
-        with :ok <- add_session(db, hash(cookie), person, key, revision, "hosted"),
+        with :ok <- add_session(db, hash(cookie), person, key, revision, "hosted", now),
              do: {:ok, %{cookie: cookie, method: method}}
       else
         {:ok, _} -> {:error, :invalid_sign_in}
@@ -128,7 +162,7 @@ defmodule AttentionServer.BrowserAuth do
   end
 
   # The caller may compose session issuance with relay changes in the same transaction.
-  def add_session(db, hash, person, key, revision, issuer) do
+  def add_session(db, hash, person, key, revision, issuer, now \\ Clock.now_ms()) do
     with :ok <-
            RecordTable.run(
              db,
@@ -142,22 +176,30 @@ defmodule AttentionServer.BrowserAuth do
          :ok <-
            RecordTable.run(
              db,
+             "INSERT INTO harklight_browser_activity (session_hash, created_at_ms) VALUES (?, ?)",
+             [{:blob, hash}, now]
+           ),
+         :ok <-
+           RecordTable.run(
+             db,
              "INSERT INTO relay_audit (person_id, actor_id, action, at_ms) VALUES (?, ?, ?, ?)",
-             [person, key, "browser_sign_in", System.system_time(:millisecond)]
+             [person, key, "browser_sign_in", now]
            ) do
       :ok
     end
   end
 
-  def session(db, hash) do
+  def session(db, hash, now \\ Clock.now_ms()) do
     with {:ok, rows} <-
            RecordTable.select(
              db,
              """
-             SELECT person_id, owner_key, owner_revision FROM harklight_browser_sessions
-             WHERE session_hash = ?
+             SELECT session.person_id, session.owner_key, session.owner_revision
+             #{@activity_join}
+             WHERE session.session_hash = ?
+               AND (#{@activity_time} = -1 OR #{@activity_time} > ?)
              """,
-             [{:blob, hash}]
+             [{:blob, hash}, now - @idle_ms]
            ) do
       case rows do
         [[person, key, revision]] -> {:ok, %{person: person, key: key, revision: revision}}
@@ -166,9 +208,54 @@ defmodule AttentionServer.BrowserAuth do
     end
   end
 
+  # Only authenticated requests advance this time. Background delivery and
+  # listing calls read session state without extending the browser's lifetime.
+  def note_authenticated(db, hash, now) do
+    RecordTable.run(
+      db,
+      """
+      INSERT INTO harklight_browser_activity (session_hash, authenticated_at_ms) VALUES (?, ?)
+      ON CONFLICT (session_hash) DO UPDATE SET authenticated_at_ms = excluded.authenticated_at_ms
+      WHERE authenticated_at_ms IS NULL OR authenticated_at_ms < excluded.authenticated_at_ms
+      """,
+      [{:blob, hash}, now]
+    )
+  end
+
+  def list_sessions(db, person, now) do
+    RecordTable.select(
+      db,
+      """
+      SELECT session.session_hash, activity.created_at_ms
+      #{@activity_join}
+      WHERE session.person_id = ?
+        AND (#{@activity_time} = -1 OR #{@activity_time} > ?)
+      """,
+      [person, now - @idle_ms]
+    )
+  end
+
+  def expired_sessions(db, now) do
+    RecordTable.select(
+      db,
+      """
+      SELECT session.session_hash
+      #{@activity_join}
+      WHERE #{@activity_time} != -1 AND #{@activity_time} <= ?
+      """,
+      [now - @idle_ms]
+    )
+  end
+
   def remove_session(db, hash) do
     case RecordTable.transaction(db, fn ->
            with :ok <- AttentionServer.BrowserPush.retire_session(db, hash),
+                :ok <-
+                  RecordTable.run(
+                    db,
+                    "DELETE FROM harklight_browser_activity WHERE session_hash = ?",
+                    [{:blob, hash}]
+                  ),
                 :ok <-
                   RecordTable.run(
                     db,
