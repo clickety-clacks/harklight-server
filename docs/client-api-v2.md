@@ -1721,7 +1721,7 @@ Writes return 200 unless the table says otherwise. Each response schema requires
 With shared sign-in active, the successful send and single-message read may
 include `message.recipient_reach`. `reachable` means the account has an eligible
 person device or valid browser session. `none` means it has neither. Offline
-devices with eligible credentials and signed-in browsers count. Sender
+devices with eligible credentials and unexpired browser sessions count. Sender
 credentials and Agent feed activity do not count. An absent or unknown value
 provides no determination. Reach describes current eligibility, including on
 send replay. It leaves the acceptance of the write and the Agent reply
