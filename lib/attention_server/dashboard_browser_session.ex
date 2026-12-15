@@ -8,7 +8,7 @@ defmodule AttentionServer.DashboardBrowserSession do
 
   use GenServer
 
-  alias AttentionServer.{BrowserAuth, Diagnostics, Relay}
+  alias AttentionServer.{BrowserAuth, Clock, Diagnostics, Relay}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
   def redeem(server, token), do: GenServer.call(server, {:redeem, token}, :infinity)
@@ -54,6 +54,7 @@ defmodule AttentionServer.DashboardBrowserSession do
 
   def handle_call({:end_session, cookie}, _from, state) do
     session_hash = digest(cookie)
+
     case end_browser_session(state.relay, session_hash) do
       :ok -> {:reply, :ok, %{state | sessions: Map.delete(state.sessions, session_hash)}}
       error -> {:reply, error, state}
@@ -83,23 +84,12 @@ defmodule AttentionServer.DashboardBrowserSession do
 
     case Map.get(state.sessions, session_hash) do
       %{person: person, key: key, revision: revision} = session ->
-        case Diagnostics.result(
-               :dashboard_http,
-               :authentication,
-               Relay.owner_revision(state.relay, person, key),
-               :rejected
-             ) do
-          {:ok, ^revision} ->
-            {:ok, session_hash, session, state}
+        now = Clock.now_ms()
 
-          {:ok, _new_revision} ->
-            invalidate_session(state, session_hash)
-
-          {:error, :forbidden} ->
-            invalidate_session(state, session_hash)
-
-          _ ->
-            {:error, :invalid_session, state}
+        if BrowserAuth.idle?(Map.get(session, :authenticated_at_ms), now) do
+          invalidate_session(state, session_hash)
+        else
+          verify_volatile_session(state, session_hash, session, person, key, revision, now)
         end
 
       _ when is_binary(session_hash) ->
@@ -108,6 +98,28 @@ defmodule AttentionServer.DashboardBrowserSession do
           {:error, :storage_unavailable} -> {:error, :storage_unavailable, state}
           _ -> {:error, :invalid_session, state}
         end
+
+      _ ->
+        {:error, :invalid_session, state}
+    end
+  end
+
+  defp verify_volatile_session(state, session_hash, session, person, key, revision, now) do
+    case Diagnostics.result(
+           :dashboard_http,
+           :authentication,
+           Relay.owner_revision(state.relay, person, key),
+           :rejected
+         ) do
+      {:ok, ^revision} ->
+        next = put_in(state.sessions[session_hash], Map.put(session, :authenticated_at_ms, now))
+        {:ok, session_hash, session, next}
+
+      {:ok, _new_revision} ->
+        invalidate_session(state, session_hash)
+
+      {:error, :forbidden} ->
+        invalidate_session(state, session_hash)
 
       _ ->
         {:error, :invalid_session, state}
@@ -167,7 +179,12 @@ defmodule AttentionServer.DashboardBrowserSession do
                :rejected
              ) do
           {:ok, ^revision} ->
-            session = %{person: person, key: key, revision: revision}
+            session = %{
+              person: person,
+              key: key,
+              revision: revision,
+              authenticated_at_ms: Clock.now_ms()
+            }
 
             session =
               case Map.get(principal, :display_name) do

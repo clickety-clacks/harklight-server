@@ -21,12 +21,12 @@ not part of the `/v2` client API, so no `Harklight-Api-Version` applies.
   {"id": "<64 lowercase hex>", "name": "Claude Code on laptop", "kind": "agent", "platform": null,
    "added_at": 1765400000000, "last_active_at": 1765440000000},
   {"id": "<64 lowercase hex>", "name": "Web browser", "kind": "web", "platform": null,
-   "added_at": null, "last_active_at": 1765450000000}
+   "created_at": 1765400000000, "added_at": 1765400000000, "last_active_at": 1765450000000}
  ]}
 ```
 
 `connections` holds the person's devices, agent connections and signed-in
-browsers that have not been removed or signed out. MCP connector grants and
+browsers whose sessions are still valid. MCP connector grants and
 their agent connections are not listed, nor are enrollment requests still
 waiting for approval: an agent appears once it is connected. Order is not
 significant.
@@ -47,9 +47,16 @@ significant.
   `device` enrolled with a certificate (only the iPhone app enrolls such a
   device; the Server does not tell iPhone from iPad), and `null` otherwise,
   including a phone that signed in through Hosted.
-- `added_at` is when a device was enrolled with a certificate, in
-  milliseconds since the epoch, or `null` when the Server has no time for it
-  (phones that signed in through Hosted and browsers have none).
+- `added_at` is when a device was enrolled with a certificate or when a browser
+  session was created, in milliseconds since the epoch. It is `null` when the
+  Server has no creation or enrollment time.
+- `created_at` is present on browser rows only and equals `added_at`. Legacy
+  sessions without a recorded creation time return `null` for both. Clients
+  can treat an absent field from an older Server the same as `null`.
+- Browser sessions expire after 90 days from the latest recorded browser
+  activity or creation. A legacy session with neither timestamp stays valid
+  until its first recorded use starts the inactivity window. Expired sessions
+  disappear from this list and cannot authenticate.
 - `last_active_at` is when the connection last used the client API with its
   own credential, in milliseconds since the epoch, at day precision, from the
   per-connection record described in
@@ -69,7 +76,7 @@ from then on, and the removal is recorded with the actor `hosted_component`.
 For a browser it is Sign out: the session ends and its open feeds close.
 
 Errors: `404 {"error":"not_found"}` when `id` is not one of the person's
-listed connections (including one already removed or signed out, and a
+listed connections (including one already removed, expired or signed out, and a
 connector grant's connection: revoke the grant with
 `DELETE /connector-grants/{id}`), and `503 {"error":"storage_unavailable"}`.
 

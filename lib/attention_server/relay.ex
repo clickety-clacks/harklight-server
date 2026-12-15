@@ -873,10 +873,10 @@ defmodule AttentionServer.Relay do
         {:ok, store}
       end
 
-    case result do
-      {:ok, ready} ->
-        enable_change_log(ready, opts)
-
+    with {:ok, ready} <- result,
+         :ok <- prepare_browser_activity(ready) do
+      enable_change_log(ready, opts)
+    else
       {:error, reason} ->
         Store.close(store)
 
@@ -884,6 +884,9 @@ defmodule AttentionServer.Relay do
          startup_reason(opts, :store_initialization_failed, {:storage_unavailable, reason})}
     end
   end
+
+  defp prepare_browser_activity(%{auth_schema: %{}, db: db}), do: BrowserAuth.ensure_activity(db)
+  defp prepare_browser_activity(_store), do: :ok
 
   defp enable_change_log(store, opts) do
     case Store.enable_change_log(store) do
@@ -1771,14 +1774,14 @@ defmodule AttentionServer.Relay do
     engine = state.store.engine
 
     if is_map(Engine.hosted_account(engine, person)),
-      do: {:reply, {:ok, HostedConnections.list(engine, state.store.db, person)}, state},
+      do: {:reply, {:ok, HostedConnections.list(engine, state.store.db, person, state.clock.())}, state},
       else: {:reply, {:error, :unknown_person}, state}
   end
 
   # The same removal as the dashboard's, without the owner key the hosted
   # component does not hold. A browser is signed out as Sign out does.
   defp dispatch_call({:hosted_connection_remove, person, id}, from, state) do
-    case HostedConnections.lookup(state.store.engine, state.store.db, person, id) do
+    case HostedConnections.lookup(state.store.engine, state.store.db, person, id, state.clock.()) do
       {:device, key} ->
         remove_device(state, person, key, "hosted_component", "hosted_connection_remove")
 
@@ -1794,7 +1797,7 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:hosted_connection_rename, person, id, name}, _from, state) do
     engine = state.store.engine
 
-    with {:device, key} <- HostedConnections.lookup(engine, state.store.db, person, id),
+    with {:device, key} <- HostedConnections.lookup(engine, state.store.db, person, id, state.clock.()),
          {:ok, name} <- DashboardConnections.normalize_name(name) |> invalid_connection_name(),
          {:ok, next} <- DashboardConnections.rename(engine, person, key, name) do
       if next == engine do
@@ -2357,11 +2360,14 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:browser_session, hash}, _from, state) do
+    now = state.clock.()
+
     result =
       with %{auth_schema: %{}, db: db, engine: engine} <- state.store,
            {:ok, %{person: person, key: key, revision: revision} = session} <-
-             BrowserAuth.session(db, hash),
-           {:ok, ^revision} <- Engine.owner_revision(engine, person, key) do
+             BrowserAuth.session(db, hash, now),
+           {:ok, ^revision} <- Engine.owner_revision(engine, person, key),
+           :ok <- BrowserAuth.note_authenticated(db, hash, now) do
         {:ok, with_hosted_label(session, :display_name, engine, person)}
       else
         {:error, reason} when reason not in [:invalid_session, :forbidden] ->
@@ -3149,13 +3155,7 @@ defmodule AttentionServer.Relay do
 
     case result do
       :ok ->
-        AttentionServer.ChangeLog.notify_closing([
-          {{:browser_session, browser_session_id}, :revoked}
-        ])
-
-        key = {:browser, browser_session_id}
-        next = end_focus(state, key)
-        {:reply, :ok, %{next | held_shows: Map.delete(next.held_shows, key)}}
+        {:reply, :ok, close_browser_session(state, browser_session_id)}
 
       _ ->
         {:reply, {:error, :storage_unavailable}, state}
@@ -3550,7 +3550,7 @@ defmodule AttentionServer.Relay do
     receipts =
       Map.reject(state.agent_show_receipts, fn {_, receipt} -> receipt.at_ms < before_ms end)
 
-    {:noreply, %{state | agent_show_receipts: receipts}}
+    {:noreply, prune_browser_sessions(%{state | agent_show_receipts: receipts})}
   end
 
   defp dispatch_info(:refresh_bounce_sweep, state), do: {:noreply, reschedule_bounce_sweep(state)}
@@ -5638,10 +5638,12 @@ defmodule AttentionServer.Relay do
   defp local_passkey_operation(state, operation, {cookie, request})
        when operation in [:registration_options, :registration_finish] and is_binary(cookie) do
     hash = BrowserAuth.hash(cookie)
+    now = state.clock.()
 
     with {:ok, %{person: person, key: key, revision: revision} = principal} <-
-           BrowserAuth.session(state.store.db, hash),
-         {:ok, ^revision} <- Engine.owner_revision(state.store.engine, person, key) do
+           BrowserAuth.session(state.store.db, hash, now),
+         {:ok, ^revision} <- Engine.owner_revision(state.store.engine, person, key),
+         :ok <- BrowserAuth.note_authenticated(state.store.db, hash, now) do
       case operation do
         :registration_options ->
           LocalPasskeys.registration_options(
@@ -5685,6 +5687,33 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  defp close_browser_session(state, hash) do
+    AttentionServer.ChangeLog.notify_closing([{{:browser_session, hash}, :revoked}])
+    key = {:browser, hash}
+    next = end_focus(state, key)
+    %{next | held_shows: Map.delete(next.held_shows, key)}
+  end
+
+  defp prune_browser_sessions(%{store: %{auth_schema: %{}, db: db}} = state) do
+    case BrowserAuth.expired_sessions(db, state.clock.()) do
+      {:ok, rows} ->
+        Enum.reduce(rows, state, fn [hash], state ->
+          case BrowserAuth.remove_session(db, hash) do
+            :ok -> close_browser_session(state, hash)
+            {:error, reason} ->
+              Diagnostics.failure(:server_storage, :periodic_cleanup, reason, :retry)
+              state
+          end
+        end)
+
+      {:error, reason} ->
+        Diagnostics.failure(:server_storage, :periodic_cleanup, reason, :retry)
+        state
+    end
+  end
+
+  defp prune_browser_sessions(state), do: state
+
   defp browser_fragment_audit(state, principal, hash) do
     audit = %{
       person: principal.person_id,
@@ -5697,7 +5726,7 @@ defmodule AttentionServer.Relay do
         {:ok, audit}
 
       {%{}, :saas, hash} when is_binary(hash) and byte_size(hash) == 32 ->
-        {:ok, Map.put(audit, :browser_session, {hash, principal.owner_revision, "hosted"})}
+        {:ok, Map.put(audit, :browser_session, {hash, principal.owner_revision, "hosted", state.clock.()})}
 
       _ ->
         {:error, :invalid_sign_in}

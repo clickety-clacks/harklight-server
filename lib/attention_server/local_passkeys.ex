@@ -198,7 +198,7 @@ defmodule AttentionServer.LocalPasskeys do
        else: {:error, :invalid_passkey}
   end
 
-  defp finish_assertion(db, nil, person, owner, revision, _now) do
+  defp finish_assertion(db, nil, person, owner, revision, now) do
     cookie = BrowserAuth.new_secret()
 
     with :ok <-
@@ -208,7 +208,8 @@ defmodule AttentionServer.LocalPasskeys do
              person,
              owner,
              revision,
-             "self_hosted"
+             "self_hosted",
+             now
            ),
          do: {:ok, %{cookie: cookie, method: "passkey"}}
   end

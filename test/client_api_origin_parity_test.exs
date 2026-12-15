@@ -119,8 +119,20 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
     assert {:ok, %{cookie: cookie}} = Relay.redeem_owner_code(ctx.relay, code, nil)
     assert decode(get(ctx, @origin, path))["message"]["recipient_reach"] == "reachable"
 
-    assert :ok = Relay.end_browser_session(ctx.relay, AttentionServer.BrowserAuth.hash(cookie))
+    now = AttentionServer.Clock.now_ms() + 90 * 86_400_000
+    :sys.replace_state(ctx.relay, &%{&1 | clock: fn -> now end})
+    hash = AttentionServer.BrowserAuth.hash(cookie)
+    db = :sys.get_state(ctx.relay).store.db
+
+    assert {:ok, [[1]]} =
+      AttentionServer.Store.RecordTable.select(
+        db,
+        "SELECT 1 FROM harklight_browser_sessions WHERE session_hash = ?",
+        [{:blob, hash}]
+      )
+
     assert decode(get(ctx, @origin, path))["message"]["recipient_reach"] == "none"
+    assert :ok = Relay.end_browser_session(ctx.relay, hash)
 
     sent = send_message(ctx, @origin, 102)
     assert sent.status == 200

@@ -5,4 +5,5 @@
 # Documented opening URLs with Focus in the agent skill and MCP show tool.
 # Added self-hosted owner account creation and recovery sign-in to the Agent guide.
 # Hosted Agent guide: agent-link signup ends with one Connect tap.
-2026-12-14
+# Checked Agent guidance for browser session expiry in recipient reach.
+2026-12-15
