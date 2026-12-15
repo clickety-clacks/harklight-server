@@ -21,7 +21,7 @@ command. On shared Linux machines, follow local resource and contention rules.
 | --- | --- | --- |
 | `sse_fanout` | 12 open streams, 20 serial sends | From submitting each send to parsing the matching item on each stream. Stream setup and backlog are outside the sample. |
 | `message_burst` | 8 concurrent persistent connections, 24 sends each | From issuing each POST to receipt of its complete HTTP response. |
-| `catchup_pagination` | 4 full reads from cursor zero, 32 changes per page | Each GET through the terminal cursor, including the last page. |
+| `catchup_pagination` | 4 full reads from cursor zero, 32 changes per page | Each GET through the terminal cursor, including the last page. Each pass checks every expected item ID exactly once. |
 | `long_chat_read` | 320 seeded entries of 252 text bytes, 4 concurrent readers, 5 full reads each, 50 entries per page | Each GET, including the last partial page. Each pass checks the complete entry order. |
 
 `samples.tsv` contains one finite numeric observation per row. The shared runner
@@ -40,8 +40,9 @@ actually acquires a write lock. SQLite exposes no pure lock-wait time for these
 calls.
 
 BEAM total/process memory, process count and scheduler run queue are sampled at
-journey boundaries and every 100 ms. Active and elapsed time are also recorded
-per normal or dirty CPU scheduler over the journey. The client driver and
+journey boundaries and every 100 ms. Utilization is sampled per normal or
+dirty CPU scheduler as the ratio of active to total counter deltas. Journey
+elapsed time is measured separately with the monotonic clock. The client driver and
 instrumentation share the disposable BEAM with the Server, so VM samples are
 whole-node values. Compare runs with the same fixture and runner configuration.
 

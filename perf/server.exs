@@ -49,14 +49,23 @@ defmodule HarklightPerf.Server do
     ctx = %{port: Listener.port(listener), certs: certs}
     print_fixture(raw, profile?)
     IO.puts("Seeding disposable SQLite database")
-    {chat, chat_ids} = seed(ctx)
+    {chat, chat_ids, seed_items} = seed(ctx)
     samples = Path.join(output, "samples.tsv")
 
     :erlang.system_flag(:scheduler_wall_time, true)
-    Measure.journey(samples, "sse_fanout", true, fn -> fanout(ctx, head(relay)) end)
-    Measure.journey(samples, "message_burst", true, fn -> burst(ctx, 2_000) end)
-    Measure.journey(samples, "catchup_pagination", false, fn -> catchup(ctx, head(relay)) end)
-    Measure.journey(samples, "long_chat_read", false, fn -> read_chat(ctx, chat, chat_ids) end)
+    cursor = head(relay)
+    fanout_items = Measure.journey(samples, "sse_fanout", true, fn -> fanout(ctx, cursor) end)
+    burst_items = Measure.journey(samples, "message_burst", true, fn -> burst(ctx, 2_000) end)
+    expected_items = MapSet.new(seed_items ++ fanout_items ++ burst_items)
+    expected_head = head(relay)
+
+    Measure.journey(samples, "catchup_pagination", false, fn ->
+      {catchup(ctx, expected_head, expected_items), :ok}
+    end)
+
+    Measure.journey(samples, "long_chat_read", false, fn ->
+      {read_chat(ctx, chat, chat_ids), :ok}
+    end)
 
     if profile? do
       # A separate burst keeps the profiler out of the percentile samples.
@@ -94,10 +103,10 @@ defmodule HarklightPerf.Server do
 
   defp seed(ctx) do
     with_client(ctx, "a1", fn conn ->
-      conn =
-        Enum.reduce(1..@inbox_size, conn, fn n, conn ->
-          {conn, _id, _elapsed} = send_message(conn, n, "Seed inbox #{n}")
-          conn
+      {seed_items, conn} =
+        Enum.map_reduce(1..@inbox_size, conn, fn n, conn ->
+          {conn, id, _elapsed} = send_message(conn, n, "Seed inbox #{n}")
+          {id, conn}
         end)
 
       {_conn, chat, _elapsed} = send_message(conn, 500, "Synthetic long chat")
@@ -121,7 +130,7 @@ defmodule HarklightPerf.Server do
           ids
         end)
 
-      {chat, ids}
+      {chat, ids, [chat | seed_items]}
     end)
   end
 
@@ -148,7 +157,7 @@ defmodule HarklightPerf.Server do
 
     Enum.each(readers, &receive_ready(&1.pid))
 
-    observations =
+    {ids, observations} =
       with_client(ctx, "a1", fn conn ->
         {observations, _} =
           Enum.map_reduce(1..@fanout_sends, conn, fn n, conn ->
@@ -157,14 +166,14 @@ defmodule HarklightPerf.Server do
             Enum.each(readers, &send(&1.pid, {:observe, title, started}))
             {conn, id, _elapsed} = send_message(conn, 1_000 + n, title)
             deliveries = Enum.map(readers, &receive_delivery(&1.pid, id))
-            {deliveries, conn}
+            {{id, deliveries}, conn}
           end)
 
-        List.flatten(observations)
+        Enum.unzip(observations)
       end)
 
     Task.await_many(readers, @timeout)
-    observations
+    {List.flatten(observations), ids}
   end
 
   defp receive_ready(pid) do
@@ -221,17 +230,22 @@ defmodule HarklightPerf.Server do
 
     {ids, times} = results |> List.flatten() |> Enum.unzip()
     true = MapSet.size(MapSet.new(ids)) == @burst_clients * @burst_per_client
-    Enum.map(times, &{"request_latency", "us", &1})
+    {Enum.map(times, &{"request_latency", "us", &1}), ids}
   end
 
-  defp catchup(ctx, expected_head) do
+  defp catchup(ctx, expected_head, expected_items) do
     with_client(ctx, "a2", fn conn ->
       {samples, _conn} =
         Enum.map_reduce(1..@catchup_repeats, conn, fn _, conn ->
           {conn, cursor, ids, samples} = changes(conn, 0, [], [])
           true = cursor == expected_head
           true = length(samples) > 1
-          true = MapSet.size(MapSet.new(ids)) >= @inbox_size
+          actual = MapSet.new(ids)
+
+          unless actual == expected_items and length(ids) == MapSet.size(expected_items) do
+            raise "catch-up did not return each expected item exactly once"
+          end
+
           {samples, conn}
         end)
 

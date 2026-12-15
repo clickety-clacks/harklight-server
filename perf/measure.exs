@@ -11,33 +11,57 @@ defmodule HarklightPerf.Measure do
   def journey(path, name, writes?, work) do
     IO.puts("Running #{name}")
     starter = vm_sample()
-    scheduler_start = scheduler_times()
     sampler = Task.async(fn -> sample_vm([starter]) end)
     tracer = start_sql_trace()
+    scheduler_start = scheduler_times()
+    started = System.monotonic_time()
 
-    try do
-      samples = work.()
-      true = samples != []
-      append(path, name, samples)
-    after
-      sql = stop_sql_trace(tracer)
-      send(sampler.pid, :stop)
-      vm = Task.await(sampler)
-      append(path, name, sql ++ vm ++ scheduler_samples(scheduler_start, scheduler_times()))
-
-      sql_metrics = MapSet.new(sql, fn {metric, _, _} -> metric end)
-
-      unless MapSet.member?(sql_metrics, "db_query") do
-        raise "#{name} recorded no SQLite execution samples"
+    result =
+      try do
+        {:ok, work.()}
+      catch
+        kind, reason -> {:failed, kind, reason, __STACKTRACE__}
       end
 
-      if writes? and
-           not MapSet.subset?(
-             MapSet.new(["db_write_lock_acquire", "db_write_lock_hold"]),
-             sql_metrics
-           ) do
-        raise "#{name} recorded no complete SQLite write lock measurements"
-      end
+    duration = elapsed(started)
+    scheduler = scheduler_samples(scheduler_start, scheduler_times())
+    send(sampler.pid, :stop)
+
+    case result do
+      {:ok, {requests, value}} ->
+        sql = stop_sql_trace(tracer)
+        vm = Task.await(sampler)
+
+        append(
+          path,
+          name,
+          requests ++ sql ++ vm ++ scheduler ++ [{"journey_elapsed", "us", duration}]
+        )
+
+        verify_samples(name, writes?, requests, sql)
+        value
+
+      {:failed, kind, reason, stacktrace} ->
+        try do
+          sql = stop_sql_trace(tracer)
+          append(path, name, sql ++ Task.await(sampler) ++ scheduler)
+        after
+          :erlang.raise(kind, reason, stacktrace)
+        end
+    end
+  end
+
+  defp verify_samples(name, writes?, requests, sql) do
+    if requests == [], do: raise("#{name} recorded no latency samples")
+    metrics = MapSet.new(sql, fn {metric, _, _} -> metric end)
+
+    unless MapSet.member?(metrics, "db_query") do
+      raise "#{name} recorded no SQLite execution samples"
+    end
+
+    if writes? and
+         not MapSet.subset?(MapSet.new(["db_write_lock_acquire", "db_write_lock_hold"]), metrics) do
+      raise "#{name} recorded no complete SQLite write lock measurements"
     end
   end
 
@@ -116,15 +140,14 @@ defmodule HarklightPerf.Measure do
   defp scheduler_samples(before, after_times) do
     normal = :erlang.system_info(:schedulers)
 
-    Enum.flat_map(after_times, fn {id, {active, total}} ->
-      {active_before, total_before} = Map.fetch!(before, id)
+    for {id, {active, total}} <- after_times,
+        {active_before, total_before} = Map.fetch!(before, id),
+        total > total_before do
       kind = if id <= normal, do: "normal", else: "dirty_cpu"
 
-      [
-        {"beam_scheduler_#{kind}_active", "us", microseconds(active - active_before)},
-        {"beam_scheduler_#{kind}_elapsed", "us", microseconds(total - total_before)}
-      ]
-    end)
+      {"beam_scheduler_#{kind}_utilization", "ratio",
+       (active - active_before) / (total - total_before)}
+    end
   end
 
   defp start_sql_trace do
