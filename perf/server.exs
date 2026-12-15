@@ -60,25 +60,7 @@ defmodule HarklightPerf.Server do
 
     if profile? do
       # A separate burst keeps the profiler out of the percentile samples.
-      modules = [Relay, AttentionServer.Store, AttentionServer.Store.RecordTable, Exqlite.Sqlite3]
-
-      Enum.each(modules, fn module ->
-        {:module, ^module} = Code.ensure_loaded(module)
-        :cprof.start(module)
-      end)
-
-      try do
-        burst(ctx, 3_000)
-      after
-        :cprof.pause()
-
-        File.write!(
-          Path.join(raw, "call-profile.txt"),
-          inspect(:cprof.analyse(), limit: :infinity, pretty: true)
-        )
-
-        :cprof.stop()
-      end
+      Measure.profile(Path.join(raw, "call-profile.tsv"), fn -> burst(ctx, 3_000) end)
     end
   end
 

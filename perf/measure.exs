@@ -41,6 +41,46 @@ defmodule HarklightPerf.Measure do
     end
   end
 
+  def profile(path, work) do
+    modules = [
+      AttentionServer.Relay,
+      AttentionServer.Store,
+      AttentionServer.Store.RecordTable,
+      Exqlite.Sqlite3
+    ]
+
+    targets =
+      for module <- modules, {function, arity} <- module.module_info(:functions) do
+        {module, function, arity}
+      end
+
+    Enum.each(targets, &:erlang.trace_pattern(&1, true, [:call_count]))
+
+    try do
+      work.()
+    after
+      rows =
+        for {module, function, arity} = target <- targets,
+            {:call_count, count} <- [:erlang.trace_info(target, :call_count)],
+            is_integer(count) and count > 0 do
+          [
+            inspect(module),
+            "\t",
+            Atom.to_string(function),
+            "\t",
+            Integer.to_string(arity),
+            "\t",
+            Integer.to_string(count),
+            "\n"
+          ]
+        end
+
+      Enum.each(targets, &:erlang.trace_pattern(&1, false, [:call_count]))
+      File.write!(path, ["module\tfunction\tarity\tcalls\n" | rows])
+      if rows == [], do: raise("OTP call-count profiler recorded no calls")
+    end
+  end
+
   defp append(path, name, samples) do
     rows =
       Enum.map(samples, fn {metric, unit, value} ->

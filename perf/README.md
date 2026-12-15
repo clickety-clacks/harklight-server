@@ -46,5 +46,5 @@ instrumentation share the disposable BEAM with the Server, so VM samples are
 whole-node values. Compare runs with the same fixture and runner configuration.
 
 Set `PERF_PROFILE=1` to run an additional burst with OTP call-count profiling
-for the Relay and SQLite store. The profile is in `raw/call-profile.txt` and its
+for the Relay and SQLite store. The profile is in `raw/call-profile.tsv` and its
 requests do not enter the baseline samples.
