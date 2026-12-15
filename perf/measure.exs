@@ -82,8 +82,23 @@ defmodule HarklightPerf.Measure do
 
     try do
       work.()
-    after
-      rows =
+    catch
+      kind, reason ->
+        stacktrace = __STACKTRACE__
+
+        try do
+          write_profile(path, targets)
+        after
+          :erlang.raise(kind, reason, stacktrace)
+        end
+    end
+
+    if write_profile(path, targets) == [], do: raise("OTP call-count profiler recorded no calls")
+  end
+
+  defp write_profile(path, targets) do
+    rows =
+      try do
         for {module, function, arity} = target <- targets,
             {:call_count, count} <- [:erlang.trace_info(target, :call_count)],
             is_integer(count) and count > 0 do
@@ -98,11 +113,12 @@ defmodule HarklightPerf.Measure do
             "\n"
           ]
         end
+      after
+        Enum.each(targets, &:erlang.trace_pattern(&1, false, [:call_count]))
+      end
 
-      Enum.each(targets, &:erlang.trace_pattern(&1, false, [:call_count]))
-      File.write!(path, ["module\tfunction\tarity\tcalls\n" | rows])
-      if rows == [], do: raise("OTP call-count profiler recorded no calls")
-    end
+    File.write!(path, ["module\tfunction\tarity\tcalls\n" | rows])
+    rows
   end
 
   defp append(path, name, samples) do
