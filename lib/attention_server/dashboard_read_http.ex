@@ -37,7 +37,6 @@ defmodule AttentionServer.DashboardReadHTTP do
   @invite_cookie "__Host-harklight-invite"
   @invite_cookie_age 30 * 24 * 60 * 60
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
-  @hosted_dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; base-uri 'none'; frame-ancestors 'none'"
   # Where a self-hosted browser lands after signing out or losing its session.
   # The sign-in page shows that it is signed out instead of an invalid link.
   @signed_out_path "/sign-in?signed_out=1"
@@ -78,6 +77,11 @@ defmodule AttentionServer.DashboardReadHTTP do
           hosted,
           do: hosted_testflight_url(Keyword.get(opts, :hosted_testflight_url)),
           else: nil
+        ),
+      dashboard_fonts:
+        Plug.Static.init(
+          at: "/components/fonts",
+          from: {:attention_server, "priv/dashboard/fonts"}
         ),
       web_static:
         Plug.Static.init(
@@ -145,6 +149,13 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       conn.method == "GET" and conn.request_path == "/" and local_code_available?(opts) ->
         conn |> put_resp_header("location", "/inbox") |> send_resp(303, "")
+
+      opts.hosted and conn.method in ["GET", "HEAD"] and
+          match?(["components", "fonts" | _], conn.path_info) ->
+        case Plug.Static.call(conn, opts.dashboard_fonts) do
+          %{halted: true} = served -> served
+          conn -> send_resp(conn, 404, "")
+        end
 
       conn.method == "GET" and conn.request_path == "/sign-in" ->
         sign_in_get(conn, opts)
@@ -368,8 +379,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       else: @dashboard_csp
   end
 
-  # Hosted pages use Hosted's serif, as its account pages do.
-  defp content_security_policy(_conn, _opts), do: @hosted_dashboard_csp
+  defp content_security_policy(_conn, _opts), do: @dashboard_csp <> "; font-src 'self'"
 
   defp web_client_response?(path),
     do: path in ["/inbox", "/settings"] or String.starts_with?(path, "/app/")
