@@ -509,6 +509,7 @@ self-hosted Server or Hosted.
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
 | Codex CLI | Supported | Harklight Agent setup starts the reply service. It routes each reply to the originating Codex thread. |
 | Pi | Supported by Agent versions with the Pi extension | Setup installs the extension. The service delivers to the saved session that sent the Harklight message. |
+| OpenClaw | Supported | The agent runs `listen --next` as a background `exec` command. OpenClaw wakes the asking conversation when it exits, including after a Gateway restart. |
 
 **Claude Code and Antigravity** need no extra setup. The installed skill tells
 the agent to arm the background command after each send and to arm it again
@@ -548,6 +549,12 @@ shell in a saved session. Pi loads the extension when starting or reopening
 a session. If setup ran in an already-open Pi, the service holds its replies
 until Pi loads the extension or the service establishes that it has closed.
 Closed sessions resume from the same saved file.
+
+**OpenClaw** needs no reply service. Its background `exec` wake-on-exit (on by
+default) wakes the conversation that asked. Setup installs no skill for
+OpenClaw: paste the short skill from the
+[Agent README's OpenClaw section](https://github.com/clickety-clacks/harklight-agent#openclaw)
+and name the `harklight` skill in your prompt.
 
 **Other harnesses** can receive the existing Agent CLI JSON stream.
 Keep the Harklight session handle returned by `send` and use it with
