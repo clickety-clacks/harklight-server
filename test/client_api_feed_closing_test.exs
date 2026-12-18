@@ -322,7 +322,18 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
         path = "/v2/items/#{item}/entries?limit=200"
         {device, %{"entries" => expected}} = json_request(device, "GET", path)
         Mint.HTTP.close(device)
-        expected_entries = Map.new(expected, &{&1["entry_id"], &1})
+        assert first["client_operation_id"] == op(2)
+        assert Enum.find(expected, &(&1["entry_id"] == first["entry_id"]))["client_operation_id"] == op(2)
+
+        expected_entries =
+          Map.new(expected, fn entry ->
+            visible =
+              if unquote(principal) == :browser,
+                do: Map.delete(entry, "client_operation_id"),
+                else: entry
+
+            {entry["entry_id"], visible}
+          end)
 
         assert %{"delivery" => %{"delivered" => true, "acted" => true}} =
                  expected_entries[first["entry_id"]]

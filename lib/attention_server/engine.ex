@@ -4697,6 +4697,7 @@ defmodule AttentionServer.Engine do
           next =
             next
             |> put_conversation_event(person, seq, key, feed_entry)
+            |> put_client_operation(person, seq, actor, frame[:client_operation_id])
             |> queue_conversation_hint(person, seq)
             |> save_receipt(person, actor, frame["op_id"], semantic, fields)
 
@@ -4713,6 +4714,14 @@ defmodule AttentionServer.Engine do
         failure("not_found")
     end
   end
+
+  defp put_client_operation(engine, person, seq, actor, key) when is_binary(key) do
+    event = Map.fetch!(engine.conversation_events, {person, seq})
+    put_row(engine, :conversation_events, {person, seq},
+      Map.put(event, "client_operation", [person, actor, key]))
+  end
+
+  defp put_client_operation(engine, _person, _seq, _actor, _key), do: engine
 
   defp conversation_reply(engine, %{person: person, key: actor} = principal, frame) do
     record = Map.get(engine.messages, {person, frame["sender_id"], frame["message_id"]}, %{})

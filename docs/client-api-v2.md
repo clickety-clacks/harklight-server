@@ -282,6 +282,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "request_revision": { "type": "integer", "minimum": 1 },
         "text": { "type": "string" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" } },
+        "client_operation_id": { "type": "string", "description": "Original Idempotency-Key on an ordinary or shared person Chat reply, visible only to the authenticated client that committed it." },
         "in_reply_to": { "$ref": "#/$defs/OpaqueId" },
         "state": { "enum": ["active", "withdrawn", "retracted"], "description": "A withdrawal or retraction is an upsert of this member; entries are never removed" },
         "availability": { "$ref": "#/$defs/Availability" },
@@ -974,6 +975,17 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   `transfer`, `transfer_reason`, `use` and `use_reason` only when reported.
   It is absent until the agent reports on a file. A report advances the
   Entry revision like other delivery evidence.
+- **Chat reply correlation.** A successful person Chat reply can carry
+  `client_operation_id` in its POST result, entry history, JSON changes, and
+  live or replayed SSE. It equals the original `Idempotency-Key`. Only the
+  authenticated person and originating enrolled device or browser session
+  receive it, including after reconnecting with that same identity. Other
+  clients, shared participants and agent reads omit it, as do older entries
+  without the association. When present, reconcile pending replies by this
+  exact key. Otherwise, use the entry from the successful POST or replay the
+  same POST with its original key and unchanged request. If replay returns
+  `202 accepted_reconcile`, keep the operation unresolved. Text, files and
+  entry IDs cannot establish the operation's identity.
 - **Caption evidence.** Before service use the existing availability
   captions. After service use Sending until an explicit failure or
   qualifying evidence. Preserve the genuine failure caption for gone or
