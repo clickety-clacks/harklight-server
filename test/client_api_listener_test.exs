@@ -1876,10 +1876,21 @@ defmodule AttentionServer.ClientAPIListenerTest do
                Map.put(advanced, "plan", %{"steps" => ["Import", "Verify", "Ship"], "current_step" => "Import"})
       assert [%{"reminder" => 1, "moot" => true}] = reminders(ctx, id)
 
-      assert %{status: 200} = edit.(4, %{"steps" => nil})
+      done = ["Ship", "Import"]
+      assert %{status: 200} = edit.(4, %{"done_steps" => done})
+      planned = %{"steps" => ["Import", "Verify", "Ship"], "current_step" => "Import"}
+      assert %{"message" => %{"progress" => %{"plan" => plan_with_done}}} = person_item(ctx, :device, id)
+      assert plan_with_done == Map.put(planned, "done_steps", done)
+      assert %{status: 200} = edit.(5, %{"current_step" => "Verify"})
+      assert %{"message" => %{"progress" => %{"plan" => %{"done_steps" => ^done, "current_step" => "Verify"}}}} =
+               sent_message(ctx, id)
+      assert %{status: 200} = edit.(6, %{"done_steps" => nil, "current_step" => "Import"})
+      assert sent_message(ctx, id)["message"]["progress"]["plan"] == planned
+
+      assert %{status: 200} = edit.(7, %{"steps" => nil})
       assert %{"message" => %{"progress" => %{"plan" => %{"current_step" => "Import"}}}} =
                person_item(ctx, :browser, id)
-      assert %{status: 200} = edit.(5, %{"current_step" => nil})
+      assert %{status: 200} = edit.(8, %{"current_step" => nil})
       assert %{"message" => %{"progress" => ^advanced}} = sent_message(ctx, id)
 
       assert %{status: 200} =

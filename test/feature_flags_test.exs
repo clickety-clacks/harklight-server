@@ -110,6 +110,7 @@ defmodule AttentionServer.FeatureFlagsTest do
       "progress_dismissal" => true,
       "progress_blocked" => true,
       "progress_plan" => true,
+      "progress_plan_done_steps" => true,
       "progress_kind" => true,
       "alarm" => true,
       "mementos" => true,
