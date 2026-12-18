@@ -52,6 +52,8 @@ change feeds and revision history. It is an object containing the same
 `steps`, `current_step` and `done_steps` members. Cleared members are absent in the
 stored revision. The entire object is absent when every member is unset. When `done_steps` is
 absent, clients treat the steps before the current step as done.
+A step whose label is both in `done_steps` and the `current_step` reads as
+done. Labels in `done_steps` that are not in `steps` are ignored.
 Older revisions without a plan keep their previous shape.
 
 Senders discover write support from `GET /v2/me`
