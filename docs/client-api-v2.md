@@ -793,8 +793,17 @@ version:
 Nothing in the agent API shows a mark: no member, change, notice or return
 reason. An agent's connection reading this person API never gets
 `importance_mark` either, and its `rank` (score, level and place) is what the
-ranker gave, as if the message had no mark. A person switched off keeps their
-marks stored but not applied.
+ranker gave, as if the message had no mark. Two traces of a mark remain for
+such a connection:
+
+- A mark or Undo is still an item change in the person feed. The connection
+  gets a row for that message with no mark and the same score, but its
+  `rank.key` can differ.
+- Another message in the same thread can change place with the marked one
+  without a change row of its own, so a place the connection has kept can be
+  out of date until it reads the inbox again.
+
+A person switched off keeps their marks stored but not applied.
 
 **The trace.** For a person with the feature, the Server keeps one row for each
 opening, mark, Undo, and each of the person's own answers and acknowledgements.
