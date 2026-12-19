@@ -335,7 +335,9 @@ defmodule AttentionServer.ImportanceFeedbackTest do
   end
 
   test "nothing an agent reads changes with a mark or the trace", c do
-    %{"first" => first} = send_ranked(c, c.admin, [{"first", 0.95}, {"second", 0.6}])
+    %{"first" => first, "third" => third} =
+      send_ranked(c, c.admin, [{"first", 0.95}, {"second", 0.6}, {"third", 0.2}])
+
     switch(c, c.admin, true)
 
     surfaces = fn ->
@@ -369,6 +371,22 @@ defmodule AttentionServer.ImportanceFeedbackTest do
       marked = fn {200, body} -> JSON.encode!(body) =~ "importance_mark" end
       assert marked.(get(c, c.admin, path))
       refute marked.(agent(c, c.admin, "GET", path, nil))
+    end
+
+    # There it reads the ranker's own scores and order, as if nothing were
+    # marked, while the person's browser reads the marked ones.
+    assert {200, _} = mark(c, c.admin, third, "buried")
+    browser = &get(c, c.admin, &1)
+    connection = &agent(c, c.admin, "GET", &1, nil)
+    marked = [{"third", 0.8}, {"second", 0.6}, {"first", 0.45}]
+    ranker = [{"first", 0.95}, {"second", 0.6}, {"third", 0.2}]
+
+    for {read, expected} <- [{browser, marked}, {connection, ranker}] do
+      assert served(read) == expected
+      assert {200, %{"changes" => changes}} = read.("/v2/changes?after=0")
+      assert ranked_items(for %{"kind" => "item", "data" => item} <- changes, do: item) == expected
+      assert {200, %{"item" => item}} = read.("/v2/items/#{first}")
+      assert {"first", item["rank"]["score"]} in expected
     end
 
     assert {404, _} =
@@ -582,6 +600,19 @@ defmodule AttentionServer.ImportanceFeedbackTest do
   defp order(c, who) do
     {200, %{"items" => items}} = get(c, who, "/v2/inbox")
     items |> Enum.sort_by(& &1["rank"]["key"]) |> Enum.map(& &1["message"]["title"])
+  end
+
+  # The inbox read one item a page, so the paging is checked too.
+  defp served(read, page \\ nil) do
+    {200, body} = read.("/v2/inbox?limit=1" <> if(page, do: "&page=#{page}", else: ""))
+    rest = if body["next_page"], do: served(read, body["next_page"]), else: []
+    Enum.map(body["items"], &{&1["message"]["title"], &1["rank"]["score"]}) ++ rest
+  end
+
+  defp ranked_items(items) do
+    items
+    |> Enum.sort_by(& &1["rank"]["key"])
+    |> Enum.map(&{&1["message"]["title"], &1["rank"]["score"]})
   end
 
   defp return_timing(c, who, title) do

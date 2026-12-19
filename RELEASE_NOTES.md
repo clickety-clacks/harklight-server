@@ -9,8 +9,10 @@
   - The Server keeps a trace of marks, opens and answers for that person, to
     compare with the order messages were shown in. The trace holds no message
     text.
-  - Agents can't see the switch, the marks or the trace. A marked message's
-    effective rank is still visible to an agent that reads the person API.
+  - Agents can't see the switch, the marks or the trace. An agent's connection
+    that reads the person API gets the ranker's own score, level and order, as
+    if the message had no mark. When a message returns to its agent does follow
+    the mark.
   - A person without the switch sees no change, and nothing is recorded for
     them.
 - Operators can read one person's trace with

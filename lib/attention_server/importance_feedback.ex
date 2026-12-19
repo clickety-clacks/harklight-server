@@ -13,7 +13,7 @@ defmodule AttentionServer.ImportanceFeedback do
   know whether a mark applies.
   """
 
-  alias AttentionServer.{BounceDecision, Engine, JSON, Message, SharedMessages}
+  alias AttentionServer.{BounceDecision, Engine, JSON, Message, Placement, SharedMessages}
   alias AttentionServer.ApiVersions.Connections
   alias AttentionServer.ClientAPI.Resources
   alias AttentionServer.Store.{RecordCodec, RecordTable}
@@ -85,6 +85,31 @@ defmodule AttentionServer.ImportanceFeedback do
        do: Map.delete(item, @mark),
        else: item
   end
+
+  @doc """
+  The person's ranking as if no message were marked, `{engine, view, item_ids}`
+  with the marked items' IDs, or nil when no open message is marked. An agent's
+  connection is served this, because a moved rank would tell it of a mark.
+  """
+  def unmarked(%Engine{} = engine, person, %{engine_entries: entries} = view) do
+    keys =
+      for %{"sender_id" => sender, "message_id" => id} <- entries,
+          key = {person, sender, id},
+          mark(engine.messages[key]),
+          uniq: true,
+          do: key
+
+    if keys != [] do
+      ids = Enum.map(keys, &Resources.item_id(engine.messages[&1]))
+      messages = Enum.reduce(keys, engine.messages, &update_in(&2, [&1], fn record -> Map.delete(record, @mark) end))
+      engine = %{engine | messages: messages}
+      {_items, replies} = Placement.ranking_projection(engine, person)
+      {shown, _entries} = Placement.client_view(engine, person, view, entries, replies)
+      {engine, shown, ids}
+    end
+  end
+
+  def unmarked(_engine, _person, _view), do: nil
 
   @doc "Applies the person's kept marks again, or stops applying them, with their return timing."
   def switch(%Engine{} = engine, person, enabled?) do

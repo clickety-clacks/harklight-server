@@ -246,8 +246,10 @@ defmodule AttentionServer.ClientAPI.FeedStep do
     with {:ok, _} <- authorized(state, principal),
          :ok <- validate_capability(state, principal, cursor),
          :ok <- ChangeLog.ranks_available(state.store, person),
-         {:ok, rows, more, position} <- ChangeLog.read(state.store, person, cursor, limit) do
+         {:ok, rows, more, position} <- ChangeLog.read(state.store, person, cursor, limit),
+         {:ok, unmarked} <- unmarked_ranks(state, principal, rows) do
       context = %{
+        unmarked: unmarked,
         engine: state.store.engine,
         store: state.store,
         shared?: shared?(principal),
@@ -298,6 +300,15 @@ defmodule AttentionServer.ClientAPI.FeedStep do
     case Reads.client_principal(state.store.engine, principal) do
       {:ok, _} -> {:ok, principal}
       _ -> {:error, :unauthorized}
+    end
+  end
+
+  defp unmarked_ranks(state, principal, rows) do
+    if Enum.any?(rows, &(&1.kind == :item)) do
+      with {:ok, resolved} <- Reads.client_principal(state.store.engine, principal),
+           do: Reads.unmarked_ranks(state, resolved)
+    else
+      {:ok, nil}
     end
   end
 
