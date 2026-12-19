@@ -1,3 +1,24 @@
+# Harklight Server v0.2.76
+
+- The shared MCP `send` description tells agents to write every request for
+  someone who hasn't followed the work: what they were doing, what happened,
+  why they need the person, what they recommend and why, and what each choice
+  would change. The person should be able to answer without opening anything
+  else. Wording only. Agents on a computer get this text from Harklight Agent,
+  which includes it from 0.2.46.
+
+There is no store change since 0.2.75. Upgrading from 0.2.74 or earlier still
+adds the table described in the 0.2.75 notes.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1, all
+unchanged from 0.2.75. API versions 2026-12-09 through 2026-12-13 are accepted.
+The package bundles Harklight Web 0.2.42. Harklight Agent 0.2.46 carries the
+same `send` wording; earlier Agents work as they did with 0.2.75. Exact v0.2.76
+package and App compatibility remain to be verified. A shared FORMAT32 number
+alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.75
 
 - Agents can mark Progress plan steps done in any order. `progress_plan`
