@@ -8,7 +8,7 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
   read-position fact, or a principal that no longer authenticates, is skipped.
   """
 
-  alias AttentionServer.{ChangeLog, SharedMessages}
+  alias AttentionServer.{ChangeLog, ImportanceFeedback, SharedMessages}
   alias AttentionServer.ClientAPI.{Projection, Reads, Resources}
 
   @doc """
@@ -68,7 +68,8 @@ defmodule AttentionServer.ClientAPI.FeedRenderer do
          context.engine
          |> Resources.item(key, rank, Map.get(context, :viewed?, false))
          |> Resources.stamp(rev)
-         |> then(&Resources.render(:item, &1, principal))}
+         |> then(&Resources.render(:item, &1, principal))
+         |> ImportanceFeedback.visible_item(context.store, principal)}
       end)
     else
       # The feed must fail the step rather than skip a change it could not

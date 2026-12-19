@@ -692,7 +692,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         {:ok, revisions} ->
           items =
             Enum.map(rows, fn {key, rank, id} ->
-              render_item_at_revision(engine, Map.put(principal, :agent?, false), key, rank, Map.fetch!(revisions, id),
+              render_item_at_revision(state.store, Map.put(principal, :agent?, false), key, rank, Map.fetch!(revisions, id),
                 viewed_available?(state))
             end)
 
@@ -1111,19 +1111,15 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp render_item(state, principal, item_key, rank) do
     revision = rev(state, principal.person, ChangeLog.item_resource(item_key))
-    item = render_item_at_revision(state.store.engine, principal, item_key, rank, revision, viewed_available?(state))
-
-    # An agent's connection may read the person's items, but is never told of a mark.
-    if is_map_key(item, "importance_mark") and not ImportanceFeedback.offered?(state, principal),
-      do: Map.delete(item, "importance_mark"),
-      else: item
+    render_item_at_revision(state.store, principal, item_key, rank, revision, viewed_available?(state))
   end
 
-  defp render_item_at_revision(engine, principal, item_key, rank, revision, viewed?) do
-    engine
+  defp render_item_at_revision(store, principal, item_key, rank, revision, viewed?) do
+    store.engine
     |> Resources.item(item_key, rank, viewed?)
     |> Resources.stamp(revision)
     |> then(&Resources.render(:item, &1, principal))
+    |> ImportanceFeedback.visible_item(store, principal)
   end
 
   @doc false

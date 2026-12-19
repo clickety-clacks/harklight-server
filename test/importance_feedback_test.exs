@@ -365,8 +365,11 @@ defmodule AttentionServer.ImportanceFeedbackTest do
 
     # Even through the person's own API, an agent's connection sees no mark and
     # no routes.
-    assert {200, %{"item" => item}} = agent(c, c.admin, "GET", "/v2/items/#{first}", nil)
-    refute Map.has_key?(item, "importance_mark")
+    for path <- ["/v2/items/#{first}", "/v2/inbox", "/v2/changes?after=0"] do
+      marked = fn {200, body} -> JSON.encode!(body) =~ "importance_mark" end
+      assert marked.(get(c, c.admin, path))
+      refute marked.(agent(c, c.admin, "GET", path, nil))
+    end
 
     assert {404, _} =
              agent(c, c.admin, "POST", "/v2/items/#{first}/opened", %{

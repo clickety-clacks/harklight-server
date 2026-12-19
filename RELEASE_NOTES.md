@@ -3,8 +3,9 @@
 - Adds importance feedback for Hosted, switched on per person by the Hosted
   service and off for everyone by default. While it is on, that person's own
   apps can mark a message "Not pressing" or "Buried", and can undo the mark.
-  - Not pressing moves the message down to at most 0.45 and keeps the return
-    timing it already had. Buried raises it to at least 0.80.
+  - Not pressing moves the message down to at most 0.45, and it waits as long
+    as an ordinary message before it returns to its agent. Buried raises the
+    message to at least 0.80 and keeps its return timing.
   - The Server keeps a trace of marks, opens and answers for that person, to
     compare with the order messages were shown in. The trace holds no message
     text.

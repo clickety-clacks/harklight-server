@@ -75,6 +75,17 @@ defmodule AttentionServer.ImportanceFeedback do
       Connections.person_client?(state.store.engine, state.store.db, principal)
   end
 
+  @doc """
+  A rendered Item as `principal` may see it: an agent's connection may read the
+  person's items, but is never told of a mark.
+  """
+  def visible_item(item, store, principal) do
+    if is_map_key(item, @mark) and
+         not Connections.person_client?(store.engine, store.db, principal),
+       do: Map.delete(item, @mark),
+       else: item
+  end
+
   @doc "Applies the person's kept marks again, or stops applying them, with their return timing."
   def switch(%Engine{} = engine, person, enabled?) do
     {from, to} = if enabled?, do: {@off, @mark}, else: {@mark, @off}

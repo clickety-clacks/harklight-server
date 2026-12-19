@@ -789,8 +789,10 @@ What a mark does, for every client of the person, on any API version:
   restores its return timing. A mark is an item change in the person feed.
 - A chat-reply row keeps its own priority.
 
-Nothing an agent reads shows a mark: no member, change, notice or return
-reason. A person switched off keeps their marks stored but not applied.
+Nothing in the agent API shows a mark: no member, change, notice or return
+reason. An agent's connection reading this person API never gets
+`importance_mark` either, but it reads the same effective `rank` as the
+person's other clients. A person switched off keeps their marks stored but not applied.
 
 **The trace.** For a person with the feature, the Server keeps one row for each
 opening, mark, Undo, and each of the person's own answers and acknowledgements.
