@@ -1,3 +1,46 @@
+# Harklight Server v0.2.78
+
+- Adds importance feedback for Hosted, switched on per person by the Hosted
+  service and off for everyone by default. While it is on, that person's own
+  apps can mark a message "Not pressing" or "Buried", and can undo the mark.
+  - Not pressing moves the message down to at most 0.45, and it waits as long
+    as an ordinary message before it returns to its agent. Buried raises the
+    message to at least 0.80 and keeps its return timing.
+  - The Server keeps a trace of marks, opens and answers for that person, to
+    compare with the order messages were shown in. The trace holds no message
+    text.
+  - Agents can't see the switch, the marks or the trace. An agent's connection
+    that reads the person API gets the ranker's own score, level and order, as
+    if the message had no mark. When a message returns to its agent does follow
+    the mark.
+  - A person without the switch sees no change, and nothing is recorded for
+    them.
+- Operators can read one person's trace with
+  `harklight operator importance-trace`. SELF_HOST.md describes it.
+- For contributors, the end-to-end test stack can switch the feature on for a
+  person with `stack importance-feedback`.
+
+The bundled Harklight Web does not show the marks yet.
+
+**Store change.** The first time a person is switched on, the Server adds two
+tables, `harklight_importance_people` and `harklight_importance_trace`.
+Existing tables are not altered and nothing is backfilled. A store where nobody
+has been switched on gets neither table. Once the tables exist, earlier
+releases refuse to export that store to PostgreSQL, because their export
+rejects tables it does not know. Earlier releases otherwise ignore the tables
+and the marks, but a message marked Not pressing keeps its longer return time
+there. Returning to an earlier release after using the feature has not been
+tested.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+The store format number is unchanged; the added tables are described above. API
+versions 2026-12-09 through 2026-12-13 are accepted. The package bundles
+Harklight Web 0.2.58. Harklight Agent 0.2.46 is the current Agent release.
+Exact v0.2.78 package and App compatibility remain to be verified. A shared
+FORMAT32 number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.77
 
 - Bundles Harklight Web 0.2.58 (was 0.2.42). On a self-hosted Server, the web

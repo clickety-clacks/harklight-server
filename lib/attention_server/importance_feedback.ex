@@ -13,10 +13,10 @@ defmodule AttentionServer.ImportanceFeedback do
   know whether a mark applies.
   """
 
-  alias AttentionServer.{BounceDecision, Engine, JSON, Message, SharedMessages}
+  alias AttentionServer.{BounceDecision, Engine, JSON, Message, Placement, SharedMessages}
   alias AttentionServer.ApiVersions.Connections
   alias AttentionServer.ClientAPI.Resources
-  alias AttentionServer.Store.RecordTable
+  alias AttentionServer.Store.{RecordCodec, RecordTable}
   alias Exqlite.Sqlite3
 
   @people "harklight_importance_people"
@@ -74,6 +74,42 @@ defmodule AttentionServer.ImportanceFeedback do
     enabled?(state, person) and
       Connections.person_client?(state.store.engine, state.store.db, principal)
   end
+
+  @doc """
+  A rendered Item as `principal` may see it: an agent's connection may read the
+  person's items, but is never told of a mark.
+  """
+  def visible_item(item, store, principal) do
+    if is_map_key(item, @mark) and
+         not Connections.person_client?(store.engine, store.db, principal),
+       do: Map.delete(item, @mark),
+       else: item
+  end
+
+  @doc """
+  The person's ranking as if no message were marked, `{engine, view, item_ids}`
+  with the marked items' IDs, or nil when no open message is marked. An agent's
+  connection is served this, because a moved rank would tell it of a mark.
+  """
+  def unmarked(%Engine{} = engine, person, %{engine_entries: entries} = view) do
+    keys =
+      for %{"sender_id" => sender, "message_id" => id} <- entries,
+          key = {person, sender, id},
+          mark(engine.messages[key]),
+          uniq: true,
+          do: key
+
+    if keys != [] do
+      ids = Enum.map(keys, &Resources.item_id(engine.messages[&1]))
+      messages = Enum.reduce(keys, engine.messages, &update_in(&2, [&1], fn record -> Map.delete(record, @mark) end))
+      engine = %{engine | messages: messages}
+      {_items, replies} = Placement.ranking_projection(engine, person)
+      {shown, _entries} = Placement.client_view(engine, person, view, entries, replies)
+      {engine, shown, ids}
+    end
+  end
+
+  def unmarked(_engine, _person, _view), do: nil
 
   @doc "Applies the person's kept marks again, or stops applying them, with their return timing."
   def switch(%Engine{} = engine, person, enabled?) do
@@ -317,6 +353,7 @@ defmodule AttentionServer.ImportanceFeedback do
          {:ok, db} <- Sqlite3.open(path, mode: :readonly) do
       try do
         with :ok <- Sqlite3.execute(db, "PRAGMA busy_timeout = 5000"),
+             :ok <- known_person(db, person),
              {:ok, true} <- table?(db, @trace),
              {:ok, rows} <-
                RecordTable.select(
@@ -335,6 +372,16 @@ defmodule AttentionServer.ImportanceFeedback do
       after
         Sqlite3.close(db)
       end
+    end
+  end
+
+  defp known_person(db, person) do
+    key = RecordCodec.encode_key({:row, :persons, person})
+
+    case RecordTable.select(db, "SELECT 1 FROM relay_records WHERE key = ?", [{:blob, key}]) do
+      {:ok, []} -> {:error, :unknown_person}
+      {:ok, _} -> :ok
+      error -> error
     end
   end
 

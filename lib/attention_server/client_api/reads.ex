@@ -678,7 +678,7 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, after_key} <- page(params),
          {:ok, position} <- head(state, principal.person) do
       person = principal.person
-      {shown, more?} = rank_page(state, person, after_key, limit)
+      {shown, more?} = rank_page(state, principal, after_key, limit)
 
       rows =
         Enum.flat_map(shown, fn {item_id, rank} ->
@@ -692,7 +692,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         {:ok, revisions} ->
           items =
             Enum.map(rows, fn {key, rank, id} ->
-              render_item_at_revision(engine, Map.put(principal, :agent?, false), key, rank, Map.fetch!(revisions, id),
+              render_item_at_revision(state.store, Map.put(principal, :agent?, false), key, rank, Map.fetch!(revisions, id),
                 viewed_available?(state))
             end)
 
@@ -732,8 +732,9 @@ defmodule AttentionServer.ClientAPI.Reads do
     with {:ok, %{person: person, kind: kind} = principal} when kind in [:agent, :device] <-
            principal(engine, who),
          :ok <- ChangeLog.ranks_available(state.store, person),
-         :ok <- search_position(state, person, position) do
-      context = %{engine: engine, store: state.store, view: view(state, person)}
+         :ok <- search_position(state, person, position),
+         {:ok, unmarked} <- unmarked_ranks(state, principal) do
+      context = %{engine: engine, store: state.store, view: view(state, person), unmarked: unmarked}
 
       items =
         Enum.map(matches, fn {seq, key} ->
@@ -756,7 +757,8 @@ defmodule AttentionServer.ClientAPI.Reads do
          {:ok, item_key} <- visible_item_key(engine, principal, item_id),
          :ok <- ChangeLog.ranks_available(state.store, principal.person),
          {:ok, position} <- head(state, principal.person),
-         context = %{engine: engine, store: state.store, view: view(state, principal.person)},
+         {:ok, unmarked} <- unmarked_ranks(state, principal),
+         context = %{engine: engine, store: state.store, view: view(state, principal.person), unmarked: unmarked},
          {:ok, rank} <- item_rank(context, principal.person, item_id) do
       {:ok,
        %{
@@ -883,7 +885,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   defp shared_individual_page(state, principal, offset, limit) do
     engine = state.store.engine
 
-    with {:ok, rows, _} <- ChangeLog.rank_page(state.store, principal.person, {:offset, offset}, limit) do
+    with {:ok, rows, _} <- stored_or_unmarked_page(state, principal, {:offset, offset}, limit) do
       items =
         Enum.flat_map(rows, fn {id, rank} ->
           case visible_item_key(engine, principal, id) do
@@ -1111,19 +1113,15 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp render_item(state, principal, item_key, rank) do
     revision = rev(state, principal.person, ChangeLog.item_resource(item_key))
-    item = render_item_at_revision(state.store.engine, principal, item_key, rank, revision, viewed_available?(state))
-
-    # An agent's connection may read the person's items, but is never told of a mark.
-    if is_map_key(item, "importance_mark") and not ImportanceFeedback.offered?(state, principal),
-      do: Map.delete(item, "importance_mark"),
-      else: item
+    render_item_at_revision(state.store, principal, item_key, rank, revision, viewed_available?(state))
   end
 
-  defp render_item_at_revision(engine, principal, item_key, rank, revision, viewed?) do
-    engine
+  defp render_item_at_revision(store, principal, item_key, rank, revision, viewed?) do
+    store.engine
     |> Resources.item(item_key, rank, viewed?)
     |> Resources.stamp(revision)
     |> then(&Resources.render(:item, &1, principal))
+    |> ImportanceFeedback.visible_item(store, principal)
   end
 
   @doc false
@@ -1163,21 +1161,15 @@ defmodule AttentionServer.ClientAPI.Reads do
   # nothing stored yet has them computed here, from the same inputs the hook
   # uses, so the result is the same.
 
-  defp rank_page(state, person, after_key, limit) do
-    case ChangeLog.rank_page(state.store, person, after_key, limit) do
+  defp rank_page(state, %{person: person} = principal, after_key, limit) do
+    case stored_or_unmarked_page(state, principal, after_key, limit) do
       {:ok, page, more?} ->
         {page, more?}
 
       {:error, :none} when state.store.mode != :keyed ->
         case computed_ranks(state.store.engine, state.store, view(state, person), person) do
           {:ok, ranks} ->
-            candidates =
-              ranks
-              |> Enum.sort_by(fn {_item_id, rank} -> rank["key"] end)
-              |> Enum.drop_while(fn {_item_id, rank} -> after_key && rank["key"] <= after_key end)
-              |> Enum.take(limit + 1)
-
-            {Enum.take(candidates, limit), length(candidates) > limit}
+            computed_page(ranks, after_key, limit)
 
           {:error, reason} ->
             throw({:client_api_read, reason})
@@ -1188,9 +1180,58 @@ defmodule AttentionServer.ClientAPI.Reads do
     end
   end
 
+  defp stored_or_unmarked_page(state, principal, from, limit) do
+    case unmarked_ranks(state, principal) do
+      {:ok, nil} ->
+        ChangeLog.rank_page(state.store, principal.person, from, limit)
+
+      {:ok, ranks} ->
+        {page, more?} = computed_page(ranks, from, limit)
+        {:ok, page, more?}
+
+      error ->
+        error
+    end
+  end
+
+  defp computed_page(ranks, from, limit) do
+    sorted = Enum.sort_by(ranks, fn {_item_id, rank} -> rank["key"] end)
+
+    candidates =
+      case from do
+        {:offset, offset} -> Enum.drop(sorted, offset)
+        nil -> sorted
+        after_key -> Enum.drop_while(sorted, fn {_item_id, rank} -> rank["key"] <= after_key end)
+      end
+
+    {Enum.take(candidates, limit), length(candidates) > limit}
+  end
+
+  @doc false
+  # The stored ranks carry the person's marks. For an agent's connection, the
+  # whole ranking without them while any message is marked; otherwise nil. Only
+  # the marked items get keys of their own, so every other item keeps its place.
+  def unmarked_ranks(state, %{person: person} = principal) do
+    with true <- ImportanceFeedback.enabled?(state, person),
+         false <- ImportanceFeedback.offered?(state, principal),
+         {engine, shown, marked} <-
+           ImportanceFeedback.unmarked(state.store.engine, person, view(state, person)) do
+      case ChangeLog.rank_keys(state.store, person) do
+        {:ok, keys} -> {:ok, Resources.ranks(engine, person, shown, Map.drop(keys, marked))}
+        _ -> {:error, :storage_unavailable}
+      end
+    else
+      _ -> {:ok, nil}
+    end
+  end
+
   @doc false
   # One item's rank, for reads and the feed renderer: stored, or computed for
   # a person with nothing stored yet.
+  def item_rank(%{unmarked: %{} = ranks}, _person, item_id) do
+    with :error <- Map.fetch(ranks, item_id), do: {:error, :not_found}
+  end
+
   def item_rank(%{engine: engine, store: store, view: view}, person, item_id) do
     case ChangeLog.rank(store, person, item_id) do
       {:ok, rank} ->

@@ -774,7 +774,8 @@ Seen and changes no resource. A stale revision answers as above.
 
 Any other member or value is `400 invalid_field` with field `context`.
 
-What a mark does, for every client of the person, on any API version:
+What a mark does, for every app and web client of the person, on any API
+version:
 
 - **Not pressing** orders and serves the message as an ordinary one: its
   `rank.score` is the lower of the ranker's score and 0.45. It also waits as
@@ -789,8 +790,20 @@ What a mark does, for every client of the person, on any API version:
   restores its return timing. A mark is an item change in the person feed.
 - A chat-reply row keeps its own priority.
 
-Nothing an agent reads shows a mark: no member, change, notice or return
-reason. A person switched off keeps their marks stored but not applied.
+Nothing in the agent API shows a mark: no member, change, notice or return
+reason. An agent's connection reading this person API never gets
+`importance_mark` either, and its `rank` (score, level and place) is what the
+ranker gave, as if the message had no mark. Two traces of a mark remain for
+such a connection:
+
+- A mark or Undo is still an item change in the person feed. The connection
+  gets a row for that message with no mark and the same score, but its
+  `rank.key` can differ.
+- Another message in the same thread can change place with the marked one
+  without a change row of its own, so a place the connection has kept can be
+  out of date until it reads the inbox again.
+
+A person switched off keeps their marks stored but not applied.
 
 **The trace.** For a person with the feature, the Server keeps one row for each
 opening, mark, Undo, and each of the person's own answers and acknowledgements.
