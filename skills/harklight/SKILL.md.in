@@ -56,7 +56,18 @@ After a reply or when the task is finished, leave the Harklight conversation
 open and leave the reply service running. The Server closes Chat automatically.
 Do not disconnect or stop the service as cleanup.
 
-**Claude Code:** After a send, run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end your turn. When a reply arrives the command exits and Claude Code starts a new turn with its output, even if the session was idle. Handle the event, then rearm the command if you still expect a reply. The session must stay open.
+**Claude Code:** Before waiting for a reply, check whether the Harklight plugin is running in this conversation:
+
+```sh
+test -S "/tmp/harklight-claude-$CLAUDE_CODE_SESSION_ID/channel.sock" && harklight-agent --account claude-code service status
+```
+
+- **It succeeds:** for messages you send with `--account claude-code`, end your turn after sending. The reply starts your next turn here. Do not start `listen`, and do not offer to install the plugin.
+- **It fails:** start `listen --next` as a background command, as described below. Do not offer the plugin, and do not ask why it isn't running. The person may have declined it or turned it off.
+
+If the person asks for replies without the background command, point them to https://github.com/clickety-clacks/harklight-claude-plugin.
+
+Without the plugin running, after a send, run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end your turn. When a reply arrives the command exits and Claude Code starts a new turn with its output, even if the session was idle. Handle the event, then rearm the command if you still expect a reply. The session must stay open.
 
 **Codex:** Harklight Agent setup starts the background reply service. Send
 from the Codex conversation that should receive the reply. Use
