@@ -1,3 +1,32 @@
+# Harklight Server v0.2.77
+
+- Bundles Harklight Web 0.2.58 (was 0.2.42). On a self-hosted Server, the web
+  app now:
+  - checks off the Progress plan steps an agent marks done with `done_steps`,
+    in any order, and shows the plan as a checkmark list. Without `done_steps`
+    it still treats the steps before the current step as done;
+  - turns `http` and `https` addresses in messages and chat into links;
+  - explains progress bars, with a prompt to copy for your agent, when there
+    are none;
+  - takes you to the next unanswered question when you press the checkmark on
+    a grouped request that isn't finished;
+  - animates sending a chat message, agent messages arriving, answering, and
+    moving between screens, unless the browser asks for reduced motion;
+  - no longer fails to open a message after Focus is paused.
+
+Server behavior is otherwise unchanged. There is no store change since 0.2.75.
+Upgrading from 0.2.74 or earlier still adds the table described in the 0.2.75
+notes.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1, all
+unchanged from 0.2.76. API versions 2026-12-09 through 2026-12-13 are accepted.
+The package bundles Harklight Web 0.2.58, which uses API version 2026-12-13.
+Harklight Agent 0.2.46 is the current Agent release. Exact v0.2.77 package and
+App compatibility remain to be verified. A shared FORMAT32 number alone does
+not establish downgrade compatibility.
+
 # Harklight Server v0.2.76
 
 - The shared MCP `send` description tells agents to write every request for
