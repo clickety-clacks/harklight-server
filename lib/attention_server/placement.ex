@@ -9,7 +9,7 @@ end
 defmodule AttentionServer.Placement do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Engine, Message}
+  alias AttentionServer.{BounceDecision, Engine, ImportanceFeedback, Message}
   alias AttentionServer.Placement.{Baseline, JevSet}
 
   @algorithms %{"baseline" => Baseline, "jev-set" => JevSet}
@@ -398,7 +398,70 @@ defmodule AttentionServer.Placement do
         _ -> nil
       end
 
-    Map.put(entry, "priority", Message.effective_urgency(message))
+    urgency = Message.effective_urgency(message)
+    mark = entry_mark(engine, person, entry)
+    Map.put(entry, "priority", ImportanceFeedback.effective_urgency(mark, urgency))
+  end
+
+  # The order and scores the person is served, with their Not pressing and
+  # Buried marks applied. The ranker's own entries stay as they were, so Undo
+  # puts a message back where the ranker had it.
+  defp apply_marks(entries, engine, person, %{algorithm: "jev-set", basis: "selected"}) do
+    marked =
+      for entry <- entries,
+          mark = entry_mark(engine, person, entry),
+          do: {entry, mark}
+
+    Enum.reduce(marked, entries, fn {entry, mark}, entries ->
+      place = Enum.find_index(entries, &(identity(&1) == identity(entry)))
+      {before, [_ | rest]} = Enum.split(entries, place)
+      score = ImportanceFeedback.effective_score(mark, sort_score(engine, person, entry))
+      entry = Map.put(entry, "score", score)
+      below? = &(sort_score(engine, person, &1) < score)
+
+      case mark do
+        "not_pressing" ->
+          {above, below} = Enum.split_while(rest, &(not below?.(&1)))
+          before ++ above ++ [entry | below]
+
+        "buried" ->
+          {above, below} = Enum.split_while(before, &(not below?.(&1)))
+          above ++ [entry | below ++ rest]
+      end
+    end)
+  end
+
+  defp apply_marks(entries, engine, person, %{basis: "fallback"}) do
+    if Enum.any?(entries, &entry_mark(engine, person, &1)) do
+      {replies, messages} = Enum.split_with(entries, &Map.has_key?(&1, "conversation_seq"))
+      items = engine |> ranking_message_items(person) |> Enum.map(&mark_urgency(&1, engine, person))
+      place = for {entry, index} <- Enum.with_index(Baseline.place(items, [], nil)), into: %{}, do: {identity(entry), index}
+
+      Enum.sort_by(messages, &Map.get(place, identity(&1), map_size(place))) ++ replies
+    else
+      entries
+    end
+  end
+
+  # The unranked order is by arrival, so a mark changes only the level served.
+  defp apply_marks(entries, _engine, _person, _view), do: entries
+
+  defp entry_mark(_engine, _person, %{"conversation_seq" => _}), do: nil
+
+  defp entry_mark(engine, person, %{"sender_id" => sender, "message_id" => id}),
+    do: ImportanceFeedback.mark(engine.messages[{person, sender, id}])
+
+  defp mark_urgency(%{identity: {sender, id}, message: message} = item, engine, person) do
+    mark = ImportanceFeedback.mark(engine.messages[{person, sender, id}])
+    urgency = ImportanceFeedback.effective_urgency(mark, Message.effective_urgency(message))
+    %{item | message: Map.put(message, "urgency", urgency)}
+  end
+
+  defp sort_score(_engine, _person, %{"score" => score}), do: score
+
+  defp sort_score(engine, person, %{"sender_id" => sender, "message_id" => id}) do
+    record = engine.messages[{person, sender, id}] || %{}
+    JevSet.urgency_score(Message.effective_urgency(record[:message]))
   end
 
   @doc false
@@ -414,7 +477,8 @@ defmodule AttentionServer.Placement do
         BounceDecision.fully_bounced?(engine.messages[{person, sender, id}])
       end)
 
-    {replies, messages} = Enum.split_with(engine_entries, &Map.has_key?(&1, "conversation_seq"))
+    served_entries = apply_marks(engine_entries, engine, person, view)
+    {replies, messages} = Enum.split_with(served_entries, &Map.has_key?(&1, "conversation_seq"))
 
     shown =
       view
@@ -426,7 +490,7 @@ defmodule AttentionServer.Placement do
         list_items(
           engine,
           person,
-          engine_entries,
+          served_entries,
           reply_summary,
           view.algorithm
         )
@@ -612,10 +676,11 @@ defmodule AttentionServer.Placement.JevSet do
 
   defp valid_score?(value), do: is_number(value) and value >= 0 and value <= 1
 
-  defp urgency_score("low"), do: 0.0
-  defp urgency_score("normal"), do: 1 / 3
-  defp urgency_score("high"), do: 2 / 3
-  defp urgency_score("now"), do: 1.0
+  @doc false
+  def urgency_score("low"), do: 0.0
+  def urgency_score("normal"), do: 1 / 3
+  def urgency_score("high"), do: 2 / 3
+  def urgency_score("now"), do: 1.0
 
   @impl true
   def reassess(_items, _previous), do: :whole_set

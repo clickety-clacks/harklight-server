@@ -26,7 +26,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   alias AttentionServer.ClientAPI.Projection
 
-  alias AttentionServer.{BounceDecision, ChatWindow, ChoiceGroups, Conversation, Engine, LargeData, Message, ReplyPriority}
+  alias AttentionServer.{BounceDecision, ChatWindow, ChoiceGroups, Conversation, Engine, ImportanceFeedback, LargeData, Message, ReplyPriority}
   alias AttentionServer.Repository.Postgres.LargeText
 
   @viewer "_viewer"
@@ -256,6 +256,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
     ordinary_item_payload(key, record, rank, facts)
     |> AttentionServer.ProgressReminders.put_fields(record)
+    |> put_present("importance_mark", ImportanceFeedback.mark(record))
   end
 
   @doc false

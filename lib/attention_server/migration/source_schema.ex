@@ -44,6 +44,9 @@ defmodule AttentionServer.Migration.SourceSchema do
     "harklight_browser_sessions" => ~w(session_hash person_id owner_key owner_revision issuer),
     "harklight_device_sessions" =>
       ~w(session_hash device_id person_id public_key signed_in_at_ms pending),
+    "harklight_importance_people" => ~w(person_id enabled),
+    "harklight_importance_trace" =>
+      ~w(id person_id at_ms event sender_id message_id request_revision score rank_place context undone answer_kind),
     "harklight_migration_grants" =>
       ~w(token_hash device_id expires_ms session_hash public_key label),
     "harklight_migration_roster" => ~w(device_id person_id phase),

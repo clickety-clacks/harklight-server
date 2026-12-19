@@ -127,6 +127,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Every file the item offers: the current revision's files plus any earlier revision's files that the current answer_ui references by name. Answer forms validate against this list alone." },
         "acknowledged": { "type": "boolean", "description": "Acknowledged for the current substantive revision (today's opened). Always present from 2026-12-12; earlier versions carry it as seen." },
         "seen": { "type": "boolean", "description": "From 2026-12-12: the person has seen (viewed) the current request revision (docs/progress-seen.md). Present when features.seen; missing means false. Never on shared items. Before 2026-12-12: always present, meaning what acknowledged means." },
+        "importance_mark": { "enum": ["not_pressing", "buried"], "description": "The person's own mark on this open message (features.importance_feedback, §5 Importance feedback). Present only on a marked item. rank already reflects it." },
         "progress_dismissed": { "type": "boolean", "description": "The recipient dismissed this Progress item. Missing means false." },
         "next_update_due_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the sender expects its next update, given or defaulted. See progress-seen.md" },
         "progress_updated_at_ms": { "$ref": "#/$defs/TimeMs", "description": "Progress only, when features.progress_reminders: when the Server accepted the latest update (the send or latest revision)" },
@@ -654,6 +655,13 @@ show the label alone. Push payloads carry the sender label only.
   `POST /v2/items/dismiss`. Absent or false: send none of them. The
   PostgreSQL API does not advertise them.
 
+- **`GET /v2/me` features: `importance_feedback`.** `importance_feedback:
+  true` means this person has Not pressing, Buried and the opened report (§5,
+  **Importance feedback**). Hosted switches it per person; it is absent for
+  everyone else, for every self-hosted Server, for agent connections and on
+  the PostgreSQL API. Without it, send none of them. It can change during a
+  session, so refresh it with the normal `/v2/me` lifecycle.
+
 ## 5. Writes
 
 The opt-in device [bulk acknowledge operation](bulk-seen.md) acknowledges an
@@ -731,6 +739,73 @@ successful replay returns the current item and confirms the original
 write without changing the current dismissal. A duplicate intent while
 already dismissed creates no second item change.
 
+#### Importance feedback
+
+With `features.importance_feedback: true`, a person can say that a message is
+not pressing or was buried, and clients report each opening of a message. It is
+additive, in every API version. Without the feature both routes answer `404
+not_found` as unknown routes do, and Items carry no `importance_mark`. Neither
+write takes an `Idempotency-Key`.
+
+`POST /v2/items/{item_id}/importance-mark` takes exactly
+`{"mark": "not_pressing" | "buried" | "none", "request_revision": int,
+"context": Context}` and answers `WriteResult.item`. `"none"` is Undo. One mark
+can replace the other. A repeat of the mark the item has, or Undo on an
+unmarked item, answers the current item and changes nothing. A revision other
+than the current one is `409 stale_request` with field `request_revision`; a
+closed item is `409 already_closed`; a shared or Progress item is `400
+unsupported`.
+
+`POST /v2/items/{item_id}/opened` takes exactly `{"request_revision": int,
+"context": Context}` and answers `WriteResult` with `rev` alone. Send it every
+time the person opens a message's own view, including a reopen. It takes any
+item the person can read, open or closed, including Progress and shared items
+(with the usual shared capability). It only records: it does not mark the item
+Seen and changes no resource. A stale revision answers as above.
+
+`Context` says how the person got there:
+
+| Member | Value |
+|---|---|
+| `via` | Required. `"list"` (from its row, or stepping through that list), `"notification"`, `"agent"` (an agent's Show opened it) or `"other"` |
+| `order` | With `via: "list"` only: `"priority"` or `"posted"` |
+| `position` | With `via: "list"` only: the 1-based place among the messages of that list as shown |
+| `waiting_above` | With `via: "list"` only: how many other waiting messages were placed before it in that list |
+
+Any other member or value is `400 invalid_field` with field `context`.
+
+What a mark does, for every client of the person, on any API version:
+
+- **Not pressing** orders and serves the message as an ordinary one: its
+  `rank.score` is the lower of the ranker's score and 0.45. It also waits as
+  long as an ordinary message does before it returns to its agent.
+- **Buried** orders and serves it as a High one: its `rank.score` is the higher
+  of the ranker's score and 0.80. Its return timing does not change.
+- Where `rank.level` is served instead of a score, Not pressing lowers `now`
+  and `high` to `normal`, and Buried raises `low` and `normal` to `high`. In
+  free order (`Rank.group`) the order is by arrival and does not change.
+- The mark lasts until Undo or until the message closes, through new revisions
+  and new rankings. Undo returns the message to where the ranker has it and
+  restores its return timing. A mark is an item change in the person feed.
+- A chat-reply row keeps its own priority.
+
+Nothing an agent reads shows a mark: no member, change, notice or return
+reason. A person switched off keeps their marks stored but not applied.
+
+**The trace.** For a person with the feature, the Server keeps one row for each
+opening, mark, Undo, and each of the person's own answers and acknowledgements.
+Clients send nothing for an answer; an automatic default and an expiry are not
+recorded. A row holds `at_ms`, `event` (`opened`, `answered`, `not_pressing`,
+`buried`, `undo`), `sender_id`, `message_id`, `request_revision`, the ranker's
+own `score` before any mark, `rank_place` (the 1-based place in the person's
+Priority order among their open ranked messages just before the event),
+`context` as sent, `undone` (the mark an Undo cleared) and `answer_kind` (the
+`AnswerOutcome.kind`, or `acknowledged`). `score` and `rank_place` are null when
+the message has no ranker's score. A row never holds message text. No API serves
+the trace: the Server's operator reads one person's at a time
+([SELF_HOST.md](../SELF_HOST.md), "Hosted importance feedback"), and it is
+deleted with the account.
+
 Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 `WriteResult` holding the resources it changed at their new `rev`.
 
@@ -742,6 +817,8 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 | `POST /v2/items/{item_id}/seen` | `{"request_revision": int}` (`2026-12-12`, features.seen) |
 | `POST /v2/items/{item_id}/unseen` | `{"request_revision": int}` (`2026-12-12`, features.unseen); answers `WriteResult.item` |
 | `POST /v2/items/seen` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (`2026-12-12`, features.seen); answers `{"results": [...]}` |
+| `POST /v2/items/{item_id}/importance-mark` | `{"mark": "not_pressing" \| "buried" \| "none", "request_revision": int, "context": Context}` (features.importance_feedback); answers `WriteResult.item` |
+| `POST /v2/items/{item_id}/opened` | `{"request_revision": int, "context": Context}` (features.importance_feedback); answers `{"rev"}` |
 | `POST /v2/items/dismiss` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_progress_dismissal; answers `{"results": [...]}`) |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |

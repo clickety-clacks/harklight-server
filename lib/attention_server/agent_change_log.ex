@@ -7,7 +7,7 @@ defmodule AttentionServer.AgentChangeLog do
 
   import AttentionServer.ChangeLog.SQLite, only: [all: 3, one: 3, run: 3]
 
-  alias AttentionServer.{ChangeLog, Engine, RouteBIndex, Store}
+  alias AttentionServer.{ChangeLog, Engine, ImportanceFeedback, RouteBIndex, Store}
   alias AttentionServer.AgentAPI.Advisories
   alias Exqlite.Sqlite3
 
@@ -104,6 +104,8 @@ defmodule AttentionServer.AgentChangeLog do
   end
 
   defp log_rows(old, next, changed, sessions, advisories) do
+    changed = without_importance_marks(old, next, changed)
+
     entries =
       for {_, seq} = event <- changed.entries,
           %{key: key, payload: payload} <- [Map.fetch!(next.conversation_events, event)],
@@ -146,6 +148,41 @@ defmodule AttentionServer.AgentChangeLog do
     (messages ++ entries ++ advisory_rows)
     |> Enum.group_by(fn {agent, _row} -> agent end, fn {_agent, row} -> row end)
   end
+
+  # A person's Not pressing or Buried mark, and the return timing it holds, is
+  # never an agent's news (docs/client-api-v2.md, "Importance feedback").
+  defp without_importance_marks(old, next, changed) do
+    marked? = fn key ->
+      ImportanceFeedback.marked?(old.messages[key]) or ImportanceFeedback.marked?(next.messages[key])
+    end
+
+    %{
+      changed
+      | messages:
+          Enum.reject(changed.messages, fn key ->
+            marked?.(key) and unmarked(old.messages[key]) === unmarked(next.messages[key])
+          end),
+        bounce:
+          Enum.reject(changed.bounce, fn key ->
+            marked?.(key) and
+              without_timing(old.bounce_revisions[key]) === without_timing(next.bounce_revisions[key])
+          end)
+    }
+  end
+
+  defp unmarked(record), do: is_map(record) and Map.drop(record, ImportanceFeedback.record_fields())
+
+  defp without_timing(%{current_substantive_revision: sub, revisions: revisions} = state) do
+    case revisions[sub] do
+      %{selection: %{"decision" => decision}} = revision when decision in ["pending", "disabled"] ->
+        %{state | revisions: Map.put(revisions, sub, %{revision | selection: :undecided})}
+
+      _ ->
+        state
+    end
+  end
+
+  defp without_timing(state), do: state
 
   defp item_advisory_rows(old, next, changed, entries) do
     keys =

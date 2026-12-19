@@ -222,6 +222,12 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
             )
         end
 
+        # A person's importance switch and trace, with and without a score.
+        trace = %{person_id: session_person, at_ms: @receipt_at, event: "opened", sender_id: "app:synthetic",
+          message_id: "m1", request_revision: 1, context: %{"via" => "list", "position" => 3}}
+        :ok = AttentionServer.ImportanceFeedback.write(sqlite, %{importance_switch: {session_person, true},
+          importance_trace: [trace, Map.merge(trace, %{event: "not_pressing", score: 0.95, rank_place: 1})]})
+
         :ok = Exqlite.Sqlite3.close(sqlite)
         source_hash = if retained_answer, do: :crypto.hash(:sha256, File.read!(source_path))
         material = report_material(root, fixture, rows)

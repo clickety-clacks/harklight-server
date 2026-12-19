@@ -483,6 +483,41 @@ def cmd_enroll(a):
     save(stack)
 
 
+# The product has one way to switch importance feedback: Hosted's provisioning
+# interface. The fixture runs the package's own code for that switch on this
+# root's synthetic store instead, while its Server is stopped.
+IMPORTANCE_FEEDBACK = """
+{:ok, _} = Application.ensure_all_started(:attention_server)
+[path, person, switch] = Enum.map(~w(STORE PERSON SWITCH), &System.fetch_env!("STACK_" <> &1))
+on? = switch == "on"
+{:ok, relay} = GenServer.start(AttentionServer.Relay, store_path: path)
+state = :sys.get_state(relay)
+true = Map.has_key?(state.store.engine.persons, person)
+engine = AttentionServer.ImportanceFeedback.switch(state.store.engine, person, on?)
+audit = %{person: person, actor: "e2e_stack", action: "importance_feedback", importance_switch: {person, on?}}
+{:ok, _} = AttentionServer.Store.commit(state.store, engine, audit)
+GenServer.stop(relay)
+"""
+
+
+def cmd_importance_feedback(a):
+    stack = load(a.root)
+    srv = server_of(stack, a.server)
+    person = a.person or next(iter(srv["people"]))
+    if person not in srv["people"]:
+        die(f"no person named {person}")
+    was = alive(srv)
+    if was:
+        stop_server(srv)
+        save(stack)
+    run(stack, [f"{srv['package_dir']}/bin/attention_server", "eval", IMPORTANCE_FEEDBACK],
+        env=base_env(stack, ATTENTION_SERVER_ENABLE="0", STACK_STORE=f"{srv['state_dir']}/relay.sqlite3",
+                     STACK_PERSON=srv["people"][person]["person_id"], STACK_SWITCH=a.switch))
+    if was:
+        start_server(stack, srv)
+    save(stack)
+
+
 def cmd_owner(a):
     stack = load(a.root)
     srv = server_of(stack, a.server)
@@ -657,6 +692,10 @@ def main():
     p.add_argument("--agent", help="harklight-agent binary this identity uses")
     p.add_argument("--sender-grant", default=DEFAULT_GRANT, help=f"sender grant for agent identities (default {DEFAULT_GRANT})")
     p.add_argument("--label", help="device label shown to the owner")
+
+    p = verb("importance-feedback", cmd_importance_feedback)
+    p.add_argument("--person", help="person to switch (default: the first person)")
+    p.add_argument("switch", choices=["on", "off"])
 
     p = verb("owner", cmd_owner)
     p.add_argument("--person", help="owner person (default: the first person)")

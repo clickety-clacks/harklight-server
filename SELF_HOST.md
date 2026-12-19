@@ -252,6 +252,38 @@ deleted sender or attachment uploader. To roll back to such a Server, restore
 a complete pre-upgrade backup. That restores deleted accounts present in the
 backup and loses writes made after the backup.
 
+### Hosted importance feedback
+
+`POST /importance-feedback` with `{"person_id":"...","enabled":true}` switches
+Not pressing, Buried and the trace
+([client API](docs/client-api-v2.md), "Importance feedback") on for one Hosted
+person, and `"enabled":false` switches them off. It is off by default, and no
+other interface can set it. It answers `200` with the same two members,
+`400 {"error":"invalid_state"}` when `enabled` is not a boolean,
+`404 {"error":"unknown_person"}` or `503 {"error":"storage_unavailable"}`.
+Repeating the current state changes nothing.
+
+Switching a person off stops their marks from applying and stops recording.
+Marks and trace rows already stored stay with the account, and marks on
+messages that are still open apply again if the person is switched back on.
+Deleting the person deletes them all.
+
+Read one person's trace with:
+
+```sh
+/path/to/package/bin/harklight operator importance-trace --store /path/to/relay.sqlite3 --person PERSON_ID
+```
+
+The Server may be running: the command opens the store read-only. The first
+line is `Importance trace for person PERSON_ID`; each further line is one event
+as a JSON object, oldest first. The command takes exactly one person and cannot
+read several. A person with no rows, or an unknown ID, prints the first line
+alone.
+
+The switch and the trace are two SQLite tables, created the first time anyone
+is switched on. An earlier Server on the same store ignores them and any stored
+mark.
+
 ### Hosted attention list prioritization
 
 For a Server running in `saas` mode, set these variables in its private

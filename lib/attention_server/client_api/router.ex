@@ -107,6 +107,7 @@ defmodule AttentionServer.ClientAPI.Router do
     AttentionServer.ClientAPI.AgentWrites,
     AttentionServer.ClientAPI.AgentFeedback,
     AttentionServer.ClientAPI.Writes,
+    AttentionServer.ClientAPI.Importance,
     AttentionServer.ClientAPI.Feed,
     AttentionServer.AgentAPI.Feed,
     AttentionServer.AgentAPI.DeliveryBaseline,

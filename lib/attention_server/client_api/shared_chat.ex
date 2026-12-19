@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.SharedChat do
   @moduledoc false
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, Engine, Relay, SharedAnswers, SharedMessages, SharedReminders}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, Engine, ImportanceFeedback, Relay, SharedAnswers, SharedMessages, SharedReminders}
   alias AttentionServer.ClientAPI.{Errors, Idempotency, PeopleProfiles, Reads, SharedAttachments, SharedCapability, Writes}
 
   def respond(conn, ctx, direction, operation, body, key) do
@@ -67,13 +67,9 @@ defmodule AttentionServer.ClientAPI.SharedChat do
     with {:ok, next, event} <-
            SharedMessages.seen(engine, record, person, recipient, revision, state.clock.()),
          chat = %{operation: :seen, message_id: record.id, event_id: event},
-         {:ok, store} <-
-           SharedAttachments.commit(
-             state.store,
-             next,
-             %{person: person, actor: actor, action: "shared_chat_seen", shared_chat: chat},
-             []
-           ) do
+         audit = %{person: person, actor: actor, action: "shared_chat_seen", shared_chat: chat},
+         audit = ImportanceFeedback.trace_shared_answer(audit, state, next, record, recipient, :seen),
+         {:ok, store} <- SharedAttachments.commit(state.store, next, audit, []) do
       {:reply, :marked, %{state | store: store}}
     else
       _ -> {:reply, :retryable, state}
@@ -176,6 +172,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
          {:ok, next, chat} <- transition(engine, record, recipient, params, body, chat),
          audit = %{person: chat.person, actor: chat.actor, action: "shared_chat_" <> Atom.to_string(chat.operation),
                    shared_chat: chat},
+         audit = trace_answer(audit, state, next, record, recipient, chat),
          {:ok, store} <- commit_chat(state.store, engine, next, audit, staged),
          {:ok, response} <- result(store, store.engine, chat) do
       next = %{state | store: store}
@@ -186,6 +183,13 @@ defmodule AttentionServer.ClientAPI.SharedChat do
       error -> {:reply, reply_error(error), state}
     end
   end
+
+  defp trace_answer(audit, state, next, record, recipient, %{direction: :person} = chat) do
+    operation = if chat.operation == :answer, do: {:answer, chat.answer_id}, else: chat.operation
+    ImportanceFeedback.trace_shared_answer(audit, state, next, record, recipient, operation)
+  end
+
+  defp trace_answer(audit, _state, _next, _record, _recipient, _chat), do: audit
 
   defp room_authority(engine, %{person: person, direction: :person}, record, recipient) do
     if not Map.has_key?(recipient, :frozen) and MapSet.member?(SharedMessages.organizations(engine, person), record.organization_id),

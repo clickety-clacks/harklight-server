@@ -4,11 +4,12 @@ defmodule AttentionServer.CLI.Operator do
 
       mix attention.operator bootstrap --store relay.sqlite3 --owner-cert owner.pem
       mix attention.operator recover --store relay.sqlite3 --person UUID --owner-cert new-owner.pem
+      mix attention.operator importance-trace --store relay.sqlite3 --person UUID
 
   This command uses local database custody. It never uploads a private key.
   """
 
-  alias AttentionServer.{BounceDecision, BouncePolicy, JSON, OperatorTool, Store}
+  alias AttentionServer.{BounceDecision, BouncePolicy, ImportanceFeedback, JSON, OperatorTool, Store}
 
   def run(["bounce-preview" | args]) do
     case OptionParser.parse(args, strict: [store: :string]) do
@@ -36,6 +37,19 @@ defmodule AttentionServer.CLI.Operator do
         AttentionServer.CLI.error!(
           "use harklight operator organization-add|organization-remove --store PATH --person ID"
         )
+    end
+  end
+
+  def run(["importance-trace" | args]) do
+    # Kept, so a second --person is refused rather than replacing the first.
+    with {options, [], []} <- OptionParser.parse(args, strict: [store: :string, person: [:string, :keep]]),
+         2 <- length(options),
+         {:ok, path} <- Keyword.fetch(options, :store),
+         {:ok, person} <- Keyword.fetch(options, :person) do
+      importance_trace(path, person)
+    else
+      _ ->
+        AttentionServer.CLI.error!("use harklight operator importance-trace --store PATH --person ID")
     end
   end
 
@@ -95,6 +109,20 @@ defmodule AttentionServer.CLI.Operator do
 
   def run(_),
     do: AttentionServer.CLI.error!("use bootstrap, recover or bounce-preview; see SELF_HOST.md")
+
+  defp importance_trace(path, person) do
+    case ImportanceFeedback.read(path, person) do
+      {:ok, rows} ->
+        AttentionServer.CLI.shell().info("Importance trace for person #{person}")
+        Enum.each(rows, &AttentionServer.CLI.shell().info(JSON.encode!(&1)))
+
+      {:error, reason} ->
+        AttentionServer.CLI.error!(
+          "cannot read the importance trace: #{inspect(reason)}",
+          AttentionServer.CLI.CommandFailure
+        )
+    end
+  end
 
   defp bounce_preview(path) do
     with {:ok, cutoff} <- BouncePolicy.cutoff(),
