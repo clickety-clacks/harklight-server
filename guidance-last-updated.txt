@@ -9,4 +9,5 @@
 # Documented done_steps in Progress plans.
 # Claude Code uses the Harklight plugin for replies when it is running.
 # The MCP send tool asks for requests a newcomer can answer.
+# Checked for the importance trace operator command: agents are not told of it.
 2026-12-19

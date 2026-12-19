@@ -179,6 +179,13 @@ defmodule AttentionServer.ApiVersions.Connections do
     end
   end
 
+  @doc """
+  Whether a principal is a person's app device or browser, rather than an agent
+  or connector connection. Read inside the Relay with the store's database.
+  """
+  def person_client?(engine, db, %{person: person, kind: kind, key: key}),
+    do: recorded?(engine, db, person, kind, key, false)
+
   defp recent_versions(nil, _person, _now_ms), do: {:ok, []}
 
   defp recent_versions(db, person, now_ms) do

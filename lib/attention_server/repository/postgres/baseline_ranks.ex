@@ -377,7 +377,8 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
           :placement_origin_target,
           :placement_seq,
           :group_thread,
-          "full_bounced_at_ms"
+          "full_bounced_at_ms",
+          "importance_mark"
         ])
         |> Map.merge(%{
           accepted_seq: seq,

@@ -25,6 +25,7 @@ defmodule AttentionServer.ClientAPI.Reads do
     ConversationFiles,
     Engine,
     FeatureFlags,
+    ImportanceFeedback,
     JSON,
     LargeData,
     Relay,
@@ -825,6 +826,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> me_progress_dismissal(principal, state.store)
         |> me_seen(principal, state)
         |> me_progress_seen(state)
+        |> me_importance_feedback(principal, state)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
         |> with_sender_names(engine, principal)
@@ -1017,6 +1019,12 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp me_progress_seen(response, _state), do: response
 
+  defp me_importance_feedback(response, principal, state) do
+    if ImportanceFeedback.offered?(state, principal),
+      do: put_in(response, ["features", "importance_feedback"], true),
+      else: response
+  end
+
   defp me_organization_features(response, [], _groups?), do: response
 
   defp me_organization_features(response, organizations, groups?) do
@@ -1103,7 +1111,12 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   defp render_item(state, principal, item_key, rank) do
     revision = rev(state, principal.person, ChangeLog.item_resource(item_key))
-    render_item_at_revision(state.store.engine, principal, item_key, rank, revision, viewed_available?(state))
+    item = render_item_at_revision(state.store.engine, principal, item_key, rank, revision, viewed_available?(state))
+
+    # An agent's connection may read the person's items, but is never told of a mark.
+    if is_map_key(item, "importance_mark") and not ImportanceFeedback.offered?(state, principal),
+      do: Map.delete(item, "importance_mark"),
+      else: item
   end
 
   defp render_item_at_revision(engine, principal, item_key, rank, revision, viewed?) do

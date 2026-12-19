@@ -16,6 +16,7 @@ defmodule AttentionServer.Store.PersonDeletion do
     harklight_browser_sessions harklight_browser_grants harklight_device_sessions
     harklight_native_transactions harklight_migration_roster harklight_passkeys harklight_owner_codes
     harklight_browser_push_bindings harklight_browser_push_intents client_staged_files
+    harklight_importance_people harklight_importance_trace
   )
 
   @dependent_deletes [

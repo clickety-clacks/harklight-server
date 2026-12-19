@@ -81,6 +81,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
          :ok <- write_group_receipt(store, engine, audit),
          :ok <- DerivedIndex.advance(db, generation),
          :ok <- AttentionServer.Store.PersonDeletion.write(db, audit),
+         :ok <- AttentionServer.ImportanceFeedback.write(db, audit),
          :ok <- write_app_receipt(audit, transaction.app_store, generation) do
       {:ok, {heads, agent_heads}}
     end

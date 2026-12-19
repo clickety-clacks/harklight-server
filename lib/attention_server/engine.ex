@@ -5091,6 +5091,7 @@ defmodule AttentionServer.Engine do
                   next =
                     next
                     |> put_message(key, updated)
+                    |> BounceDecision.hold_timing(key)
                     |> put_conversation_event(person, seq, key, feed_entry)
                     |> queue_conversation_hint(person, seq)
                     |> save_receipt(person, actor, frame["op_id"], semantic, fields)

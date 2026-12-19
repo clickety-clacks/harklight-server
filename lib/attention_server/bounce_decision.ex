@@ -221,7 +221,8 @@ defmodule AttentionServer.BounceDecision do
         when not is_map_key(entry, "conversation_seq") ->
           key = {person, entry["sender_id"], entry["message_id"]}
           current = evaluate_due_for_keys(current, [key], now_ms)
-          {record_score(current, key, score), [key | keys]}
+          current = current |> restore_timing(key) |> record_score(key, score) |> hold_timing(key)
+          {current, [key | keys]}
 
         _, acc ->
           acc
@@ -541,6 +542,58 @@ defmodule AttentionServer.BounceDecision do
       _ -> nil
     end
   end
+
+  @doc """
+  While a message is marked Not pressing, gives its current decision the timing
+  of an ordinary message when the one it has returns it sooner. The selection it
+  replaces is kept on the message record, so Undo restores it exactly.
+  """
+  def hold_timing(%Engine{} = engine, {person, _, _} = key) do
+    with %{"importance_mark" => "not_pressing", terminal: nil} = record <- engine.messages[key],
+         {state, sub, %{selection: %{"decision" => decision} = prior} = revision}
+         when decision in ["pending", "disabled"] <- current_revision(engine, key),
+         levels when is_list(levels) <- effective_levels(engine, person),
+         %{} = ordinary <- select(engine, person, 0.45, revision.accepted_at_ms),
+         true <- level_place(levels, prior["level_name"]) > level_place(levels, ordinary["level_name"]) do
+      record = Map.put(record, "importance_timing", %{"revision" => sub, "selection" => prior})
+
+      engine
+      |> Engine.put_message(key, record)
+      |> put_selection(key, state, sub, %{revision | selection: ordinary})
+    else
+      _ -> engine
+    end
+  end
+
+  @doc "Puts back the timing `hold_timing/2` replaced, unless the message was decided or revised since."
+  def restore_timing(%Engine{} = engine, key) do
+    case engine.messages[key] do
+      %{"importance_timing" => %{"revision" => held, "selection" => selection}} = record ->
+        engine = Engine.put_message(engine, key, Map.delete(record, "importance_timing"))
+
+        case current_revision(engine, key) do
+          {state, ^held, %{selection: %{"decision" => decision}} = revision}
+          when decision in ["pending", "disabled"] ->
+            put_selection(engine, key, state, held, %{revision | selection: selection})
+
+          _ ->
+            engine
+        end
+
+      _ ->
+        engine
+    end
+  end
+
+  defp current_revision(engine, key) do
+    with %{current_substantive_revision: sub} = state <- engine.bounce_revisions[key],
+         do: {state, sub, state.revisions[sub]}
+  end
+
+  # A level the person has since renamed or removed counts as the highest, so a
+  # Not pressing message still gets an ordinary message's timing.
+  defp level_place(levels, name),
+    do: Enum.find_index(levels, &(&1["name"] == name)) || length(levels)
 
   defp record_score(engine, {person, sender, message_id} = key, score)
        when is_binary(sender) and is_binary(message_id) do

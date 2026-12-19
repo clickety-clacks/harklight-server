@@ -80,6 +80,7 @@ defmodule AttentionServer.HostedRequests do
       {"POST", "/algorithm", _} -> with_request(conn, &set_algorithm(&1, &2, opts))
       {"POST", "/sign-in-links", _} -> with_request(conn, &create_sign_in_link(&1, &2, opts))
       {"POST", "/delivery-state", _} -> with_request(conn, &set_delivery_state(&1, &2, opts))
+      {"POST", "/importance-feedback", _} -> with_request(conn, &set_importance_feedback(&1, &2, opts))
       {"POST", "/test-reset", _} -> with_request(conn, &test_reset(&1, &2, opts))
       {"GET", _, ["persons", person, "agent-connected"]} ->
         agent_connected(conn, opts.relay, person)
@@ -393,6 +394,24 @@ defmodule AttentionServer.HostedRequests do
     case Relay.hosted_delivery_state(opts.relay, person, target_state) do
       {:ok, result} ->
         json(conn, 200, %{"person_id" => result.person_id, "state" => result.state})
+
+      {:error, :invalid_state} ->
+        json(conn, 400, %{"error" => "invalid_state"})
+
+      {:error, :unknown_person} ->
+        json(conn, 404, %{"error" => "unknown_person"})
+
+      {:error, :storage_unavailable} ->
+        json(conn, 503, %{"error" => "storage_unavailable"})
+    end
+  end
+
+  defp set_importance_feedback(conn, request, opts) do
+    person = Map.get(request, "person_id")
+
+    case Relay.hosted_importance_feedback(opts.relay, person, Map.get(request, "enabled")) do
+      {:ok, result} ->
+        json(conn, 200, %{"person_id" => result.person_id, "enabled" => result.enabled})
 
       {:error, :invalid_state} ->
         json(conn, 400, %{"error" => "invalid_state"})

@@ -2005,6 +2005,11 @@ defmodule AttentionServer.ClientAPI.Writes do
   # session a browser-recipient key derived from the session, so the same
   # session always acts as the same recipient.
 
+  @doc "The key a principal's own writes are recorded under."
+  def actor_key(engine, who) do
+    with {:ok, %{engine_key: key}} <- principal(engine, who), do: {:ok, key}
+  end
+
   defp principal(engine, %{kind: :browser, person: person, key: owner_key} = who)
        when is_binary(person) do
     pinned = Map.get(who, :owner_revision)
@@ -2081,7 +2086,8 @@ defmodule AttentionServer.ClientAPI.Writes do
     end
   end
 
-  defp request_revision(body) do
+  @doc false
+  def request_revision(body) do
     case Map.get(body, "request_revision") do
       n when is_integer(n) and n >= 1 -> {:ok, n}
       _ -> {:error, "invalid_field", "request_revision"}
@@ -2369,7 +2375,8 @@ defmodule AttentionServer.ClientAPI.Writes do
     end
   end
 
-  defp json_body(conn) do
+  @doc false
+  def json_body(conn) do
     case read_body(conn, length: @max_body_bytes) do
       {:ok, "", conn} ->
         {:ok, AttentionServer.ApiVersions.request(conn, %{}), conn}

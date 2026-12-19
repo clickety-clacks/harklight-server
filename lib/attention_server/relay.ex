@@ -36,6 +36,7 @@ defmodule AttentionServer.Relay do
     DeviceProof,
     Engine,
     HostedConnections,
+    ImportanceFeedback,
     Message,
     NativeSignIn,
     JevClient,
@@ -430,6 +431,17 @@ defmodule AttentionServer.Relay do
   def hosted_delivery_state(server, person, target_state),
     do: GenServer.call(server, {:hosted_delivery_state, person, target_state}, :infinity)
 
+  @doc "Switches Not pressing, Buried and the trace on or off for one hosted person."
+  def hosted_importance_feedback(server, person, enabled?),
+    do: GenServer.call(server, {:hosted_importance_feedback, person, enabled?}, :infinity)
+
+  @doc false
+  # Orders and scores a person's messages again after their marks changed. The
+  # ranker is not asked: it never learns of a mark. A mark also moves the
+  # message's return deadline.
+  def reapply_marks(state, person),
+    do: state |> ensure_priority_view(person) |> reschedule_bounce_sweep()
+
   @doc """
   Put the designated test account's person into a named product state:
   `no-devices`, `device-waiting` or `device-enrolled`. Acts on no other person.
@@ -681,11 +693,14 @@ defmodule AttentionServer.Relay do
                {:ok, restored} <- restore_ended_origin_sessions(cleaned),
                {:ok, marked} <- backfill_agent_connections(restored),
                :ok <- AttentionServer.BrowserPush.initialize(marked, opts[:browser_push]),
-               do: initialize_shared_affiliation(marked, opts)
+               {:ok, affiliated} <- initialize_shared_affiliation(marked, opts),
+               {:ok, switched_on} <- ImportanceFeedback.load(affiliated.db),
+               do: {:ok, affiliated, switched_on}
 
         case initialized do
-          {:ok, store} ->
+          {:ok, store, switched_on} ->
             state = %{
+              importance_feedback: switched_on,
               store: %{store | browser_push: not is_nil(opts[:browser_push])},
               browser_push: opts[:browser_push],
               browser_push_worker: nil,
@@ -1984,6 +1999,42 @@ defmodule AttentionServer.Relay do
         {:reply, {:error, reason}, state}
     end
   end
+
+  defp dispatch_call({:hosted_importance_feedback, person, enabled?}, _from, state)
+       when is_boolean(enabled?) do
+    engine = state.store.engine
+    result = %{person_id: person, enabled: enabled?}
+
+    cond do
+      is_nil(Engine.hosted_account(engine, person)) ->
+        {:reply, {:error, :unknown_person}, state}
+
+      ImportanceFeedback.enabled?(state, person) == enabled? ->
+        {:reply, {:ok, result}, state}
+
+      true ->
+        audit = %{
+          person: person,
+          actor: "hosted_component",
+          action: "hosted_importance_feedback",
+          importance_switch: {person, enabled?}
+        }
+
+        case commit(state.store, ImportanceFeedback.switch(engine, person, enabled?), audit) do
+          {:ok, store} ->
+            change = if enabled?, do: &MapSet.put/2, else: &MapSet.delete/2
+            people = change.(state.importance_feedback, person)
+            next = %{state | store: store, importance_feedback: people}
+            {:reply, {:ok, result}, reapply_marks(next, person)}
+
+          {:error, _, _} ->
+            {:reply, {:error, :storage_unavailable}, state}
+        end
+    end
+  end
+
+  defp dispatch_call({:hosted_importance_feedback, _person, _enabled}, _from, state),
+    do: {:reply, {:error, :invalid_state}, state}
 
   defp dispatch_call({:hosted_test_reset, target_state}, _from, state) do
     engine = state.store.engine
@@ -4056,6 +4107,8 @@ defmodule AttentionServer.Relay do
       audit =
         if receipt_capture, do: Map.put(audit, :app_receipt_capture, receipt_capture), else: audit
 
+      audit = ImportanceFeedback.trace_answer(audit, state, key, next_engine, original)
+
       case commit_request(state.store, next_engine, audit, original) do
         {:ok, store} ->
           next_state = %{state | store: store}
@@ -5064,7 +5117,8 @@ defmodule AttentionServer.Relay do
         | store: store,
           active_uploads: active_uploads,
           agent_show_receipts: receipts,
-          hosted_phone_links: phone_links
+          hosted_phone_links: phone_links,
+          importance_feedback: MapSet.delete(state.importance_feedback, person)
       }
       |> invalidate_priority_work(person)
       |> clear_priority_cache(person)
