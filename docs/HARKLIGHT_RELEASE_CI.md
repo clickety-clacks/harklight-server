@@ -131,3 +131,16 @@ or tag-created installation trigger, and it does not run checkout tests or
 change anything outside this server installation. Initial installation requires
 a published release that contains this workflow and its packaged installation
 support.
+
+## Signup/sign-in journey before release
+
+Before releasing any Harklight component, run the standard `harklight-e2e`
+prerelease runner with the exact candidate. Its public workflow runs the
+self-hosted signup/sign-in journey before the client suites. Require its
+`selfhosted-signin` job and artifact to pass: the candidate package bootstraps
+fresh state with a web address, the browser creates the owner passkey and opens
+the inbox, then signs out and back in with the same passkey. This exercises the
+package's bootstrap and generated web settings without a command-issued code.
+The final report job fails if this journey fails. See that repository's README
+and `contracts/C3-areas.md` (`enroll` and `install`). Installation CI remains a
+separate, authorized operation.

@@ -120,6 +120,20 @@ defmodule AttentionServer.LocalSignInPage do
     """
   end
 
+  def create_html(connections?, code_path) do
+    ConnectionsSignInPage.html(
+      """
+      <button class="primary" id="create-passkey" data-claim="true" data-connections="#{connections?}" type="button">Create a passkey</button>
+      <p class="alternatives"><a href="#{Plug.HTML.html_escape(code_path)}">Sign in with a one-time code</a></p>
+      <p id="sign-in-status" role="status"></p>
+      <noscript>Enable JavaScript to create your account.</noscript>
+      """,
+      ~s(<script src="/sign-in/passkey.js" defer></script>),
+      title: "Create your Harklight account",
+      heading: "Create your Harklight account"
+    )
+  end
+
   def setup_html do
     ConnectionsSignInPage.html(
       """
@@ -172,7 +186,8 @@ defmodule AttentionServer.LocalSignInPage do
         }
         button.disabled = true;
         status.textContent = "";
-        const path = registration ? "/devices/passkey" : "/sign-in/passkey";
+        const claim = registration?.dataset.claim === "true";
+        const path = claim ? "/sign-in/create" : registration ? "/devices/passkey" : "/sign-in/passkey";
         try {
           const {reference, publicKey} = await post(path + "/options", transaction ? {transaction} : {});
           publicKey.challenge = decode(publicKey.challenge);
@@ -198,7 +213,11 @@ defmodule AttentionServer.LocalSignInPage do
           }
 
           const result = await post(path + "/finish", payload);
-          if (registration && result.registered) {
+          if (claim && result.method === "passkey") {
+            const back = query.get("return") || "";
+            location.replace(/^\/account\/agents\/connect\/[A-Za-z0-9_-]{1,64}$/.test(back)
+              ? back : registration.dataset.connections === "true" ? "/connections" : "/inbox");
+          } else if (registration && result.registered) {
             status.textContent = "Passkey saved.";
           } else if (transaction && result.transaction === transaction) {
             location.replace("harklight://sign-in?transaction=" + encodeURIComponent(transaction));
@@ -216,5 +235,4 @@ defmodule AttentionServer.LocalSignInPage do
     })();
     """
   end
-
 end

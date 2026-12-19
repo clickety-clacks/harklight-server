@@ -1031,16 +1031,9 @@ defmodule AttentionServer.DashboardView do
         else: ""
 
     brand_href = if hosted?, do: "/account/continue", else: "/connections"
-
-    fonts =
-      if hosted?,
-        do:
-          ~s(<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400&display=swap" rel="stylesheet">),
-        else: ""
-
     page_class = Keyword.get(opts, :page, "legacy")
 
-    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}#{fonts}<style>#{css()}</style></head>) <>
+    ~s(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#{escape(title)} · Harklight</title>#{DashboardBrand.favicon()}<style>#{css(hosted?)}</style></head>) <>
       ~s(<body class="hk">#{@icons}<header class="hk-top"><a class="hk-brand" href="#{brand_href}">#{DashboardBrand.picture()}</a><div class="hk-who">#{nav}<span>Signed in as #{escape(person_name)}</span>#{sign_out}</div></header>) <>
       ~s(<main class="hk-page #{page_class}">#{content}</main>#{refusal_modal(Keyword.get(opts, :refusal))}<script src="/dashboard.js" defer></script></body></html>)
   end
@@ -1050,7 +1043,12 @@ defmodule AttentionServer.DashboardView do
   # Harklight's account-pages stylesheet, as Hosted serves it.
   @hk_styles File.read!(@hk_styles_path)
 
-  defp css, do: @hk_styles <> server_css()
+  @fraunces_path Path.expand("../../priv/dashboard/fraunces.css", __DIR__)
+  @external_resource @fraunces_path
+  @fraunces File.read!(@fraunces_path)
+
+  defp css(true), do: @fraunces <> css(false)
+  defp css(false), do: @hk_styles <> server_css()
 
   # The Server's additions: its top-bar links, the folding card and numbered
   # steps on Connections, and the Setup and Prioritization pages' older markup.

@@ -1,6 +1,6 @@
 # Harklight Server self-hosted installation
 
-Version: **0.2.75**. Package target: **Linux x86_64, glibc 2.39 or newer**, with OpenSSL 3 shared libraries and libstdc++6 (built on Ubuntu 24.04). The package bundles
+Version: **Unreleased** (current package metadata: **0.2.74**). Package target: **Linux x86_64, glibc 2.39 or newer**, with OpenSSL 3 shared libraries and libstdc++6 (built on Ubuntu 24.04). The package bundles
 Erlang/OTP and Elixir bytecode; users need no Mix, Hex, source checkout or
 Erlang installation. It needs Bash, OpenSSL CLI, tar and the platform libraries
 listed in BUILD_INFO. This is a single-process self-hosted server cut.
@@ -23,11 +23,18 @@ the displayed `request_revision`. A stale revision is refused without answering
 the request; a valid current-revision answer commits a payload-free
 `no_comment` result.
 
+## Unreleased owner setup
+
+The web account-creation and bootstrap instructions below describe the next
+release after 0.2.74. The 0.2.74 package does not include them. For an existing
+release, use its packaged guide; release preparation updates the package version
+and download examples together before publication.
+
 ## Download and verify
 
-After publication, download the v0.2.75 release from
-clickety-clacks/harklight-server, tag v0.2.75. Get
-harklight-server-0.2.75-linux-x86_64.tar.gz, SHA256SUMS and SELF_HOST.md from
+After publication, download the v0.2.74 release from
+clickety-clacks/harklight-server, tag v0.2.74. Get
+harklight-server-0.2.74-linux-x86_64.tar.gz, SHA256SUMS and SELF_HOST.md from
 that release. Run sha256sum -c SHA256SUMS and extract into an operator-owned
 versioned directory. BUILD_INFO identifies the source commit, build host,
 toolchain, source status and native dependencies.
@@ -40,10 +47,23 @@ runtime/dependency notices remain in their shipped distribution files.
 Choose the DNS hostname clients will validate. For a same-machine preview,
 localhost works. Install into a directory you own and run:
 
-    PACKAGE="$PWD/harklight-server-0.2.75-linux-x86_64"
+    PACKAGE="$PWD/harklight-server-0.2.74-linux-x86_64"
     STATE="$HOME/.local/share/harklight-server"
-    "$PACKAGE/bin/harklight-bootstrap" "$STATE" localhost
+    "$PACKAGE/bin/harklight-bootstrap" "$STATE" localhost https://localhost:18447
     cat "$STATE/person-id"
+
+The third argument is the HTTPS web address. An interactive bootstrap asks for it
+when omitted; a two-argument scripted bootstrap retains the legacy configuration.
+Bootstrap writes the dashboard port, public origin, owner person, skill path and
+S1 settings into `server.env`. The dashboard listens on all IPv4 interfaces;
+arrange routing to the chosen address and use a browser-trusted certificate
+(the generated local CA can be trusted for a local preview).
+
+After starting, open that address at `/sign-in`. Choose **Create a passkey** on
+**Create your Harklight account**. This saves the owner's passkey and opens the
+signed-in inbox. Later visits use **Use a passkey** on the normal sign-in page.
+Account creation is available only while the owner is unclaimed. Recovery
+continues to use `harklight owner sign-in-code` over the owner TLS connection.
 
 Bootstrap refuses any existing state directory. It creates private owner and CA
 keys, a public trust root, hostname-bound server certificate, first person and
@@ -267,7 +287,11 @@ timeout per batch. Delivery and push continue independently of ranking.
 
 ## S1 sign-in for the app and browser
 
-S1 is off by default. Before the first activation on a self-hosted Server:
+Bootstrap with a web address enables S1 from the first start. Create the owner
+account in the browser as described above; no initial command-issued code is
+needed. Existing installations and their configuration remain unchanged.
+
+For an existing Server where S1 is off, before the first activation:
 
 1. Collect the exact IDs of existing phones and iPads that need certificate
    overlap. Each device's authenticated `GET /v2/me` reports its ID in
@@ -298,7 +322,7 @@ S1 is off by default. Before the first activation on a self-hosted Server:
    the existing database. Later starts use the recorded roster.
    Removing the activation setting after that start leaves S1 active.
 
-Use the existing owner TLS connection to run `harklight owner sign-in-code`
+For recovery, use the existing owner TLS connection to run `harklight owner sign-in-code`
 with the owner connection options and the target person's ID. Give the
 person only the displayed code. It works once within ten minutes. An owner
 can also issue a code from the signed-in **Connections** page. The person enters
@@ -333,8 +357,8 @@ The dashboard shows device status and agent skill guidance. A signed-in person
 owner can create a one-use invitation, review a pending request, and approve or
 decline its exact device key. These actions use that person's
 current owner authority; account-wide metadata visibility grants no
-cross-person approval or sender rights. It is off until the operator sets the
-required dashboard values below in the private `server.env` and restarts the
+cross-person approval or sender rights. Bootstrap with a web address sets the required values. On existing installations,
+it is off until the operator sets the required dashboard values below in the private `server.env` and restarts the
 server. Use the same certificate hostname chosen at bootstrap; the browser must
 trust that server certificate's CA.
 The dashboard has its own HTTPS port and defaults to loopback binding.
@@ -371,7 +395,8 @@ or device authority.
 
 Open `/connections` on the Server where you want to add the connection.
 If the browser is signed out, follow that Server’s sign-in instructions.
-With S1 enabled, use an owner-issued one-time code or your existing browser passkey.
+With S1 enabled, create a passkey if the owner is unclaimed; otherwise use your
+existing browser passkey or an owner-issued recovery code.
 Before S1, the current owner issues a one-use browser sign-in link over the
 authenticated owner TLS channel.
 
@@ -484,6 +509,7 @@ self-hosted Server or Hosted.
 | Antigravity CLI | Supported | The agent runs `listen --next` as a background `run_command`. Antigravity wakes the agent when it exits. |
 | Codex CLI | Supported | Harklight Agent setup starts the reply service. It routes each reply to the originating Codex thread. |
 | Pi | Supported by Agent versions with the Pi extension | Setup installs the extension. The service delivers to the saved session that sent the Harklight message. |
+| OpenClaw | Supported | The agent runs `listen --next` as a background `exec` command. OpenClaw wakes the asking conversation when it exits, including after a Gateway restart. |
 
 **Claude Code and Antigravity** need no extra setup. The installed skill tells
 the agent to arm the background command after each send and to arm it again
@@ -523,6 +549,12 @@ shell in a saved session. Pi loads the extension when starting or reopening
 a session. If setup ran in an already-open Pi, the service holds its replies
 until Pi loads the extension or the service establishes that it has closed.
 Closed sessions resume from the same saved file.
+
+**OpenClaw** needs no reply service. Its background `exec` wake-on-exit (on by
+default) wakes the conversation that asked. Setup installs no skill for
+OpenClaw: paste the short skill from the
+[Agent README's OpenClaw section](https://github.com/clickety-clacks/harklight-agent#openclaw)
+and name the `harklight` skill in your prompt.
 
 **Other harnesses** can receive the existing Agent CLI JSON stream.
 Keep the Harklight session handle returned by `send` and use it with

@@ -37,7 +37,6 @@ defmodule AttentionServer.DashboardReadHTTP do
   @invite_cookie "__Host-harklight-invite"
   @invite_cookie_age 30 * 24 * 60 * 60
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
-  @hosted_dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; base-uri 'none'; frame-ancestors 'none'"
   # Where a self-hosted browser lands after signing out or losing its session.
   # The sign-in page shows that it is signed out instead of an invalid link.
   @signed_out_path "/sign-in?signed_out=1"
@@ -78,6 +77,11 @@ defmodule AttentionServer.DashboardReadHTTP do
           hosted,
           do: hosted_testflight_url(Keyword.get(opts, :hosted_testflight_url)),
           else: nil
+        ),
+      dashboard_fonts:
+        Plug.Static.init(
+          at: "/components/fonts",
+          from: {:attention_server, "priv/dashboard/fonts"}
         ),
       web_static:
         Plug.Static.init(
@@ -143,6 +147,16 @@ defmodule AttentionServer.DashboardReadHTTP do
       conn.scheme != :https ->
         send_resp(conn, 403, "HTTPS required")
 
+      conn.method == "GET" and conn.request_path == "/" and local_code_available?(opts) ->
+        conn |> put_resp_header("location", "/inbox") |> send_resp(303, "")
+
+      opts.hosted and conn.method in ["GET", "HEAD"] and
+          match?(["components", "fonts" | _], conn.path_info) ->
+        case Plug.Static.call(conn, opts.dashboard_fonts) do
+          %{halted: true} = served -> served
+          conn -> send_resp(conn, 404, "")
+        end
+
       conn.method == "GET" and conn.request_path == "/sign-in" ->
         sign_in_get(conn, opts)
 
@@ -163,6 +177,12 @@ defmodule AttentionServer.DashboardReadHTTP do
         else
           send_resp(conn, 404, "")
         end
+
+      conn.method == "POST" and conn.request_path == "/sign-in/create/options" ->
+        local_passkey_request(conn, opts, :claim_options)
+
+      conn.method == "POST" and conn.request_path == "/sign-in/create/finish" ->
+        local_passkey_request(conn, opts, :claim_finish)
 
       conn.method == "POST" and conn.request_path == "/sign-in/passkey/options" ->
         local_passkey_request(conn, opts, :assertion_options)
@@ -359,8 +379,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       else: @dashboard_csp
   end
 
-  # Hosted pages use Hosted's serif, as its account pages do.
-  defp content_security_policy(_conn, _opts), do: @hosted_dashboard_csp
+  defp content_security_policy(_conn, _opts), do: @dashboard_csp <> "; font-src 'self'"
 
   defp web_client_response?(path),
     do: path in ["/inbox", "/settings"] or String.starts_with?(path, "/app/")
@@ -1639,9 +1658,17 @@ defmodule AttentionServer.DashboardReadHTTP do
       connections? = conn.query_params["return"] == "connections"
       conn = connections_sign_in_csp(conn)
 
+      code_path = "/sign-in?" <> URI.encode_query(Map.put(conn.query_params, "method", "code"))
+
+      page =
+        if conn.query_params["method"] != "code" and
+             backend_call(opts.backend, :local_passkey, {:unclaimed, nil}) == {:ok, true},
+           do: LocalSignInPage.create_html(connections?, code_path),
+           else: LocalSignInPage.html("passkey" in methods, signed_out?, connections?)
+
       conn
       |> put_resp_content_type("text/html", "utf-8")
-      |> send_resp(200, LocalSignInPage.html("passkey" in methods, signed_out?, connections?))
+      |> send_resp(200, page)
     else
       sign_in_page(conn, opts)
     end
@@ -1660,7 +1687,9 @@ defmodule AttentionServer.DashboardReadHTTP do
       end
 
     self_hosted_help =
-      if opts.hosted, do: "", else: ~s(<div class="alternatives">#{self_hosted_sign_in_help_copy()}</div>)
+      if opts.hosted,
+        do: "",
+        else: ~s(<div class="alternatives">#{self_hosted_sign_in_help_copy()}</div>)
 
     html =
       ConnectionsSignInPage.html(
@@ -1963,7 +1992,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp join_page(conn, %{hosted: true}) do
     html =
-      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect an iPhone</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Connect an iPhone</h1><p>This invitation is for adding an iPhone to your existing Hosted account.</p><p id="join-status" role="status">Checking invitation…</p><noscript>This invitation needs JavaScript.</noscript><p id="join-details"></p><p>If you have the Harklight iPhone app, reopen the original invitation on your iPhone and tap Open in Harklight when the invitation is ready. See the <a href="/account/setup#phone">Hosted iPhone setup steps</a>.</p><a id="open-harklight" hidden>Open in Harklight</a><p>After joining, match the code shown in the app to the request in Connections. Then approve that request separately.</p><p>To use Harklight on the Web, <a href="/account/sign-in">sign in to your Hosted account</a>.</p><h2>Agent CLI setup</h2><p>To connect an agent, follow the <a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>. Setup opens a page where you sign in and approve the connection; no invitation is needed.</p></main><script src="/join.js" defer></script></body></html>|
+      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect an iPhone</title>#{DashboardBrand.favicon()}</head><body><main>#{DashboardBrand.lockup(decorative: true)}<h1>Connect an iPhone</h1><p>Open the Harklight app on your iPhone and sign in to your Hosted account. See the <a href="/account/setup#phone">Hosted iPhone setup steps</a>.</p><p>If you have an older device invitation, reopen the original link on your iPhone. When the link is ready, choose <strong>Open in Harklight</strong> and follow the prompts in the app.</p><p id="join-status" role="status">Checking link…</p><noscript>Opening an older device link requires JavaScript.</noscript><p id="join-details"></p><a id="open-harklight" hidden>Open in Harklight</a><p>To use Harklight on the Web, <a href="/account/sign-in">sign in to your Hosted account</a>.</p><h2>Agent CLI setup</h2><p>To connect an agent, follow the <a href="/agent-skills/harklight-agent-saas/SKILL.md">Hosted Agent guide</a>. Setup opens a page where you sign in and approve the connection; no invitation is needed.</p></main><script src="/join.js" defer></script></body></html>|
 
     conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(200, html)
   end
@@ -2001,7 +2030,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           if (!response.ok) {
             const reason = response.status === 410 ? await response.text() : "";
             status.textContent = reason === "Invitation reissue required"
-              ? "This invitation is from an older Harklight Server. Ask for a new invitation."
+              ? "This older device link can no longer be used. Open Harklight on your iPhone and sign in."
               : "This invitation is expired, used, or unavailable.";
             return;
           }

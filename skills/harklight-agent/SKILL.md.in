@@ -59,8 +59,10 @@ sign-in tokens into a constructed link. Do not add tester-only preview controls
 to agent links.
 
 A self-hosted browser without a valid session gets sign-in help (HTTP 401) at
-these pages; `/sign-in` explains the existing owner-issued sign-in-link route.
-Use that authorized sign-in procedure rather than constructing a token. The
+these pages. With S1 enabled, `/sign-in` lets the unclaimed self-hosted owner
+create an account with a passkey, then sign in with that passkey on later visits.
+The owner-issued one-time code remains the recovery route. Older installations
+without S1 use the owner-issued sign-in link. Follow the Server's sign-in page. The
 sign-in exchange returns to `/inbox`, not a selected message. Device credentials
 and an agent's send permission do not sign the human into the browser.
 

@@ -19,3 +19,9 @@ Telemetry. Build-time-only dependencies are not presented as shipped runtimes.
   upstream tags (the Hex archives omit it).
 - Postgrex 0.22.4 declares Apache-2.0 in its upstream README. Its tagged
   copyright/permission notice and the standard Apache-2.0 text are included.
+
+- Fraunces is distributed under the SIL Open Font License 1.1. See
+  [fraunces/OFL.txt](fraunces/OFL.txt). The Hosted Server dashboard serves local
+  WOFF2 copies of the bundled Web client's 300 and 400 faces (Latin, Latin
+  Extended and Vietnamese) from `priv/dashboard/fonts/`. The CSS maps these
+  faces to same-origin URLs so the browser can load the subsets it uses.

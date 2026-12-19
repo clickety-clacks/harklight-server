@@ -19,6 +19,8 @@ defmodule AttentionServer.Store.PersonDeletion do
   )
 
   @dependent_deletes [
+    {"harklight_browser_activity",
+     "session_hash IN (SELECT session_hash FROM harklight_browser_sessions WHERE person_id = ?)"},
     {"harklight_browser_push_deliveries",
      "intent_id IN (SELECT id FROM harklight_browser_push_intents WHERE person_id = ?)"},
     {"harklight_browser_push_sessions",

@@ -27,6 +27,39 @@ defmodule AttentionServer.LocalPasskeys do
 
   def create_tables(db), do: Sqlite3.execute(db, @schema)
 
+  # The audit survives sign-out; legacy fragment sign-ins also claimed the owner.
+  def unclaimed_owner(db, engine, person) do
+    with %{key: key, revision: revision} <- Map.get(engine.owners, person),
+         {:ok, []} <-
+           RecordTable.select(
+             db,
+             "SELECT 1 FROM harklight_passkeys WHERE person_id = ? LIMIT 1",
+             [person]
+           ),
+         {:ok, []} <-
+           RecordTable.select(
+             db,
+             "SELECT 1 FROM harklight_browser_sessions WHERE person_id = ? LIMIT 1",
+             [person]
+           ),
+         {:ok, []} <-
+           RecordTable.select(
+             db,
+             "SELECT 1 FROM relay_audit WHERE person_id = ? AND action IN ('browser_sign_in', 'browser_sign_in_consume') LIMIT 1",
+             [person]
+           ) do
+      {:ok, %{person: person, key: key, revision: revision}}
+    else
+      _ -> {:error, :invalid_passkey}
+    end
+  end
+
+  def claim(db, principal, request, now) do
+    register(db, nil, principal, request, now, fn ->
+      finish_assertion(db, nil, principal.person, principal.key, principal.revision, now)
+    end)
+  end
+
   def registration_options(db, origin, browser_hash, person, now) do
     with {:ok, host} <- rp_host(origin) do
       challenge =
@@ -46,9 +79,19 @@ defmodule AttentionServer.LocalPasskeys do
            "publicKey" => %{
              "challenge" => encode(challenge.bytes),
              "rp" => %{"id" => host, "name" => "Harklight"},
-             "user" => %{"id" => encode(:crypto.hash(:sha256, person)), "name" => "Harklight", "displayName" => "Harklight"},
-             "pubKeyCredParams" => [%{"type" => "public-key", "alg" => -7}, %{"type" => "public-key", "alg" => -257}],
-             "authenticatorSelection" => %{"residentKey" => "required", "userVerification" => "required"},
+             "user" => %{
+               "id" => encode(:crypto.hash(:sha256, person)),
+               "name" => "Harklight",
+               "displayName" => "Harklight"
+             },
+             "pubKeyCredParams" => [
+               %{"type" => "public-key", "alg" => -7},
+               %{"type" => "public-key", "alg" => -257}
+             ],
+             "authenticatorSelection" => %{
+               "residentKey" => "required",
+               "userVerification" => "required"
+             },
              "attestation" => "none",
              "timeout" => @challenge_seconds * 1000
            }
@@ -83,8 +126,9 @@ defmodule AttentionServer.LocalPasskeys do
     end
   end
 
-  def register(db, browser_hash, principal, request, now) do
-    with %{"reference" => reference, "attestation" => attestation, "client_data" => client} <- request,
+  def register(db, browser_hash, principal, request, now, finish \\ nil) do
+    with %{"reference" => reference, "attestation" => attestation, "client_data" => client} <-
+           request,
          {:ok, attestation} <- decode(attestation),
          {:ok, client} <- decode(client),
          {:ok, challenge, nil} <- challenge(db, reference, "register", browser_hash, now),
@@ -97,10 +141,15 @@ defmodule AttentionServer.LocalPasskeys do
                RecordTable.run(
                  db,
                  "INSERT INTO harklight_passkeys VALUES (?, ?, ?, ?, ?)",
-                 [{:blob, id}, principal.person, principal.key, principal.revision,
-                  {:blob, :erlang.term_to_binary(cose)}]
+                 [
+                   {:blob, id},
+                   principal.person,
+                   principal.key,
+                   principal.revision,
+                   {:blob, :erlang.term_to_binary(cose)}
+                 ]
                ) do
-          {:ok, %{"registered" => true}}
+          if finish, do: finish.(), else: {:ok, %{"registered" => true}}
         end
       end)
     else
@@ -109,8 +158,13 @@ defmodule AttentionServer.LocalPasskeys do
   end
 
   def authenticate(db, engine, request, now, native_allowed?) do
-    with %{"reference" => reference, "credential_id" => id, "authenticator_data" => data,
-           "signature" => signature, "client_data" => client} <- request,
+    with %{
+           "reference" => reference,
+           "credential_id" => id,
+           "authenticator_data" => data,
+           "signature" => signature,
+           "client_data" => client
+         } <- request,
          {:ok, id} <- decode(id),
          {:ok, data} <- decode(data),
          {:ok, signature} <- decode(signature),
@@ -125,7 +179,8 @@ defmodule AttentionServer.LocalPasskeys do
            ),
          {:ok, ^revision} <- Engine.owner_revision(engine, person, owner),
          key = :erlang.binary_to_term(encoded_key, [:safe]),
-         {:ok, _authenticator} <- Wax.authenticate(id, data, signature, client, challenge, [{id, key}]) do
+         {:ok, _authenticator} <-
+           Wax.authenticate(id, data, signature, client, challenge, [{id, key}]) do
       consume_challenge(db, reference, fn ->
         finish_assertion(db, native_reference, person, owner, revision, now)
       end)
@@ -137,15 +192,25 @@ defmodule AttentionServer.LocalPasskeys do
   defp valid_native_reference(_db, nil, _now), do: :ok
 
   defp valid_native_reference(db, transaction, now) do
-    if DeviceProof.secret?(transaction) and NativeSignIn.pending_transaction?(db, transaction, now),
-      do: :ok,
-      else: {:error, :invalid_passkey}
+    if DeviceProof.secret?(transaction) and
+         NativeSignIn.pending_transaction?(db, transaction, now),
+       do: :ok,
+       else: {:error, :invalid_passkey}
   end
 
-  defp finish_assertion(db, nil, person, owner, revision, _now) do
+  defp finish_assertion(db, nil, person, owner, revision, now) do
     cookie = BrowserAuth.new_secret()
 
-    with :ok <- BrowserAuth.add_session(db, BrowserAuth.hash(cookie), person, owner, revision, "self_hosted"),
+    with :ok <-
+           BrowserAuth.add_session(
+             db,
+             BrowserAuth.hash(cookie),
+             person,
+             owner,
+             revision,
+             "self_hosted",
+             now
+           ),
          do: {:ok, %{cookie: cookie, method: "passkey"}}
   end
 
@@ -169,13 +234,22 @@ defmodule AttentionServer.LocalPasskeys do
     reference = BrowserAuth.new_secret()
     browser = if browser_hash, do: {:blob, browser_hash}
 
-    with :ok <- RecordTable.run(db, "DELETE FROM harklight_passkey_challenges WHERE expires_ms <= ?", [now]),
+    with :ok <-
+           RecordTable.run(db, "DELETE FROM harklight_passkey_challenges WHERE expires_ms <= ?", [
+             now
+           ]),
          :ok <-
            RecordTable.run(
              db,
              "INSERT INTO harklight_passkey_challenges VALUES (?, ?, ?, ?, ?, ?)",
-             [reference, purpose, browser, native_reference, {:blob, :erlang.term_to_binary(challenge)},
-              now + @challenge_seconds * 1000]
+             [
+               reference,
+               purpose,
+               browser,
+               native_reference,
+               {:blob, :erlang.term_to_binary(challenge)},
+               now + @challenge_seconds * 1000
+             ]
            ) do
       {:ok, reference}
     end
@@ -202,7 +276,10 @@ defmodule AttentionServer.LocalPasskeys do
 
   defp consume_challenge(db, reference, finish) do
     RecordTable.transaction(db, fn ->
-      with :ok <- RecordTable.run(db, "DELETE FROM harklight_passkey_challenges WHERE reference = ?", [reference]),
+      with :ok <-
+             RecordTable.run(db, "DELETE FROM harklight_passkey_challenges WHERE reference = ?", [
+               reference
+             ]),
            {:ok, 1} <- Sqlite3.changes(db) do
         finish.()
       else
