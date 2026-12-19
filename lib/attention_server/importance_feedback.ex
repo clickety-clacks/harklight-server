@@ -16,7 +16,7 @@ defmodule AttentionServer.ImportanceFeedback do
   alias AttentionServer.{BounceDecision, Engine, JSON, Message, SharedMessages}
   alias AttentionServer.ApiVersions.Connections
   alias AttentionServer.ClientAPI.Resources
-  alias AttentionServer.Store.RecordTable
+  alias AttentionServer.Store.{RecordCodec, RecordTable}
   alias Exqlite.Sqlite3
 
   @people "harklight_importance_people"
@@ -317,6 +317,7 @@ defmodule AttentionServer.ImportanceFeedback do
          {:ok, db} <- Sqlite3.open(path, mode: :readonly) do
       try do
         with :ok <- Sqlite3.execute(db, "PRAGMA busy_timeout = 5000"),
+             :ok <- known_person(db, person),
              {:ok, true} <- table?(db, @trace),
              {:ok, rows} <-
                RecordTable.select(
@@ -335,6 +336,16 @@ defmodule AttentionServer.ImportanceFeedback do
       after
         Sqlite3.close(db)
       end
+    end
+  end
+
+  defp known_person(db, person) do
+    key = RecordCodec.encode_key({:row, :persons, person})
+
+    case RecordTable.select(db, "SELECT 1 FROM relay_records WHERE key = ?", [{:blob, key}]) do
+      {:ok, []} -> {:error, :unknown_person}
+      {:ok, _} -> :ok
+      error -> error
     end
   end
 

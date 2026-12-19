@@ -277,8 +277,8 @@ Read one person's trace with:
 The Server may be running: the command opens the store read-only. The first
 line is `Importance trace for person PERSON_ID`; each further line is one event
 as a JSON object, oldest first. The command takes exactly one person and cannot
-read several. A person with no rows, or an unknown ID, prints the first line
-alone.
+read several. A person with no rows prints the first line alone. An
+unknown ID prints nothing and fails with `unknown_person`.
 
 The switch and the trace are two SQLite tables, created the first time anyone
 is switched on. An earlier Server on the same store ignores them and any stored

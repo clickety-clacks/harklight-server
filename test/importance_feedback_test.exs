@@ -287,7 +287,17 @@ defmodule AttentionServer.ImportanceFeedbackTest do
     assert {200, %{"status" => "deleted"}} =
              hosted(c, "DELETE", "/persons/#{c.admin.person}", nil)
 
-    assert trace(c, c.admin) == []
+    assert_raise AttentionServer.CLI.CommandFailure, ~r/unknown_person/, fn ->
+      read_command(c, ["--person", c.admin.person])
+    end
+
+    assert {:ok, [[0]]} =
+             RecordTable.select(
+               :sys.get_state(c.relay).store.db,
+               "SELECT COUNT(*) FROM harklight_importance_trace WHERE person_id = ?",
+               [c.admin.person]
+             )
+
     assert length(trace(c, c.other)) == 3
     db = :sys.get_state(c.relay).store.db
 
