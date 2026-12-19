@@ -112,6 +112,10 @@ defmodule AttentionServer.ImportanceFeedbackTest do
     assert {200, _} = mark(c, c.admin, first, "none")
     assert order(c, c.admin) == ~w(first second third fourth fifth sixth)
     assert return_timing(c, c.admin, "first") == timing
+    state = :sys.get_state(c.relay)
+
+    assert Process.read_timer(state.bounce_deadline_timer) <=
+             timing["due_at_ms"] - state.clock.() + 1_000
 
     assert [
              %{"event" => "not_pressing", "score" => 0.95, "rank_place" => 1, "context" => @list} =

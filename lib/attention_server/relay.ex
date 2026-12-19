@@ -437,8 +437,10 @@ defmodule AttentionServer.Relay do
 
   @doc false
   # Orders and scores a person's messages again after their marks changed. The
-  # ranker is not asked: it never learns of a mark.
-  def reapply_marks(state, person), do: ensure_priority_view(state, person)
+  # ranker is not asked: it never learns of a mark. A mark also moves the
+  # message's return deadline.
+  def reapply_marks(state, person),
+    do: state |> ensure_priority_view(person) |> reschedule_bounce_sweep()
 
   @doc """
   Put the designated test account's person into a named product state:

@@ -225,31 +225,28 @@ defmodule AttentionServer.ImportanceFeedback do
 
   @doc "The same for a shared message, whose answers and Seen checkmark are each person's own."
   def trace_shared_answer(audit, state, next, record, recipient, operation) do
-    {:ok, %{person: person} = principal} = Engine.principal(state.store.engine, audit.actor)
-
-    kind =
-      case operation do
-        {:answer, id} ->
-          case next.shared_answers[id] do
-            %{person: ^person, outcome: %{"kind" => "seen"}} -> "acknowledged"
-            %{person: ^person, outcome: %{"kind" => kind}} -> kind
-            _ -> nil
-          end
-
-        :seen ->
-          if recipient.seen_revision != record.revision, do: "acknowledged"
-
-        _ ->
-          nil
-      end
-
-    if kind && offered?(state, principal) do
+    with {:ok, %{person: person} = principal} <- Engine.principal(state.store.engine, audit.actor),
+         kind when is_binary(kind) <- shared_answer_kind(next, record, recipient, operation),
+         true <- offered?(state, principal) do
       row = shared_row(state, person, record, "answered", %{answer_kind: kind})
       Map.put(audit, :importance_trace, [row])
     else
-      audit
+      _ -> audit
     end
   end
+
+  defp shared_answer_kind(next, _record, _recipient, {:answer, id}) do
+    case next.shared_answers[id].outcome do
+      %{"kind" => "seen"} -> "acknowledged"
+      %{"kind" => kind} -> kind
+    end
+  end
+
+  defp shared_answer_kind(_next, %{revision: revision}, %{seen_revision: seen}, :seen)
+       when seen != revision,
+       do: "acknowledged"
+
+  defp shared_answer_kind(_next, _record, _recipient, _operation), do: nil
 
   @doc "The shared message behind a person's shared item, at the revision that person sees."
   def shared_item(engine, person, item) do
