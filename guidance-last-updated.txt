@@ -3,4 +3,5 @@
 # (e2e/guidance-check) counts a change to this date as a guidance change. Bump
 # it when you have checked the guidance.
 # Documented opening URLs with Focus in the agent skill and MCP show tool.
-2026-12-14
+# Documented done_steps in Progress plans.
+2026-12-18

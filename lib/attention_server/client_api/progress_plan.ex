@@ -41,6 +41,8 @@ defmodule AttentionServer.ClientAPI.ProgressPlan do
       {"steps", nil} -> true
       {"steps", steps} when is_list(steps) -> Enum.all?(steps, &is_binary/1)
       {"current_step", step} -> is_nil(step) or is_binary(step)
+      {"done_steps", nil} -> true
+      {"done_steps", steps} when is_list(steps) -> Enum.all?(steps, &is_binary/1)
       _ -> false
     end)
   end
