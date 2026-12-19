@@ -486,11 +486,14 @@ def cmd_enroll(a):
 # The product has one way to switch importance feedback: Hosted's provisioning
 # interface. The fixture runs the package's own code for that switch on this
 # root's synthetic store instead, while its Server is stopped.
+# The Relay it starts prunes its change log at once, on the same SQLite
+# connection, so it is suspended first: otherwise the two transactions can overlap.
 IMPORTANCE_FEEDBACK = """
 {:ok, _} = Application.ensure_all_started(:attention_server)
 [path, person, switch] = Enum.map(~w(STORE PERSON SWITCH), &System.fetch_env!("STACK_" <> &1))
 on? = switch == "on"
 {:ok, relay} = GenServer.start(AttentionServer.Relay, store_path: path)
+:ok = :sys.suspend(relay)
 state = :sys.get_state(relay)
 true = Map.has_key?(state.store.engine.persons, person)
 engine = AttentionServer.ImportanceFeedback.switch(state.store.engine, person, on?)
