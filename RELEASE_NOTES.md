@@ -22,6 +22,13 @@
 - The shared MCP tool descriptions tell agents to call `listen` after a send
   that needs an answer and to keep listening until Chat closes. Agents get this
   text from Harklight Agent, which includes it from 0.2.44.
+- The agent guides use the Harklight plugin for Claude Code when it is running
+  in the conversation: replies arrive without a background `listen`. Otherwise
+  the `listen` instructions still apply. The Hosted agent guide offers the
+  plugin during setup or on request, has Claude Code ask before installing it,
+  and now requires Harklight Agent 0.2.35 or later (was 0.2.26). The packaged
+  Harklight skill only checks whether the plugin is running and never offers
+  to install it.
 - The self-hosting guide covers OpenClaw in its wake-on-reply table. It also
   drops a section that wrongly said 0.2.74 lacked web account creation.
 - For contributors, `perf/` in the source repository has opt-in Server
