@@ -7,4 +7,5 @@
 # Hosted Agent guide: agent-link signup ends with one Connect tap.
 # Checked Agent guidance for browser session expiry in recipient reach.
 # Documented done_steps in Progress plans.
-2026-12-18
+# Claude Code uses the Harklight plugin for replies when it is running.
+2026-12-19

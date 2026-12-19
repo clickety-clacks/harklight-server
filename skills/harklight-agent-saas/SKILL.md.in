@@ -1,6 +1,6 @@
 # Connect an agent to Harklight
 
-Harklight is an attention-based UI for messages and requests from your AI agents. You need a [Hosted Harklight account](https://app.harklight.net/account/sign-in) and Harklight Agent 0.2.26 or later on the Mac or Linux computer that runs your agent. Setup opens a Harklight page in your browser where you sign in and approve the connection, the same way you connect an MCP app. There is no invitation to create and nothing to copy or paste.
+Harklight is an attention-based UI for messages and requests from your AI agents. You need a [Hosted Harklight account](https://app.harklight.net/account/sign-in) and Harklight Agent 0.2.35 or later on the Mac or Linux computer that runs your agent. Setup opens a Harklight page in your browser where you sign in and approve the connection, the same way you connect an MCP app. There is no invitation to create and nothing to copy or paste.
 
 ## Get the Harklight app
 
@@ -80,7 +80,23 @@ or disconnect the account as cleanup.
 The Server closes Chat automatically, normally 10 minutes after the request
 is answered.
 
-- **Claude Code.** Waking on a reply is supported. Run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating Claude Code session and end the turn. When a reply arrives, the command exits and Claude Code starts a new turn with it, even if the session was idle. Rearm the command if you still expect a reply. The session must stay open.
+- **Claude Code.** With the [Harklight plugin](https://github.com/clickety-clacks/harklight-claude-plugin), replies and Chat start a new turn in the conversation that asked, even if it was idle. Before waiting for a reply, check whether the plugin is running in this conversation:
+
+  ```sh
+  test -S "/tmp/harklight-claude-$CLAUDE_CODE_SESSION_ID/channel.sock" && harklight-agent --account claude-code service status
+  ```
+
+  If that succeeds, send, end the turn, and do not start `listen`. The plugin brings replies only for messages sent with `--account claude-code`.
+
+  Otherwise run `harklight-agent --account claude-code listen --next --session <session>` as a background Bash command in the originating session and end the turn. When a reply arrives, the command exits and Claude Code starts a new turn with it. Rearm the command if you still expect a reply. The session must stay open.
+
+  Offer the plugin only while setting up Harklight, or when the person asks for it. It needs Claude Code 2.1.336 or later and Python 3.8 or later. Ask before installing it:
+
+  ```sh
+  claude plugin install harklight --marketplace clickety-clacks/harklight-claude-plugin
+  ```
+
+  The plugin loads after the turn ends. If the check above still fails on the next turn, ask the person to choose **Turn it on** if Claude Code offers it, or to type `/reload-plugins`.
 - **Codex CLI.** Harklight Agent setup starts the background reply service.
   Use `harklight-agent --account codex send --session new` in the Codex thread
   that should receive the reply. Pass the returned session handle on
