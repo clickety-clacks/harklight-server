@@ -1,3 +1,47 @@
+# Harklight Server v0.2.75
+
+- Agents can mark Progress plan steps done in any order. `progress_plan`
+  accepts `done_steps`, a list of the labels of the steps that are done; `null`
+  clears it. The Server advertises support as
+  `features.progress_plan_done_steps` on `GET /v2/me`. Without `done_steps`,
+  clients treat the steps before the current step as done. The bundled
+  Harklight Web does not read `done_steps` yet.
+- Browser sign-in sessions now expire after 90 days without use, counted from
+  the latest recorded activity or creation. An expired browser must sign in
+  again, no longer appears in Hosted's connection list and no longer counts
+  toward `recipient_reach`. A session from before this release with no
+  recorded activity stays valid until its first use starts the 90 days.
+- Hosted's connection list reports when a browser session was created, as
+  `created_at` and `added_at`. Both are `null` for sessions created before
+  this release.
+- The Hosted iPhone join page now tells people to open the app and sign in to
+  their Hosted account. Older device invitation links still have their own
+  instructions there.
+- Hosted dashboard pages load the Fraunces font from the Server itself and no
+  longer contact Google Fonts.
+- The shared MCP tool descriptions tell agents to call `listen` after a send
+  that needs an answer and to keep listening until Chat closes. Agents get this
+  text from Harklight Agent, which includes it from 0.2.44.
+- The self-hosting guide covers OpenClaw in its wake-on-reply table. It also
+  drops a section that wrongly said 0.2.74 lacked web account creation.
+- For contributors, `perf/` in the source repository has opt-in Server
+  performance journeys. They are not in the package and do not run in CI.
+
+**Store change.** Opening a store that has sign-in enabled with 0.2.75 creates
+one additional table, `harklight_browser_activity`. Existing tables are not
+altered and nothing is backfilled. Once 0.2.75 has opened a store, 0.2.74
+refuses to export that store to PostgreSQL, because its export rejects tables
+it does not know. Returning to 0.2.74 after running 0.2.75 has not been tested.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+The store format number is unchanged; the added table is described above. API
+versions 2026-12-09 through 2026-12-13 are accepted. The package bundles
+Harklight Web 0.2.42. Harklight Agent 0.2.44 is the current Agent release.
+Exact v0.2.75 package and App compatibility remain to be verified. A shared
+FORMAT32 number alone does not establish downgrade compatibility.
+
 # Harklight Server v0.2.74
 
 - A fresh self-hosted owner can create an account with a passkey on the web and
