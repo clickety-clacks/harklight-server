@@ -8,4 +8,5 @@
 # Checked Agent guidance for browser session expiry in recipient reach.
 # Documented done_steps in Progress plans.
 # Claude Code uses the Harklight plugin for replies when it is running.
+# The MCP send tool asks for requests a newcomer can answer.
 2026-12-19
