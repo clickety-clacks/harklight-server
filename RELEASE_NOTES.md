@@ -24,8 +24,10 @@ tables, `harklight_importance_people` and `harklight_importance_trace`.
 Existing tables are not altered and nothing is backfilled. A store where nobody
 has been switched on gets neither table. Once the tables exist, earlier
 releases refuse to export that store to PostgreSQL, because their export
-rejects tables it does not know. Returning to an earlier release after using
-the feature has not been tested.
+rejects tables it does not know. Earlier releases otherwise ignore the tables
+and the marks, but a message marked Not pressing keeps its longer return time
+there. Returning to an earlier release after using the feature has not been
+tested.
 
 These notes describe packaged source changes, not deployment or field activation.
 
