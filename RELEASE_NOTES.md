@@ -1,3 +1,22 @@
+# Harklight Server v0.2.75
+
+- Agents can mark which steps of a Progress plan are done, in any order, with
+  `done_steps`. Leaving it out of an update keeps the current list and null
+  clears it. Plans that never set it read as before. The Server advertises
+  support as `progress_plan_done_steps`.
+
+This release is v0.2.73 plus the change above. It does not include the
+self-hosted web account creation prepared for v0.2.74.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1.
+No store format change. API versions 2026-12-09 through 2026-12-13 are
+accepted. The package bundles Harklight Web 0.2.42. Harklight Agent 0.2.44 is
+the current Agent release. Exact v0.2.75 package and App compatibility remain
+to be verified. A shared FORMAT32 number alone does not establish downgrade
+compatibility.
+
 # Harklight Server v0.2.73
 
 - Agents can show a web page through Focus. A show with a URL (API version
