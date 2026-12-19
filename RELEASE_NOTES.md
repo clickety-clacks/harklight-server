@@ -1,3 +1,22 @@
+# Harklight Server v0.2.79
+
+- For contributors, fixes the packaged end-to-end test stack:
+  `stack importance-feedback` could exit 1 and leave the stack's Server
+  stopped. The 0.2.78 package has this fault.
+
+Server behavior is otherwise unchanged. There is no store change since 0.2.78.
+Upgrading from 0.2.77 or earlier still brings the store change described in the
+0.2.78 notes.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1, all
+unchanged from 0.2.78. API versions 2026-12-09 through 2026-12-13 are accepted.
+The package bundles Harklight Web 0.2.58, which uses API version 2026-12-13.
+Harklight Agent 0.2.46 is the current Agent release. Exact v0.2.79 package and
+App compatibility remain to be verified. A shared FORMAT32 number alone does
+not establish downgrade compatibility.
+
 # Harklight Server v0.2.78
 
 - Adds importance feedback for Hosted, switched on per person by the Hosted
