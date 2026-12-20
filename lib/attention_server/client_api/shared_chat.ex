@@ -28,7 +28,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
     case call(relay, {:prepare, request}) do
       {:ok, dir, files} ->
         case SharedAttachments.stage_and_apply(dir, files, &call(relay, {:apply, request, &1}),
-               &SharedAttachments.uncommitted(relay, &1)) do
+               &SharedAttachments.uncommitted/2) do
           {:error, _} = error -> reply_error(error)
           result -> result
         end

@@ -52,9 +52,9 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
       try do
         result = apply.(staged)
         case result do
-          {:not_committed, reply} ->
+          {:not_committed, writer, reply} when is_pid(writer) ->
             confirmed = try do
-              confirm.(staged)
+              confirm.(writer, staged)
             rescue
               _ -> {:error, :uncertain}
             catch
@@ -74,7 +74,7 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
   end
 
   # Only callers on a branch that has not invoked Store.commit may tag this.
-  def not_committed(reply, [_ | _]), do: {:not_committed, reply}
+  def not_committed(reply, [_ | _]), do: {:not_committed, self(), reply}
   def not_committed(reply, _), do: reply
 
   def commit(store, transition, audit, []), do: Store.commit(store, transition, audit)
@@ -163,7 +163,7 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
     AttentionServer.FileStorage.Managed.delete_uncommitted(files)
   end
 
-  def uncommitted(relay, staged) do
+  def uncommitted(relay, staged) when is_pid(relay) do
     ids = for {%{id: id}, {:remote, _}} <- staged, do: id
     if ids == [], do: {:ok, []}, else:
       GenServer.call(relay, {:client_api, __MODULE__, {:uncommitted, ids}}, :infinity)
