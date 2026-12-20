@@ -156,6 +156,11 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
 
     assert is_binary(device)
 
+    assert [
+             ["sign_in", "one-use link", nil],
+             ["device_approved", nil, ^label]
+           ] = activity(ctx.relay)
+
     # Approving again shows the same outcome; cancel cannot undo it.
     {200, _, again} = https(ctx.certs, ctx.port, "GET", path, ctx.host, cookie: ctx.cookie)
     assert again =~ "Agent connected"
@@ -211,6 +216,7 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
       )
 
     assert declined =~ "Connection declined"
+    assert ["device_declined", nil, "Declined agent"] = List.last(activity(ctx.relay))
 
     assert {200, _, %{"state" => "declined"}} =
              api(ctx, "status", %{"attempt_id" => id, "status_secret" => secret})
@@ -259,6 +265,17 @@ defmodule AttentionServer.SelfHostedAgentConnectTest do
 
     assert {400, _, %{"error" => "unsupported", "retryable" => false}} =
              api(%{ctx | port: port, host: "#{@lan}:#{port}"}, "start", request)
+  end
+
+  defp activity(relay) do
+    {:ok, rows} =
+      AttentionServer.Store.RecordTable.select(
+        :sys.get_state(relay).store.db,
+        "SELECT kind, method, target_device_name FROM harklight_activity ORDER BY id",
+        []
+      )
+
+    rows
   end
 
   defp device_me(ctx, cert) do

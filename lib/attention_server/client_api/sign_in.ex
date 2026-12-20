@@ -74,11 +74,55 @@ defmodule AttentionServer.ClientAPI.SignIn do
   def redeem(conn, relay) do
     handle_json(conn, fn conn, request ->
       case Relay.redeem_native_transaction(relay, request) do
-        {:ok, result} -> Errors.send_json(conn, 200, result)
-        error -> send_failure(conn, error)
+        {:ok, result} ->
+          record_redemption(conn, relay, result)
+          Errors.send_json(conn, 200, result)
+
+        {:error, :disabled} = error ->
+          send_failure(conn, error)
+
+        error ->
+          record_refusal(conn, relay, request, error)
+          send_failure(conn, error)
       end
     end)
   end
+
+  # A repeat of a redemption that already succeeded is the same sign-in.
+  defp record_redemption(_conn, _relay, %{"duplicate" => true}), do: :ok
+
+  defp record_redemption(conn, relay, result) do
+    Relay.record_activity(relay, %{
+      kind: "sign_in",
+      actor_person_id: result["person_id"],
+      device_id: result["device_id"],
+      method: "app",
+      address: conn.remote_ip,
+      detail: proved_by(result["method"])
+    })
+  end
+
+  defp record_refusal(conn, relay, request, {:error, reason}) do
+    Relay.record_activity(relay, %{
+      kind: "sign_in_failed",
+      native_transaction: request["transaction"],
+      method: "app",
+      address: conn.remote_ip,
+      detail: refusal(reason)
+    })
+  end
+
+  defp record_refusal(_conn, _relay, _request, _error), do: :ok
+
+  defp proved_by("owner_code"), do: "with a one-time code"
+  defp proved_by("passkey"), do: "with a passkey"
+  defp proved_by(_), do: nil
+
+  defp refusal(:unauthorized), do: "refused"
+  defp refusal(:invalid_request), do: "request refused"
+  defp refusal(:storage_unavailable), do: "server could not check it"
+  defp refusal(reason) when is_atom(reason), do: String.replace(Atom.to_string(reason), "_", " ")
+  defp refusal(_), do: "refused"
 
   defp handle_json(conn, handler) do
     conn = put_resp_header(conn, "cache-control", "no-store")

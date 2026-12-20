@@ -1,0 +1,288 @@
+defmodule AttentionServer.ActivityEventsTest do
+  use ExUnit.Case, async: false
+
+  alias AttentionServer.{
+    ActivityLog,
+    BrowserAuth,
+    DashboardBackend,
+    DashboardBrowserSession,
+    DashboardReadHTTP,
+    DeviceProof,
+    Engine,
+    GuidedJoin,
+    JSON,
+    Relay,
+    Store,
+    TLSFixtures
+  }
+
+  alias AttentionServer.ClientAPI.Router
+  alias AttentionServer.Store.RecordTable
+  alias Exqlite.Sqlite3
+
+  @moduletag :tmp_dir
+  @person "00000000-0000-4000-8000-000000000001"
+  @owner String.duplicate("a", 64)
+  @origin "https://local.example.test"
+  @name "Harklight person"
+
+  setup %{tmp_dir: dir} do
+    certs = TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+    path = Path.join(dir, "relay.sqlite3")
+    {:ok, store} = Store.open_relay(path)
+    store = Store.track_relay_writes(store)
+    {:ok, engine} = Engine.operator_bootstrap(store.engine, @person, @owner)
+    {:ok, store} = Store.commit(store, engine, %{person: @person, actor: @owner, action: "fixture"})
+    :ok = Store.close(store)
+
+    {:ok, join} =
+      GuidedJoin.configuration("relay.test", 18444, 18443, File.read!(Path.join(certs, "ca.pem")))
+
+    relay =
+      start_supervised!(
+        {Relay,
+         store_path: path,
+         sign_in_s1: true,
+         join_configuration: join,
+         dashboard_origin: @origin}
+      )
+
+    {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+
+    backend =
+      {DashboardBackend,
+       %DashboardBackend{relay: relay, sessions: sessions, configured_owner_person: @person}}
+
+    dashboard =
+      DashboardReadHTTP.init(backend: backend, skill_path: __ENV__.file, expected_origin: @origin)
+
+    router = Router.init(relay: relay, auth: {:browser, backend, @origin})
+
+    %{path: path, relay: relay, certs: certs, dashboard: dashboard, router: router}
+  end
+
+  test "each sign-in and each refused sign-in is one line", ctx do
+    %{dashboard: dashboard, path: path} = ctx
+
+    assert %{status: 401} = post(ctx, "/sign-in/code", %{"code" => "WRONGWRONG"})
+    cookie = sign_in(ctx)
+
+    assert %{status: 401} =
+             post(ctx, "/sign-in/passkey/finish", %{"reference" => "none", "credential_id" => "AAAA"})
+
+    assert %{status: 401} = post(ctx, "/sign-in/create/finish", %{})
+
+    assert %{status: 400} =
+             post(ctx, "/sign-in/code", %{"code" => "WRONGWRONG"}, nil, "https://other.example.test")
+
+    # A one-use link, which a Server with durable sign-in refuses.
+    assert %{status: 401} =
+             conn(:post, "/sign-in", String.duplicate("x", 69), nil)
+             |> Plug.Conn.put_req_header("content-type", "text/plain")
+             |> DashboardReadHTTP.call(dashboard)
+
+    # Looking at a page with a session, or without one, is not a sign-in.
+    assert %{status: 200} = get(ctx, "/connections", cookie)
+
+    assert lines(path) == [
+             ["sign_in_failed", nil, "one-time code", nil, "refused"],
+             ["sign_in", @name, "one-time code", nil, nil],
+             ["sign_in_failed", nil, "passkey", nil, "refused"],
+             ["sign_in_failed", nil, "first passkey set-up", nil, "refused"],
+             ["sign_in_failed", nil, "one-time code", nil, "request refused"],
+             ["sign_in_failed", nil, "one-use link", nil, "expired or used"]
+           ]
+
+    assert addresses(path) == ["127.0.0.1"]
+  end
+
+  test "the app's sign-in and its removal of a device are lines", ctx do
+    %{relay: relay, router: router, path: path, tmp_dir: dir} = ctx
+    verifier = BrowserAuth.new_secret()
+
+    {:ok, transaction} =
+      Relay.create_native_transaction(relay, DeviceProof.digest(verifier))
+
+    assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(relay, @person, @owner)
+
+    assert %{status: 200} =
+             post(ctx, "/sign-in/code", %{"code" => code, "transaction" => transaction})
+
+    hash = DeviceProof.digest(BrowserAuth.new_secret())
+    {key, signature} = proof(dir, DeviceProof.sign_in_bytes(transaction, hash))
+
+    request = %{
+      "transaction" => transaction,
+      "verifier" => verifier,
+      "public_key" => key,
+      "session_hash" => hash,
+      "signature" => signature,
+      "label" => "Test phone"
+    }
+
+    redeem = fn body ->
+      Plug.Test.conn(:post, "/v2/auth/sign-in", JSON.encode!(body)) |> Router.call(router)
+    end
+
+    assert %{status: 401} = redeem.(%{request | "verifier" => BrowserAuth.new_secret()})
+    assert %{status: 200} = signed_in = redeem.(request)
+    assert %{status: 200} = redeem.(request)
+    {:ok, %{"device_id" => device}} = JSON.decode_line(signed_in.resp_body <> "\n")
+
+    cookie = sign_in(ctx)
+
+    removed =
+      conn(:delete, "/v2/devices/" <> device, "", cookie) |> Router.call(router)
+
+    assert removed.status == 204
+
+    assert [
+             ["sign_in_failed", @name, "app", nil, "refused"],
+             ["sign_in", @name, "app", "Test phone", "with a one-time code"],
+             ["sign_in", @name, "one-time code", nil, nil],
+             ["device_removed", @name, nil, "Test phone", nil]
+           ] = lines(path)
+
+    assert addresses(path) == ["127.0.0.1"]
+  end
+
+  test "approving, declining, renaming, removing and changing settings are lines", ctx do
+    %{relay: relay, certs: certs, path: path} = ctx
+    cookie = sign_in(ctx)
+    ActivityLog.put_address({10, 0, 0, 5})
+
+    {code, device} = request_to_join(ctx, certs, "a2", "New laptop", 1)
+
+    assert {:ok, ^device} =
+             Relay.owner_pending_approve(relay, @person, @owner, code, device, nil, [], "Laptop")
+
+    {declined_code, declined} = request_to_join(ctx, certs, "b1", "Stranger", 2)
+
+    assert :ok =
+             Relay.owner_pending_decline(relay, @person, @owner, declined_code, declined, nil)
+
+    assert %{status: 303} = form(ctx, "/devices/rename/" <> device, %{"name" => "Desk"}, cookie)
+
+    assert %{status: 303} =
+             form(ctx, "/devices/remove/" <> device, %{"confirm" => "remove"}, cookie)
+
+    %{"levels" => [first | rest]} = body(get(ctx, "/levels", cookie))
+    changed = [%{first | "name" => "Later"} | rest]
+    assert %{status: 200} = post(ctx, "/levels", %{"levels" => changed}, cookie)
+    # Saving the same table again changes nothing.
+    assert %{status: 200} = post(ctx, "/levels", %{"levels" => changed}, cookie)
+
+    settings = %{
+      "algorithm_id" => "baseline",
+      "endpoint" => "https://jev.example.test/v1",
+      "model" => "sample-model"
+    }
+
+    assert %{status: 303} = form(ctx, "/prioritization", settings, cookie)
+
+    assert lines(path) == [
+             ["sign_in", @name, "one-time code", nil, nil],
+             ["device_approved", @name, nil, "Laptop", nil],
+             ["device_declined", @name, nil, "Stranger", nil],
+             ["device_renamed", @name, nil, "Desk", "was Laptop"],
+             ["device_removed", @name, nil, "Desk", nil],
+             ["settings_changed", @name, nil, nil, "priority levels"],
+             ["settings_changed", @name, nil, nil, "prioritization"]
+           ]
+
+    assert addresses(path) == ["10.0.0.5", "127.0.0.1"]
+  end
+
+  defp request_to_join(ctx, certs, name, label, n) do
+    request = "00000000-0000-4000-8000-" <> String.pad_leading("#{n}", 12, "0")
+    {:ok, %{"invite_token" => token}} = Relay.owner_invite_create(ctx.relay, @person, @owner, request)
+    secret = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+
+    {:ok, %{"approval_code" => code, "device_id" => device}} =
+      Relay.invited_enroll(
+        ctx.relay,
+        token,
+        TLSFixtures.certificate_der!(certs, name),
+        label,
+        secret,
+        nil
+      )
+
+    {code, device}
+  end
+
+  defp sign_in(ctx) do
+    assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(ctx.relay, @person, @owner)
+    assert %{status: 200} = signed_in = post(ctx, "/sign-in/code", %{"code" => code})
+    signed_in.resp_cookies["__Host-harklight"].value
+  end
+
+  defp conn(method, path, body, cookie, origin \\ @origin) do
+    conn =
+      Plug.Test.conn(method, path, body)
+      |> Map.put(:scheme, :https)
+      |> Map.put(:port, 443)
+      |> Plug.Conn.put_req_header("origin", origin)
+
+    if cookie,
+      do: Plug.Conn.put_req_header(conn, "cookie", "__Host-harklight=" <> cookie),
+      else: conn
+  end
+
+  defp get(ctx, path, cookie),
+    do: conn(:get, path, "", cookie) |> DashboardReadHTTP.call(ctx.dashboard)
+
+  defp post(ctx, path, payload, cookie \\ nil, origin \\ @origin) do
+    conn(:post, path, JSON.encode!(payload), cookie, origin)
+    |> Plug.Conn.put_req_header("content-type", "application/json")
+    |> DashboardReadHTTP.call(ctx.dashboard)
+  end
+
+  defp form(ctx, path, fields, cookie) do
+    conn(:post, path, URI.encode_query(fields), cookie)
+    |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
+    |> DashboardReadHTTP.call(ctx.dashboard)
+  end
+
+  defp body(conn) do
+    {:ok, data} = JSON.decode_line(conn.resp_body <> "\n")
+    data
+  end
+
+  defp proof(dir, bytes) do
+    private = Path.join(dir, "device.pem")
+    public = Path.join(dir, "device.public.der")
+    input = Path.join(dir, "device.input")
+    signature = Path.join(dir, "device.signature.der")
+    File.write!(input, bytes)
+
+    for args <- [
+          ~w(genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out) ++ [private],
+          ["pkey", "-in", private, "-pubout", "-outform", "DER", "-out", public],
+          ["dgst", "-sha256", "-sign", private, "-out", signature, input]
+        ] do
+      assert {_, 0} = System.cmd("openssl", args)
+    end
+
+    {Base.url_encode64(File.read!(public), padding: false),
+     Base.url_encode64(File.read!(signature), padding: false)}
+  end
+
+  defp lines(path),
+    do: query(path, "SELECT kind, actor_name, method, target_device_name, detail FROM harklight_activity ORDER BY id")
+
+  defp addresses(path),
+    do: query(path, "SELECT DISTINCT address FROM harklight_activity ORDER BY address") |> List.flatten()
+
+  defp query(path, sql) do
+    {:ok, db} = Sqlite3.open(path, mode: :readonly)
+
+    try do
+      {:ok, rows} = RecordTable.select(db, sql, [])
+      rows
+    after
+      Sqlite3.close(db)
+    end
+  end
+end

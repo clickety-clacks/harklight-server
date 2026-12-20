@@ -21,6 +21,22 @@ defmodule AttentionServer.DashboardBackend do
   def end_session(%__MODULE__{sessions: sessions}, cookie),
     do: DashboardBrowserSession.end_session(sessions, cookie)
 
+  # A sign-in the dashboard saw. A `:cookie` names the browser it signed in.
+  def record_sign_in(%__MODULE__{relay: relay, sessions: sessions}, event) do
+    {cookie, event} = Map.pop(event, :cookie)
+
+    event =
+      with true <- is_binary(cookie),
+           true <- Relay.keeps_activity?(relay),
+           {:ok, %{person: person}} <- DashboardBrowserSession.context(sessions, cookie) do
+        Map.put(event, :actor_person_id, person)
+      else
+        _ -> event
+      end
+
+    Relay.record_activity(relay, event)
+  end
+
   def browser_context(%__MODULE__{sessions: sessions}, cookie),
     do: DashboardBrowserSession.context(sessions, cookie)
 

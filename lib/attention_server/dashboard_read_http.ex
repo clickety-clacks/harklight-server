@@ -136,6 +136,8 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   @impl Plug
   def call(conn, opts) do
+    AttentionServer.ActivityLog.put_address(conn.remote_ip)
+
     conn =
       conn
       |> put_resp_header("cache-control", "no-store")
@@ -2161,6 +2163,44 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp sign_in_methods(_opts), do: []
 
+  # One line for each sign-in this dashboard completed or refused. Adding a
+  # passkey to a signed-in browser is not a sign-in.
+  defp record_sign_in(conn, %{backend: {module, _} = backend}, outcome, method, hints) do
+    if function_exported?(module, :record_sign_in, 2) do
+      event =
+        Map.merge(hints, %{
+          kind: if(outcome == :ok, do: "sign_in", else: "sign_in_failed"),
+          method: method,
+          address: conn.remote_ip,
+          detail: hints[:detail] || if(outcome != :ok, do: to_string(outcome))
+        })
+
+      backend_call(backend, :record_sign_in, event)
+    end
+
+    :ok
+  end
+
+  defp record_sign_in(_conn, _opts, _outcome, _method, _hints), do: :ok
+
+  defp passkey_method(:claim_finish), do: "first passkey set-up"
+  defp passkey_method(:assertion_finish), do: "passkey"
+  defp passkey_method(_), do: nil
+
+  defp record_passkey(conn, opts, operation, outcome, hints) do
+    if method = passkey_method(operation),
+      do: record_sign_in(conn, opts, outcome, method, hints),
+      else: :ok
+  end
+
+  defp passkey_hints(%{} = request) do
+    hints = %{passkey_id: request["credential_id"]}
+
+    if request["transaction"],
+      do: Map.put(hints, :detail, "refused in the app's sign-in"),
+      else: hints
+  end
+
   defp local_passkey_request(conn, opts, operation) do
     if local_code_available?(opts) do
       with true <- get_req_header(conn, "origin") == [expected_origin(conn, opts)],
@@ -2175,10 +2215,13 @@ defmodule AttentionServer.DashboardReadHTTP do
 
         case backend_call(opts.backend, :local_passkey, {operation, payload}) do
           {:ok, %{cookie: cookie, method: method}} ->
+            record_passkey(conn, opts, operation, :ok, %{cookie: cookie})
+
             conn
             |> BrowserAuth.put_cookie(cookie, true)
             |> send_levels_json(%{"method" => method}, 200)
 
+          # A step inside the app's sign-in. The app's redemption records it.
           {:ok, %{transaction: reference}} ->
             send_levels_json(conn, %{"transaction" => reference}, 200)
 
@@ -2186,13 +2229,17 @@ defmodule AttentionServer.DashboardReadHTTP do
             send_levels_json(conn, result, 200)
 
           {:error, :invalid_passkey} ->
+            record_passkey(conn, opts, operation, "refused", passkey_hints(request))
             send_levels_json(conn, %{"error" => "unauthorized"}, 401)
 
           _ ->
+            record_passkey(conn, opts, operation, "server could not check it", %{})
             send_levels_json(conn, %{"error" => "storage_unavailable"}, 503)
         end
       else
-        _ -> send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+        _ ->
+          record_passkey(conn, opts, operation, "request refused", %{})
+          send_levels_json(conn, %{"error" => "invalid_request"}, 400)
       end
     else
       send_resp(conn, 404, "")
@@ -2209,6 +2256,8 @@ defmodule AttentionServer.DashboardReadHTTP do
            {:ok, transaction} <- local_code_context(conn, opts, request) do
         case backend_call(opts.backend, :redeem_owner_code, {code, transaction}) do
           {:ok, %{cookie: cookie, method: method}} ->
+            record_sign_in(conn, opts, :ok, "one-time code", %{cookie: cookie})
+
             conn
             |> BrowserAuth.put_cookie(cookie, true)
             |> send_levels_json(%{"method" => method}, 200)
@@ -2217,13 +2266,24 @@ defmodule AttentionServer.DashboardReadHTTP do
             send_levels_json(conn, %{"transaction" => reference}, 200)
 
           {:error, :invalid_sign_in} ->
+            hints = %{owner_code: code}
+
+            hints =
+              if transaction,
+                do: Map.put(hints, :detail, "refused in the app's sign-in"),
+                else: hints
+
+            record_sign_in(conn, opts, "refused", "one-time code", hints)
             send_levels_json(conn, %{"error" => "unauthorized"}, 401)
 
           _ ->
+            record_sign_in(conn, opts, "server could not check it", "one-time code", %{})
             send_levels_json(conn, %{"error" => "storage_unavailable"}, 503)
         end
       else
-        _ -> send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+        _ ->
+          record_sign_in(conn, opts, "request refused", "one-time code", %{})
+          send_levels_json(conn, %{"error" => "invalid_request"}, 400)
       end
     else
       send_resp(conn, 404, "")
@@ -2255,31 +2315,44 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp redeem_sign_in(conn, opts) do
     if get_req_header(conn, "origin") != [expected_origin(conn, opts)] or
          get_req_header(conn, "content-type") != ["text/plain"] do
+      record_link(conn, opts, "request refused", %{})
       send_resp(conn, 403, "Sign-in refused")
     else
       case read_body(conn, length: 256, read_length: 256) do
         {:ok, token, conn} when byte_size(token) == 69 ->
           case backend_call(opts.backend, :redeem_sign_in, token) do
             {:ok, cookie, persistence} ->
+              record_link(conn, opts, :ok, %{cookie: cookie})
+
               conn
               |> BrowserAuth.put_cookie(cookie, persistence == :persistent)
               |> send_resp(204, "")
 
             _ ->
+              record_link(conn, opts, "expired or used", %{})
               send_resp(conn, 401, "Sign-in link expired or used")
           end
 
         {:ok, _, conn} ->
+          record_link(conn, opts, "not a sign-in link", %{})
           send_resp(conn, 400, "Invalid sign-in link")
 
         {:more, _, conn} ->
+          record_link(conn, opts, "not a sign-in link", %{})
           send_resp(conn, 400, "Invalid sign-in link")
 
         _ ->
+          record_link(conn, opts, "not a sign-in link", %{})
           send_resp(conn, 400, "Invalid sign-in link")
       end
     end
   end
+
+  # Hosted keeps no record, and its sign-in path is left as it was.
+  defp record_link(_conn, %{hosted: true}, _outcome, _hints), do: :ok
+
+  defp record_link(conn, opts, outcome, hints),
+    do: record_sign_in(conn, opts, outcome, "one-use link", hints)
 
   # The manifest travels with the pinned, archive-verified bundle. Older
   # bundles lack this API contract and must not advertise Progress availability.

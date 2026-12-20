@@ -187,6 +187,9 @@ defmodule AttentionServer.OwnerTLS do
              ),
            {:ok, line} <-
              Diagnostics.result(:owner_tls, :request_read, :ssl.recv(tls, 0, @timeout), :closed) do
+        with {:ok, {address, _port}} <- :ssl.peername(tls),
+             do: AttentionServer.ActivityLog.put_address(address)
+
         reply =
           case JSON.decode_line(line) do
             {:ok, request} ->

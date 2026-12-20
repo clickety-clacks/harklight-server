@@ -215,6 +215,16 @@ defmodule AttentionServer.OwnerTLSTest do
 
     assert {:error, :forbidden} = Relay.acknowledged_cursor(relay, device_key)
     assert {:error, :forbidden} = Relay.owner_revision(relay, other, owner_key)
+
+    assert {:ok, changes} =
+             AttentionServer.Store.RecordTable.select(
+               :sys.get_state(relay).store.db,
+               "SELECT kind, address FROM harklight_activity ORDER BY id",
+               []
+             )
+
+    assert ["device_approved", "127.0.0.1"] in changes
+    assert List.last(changes) == ["device_removed", "127.0.0.1"]
     GenServer.stop(listener)
     GenServer.stop(relay)
     {:ok, restarted} = Relay.start_link(store_path: path)

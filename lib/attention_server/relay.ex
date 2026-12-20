@@ -121,7 +121,7 @@ defmodule AttentionServer.Relay do
   end
 
   def save_dashboard_levels(server, person, owner_key, levels),
-    do: GenServer.call(server, {:save_dashboard_levels, person, owner_key, levels}, :infinity)
+    do: ActivityLog.call(server, {:save_dashboard_levels, person, owner_key, levels})
 
   def save_dashboard_prioritization(
         server,
@@ -133,12 +133,7 @@ defmodule AttentionServer.Relay do
         model
       ),
       do:
-        GenServer.call(
-          server,
-          {:save_dashboard_prioritization, person, owner_key, configured_owner_person, algorithm,
-           endpoint, model},
-          :infinity
-        )
+        ActivityLog.call(server, {:save_dashboard_prioritization, person, owner_key, configured_owner_person, algorithm, endpoint, model})
 
   def owner_identity(server, verified_owner_key),
     do: GenServer.call(server, {:owner_identity, verified_owner_key}, :infinity)
@@ -239,11 +234,7 @@ defmodule AttentionServer.Relay do
   def owner_agent_connect(server, operation, ref, person, owner_key, connection_name \\ nil)
       when operation in [:inspect, :approve, :decline],
       do:
-        GenServer.call(
-          server,
-          {:owner_agent_connect, operation, ref, person, owner_key, connection_name},
-          :infinity
-        )
+        ActivityLog.call(server, {:owner_agent_connect, operation, ref, person, owner_key, connection_name})
 
   def pending_enroll(server, certificate_der, label, kind \\ nil),
     do: GenServer.call(server, {:pending_enroll, certificate_der, label, kind}, :infinity)
@@ -271,9 +262,13 @@ defmodule AttentionServer.Relay do
     :exit, _ -> :ok
   end
 
+  @doc "Whether this Server keeps the activity record."
+  def keeps_activity?(:postgres), do: false
+  def keeps_activity?(server), do: GenServer.call(server, :keeps_activity?, :infinity)
+
   @doc "Key argument must come from TLS CertificateVerify, never a body-supplied identity."
   def device_remove(server, verified_key),
-    do: GenServer.call(server, {:device_remove, verified_key}, :infinity)
+    do: ActivityLog.call(server, {:device_remove, verified_key})
 
   # Only cleanup TLS admission uses this retained identity; it grants no relay access.
   def legacy_device_enrollment?(server),
@@ -477,11 +472,7 @@ defmodule AttentionServer.Relay do
 
   def owner_pending_decline(server, person, owner_key, code, expected_key, deadline),
     do:
-      GenServer.call(
-        server,
-        {:owner_pending_decline, person, owner_key, code, expected_key, deadline},
-        :infinity
-      )
+      ActivityLog.call(server, {:owner_pending_decline, person, owner_key, code, expected_key, deadline})
 
   @doc "Owner-key arguments must come from a proved management TLS peer."
   def owner_pending_lookup(server, person, verified_owner_key, code),
@@ -499,20 +490,11 @@ defmodule AttentionServer.Relay do
         connection_name \\ nil
       ),
       do:
-        GenServer.call(
-          server,
-          {:owner_pending_approve, person, verified_owner_key, code, expected_key,
-           expected_expires_at, sender_grants, connection_name},
-          :infinity
-        )
+        ActivityLog.call(server, {:owner_pending_approve, person, verified_owner_key, code, expected_key, expected_expires_at, sender_grants, connection_name})
 
   def owner_revoke_device(server, person, verified_owner_key, device_key),
     do:
-      GenServer.call(
-        server,
-        {:owner_revoke_device, person, verified_owner_key, device_key},
-        :infinity
-      )
+      ActivityLog.call(server, {:owner_revoke_device, person, verified_owner_key, device_key})
 
   @doc """
   Removes one of the person's connections for the dashboard's Devices page:
@@ -521,20 +503,12 @@ defmodule AttentionServer.Relay do
   """
   def owner_connection_remove(server, person, verified_owner_key, id),
     do:
-      GenServer.call(
-        server,
-        {:owner_connection_remove, person, verified_owner_key, id},
-        :infinity
-      )
+      ActivityLog.call(server, {:owner_connection_remove, person, verified_owner_key, id})
 
   @doc "Renames one of the person's connections. Requires the current owner key."
   def owner_connection_rename(server, person, verified_owner_key, id, name),
     do:
-      GenServer.call(
-        server,
-        {:owner_connection_rename, person, verified_owner_key, id, name},
-        :infinity
-      )
+      ActivityLog.call(server, {:owner_connection_rename, person, verified_owner_key, id, name})
 
   def owner_grant_sender(server, person, verified_owner_key, device_key, pattern),
     do:
@@ -613,7 +587,7 @@ defmodule AttentionServer.Relay do
   def setup_sender(server, key, pattern),
     do: GenServer.call(server, {:setup_sender, key, pattern}, :infinity)
 
-  def revoke_device(server, key), do: GenServer.call(server, {:revoke_device, key}, :infinity)
+  def revoke_device(server, key), do: ActivityLog.call(server, {:revoke_device, key})
 
   @doc "Trusted local fixture seam for an externally recorded source-owner delegation."
   def grant_source_report(server, person, key, source, senders, delegation_ref),
@@ -770,6 +744,7 @@ defmodule AttentionServer.Relay do
               hosted_agent_connect_origin: Keyword.get(opts, :hosted_agent_connect_origin),
               hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
               hosted_phone_links: %{},
+              request_address: nil,
               native_passkeys: Keyword.get(opts, :native_passkeys, false),
               hosted_sign_in_methods:
                 Keyword.get(opts, :hosted_sign_in_methods) || ~w(google apple email_code),
@@ -1284,6 +1259,13 @@ defmodule AttentionServer.Relay do
   end
 
   @impl true
+  def handle_call({:from_address, address, request}, from, state) do
+    case handle_call(request, from, %{state | request_address: address}) do
+      {:reply, reply, next} -> {:reply, reply, %{next | request_address: nil}}
+      {:noreply, next} -> {:noreply, %{next | request_address: nil}}
+    end
+  end
+
   def handle_call(request, from, state) do
     Persistence.with_reads(state.store.engine, fn ->
       case dispatch_call(request, from, state) do
@@ -1418,7 +1400,12 @@ defmodule AttentionServer.Relay do
         case commit(
                state.store,
                next,
-               %{person: person, actor: key, action: "dashboard_levels"}
+               %{
+                 person: person,
+                 actor: key,
+                 action: "dashboard_levels",
+                 activity: activity(state, settings_event(person, "priority levels"))
+               }
              ) do
           {:ok, store} ->
             next_state = %{state | store: store}
@@ -2652,8 +2639,11 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  defp dispatch_call(:keeps_activity?, _from, state),
+    do: {:reply, ActivityLog.enabled?(state.deployment_mode), state}
+
   defp dispatch_call({:record_activity, event}, _from, state) do
-    with %{} = row <- activity(state, event),
+    with %{} = row <- activity(state, identify(state, event)),
          %Store{db: db} when not is_nil(db) <- state.store,
          {:error, reason} <- ActivityLog.insert(db, row) do
       Diagnostics.failure(:server_storage, :state_commit, reason, :unavailable)
@@ -2710,10 +2700,19 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:owner_pending_decline, person, owner, code, key, deadline}, _from, state) do
     case Engine.pending_decline(state.store.engine, person, owner, code, key, deadline) do
       {:ok, next} ->
+        label =
+          case Engine.pending_lookup(state.store.engine, person, owner, code) do
+            {:ok, %{label: label}} -> label
+            _ -> nil
+          end
+
+        event = %{kind: "device_declined", actor_person_id: person, target_device_name: label}
+
         case commit(state.store, next, %{
                person: person,
                actor: owner,
-               action: "owner_device_decline"
+               action: "owner_device_decline",
+               activity: activity(state, event)
              }) do
           {:ok, store} -> {:reply, :ok, %{state | store: store}}
           _ -> {:reply, {:error, :storage_unavailable}, state}
@@ -2778,10 +2777,13 @@ defmodule AttentionServer.Relay do
 
     case result do
       {:ok, next_engine, device_key} ->
+        event = %{kind: "device_approved", actor_person_id: person, device_id: device_key}
+
         case commit(state.store, next_engine, %{
                person: person,
                actor: key,
-               action: "owner_device_approve"
+               action: "owner_device_approve",
+               activity: activity(state, event, next_engine)
              }) do
           {:ok, store} ->
             next_state = ensure_priority_view_if_missing(%{state | store: store}, person)
@@ -2820,10 +2822,20 @@ defmodule AttentionServer.Relay do
       if next == engine do
         {:reply, :ok, state}
       else
+        old_name = engine.devices[id] && engine.devices[id][:label]
+
+        event = %{
+          kind: "device_renamed",
+          actor_person_id: person,
+          device_id: id,
+          detail: old_name && "was " <> old_name
+        }
+
         case commit(state.store, next, %{
                person: person,
                actor: owner_key,
-               action: "owner_connection_rename"
+               action: "owner_connection_rename",
+               activity: activity(state, event, next)
              }) do
           {:ok, store} -> {:reply, :ok, %{state | store: store}}
           _ -> {:reply, {:error, :storage_unavailable}, state}
@@ -4844,7 +4856,8 @@ defmodule AttentionServer.Relay do
           case commit(state.store, changed, %{
                  person: person,
                  actor: key,
-                 action: "prioritization_settings"
+                 action: "prioritization_settings",
+                 activity: activity(state, settings_event(person, "prioritization"))
                }) do
             {:ok, store} ->
               next = %{state | store: store}
@@ -5223,7 +5236,14 @@ defmodule AttentionServer.Relay do
     audit = %{person: person, actor: actor, action: action}
     audit = if state.store.auth_schema, do: Map.put(audit, :auth_device_removal, key), else: audit
 
-    case commit(state.store, next_engine, audit) do
+    # `revoke_device` is the Server's own command, with no signed-in person.
+    event = %{
+      kind: "device_removed",
+      actor_person_id: if(action != "device_revoke", do: person),
+      device_id: key
+    }
+
+    case commit(state.store, next_engine, Map.put(audit, :activity, activity(state, event))) do
       {:ok, store} ->
         removed = removed_upload_ids(engine, store.engine, abandoned_ids)
         upload_index = remove_uploads_from_index(state.upload_index, engine, removed)
@@ -5813,11 +5833,69 @@ defmodule AttentionServer.Relay do
   end
 
   # The row for `AttentionServer.ActivityLog`, or nil on a deployment that keeps
-  # no record. A change puts it in its commit audit as `activity:`.
-  defp activity(state, event) do
-    if ActivityLog.enabled?(state.deployment_mode),
-      do: ActivityLog.resolve(state.store.engine, event, state.clock.())
+  # no record. A change puts it in its commit audit as `activity:`. `engine` is
+  # the state to read names from, when the change's own result holds them.
+  defp activity(state, event, engine \\ nil) do
+    if ActivityLog.enabled?(state.deployment_mode) do
+      event = Map.put_new(event, :address, state.request_address)
+      ActivityLog.resolve(engine || state.store.engine, event, state.clock.())
+    end
   end
+
+  defp settings_event(person, detail),
+    do: %{kind: "settings_changed", actor_person_id: person, detail: detail}
+
+  defp agent_connect_event(old, next, :approve, %{"person_id" => person}) do
+    case Map.keys(next.devices) -- Map.keys(old.devices) do
+      [device] -> %{kind: "device_approved", actor_person_id: person, device_id: device}
+      _ -> %{kind: "device_approved", actor_person_id: person}
+    end
+  end
+
+  defp agent_connect_event(old, _next, :decline, %{"person_id" => person} = request) do
+    label =
+      Enum.find_value(old.pending_enrollments, fn {_code, item} ->
+        get_in(item, [:agent_connect, "browser_ref"]) == request["browser_attempt_ref"] &&
+          item.label
+      end)
+
+    %{kind: "device_declined", actor_person_id: person, target_device_name: label}
+  end
+
+  defp agent_connect_event(_old, _next, _operation, _request), do: nil
+
+  # A sign-in handler knows what was presented, not always who presented it.
+  # Look the person up from it. None of these hints is stored.
+  defp identify(%{store: %Store{db: db}} = state, event) when not is_nil(db) do
+    person =
+      event[:actor_person_id] ||
+        with true <- ActivityLog.enabled?(state.deployment_mode),
+             {sql, value} <- hint(event),
+             {:ok, [[person]]} <- AttentionServer.Store.RecordTable.select(db, sql, [value]) do
+          person
+        else
+          _ -> nil
+        end
+
+    Map.put(event, :actor_person_id, person)
+  end
+
+  defp identify(_state, event), do: event
+
+  defp hint(%{owner_code: code}) when is_binary(code) do
+    {"SELECT person_id FROM harklight_owner_codes WHERE code_hash = ?",
+     DeviceProof.digest(code |> String.trim() |> String.upcase())}
+  end
+
+  defp hint(%{passkey_id: id}) when is_binary(id) do
+    with {:ok, id} <- Base.url_decode64(id, padding: false),
+         do: {"SELECT person_id FROM harklight_passkeys WHERE credential_id = ?", {:blob, id}}
+  end
+
+  defp hint(%{native_transaction: ref}) when is_binary(ref),
+    do: {"SELECT person_id FROM harklight_native_transactions WHERE transaction_id = ?", ref}
+
+  defp hint(_), do: nil
 
   defp commit(store, next, audit) do
     result = Store.commit(store, next, audit)
@@ -6770,10 +6848,13 @@ defmodule AttentionServer.Relay do
       {:ok, next, response} ->
         person = request["person_id"] || "unassigned"
 
+        event = agent_connect_event(engine, next, operation, request)
+
         case commit(state.store, next, %{
                person: person,
                actor: "hosted_agent_connect",
-               action: "agent_connect_" <> to_string(operation)
+               action: "agent_connect_" <> to_string(operation),
+               activity: event && activity(state, event, next)
              }) do
           {:ok, store} ->
             next = %{state | store: store}
