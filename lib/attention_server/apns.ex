@@ -234,13 +234,24 @@ defmodule AttentionServer.APNS do
     unsigned <> "." <> base64url(raw_signature)
   end
 
-  # One phone can hold accounts on several Servers. A collapse id shared by
-  # every Server lets one Server's notification replace another's, so each
-  # Server collapses only its own.
-  defp server_collapse_id(collapse_id, server) when is_binary(server) and server != "",
+  # One installation can hold several accounts, including on the same Server.
+  # Keep the suffix short enough for Apple's 64-byte collapse ID.
+  defp collapse_id(collapse_id, server, account_scope) when is_binary(account_scope),
+    do: collapse_id <> "-" <> collapse_scope({server, account_scope})
+
+  defp collapse_id(collapse_id, server, nil) when is_binary(server) and server != "",
     do: collapse_id <> "-" <> server
 
-  defp server_collapse_id(collapse_id, _server), do: collapse_id
+  defp collapse_id(collapse_id, _server, nil), do: collapse_id
+
+  def account_collapse_scope(%{person: person}) when is_binary(person), do: collapse_scope(person)
+  def account_collapse_scope(_claim), do: nil
+
+  defp collapse_scope(value) do
+    :crypto.hash(:sha256, :erlang.term_to_binary(value))
+    |> binary_part(0, 16)
+    |> Base.encode16(case: :lower)
+  end
 
   defp signature_pair({:"ECDSA-Sig-Value", r, s}), do: {r, s}
   defp signature_pair({r, s}), do: {r, s}
@@ -270,7 +281,12 @@ defmodule AttentionServer.APNS do
       address: claim.address,
       push_type: push_type,
       priority: priority,
-      collapse_id: server_collapse_id(collapse_id, Map.get(claim, :server)),
+      collapse_id:
+        collapse_id(
+          collapse_id,
+          Map.get(claim, :server),
+          Map.get(claim, :account_collapse_scope) || account_collapse_scope(claim)
+        ),
       payload:
         if(Map.get(claim, :relayed), do: relay_payload(claim), else: request_payload(claim))
     }

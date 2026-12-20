@@ -669,7 +669,7 @@ defmodule AttentionServer.PushAlertTest do
       refute engine.push_bindings[{@person, @origin}].active
     end
 
-    test "the newest registration takes an address from a device of another person" do
+    test "an address can stay registered for two different people" do
       {:ok, engine} = Engine.setup_person(Engine.new(), @person)
       {:ok, engine} = Engine.setup_person(engine, @other_person)
       {:ok, engine} = Engine.setup_device(engine, @person, @device)
@@ -686,8 +686,8 @@ defmodule AttentionServer.PushAlertTest do
           JSON.encode!(register_frame("12", 1, address)) <> "\n"
         )
 
-      refute engine.push_bindings[{@person, @device}].active
-      assert engine.push_bindings[{@other_person, @other_device}].active
+      assert %{active: true, address: ^address} = engine.push_bindings[{@person, @device}]
+      assert %{active: true, address: ^address} = engine.push_bindings[{@other_person, @other_device}]
     end
   end
 end

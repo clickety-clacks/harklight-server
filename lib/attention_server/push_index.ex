@@ -20,7 +20,7 @@ defmodule AttentionServer.PushIndex do
   end
 
   def keys(index, person), do: Map.get(index.people, person, [])
-  def owner(index, address), do: Map.get(index.addresses, address)
+  def owner(index, {person, address}), do: Map.get(index.addresses, {person, address})
 
   def expired(index, cutoff) do
     index.claims
@@ -65,7 +65,7 @@ defmodule AttentionServer.PushIndex do
     %{
       index
       | people: Map.put(index.people, person, MapSet.put(keys, key)),
-        addresses: Map.put(index.addresses, address, key),
+        addresses: Map.put(index.addresses, {person, address}, key),
         queued: put_deadline(index.queued, eligible_at(index, person, binding), key),
         claims: put_deadline(index.claims, claimed_at(binding), key)
     }
@@ -84,7 +84,7 @@ defmodule AttentionServer.PushIndex do
     %{
       index
       | people: people,
-        addresses: Map.delete(index.addresses, address),
+        addresses: Map.delete(index.addresses, {person, address}),
         queued: drop_deadline(index.queued, queued_at(binding), key),
         claims: drop_deadline(index.claims, claimed_at(binding), key)
     }

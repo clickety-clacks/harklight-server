@@ -1151,9 +1151,11 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
   registration answers `400 unsupported`. The binding keeps the
   `Harklight-Api-Version` declared on the registering request, and pushes to
   the device are shaped for it (§2.1). A build whose version changes registers
-  again at the next `revision`.
+  again at the next `revision`. One installation can register the same Apple
+  push endpoint for each signed-in account. Within one account, the newest
+  device registration of that endpoint replaces the preceding binding.
 - **`DELETE /v2/devices/me/push`** answers `200` with `WriteResult` carrying
-  `settings`.
+  `settings`. It removes only the requesting device's binding for its account.
 - A keyed push PUT or DELETE replays its original response for that device,
   even if the binding has changed since the original request. Read
   `GET /v2/settings` for the current binding. A key from a legacy compact

@@ -587,11 +587,12 @@ defmodule AttentionServer.Engine do
     end
   end
 
-  # The newest registration of an address owns it: any other device's active
-  # binding for the same address is canceled and keeps its own revision.
-  defp release_push_address(bindings, key, address) do
+  # An installation may register the same APNs address for several accounts.
+  # Within one account, a new device still replaces the previous binding.
+  defp release_push_address(bindings, {person, _device} = key, address) do
     Map.new(bindings, fn
-      {other, %{active: true, address: ^address} = old} when other != key ->
+      {{^person, _device} = other, %{active: true, address: ^address} = old}
+      when other != key ->
         {other, canceled_push_binding(old.revision)}
 
       entry ->

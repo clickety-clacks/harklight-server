@@ -36,7 +36,13 @@ defmodule AttentionServer.PushRelayClient do
 
   def send(config, claim, key) do
     request = request_fields(claim)
-    {response, key} = push(config, request, key)
+    headers =
+      case APNS.account_collapse_scope(claim) do
+        nil -> []
+        scope -> [{"harklight-push-collapse-scope", scope}]
+      end
+
+    {response, key} = push(config, request, headers, key)
 
     result =
       case response do
@@ -62,24 +68,24 @@ defmodule AttentionServer.PushRelayClient do
     error -> {APNS.retry(error, claim, :push_relay), key}
   end
 
-  defp push(config, request, nil) do
+  defp push(config, request, headers, nil) do
     case register(config) do
-      {:ok, key} -> push(config, request, key)
+      {:ok, key} -> push(config, request, headers, key)
       {:error, _, _} = error -> {error, nil}
     end
   end
 
-  defp push(config, request, key) do
-    case post_push(config, request, key) do
-      {:ok, 401, _headers, _body} -> register_and_push(config, request)
+  defp push(config, request, headers, key) do
+    case post_push(config, request, headers, key) do
+      {:ok, 401, _headers, _body} -> register_and_push(config, request, headers)
       response -> {response, key}
     end
   end
 
-  defp register_and_push(config, request) do
+  defp register_and_push(config, request, headers) do
     case register(config) do
       {:ok, key} ->
-        case post_push(config, request, key) do
+        case post_push(config, request, headers, key) do
           {:ok, 401, _headers, _body} = response -> {response, nil}
           response -> {response, key}
         end
@@ -89,8 +95,8 @@ defmodule AttentionServer.PushRelayClient do
     end
   end
 
-  defp post_push(config, request, key),
-    do: post(config, "/pushes", [{"authorization", "Bearer " <> key}], request)
+  defp post_push(config, request, headers, key),
+    do: post(config, "/pushes", [{"authorization", "Bearer " <> key} | headers], request)
 
   defp request_fields(claim) do
     %{

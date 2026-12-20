@@ -1506,7 +1506,7 @@ defmodule AttentionServer.Store do
 
   # A value the full validator requires to be unique (owner keys, the shared
   # principal key space, pending secrets, hosted persons, agent ids, active
-  # push addresses), now carried by a touched row and another row.
+  # per-account push addresses), now carried by a touched row and another row.
   defp unique_verdict(nil), do: :ok
   defp unique_verdict({namespace, _value}), do: {:error, {:unique, namespace}}
 
@@ -3323,7 +3323,8 @@ defmodule AttentionServer.Store do
 
   defp unique_push_addresses?(engine) do
     addresses =
-      for {_key, %{active: true, address: address}} <- engine.push_bindings, do: address
+      for {{person, _device}, %{active: true, address: address}} <- engine.push_bindings,
+        do: {person, address}
 
     length(addresses) == MapSet.size(MapSet.new(addresses))
   end
