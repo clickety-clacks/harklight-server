@@ -4,8 +4,9 @@ defmodule AttentionServer.StoreScrubTest do
   import ExUnit.CaptureLog
 
   # The Relay saves the records a change names. These tests leave a name out,
-  # as a forgotten mark would, and check that Store.Scrub finds the record,
-  # logs it, and saves it so that it survives a restart.
+  # as a forgotten mark would. A save refuses a changed collection in which
+  # nothing is named. It cannot see a record left out of a collection where
+  # another is named, so Store.Scrub finds that one, logs it, and saves it.
 
   alias AttentionServer.{BounceDecision, Engine, JSON, Message, Relay, Store}
   alias AttentionServer.Store.{DerivedIndex, RecordCodec, RecordTable, Scrub}
@@ -20,11 +21,58 @@ defmodule AttentionServer.StoreScrubTest do
   @session "00000000-0000-4000-8000-000000000101"
   @message {@person, @sender, "m1"}
 
-  # Production trusts the marks, so a commit with one missing is accepted.
+  # The check that production runs. The tests otherwise compare every record.
   setup do
     validation = Application.fetch_env!(:attention_server, :keyed_validation)
     Application.put_env(:attention_server, :keyed_validation, :incremental)
     on_exit(fn -> Application.put_env(:attention_server, :keyed_validation, validation) end)
+  end
+
+  test "a send that forgets to mark its message is refused and can be retried", %{
+    tmp_dir: directory
+  } do
+    path = Path.join(directory, "relay.sqlite3")
+    :ok = directory |> start("relay.sqlite3") |> Store.close()
+    {:ok, relay} = Relay.start_link(store_path: path)
+    before = records(:sys.get_state(relay).store.engine)
+    send = send_frame(1, "m1", %{})
+
+    log =
+      capture_log(fn ->
+        without_message_marks(fn ->
+          {:ok, reply} = Relay.request_line(relay, @origin, send)
+          assert {:ok, %{"type" => "error", "reason" => "storage_unavailable"}} = JSON.decode_line(reply)
+        end)
+      end)
+
+    assert log =~ "[error] event=harklight_unmarked_change records=messages outcome=refused"
+    for private <- [@person, @sender, "m1", "private title"], do: refute(log =~ private)
+    assert records(:sys.get_state(relay).store.engine) == before
+
+    :ok = GenServer.stop(relay)
+    {:ok, relay} = Relay.start_link(store_path: path)
+    refute Map.has_key?(:sys.get_state(relay).store.engine.messages, @message)
+
+    {:ok, reply} = Relay.request_line(relay, @origin, send)
+    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
+    :ok = GenServer.stop(relay)
+    {:ok, relay} = Relay.start_link(store_path: path)
+    assert Map.has_key?(:sys.get_state(relay).store.engine.messages, @message)
+    :ok = GenServer.stop(relay)
+  end
+
+  test "a save that names nothing is refused if anything changed", %{tmp_dir: directory} do
+    store = start(directory, "a")
+    {next, _touched} = change(store.engine, :forward)
+
+    log =
+      capture_log(fn ->
+        assert {:error, :storage_unavailable, ^store} = Store.commit(store, {next, MapSet.new()}, audit())
+      end)
+
+    assert log =~ "event=harklight_unmarked_change"
+    assert {:ok, ^store} = Store.commit(store, {store.engine, MapSet.new()}, audit())
+    :ok = Store.close(store)
   end
 
   test "the Relay finds, logs and saves a change that was not marked", %{tmp_dir: directory} do
@@ -35,7 +83,10 @@ defmodule AttentionServer.StoreScrubTest do
     log =
       capture_log(fn ->
         :sys.replace_state(relay, fn state ->
-          {next, touched} = change(state.store.engine, :forward)
+          # One save with two messages, of which it names the second.
+          {next, first} = change(state.store.engine, :forward)
+          {next, second} = change(next, :forward_fyi)
+          touched = MapSet.union(first, second)
           {:ok, store} = Store.commit(state.store, {next, MapSet.delete(touched, row())}, audit())
           %{state | store: store}
         end)
@@ -70,15 +121,28 @@ defmodule AttentionServer.StoreScrubTest do
       :ok = Store.close(control)
       assert MapSet.size(touched) > 0
 
-      # A commit that names nothing is dropped whole, so memory cannot differ.
-      for {address, n} <- Enum.with_index(Enum.sort(touched)), MapSet.size(touched) > 1 do
+      for n <- 0..(MapSet.size(touched) - 1) do
         store = Enum.reduce(before, start(directory, "#{n}"), &commit(&2, &1))
         {next, touched} = change(store.engine, unquote(change))
 
+        address = touched |> Enum.sort() |> Enum.at(n)
+        label = "#{unquote(change)} without #{inspect(address)}"
+
         case Store.commit(store, {next, MapSet.delete(touched, address)}, audit()) do
-          {:ok, store} -> assert_repaired(store, "#{unquote(change)} without #{inspect(address)}")
-          # An event and its counter are already refused apart.
-          {:error, _, store} -> :ok = Store.close(store)
+          {:ok, store} ->
+            assert_repaired(store, label)
+
+          # Refused. Save it all, then put the row back as it was.
+          {:error, _, _} ->
+            earlier = saved(store, address)
+            {:ok, store} = Store.commit(store, {next, touched}, audit())
+
+            if counted?(address) do
+              :ok = Store.close(store)
+            else
+              restore(store, address, earlier)
+              assert_repaired(store, label)
+            end
         end
       end
     end
@@ -87,9 +151,11 @@ defmodule AttentionServer.StoreScrubTest do
   test "a repair can save an event, its counter, and a removed record", %{tmp_dir: directory} do
     store = Enum.reduce([:forward, :open, :discussion], start(directory, "a"), &commit(&2, &1))
     {next, touched} = change(store.engine, :reply)
-    events = for {:row, :conversation_events, _} = event <- touched, do: event
-    left_out = [{:row, :conversation_highs, @person} | events]
-    {:ok, store} = Store.commit(store, {next, MapSet.difference(touched, MapSet.new(left_out))}, audit())
+    counter = {:row, :conversation_highs, @person}
+    unsaved = for {:row, :conversation_events, _} = event <- touched, do: event
+    earlier = for address <- [counter | unsaved], do: {address, saved(store, address)}
+    {:ok, store} = Store.commit(store, {next, touched}, audit())
+    for {address, value} <- earlier, do: restore(store, address, value)
     assert_repaired(store, "events and counter")
 
     store = start(directory, "b")
@@ -179,6 +245,56 @@ defmodule AttentionServer.StoreScrubTest do
       {store, {:saved, <<0>>}} -> store
       {store, cursor} -> scrub(store, cursor)
     end
+  end
+
+  # A save cannot take an event without its counter.
+  defp counted?({:row, field, _}),
+    do: field in [:events, :persons, :conversation_events, :conversation_highs]
+
+  defp counted?(_), do: false
+
+  defp restore(store, address, earlier) do
+    key = {:blob, RecordCodec.encode_key(address)}
+
+    case earlier do
+      {:ok, :error} ->
+        :ok = RecordTable.run(store.db, "DELETE FROM relay_records WHERE key = ?", [key])
+
+      {:ok, {:ok, value}} ->
+        {_, payload, hash} = RecordCodec.encode_row(address, value)
+        sql = "UPDATE relay_records SET payload = ?, checksum = ? WHERE key = ?"
+        :ok = RecordTable.run(store.db, sql, [{:blob, payload}, {:blob, hash}, key])
+    end
+  end
+
+  # Runs with an Engine whose one marking function skips messages.
+  defp without_message_marks(run) do
+    {Engine, beam, file} = :code.get_object_code(Engine)
+    {:ok, {Engine, [abstract_code: {_, forms}]}} = :beam_lib.chunks(beam, [:abstract_code])
+
+    skip =
+      {:clause, 0, [{:var, 0, :E}, {:tuple, 0, [{:atom, 0, :row}, {:atom, 0, :messages}, {:var, 0, :_}]}],
+       [], [{:var, 0, :E}]}
+
+    forms =
+      Enum.map(forms, fn
+        {:function, line, :touch_fact, 2, clauses} -> {:function, line, :touch_fact, 2, [skip | clauses]}
+        form -> form
+      end)
+
+    {:ok, Engine, forgetful} = :compile.forms(forms, [])
+
+    try do
+      load_engine(file, forgetful)
+      run.()
+    after
+      load_engine(file, beam)
+    end
+  end
+
+  defp load_engine(file, beam) do
+    :code.purge(Engine)
+    {:module, Engine} = :code.load_binary(Engine, file, beam)
   end
 
   defp row, do: {:row, :messages, @message}
@@ -325,7 +441,9 @@ defmodule AttentionServer.StoreScrubTest do
     {next, touched}
   end
 
-  defp forward(engine, n, id, fields) do
+  defp forward(engine, n, id, fields), do: request(engine, n, @origin, send_frame(n, id, fields))
+
+  defp send_frame(n, id, fields) do
     message = %{
       "sender_id" => @sender,
       "message_id" => id,
@@ -334,7 +452,7 @@ defmodule AttentionServer.StoreScrubTest do
       "body" => "b"
     }
 
-    wire(engine, n, @origin, %{
+    line(n, %{
       "type" => "forward",
       "session_handle" => @session,
       "route" => "claude-code",
@@ -347,11 +465,16 @@ defmodule AttentionServer.StoreScrubTest do
 
   defp about(fields), do: Map.merge(%{"sender_id" => @sender, "message_id" => "m1"}, fields)
 
-  defp wire(engine, n, actor, frame) do
+  defp wire(engine, n, actor, frame), do: request(engine, n, actor, line(n, frame))
+
+  defp line(n, frame) do
     op = "00000000-0000-4000-8000-" <> String.pad_leading("#{n}", 12, "0")
-    line = frame |> Map.merge(%{"v" => 1, "op_id" => op}) |> JSON.encode_line()
+    frame |> Map.merge(%{"v" => 1, "op_id" => op}) |> JSON.encode_line()
+  end
+
+  defp request(engine, n, actor, line) do
     {next, {:ok, reply}, touched} = Engine.request_line_with_touches(engine, actor, line, at(n))
-    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(reply), inspect(frame)
+    {:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
     {next, touched}
   end
 

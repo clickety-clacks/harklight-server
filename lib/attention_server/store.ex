@@ -1221,11 +1221,11 @@ defmodule AttentionServer.Store do
           Map.has_key?(audit, :auth_activation) or Map.has_key?(audit, :importance_switch) ->
         commit_keyed(store, next, touched, audit, projected_entries)
 
-      untouched_verdict(store.engine, next, touched) == :ok ->
-        {:ok, store}
-
       true ->
-        keyed_commit_failure(store, {:error, {:untouched_change, :empty}}, :unavailable, audit)
+        case untouched_verdict(store.engine, next, touched) do
+          :ok -> {:ok, store}
+          error -> keyed_commit_failure(store, error, :unavailable, audit)
+        end
     end
   end
 
@@ -1352,14 +1352,16 @@ defmodule AttentionServer.Store do
     end
   end
 
-  # A record that changed without a touched address would never be written.
-  # Finding one compares every row of each changed collection, so only :both
-  # (the tests) does it, and refuses the commit. Other modes rely on the tests
-  # having run the writer.
+  # A record that changed without a touched address would never be written, so
+  # the commit is refused before anything is. Every commit checks the
+  # collections that nothing names. Finding a record left out of a named
+  # collection compares all its rows, which only :both (the tests) does.
   defp untouched_verdict(old, next, touched) do
-    case Application.get_env(:attention_server, :keyed_validation, :full) do
-      :both -> KeyedValidation.untouched_change(old, next, touched)
-      _ -> :ok
+    with :ok <- KeyedValidation.unmarked_collection(old, next, touched) do
+      case Application.get_env(:attention_server, :keyed_validation, :full) do
+        :both -> KeyedValidation.untouched_change(old, next, touched)
+        _ -> :ok
+      end
     end
   end
 
@@ -2063,7 +2065,10 @@ defmodule AttentionServer.Store do
   defp keyed_commit_failure(store, error, outcome, audit) do
     reason =
       case error do
-        {:error, {:untouched_change, _address}} -> :untouched_change
+        {:error, {:untouched_change, collection}} ->
+          Logger.error("event=harklight_unmarked_change records=#{collection} outcome=refused")
+          :untouched_change
+
         {:error, reason} -> reason
         reason -> reason
       end

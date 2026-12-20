@@ -43,6 +43,13 @@ saved without its mark, or that the saved row was damaged, and is worth a report
 
 A restart before the comparison reaches a record loads the saved side.
 
+Each commit first checks the collections in which no record is named. If one of
+them changed, nothing is written, the request fails with the retryable
+`storage_unavailable`, and the Server logs
+`event=harklight_unmarked_change records=messages outcome=refused`. The check
+does not read the rows, so it cannot see a record left out of a collection in
+which another record is named. The comparison above finds that one.
+
 ## Reproduce
 
 Use a Linux development environment with Elixir 1.19.5 and OTP 27.3.4.21.

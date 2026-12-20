@@ -29,6 +29,12 @@ defmodule AttentionServer.Store.RecordCodec do
   # The saved fields other than the two feeds, as {kind, field}.
   def collections, do: for({field, kind} <- @fields, do: {kind, field})
 
+  # The Engine field a saved address belongs to.
+  def collection({:origin_feed, _scope, _fact}), do: :origin_feeds
+  def collection({:advisory, _scope, _fact}), do: :advisory_feeds
+  def collection({_kind, field, _key}), do: field
+  def collection({:field, field}), do: field
+
   # Earlier keyed rehearsal builds saved these derived members. Loading
   # ignores them.
   def retired?({:member, field, _key}), do: field in @bounce_caches
