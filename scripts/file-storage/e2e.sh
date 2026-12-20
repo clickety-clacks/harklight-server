@@ -39,3 +39,7 @@ docker exec -e ATTENTION_SERVER_ENABLE=0 -e ATTENTION_SERVER_FILE_STORAGE_CONFIG
 docker exec "$fixture-beam" mix run scripts/file-storage/cleanup.exs /tmp/cleanup-fixture http://s3:5000
 
 docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/task-files.exs /tmp/task-fixture'
+
+docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/quota.exs /tmp/quota-fixture'
+
+docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/quota.exs /tmp/quota-remote-fixture http://s3:5000'

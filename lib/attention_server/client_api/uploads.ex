@@ -95,6 +95,10 @@ defmodule AttentionServer.ClientAPI.Uploads do
         :ok ->
           {:ok, file_id}
 
+        {:error, {:storage_quota_exceeded, _}} = error ->
+          _ = File.rm(path)
+          error
+
         {:error, _} ->
           _ = File.rm(path)
           {:error, :storage_unavailable}
@@ -107,7 +111,7 @@ defmodule AttentionServer.ClientAPI.Uploads do
 
   def stage(%AttentionServer.Store{}, _person, _meta, _tmp_path, _owner, _capture), do: {:error, :disabled}
 
-  defp record_staged_file(db, file_id, attrs, owner, capture) do
+  defp record_staged_file(db, file_id, [_, person, _, _, size, _, at_ms] = attrs, owner, capture) do
     with :ok <- Sqlite3.execute(db, "BEGIN IMMEDIATE") do
       with :ok <-
              run(
@@ -116,6 +120,7 @@ defmodule AttentionServer.ClientAPI.Uploads do
                  "VALUES (?, ?, ?, ?, ?, ?, ?)",
                attrs
              ),
+           :ok <- AttentionServer.StorageAccounts.reserve(db, file_id, person, size, at_ms + @retention_ms),
            :ok <- remember_owner(db, file_id, owner),
            :ok <- capture_upload(capture, file_id),
            :ok <- Sqlite3.execute(db, "COMMIT") do
@@ -242,6 +247,7 @@ defmodule AttentionServer.ClientAPI.Uploads do
              file_id,
              person
            ]),
+         :ok <- AttentionServer.StorageAccounts.release_reservation(db, file_id),
          :ok <- run(db, "INSERT INTO client_discarded_files (file_id) VALUES (?)", [file_id]),
          :ok <- save_discard_receipt(store, person, key, digest, retained?),
          :ok <- Sqlite3.execute(db, "COMMIT") do

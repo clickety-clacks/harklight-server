@@ -639,7 +639,7 @@ for forms and downloads. An out-of-range marker must not reach that inherited
 tail. Use the existing file upload and message/Chat
 commands. Missing or unsupported placements leave normal attachment access.
 HTML remains a download. When discovery is absent or false, use normal file
-attachments. This capability includes task-file APIs below; Hosted quota enforcement remains separate.
+attachments. This capability includes task-file APIs below. The global Server rollout also enables Hosted quota accounting.
 
 
 Server file storage target changes keep existing file IDs and download APIs.
@@ -655,3 +655,10 @@ of Chat. Both take item_id; save also takes file_ids and optional op_id. Reuse
 the exact request/key for retries, and download returned file IDs through the
 existing authenticated file API. Shared/group capability headers remain needed.
 A task thread never grants access to another Agent's messages.
+
+When an attachment request returns retryable 409 `storage_quota_exceeded`, keep
+its draft, staged handles and operation key. Retry that same prepared operation
+after space is available. Text and existing files remain available. Surface the
+Server's message; offer Manage storage only if `billing_url` is present. A team
+member without that URL must ask an admin. Never infer billing authority from
+seat ownership or construct an upgrade URL yourself.

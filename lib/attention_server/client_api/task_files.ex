@@ -54,6 +54,9 @@ defmodule AttentionServer.ClientAPI.TaskFiles do
 
       result =
         case result do
+          {:error, {:storage_quota_exceeded, details}} ->
+            {:error, {"storage_quota_exceeded", details}, nil, false}
+
           {:error, token} when is_atom(token) or is_binary(token) ->
             {:error, to_string(token), nil, false}
 
@@ -199,6 +202,9 @@ defmodule AttentionServer.ClientAPI.TaskFiles do
           {:ok, store} ->
             {:committed, {:ok, 200, body, false},
              Relay.refresh_shared_upload_index(%{state | store: store})}
+
+          {:error, {:storage_quota_exceeded, _} = reason, _} ->
+            SharedAttachments.not_committed({:error, reason}, staged)
 
           _ ->
             {:error, :storage_unavailable}

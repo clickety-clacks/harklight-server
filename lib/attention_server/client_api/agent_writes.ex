@@ -830,7 +830,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         {:reply, reply, next}
 
       error ->
-        {:reply, refusal(error), state}
+        {:reply, SharedAttachments.commit_refusal(error, staged, &refusal/1), state}
     end
   end
 
@@ -874,7 +874,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       next = if staged == [], do: next, else: Relay.refresh_shared_upload_index(next)
       {:reply, result, next}
     else
-      error -> {:reply, refusal(error), state}
+      error -> {:reply, SharedAttachments.commit_refusal(error, staged, &refusal/1), state}
     end
   end
 
@@ -1466,6 +1466,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
 
   defp command_result({:ok, fields}, _operation), do: {:ok, fields}
+  defp command_result({:error, {:storage_quota_exceeded, details}, _, _}, _operation),
+    do: {:error, {"storage_quota_exceeded", details}, nil}
 
   defp command_result({:error, {:answer_ui_invalid, detail}, field, _terminal}, _operation),
     do: answer_ui_invalid(detail, field)
@@ -1597,6 +1599,10 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     do: {:error, {"invalid_field", %{"reason" => "answer_ui_invalid", "message" => detail}}, field}
 
   defp refusal({:error, {:answer_ui_invalid, detail}, field}), do: refusal(answer_ui_invalid(detail, field))
+  defp refusal({:error, {:storage_quota_exceeded, details}, _store}),
+    do: {:error, {"storage_quota_exceeded", details}, nil, false}
+  defp refusal({:error, {:storage_quota_exceeded, details}}),
+    do: {:error, {"storage_quota_exceeded", details}, nil, false}
   defp refusal({:error, %Projection{}} = error), do: error
   defp refusal({:error, {token, details}, field}) when is_binary(token) and is_map(details),
     do: {:error, {token, details}, field, false}

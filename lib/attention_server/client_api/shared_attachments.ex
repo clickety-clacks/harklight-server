@@ -77,6 +77,12 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
   def not_committed(reply, [_ | _]), do: {:not_committed, self(), reply}
   def not_committed(reply, _), do: reply
 
+  # Quota refusal happens before COMMIT. Confirm against this exact writer
+  # before the connection removes any objects published by this attempt.
+  def commit_refusal({:error, {:storage_quota_exceeded, _}, _} = error, staged, render),
+    do: not_committed(render.(error), staged)
+  def commit_refusal(error, _staged, render), do: render.(error)
+
   def commit(store, transition, audit, []), do: Store.commit(store, transition, audit)
 
   def commit(store, transition, audit, staged) do

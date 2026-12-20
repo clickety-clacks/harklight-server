@@ -749,6 +749,7 @@ defmodule AttentionServer.Store do
 
     case commit(store, {next, touched}, audit) do
       {:ok, committed} -> {:ok, committed}
+      {:error, {:storage_quota_exceeded, _} = reason, _} -> {:error, reason}
       _ -> {:error, :storage_unavailable}
     end
   end
@@ -2065,6 +2066,9 @@ defmodule AttentionServer.Store do
         error
     end
   end
+
+  defp keyed_commit_failure(store, {:error, {:storage_quota_exceeded, _} = reason}, _outcome, _audit),
+    do: {:error, reason, store}
 
   defp keyed_commit_failure(store, error, outcome, audit) do
     reason =

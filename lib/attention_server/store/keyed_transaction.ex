@@ -25,6 +25,11 @@ defmodule AttentionServer.Store.KeyedTransaction do
       db: store.db,
       version: store.version,
       records: prepared.records,
+      storage_changes: AttentionServer.StorageAccounts.changes(prepared.engine,
+        Enum.map(prepared.records, fn
+          {:delete, key} -> elem(AttentionServer.Store.RecordCodec.decode_key(key), 1)
+          {_, {key, _, _}} -> elem(AttentionServer.Store.RecordCodec.decode_key(key), 1)
+        end)),
       deleted_paths: prepared.delete_paths,
       references: prepared.reference_rows,
       derived: derived,
@@ -68,7 +73,8 @@ defmodule AttentionServer.Store.KeyedTransaction do
   defp write(db, generation, transaction) do
     %{audit: audit, receipt_store: store, receipt_engine: engine} = transaction
 
-    with :ok <- AttentionServer.BrowserPush.Intents.write(db, transaction.browser_push),
+    with :ok <- AttentionServer.StorageAccounts.write(db, transaction.storage_changes, audit[:person]),
+         :ok <- AttentionServer.BrowserPush.Intents.write(db, transaction.browser_push),
          :ok <- DerivedIndex.write(db, transaction.derived),
          :ok <- write_reference_delta(db, transaction.deleted_paths, transaction.references),
          :ok <- write_audit(db, audit),

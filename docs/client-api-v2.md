@@ -3010,3 +3010,19 @@ The same default-off `features.message_files` capability gates task routes.
 Old local and object-backed storage use the same API. This slice does not yet
 implement Hosted allowance admission. PostgreSQL task request storage remains
 unimplemented; current rollout targets the FORMAT32 SQLite relay.
+
+### Storage quota refusal (default-off message-files rollout)
+
+`POST /v2/files` and a retained attachment write may return HTTP 409 with
+`error: "storage_quota_exceeded"`, `retryable: true`, a plain `message`, and
+`allowance_bytes`, `used_bytes`, `reserved_bytes`. The byte fields describe
+accepted usage before refusal. Keep the draft, existing upload handles and
+Idempotency-Key; refusal does not consume the key, so retry the same prepared
+operation after space is added. Ordinary text, reads, downloads and reuse of
+existing bytes remain available. Existing per-file size limits still apply.
+
+Optional `billing_url` is the only billing affordance: it is present only for
+an affected Hosted personal owner or team admin authorized to manage storage.
+Other members get contact-admin copy and no URL. No second capability bit or
+client plan/seat calculation is required. Hosted's loopback projection and
+current activation limits are in [file-storage.md](file-storage.md).

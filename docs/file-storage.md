@@ -4,8 +4,8 @@ Local disk remains the default. The default-off retained upload slice
 selects a configured backend with `ATTENTION_SERVER_MESSAGE_FILES=1` and an
 operator Config file. See [self-host configuration](../SELF_HOST.md#retained-file-storage-unfinished-default-off).
 Existing attachment paths, IDs, authority, retention and upload caps are
-preserved. Task list/save uses this rollout and the existing file transports. Hosted quota
-admission is still unfinished.
+preserved. Task list/save and Hosted quota accounting use this rollout and the existing
+file transports. Full activation remains unfinished; see the boundaries below.
 
 Retained upload metadata carries only a backend ID and object key. Unmarked old
 uploads always resolve at their original local path. A target change does not
@@ -96,7 +96,7 @@ file routes. It proves legacy local and S3-backed uploads, reader scope denial,
 restart, opening an older snapshot without deleting later objects, rollout-off
 new local writes with old remote reads,
 missing/corrupt object refusal and repair at the same locator. This is not a
-packaged release migration rehearsal or AWS/R2 certification. Task files and quota admission remain separate work.
+packaged release migration rehearsal or AWS/R2 certification. The task and quota legs below extend this source fixture; packaged acceptance remains separate.
 
 
 Shared send/revision/Chat file publication uses the connection's staging phase;
@@ -145,3 +145,59 @@ outcomes, plus TLS initial send with files and carried revision references.
 
 A failed PID confirmation never falls back to a registered name: a replacement
 writer cannot authorize cleanup for the refused attempt.
+
+## Hosted storage accounts (unfinished, default off)
+
+`ATTENTION_SERVER_MESSAGE_FILES=1` also serves `PUT` and `GET
+/storage-accounts/{account_ref}` on the existing Hosted loopback listener. This
+uses the same listener authority as organization projections; no new credential
+or public billing endpoint is added. PostgreSQL does not serve this projection
+in this slice. Keep the rollout off pending the remaining storage lifecycle and
+paired Hosted acceptance work.
+
+PUT replaces `{version, allowance_bytes, person_ids, billing_person_ids?,
+billing_url?}`. Version is a positive integer; allowance is nonnegative bytes or
+null for unlimited counting. Hosted computes the seat pool and confirms payment
+before increasing the allowance. A person belongs to one current account;
+billing people are a subset of its people. The first accepted projection
+attributes existing local, object-backed and inline retained files, plus live
+staging reservations, where the person is known. Attribution stays with the
+original payer after a membership change. The next new file uses the new payer.
+A person without a projection keeps the existing unrestricted behavior.
+
+Both methods return `{account_ref, version, allowance_bytes, used_bytes,
+reserved_bytes}`. Used bytes count retained logical files once across upload
+references and historical revisions; reserved bytes count uncommitted staged
+files for their existing retention lifetime. Promotion from a staged handle
+counts the same file once. Backup copies are excluded. Version replay is
+idempotent without reassigning members who have since moved; lower versions
+return 409 `stale_version`, same-version changed bodies return 409
+`version_conflict`, and an unknown person returns 422 `unknown_person` with
+`person_id`, without changing the projection. Unknown account reads return 404
+`unknown_storage_account`; disabled routes return empty 404; storage failures
+return 503. Lowering an allowance below usage is accepted without deleting files.
+
+Staging reservations commit with the staged-file metadata and receipt. Retained
+reference changes and quota checks commit with the SQLite record transaction;
+competing requests cannot both consume the last available bytes. Routine writes
+inspect only changed records and their affected payer accounts. Raw uploads and
+inline attachments also pass the retained accounting check. Reusing a retained
+file or promoting already reserved bytes does not increase usage. Text and
+reads continue at the allowance. Turning the rollout off disables enforcement
+and the loopback routes; an existing ledger continues to follow committed
+retention changes so re-enabling does not discard accounting history.
+
+A client refusal is HTTP 409 `storage_quota_exceeded`, `retryable: true`, with
+`message`, `allowance_bytes`, `used_bytes` and `reserved_bytes` describing the
+accepted state before the refusal. The refusal commits neither new bytes nor
+an idempotency receipt. Keep the draft, prepared operation key and any existing
+upload handles; the same key can succeed after an upgrade. `billing_url` appears
+only when the affected person is in Hosted's `billing_person_ids`; it appends the
+URL-encoded `account` query parameter. Non-payers receive contact-admin copy and
+no billing link. No plan, price, automatic charge or per-file cap changes here.
+
+The isolated `scripts/file-storage/quota.exs` fixture exercises the actual
+loopback HTTP listener and authenticated client routes using synthetic accounts.
+It covers legacy attribution, version/unknown-person rollback, payer-only links,
+same-key retry after an entitlement increase, task promotion, raw/inline
+refusal, competing admission, payer moves, downloads/text and restart.

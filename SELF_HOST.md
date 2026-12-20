@@ -1405,7 +1405,9 @@ write selection does not migrate files or change download IDs. Turning the
 rollout off returns new uploads to local disk while old remote reads
 remain available. Shared send, revision and Chat attachments use the same selected backend.
 Task list/save uses `/v2/agent/messages/{item_id}/files` with the same capability.
-Hosted quota routes are not implemented by this slice.
+The same global rollout enables Hosted loopback storage-account projections
+and SQLite quota admission; see [the contract and activation limits](docs/file-storage.md#hosted-storage-accounts-unfinished-default-off).
+Existing per-file caps and the uncapped local default are unchanged.
 
 Files are staged locally while uploading. Object bytes publish before their
 metadata commits; downloads materialize temporarily outside the Relay and check
