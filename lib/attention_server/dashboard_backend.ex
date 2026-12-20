@@ -12,7 +12,14 @@ defmodule AttentionServer.DashboardBackend do
 
   # `people` is the temporary people and administrators flag
   # (docs/feature-flags.md).
-  defstruct [:relay, :sessions, :configured_owner_person, :origin, people: false]
+  defstruct [
+    :relay,
+    :sessions,
+    :configured_owner_person,
+    :origin,
+    :setup_secret_sha256,
+    people: false
+  ]
 
   def resolve_session(%__MODULE__{sessions: sessions} = backend, cookie) do
     with {:ok, %{person_id: person} = principal} <-
@@ -169,15 +176,35 @@ defmodule AttentionServer.DashboardBackend do
   def redeem_owner_code(%__MODULE__{relay: relay}, {code, transaction}),
     do: Relay.redeem_owner_code(relay, code, transaction)
 
+  # While the owner is unclaimed, a Server with a setup secret on record accepts
+  # the first passkey only from the link that carries it.
   def local_passkey(
-        %__MODULE__{relay: relay, configured_owner_person: person},
+        %__MODULE__{relay: relay, configured_owner_person: person} = backend,
         {operation, payload}
       )
-      when operation in [:unclaimed, :claim_options, :claim_finish],
-      do: Relay.local_passkey(relay, operation, {person, payload})
+      when operation in [:unclaimed, :claim_options, :claim_finish] do
+    if setup_secret?(backend, payload) do
+      Relay.local_passkey(relay, operation, {person, payload})
+    else
+      case Relay.local_passkey(relay, :unclaimed, {person, nil}) do
+        {:ok, true} when operation == :unclaimed -> {:ok, :setup_link_required}
+        {:ok, true} -> {:error, :invalid_passkey}
+        refused -> refused
+      end
+    end
+  end
 
   def local_passkey(%__MODULE__{relay: relay}, {operation, payload}),
     do: Relay.local_passkey(relay, operation, payload)
+
+  defp setup_secret?(%{setup_secret_sha256: digest}, _payload) when digest in [nil, ""],
+    do: true
+
+  defp setup_secret?(%{setup_secret_sha256: digest}, %{"setup" => secret})
+       when is_binary(secret),
+       do: Base.encode16(:crypto.hash(:sha256, secret), case: :lower) == digest
+
+  defp setup_secret?(_backend, _payload), do: false
 
   def list_devices(%__MODULE__{} = backend, %{person_id: person, owner_key: key} = principal) do
     case Relay.dashboard_inventory(backend.relay, person, key, server_owner(backend, person)) do

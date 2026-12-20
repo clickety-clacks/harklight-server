@@ -1788,11 +1788,18 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       code_path = "/sign-in?" <> URI.encode_query(Map.put(conn.query_params, "method", "code"))
 
+      setup = conn.query_params["setup"]
+
+      unclaimed =
+        if conn.query_params["method"] != "code",
+          do: backend_call(opts.backend, :local_passkey, {:unclaimed, setup && %{"setup" => setup}})
+
       page =
-        if conn.query_params["method"] != "code" and
-             backend_call(opts.backend, :local_passkey, {:unclaimed, nil}) == {:ok, true},
-           do: LocalSignInPage.create_html(connections?, code_path),
-           else: LocalSignInPage.html("passkey" in methods, signed_out?, connections?)
+        case unclaimed do
+          {:ok, true} -> LocalSignInPage.create_html(connections?, code_path)
+          {:ok, :setup_link_required} -> LocalSignInPage.setup_link_html(code_path)
+          _ -> LocalSignInPage.html("passkey" in methods, signed_out?, connections?)
+        end
 
       conn
       |> put_resp_content_type("text/html", "utf-8")

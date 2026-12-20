@@ -41,6 +41,14 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj "/CN=Harklight owner" 
 cli="$(cd -- "$(dirname -- "$0")" && pwd)/harklight"
 "$cli" operator bootstrap --store "$state_dir/relay.sqlite3" \
   --owner-cert "$state_dir/owner/identity.pem" > "$state_dir/person-id"
+# A new web Server is claimed only through the private link printed below.
+# server.env keeps the digest; the secret itself is not stored.
+setup_secret=
+if [[ -n "$web_address" ]]; then
+  setup_secret=$(openssl rand -hex 32)
+  setup_digest=$(printf '%s' "$setup_secret" | openssl dgst -sha256 -r)
+  setup_digest=${setup_digest%% *}
+fi
 {
   printf 'export ATTENTION_SERVER_ENABLE=1\n'
   printf 'export ATTENTION_SERVER_STORE_PATH=%q\n' "$state_dir/relay.sqlite3"
@@ -55,6 +63,7 @@ cli="$(cd -- "$(dirname -- "$0")" && pwd)/harklight"
   if [[ -n "$web_address" ]]; then
     printf 'export ATTENTION_SERVER_PUBLIC_BASE_URL=%q\n' "$web_address"
     printf 'export ATTENTION_SERVER_SIGN_IN_S1=1\n'
+    printf 'export ATTENTION_SERVER_SETUP_SECRET_SHA256=%q\n' "$setup_digest"
     printf 'export ATTENTION_SERVER_DASHBOARD_PORT=%q\n' "$web_port"
     printf 'export ATTENTION_SERVER_DASHBOARD_BIND=0.0.0.0\n'
     printf 'export ATTENTION_SERVER_DASHBOARD_OWNER_PERSON=%q\n' "$(cat "$state_dir/person-id")"
@@ -66,3 +75,7 @@ cli="$(cd -- "$(dirname -- "$0")" && pwd)/harklight"
 } > "$state_dir/server.env"
 echo "Owner bootstrapped; person ID saved in $state_dir/person-id"
 echo "Protect the state directory; share only tls/ca.pem as the client's trust root."
+if [[ -n "$web_address" ]]; then
+  echo "After starting the Server, open this private one-time link to create your account:"
+  echo "$web_address/sign-in?setup=$setup_secret"
+fi

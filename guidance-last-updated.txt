@@ -11,4 +11,5 @@
 # The MCP send tool asks for requests a newcomer can answer.
 # Checked for the importance trace operator command: agents are not told of it.
 # Documented threads: one UUID per idea, on every message that belongs to it.
+# A new self-hosted Server is claimed from the setup link bootstrap prints.
 2026-12-20

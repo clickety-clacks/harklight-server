@@ -39,7 +39,8 @@ defmodule AttentionServer.DashboardHTTPS do
       sessions: sessions_name,
       configured_owner_person: owner_person,
       origin: Relay.dashboard_origin(relay),
-      people: not hosted? and Keyword.get(opts, :people, false)
+      people: not hosted? and Keyword.get(opts, :people, false),
+      setup_secret_sha256: Keyword.get(opts, :setup_secret_sha256)
     }
 
     children = [
