@@ -31,11 +31,27 @@ A record that differs is saved again from memory through the normal commit,
 together with its index rows, and logged:
 
 ```
-event=harklight_store_mismatch record=messages key=<sha256> difference=not_saved outcome=repaired
+event=harklight_store_mismatch record=messages resource=item:i12 key=<sha256> difference=not_saved outcome=repaired
 ```
 
-`key` is the SHA-256 of the row's `relay_records` key, since keys can hold
-people's ids. `difference` is `not_saved`, `only_saved`, `changed` or
+`resource` gives the item or entry number, for messages and conversation events.
+Server logs do not name people or their keys, so `key` is the SHA-256 of the
+row's `relay_records` key. To see which record it is, give the hash and a copy
+of the store to:
+
+```sh
+python3 - relay.sqlite3 <sha256> <<'PY'
+import hashlib, re, sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+for (key,) in db.execute("SELECT key FROM relay_records"):
+    if hashlib.sha256(key).hexdigest() == sys.argv[2]:
+        print(*(part.decode() for part in re.findall(rb"[ -~]{2,}", key)))
+PY
+```
+
+It prints the readable parts of the key: the kind of record, then the person and
+the ids. A record logged as `not_saved` and `not_repaired` has no row to find.
+`difference` is `not_saved`, `only_saved`, `changed` or
 `unreadable`. `outcome` is `repaired`, `not_repaired` when the commit refused
 the record in memory, or `saved_is_newer` when the saved generation is ahead of
 memory. The last two change nothing. Any of these lines means that a change was

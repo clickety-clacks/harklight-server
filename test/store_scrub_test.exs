@@ -100,7 +100,7 @@ defmodule AttentionServer.StoreScrubTest do
     key = row() |> RecordCodec.encode_key() |> then(&:crypto.hash(:sha256, &1))
 
     assert line =~
-             "record=messages key=#{Base.encode16(key, case: :lower)} difference=not_saved outcome=repaired"
+             "record=messages resource=item:i1 key=#{Base.encode16(key, case: :lower)} difference=not_saved outcome=repaired"
 
     for private <- [@person, @sender, "m1", "private title"], do: refute(line =~ private)
 

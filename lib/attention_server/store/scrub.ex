@@ -136,7 +136,8 @@ defmodule AttentionServer.Store.Scrub do
       {result, store} = repair(store, address, saved, memory)
 
       Logger.warning(
-        "event=harklight_store_mismatch record=#{record_kind(address)} key=#{key_digest(address)} " <>
+        "event=harklight_store_mismatch record=#{record_kind(address)}#{resource(address, memory, saved)} " <>
+          "key=#{key_digest(address)} " <>
           "difference=#{difference(saved, memory)} outcome=#{result}"
       )
 
@@ -283,8 +284,22 @@ defmodule AttentionServer.Store.Scrub do
   defp record_kind({family, _scope, {fact, _key}}), do: "#{family}_#{fact}"
   defp record_kind({:unknown, _key}), do: "unknown"
 
-  # Keys can hold people's ids and addresses, so the log names the record by
-  # the SHA-256 of its relay_records key.
+  # The item and entry numbers that the client API logs for a failing resource.
+  defp resource({:row, :messages, _key}, memory, saved) do
+    case {memory, saved} do
+      {{:ok, %{accepted_seq: seq}}, _} when is_integer(seq) -> " resource=item:i#{seq}"
+      {_, {:ok, %{accepted_seq: seq}}} when is_integer(seq) -> " resource=item:i#{seq}"
+      _ -> ""
+    end
+  end
+
+  defp resource({:row, :conversation_events, {_person, seq}}, _memory, _saved),
+    do: " resource=entry:e#{seq}"
+
+  defp resource(_address, _memory, _saved), do: ""
+
+  # Server logs do not name people or their keys, so the record is named by the
+  # SHA-256 of its relay_records key. docs/relay-memory.md finds the row.
   defp key_digest({:unknown, key}), do: digest(key)
   defp key_digest(address), do: address |> RecordCodec.encode_key() |> digest()
 
