@@ -2139,8 +2139,8 @@ send replay. It leaves the acceptance of the write and the Agent reply
   state, including after answer or retraction. If supplied, `in_reply_to`
   identifies a person-authored chat turn of this item. The server derives
   the current request revision. A missing target or one of the wrong item
-  or kind returns `404 not_found`. An earlier-revision turn returns
-  `409 stale_request`. The first correlated reply marks that turn acted,
+  or kind returns `404 not_found`. A turn from an earlier revision of the same
+  item is accepted. The first correlated reply marks that turn acted,
   and further correlated replies are legal (`Engine.commit_conversation_reply`).
   A turn needs nonempty text or at least one file. Leave text absent for a
   file-only reply (`Engine.conversation_text`). A send without a session has

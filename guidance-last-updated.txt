@@ -13,4 +13,5 @@
 # Documented threads: one UUID per idea, on every message that belongs to it.
 # A new self-hosted Server is claimed from the setup link bootstrap prints.
 # Documented sender-written ask on messages; CLI/MCP send and revise.
+# Replies can act on a chat turn from an earlier revision of the same item.
 2026-12-20
