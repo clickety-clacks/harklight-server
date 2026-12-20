@@ -283,8 +283,8 @@ defmodule AttentionServer.PeopleTest do
     certs = TLSFixtures.create!()
     on_exit(fn -> File.rm_rf!(certs) end)
     server = start(path, owner, relay: [shared_messages: true])
-    {person, key, passkey, _cookie} = joined(server, owner, "Jordan Lee")
-    {kept, _, kept_passkey, _} = joined(server, owner, "Sam Ortiz")
+    {person, key, passkey, person_cookie} = joined(server, owner, "Jordan Lee")
+    {kept, _, kept_passkey, kept_cookie} = joined(server, owner, "Sam Ortiz")
     agent = agent(server, person, key, TLSFixtures.certificate_der!(certs, "a1"))
     {200, phone} = phone_sign_in(server, approved_phone(server, person, key))
 
@@ -292,13 +292,39 @@ defmodule AttentionServer.PeopleTest do
     jordan = %{person_id: person, owner_key: key}
     {:ok, %{token: unused}} = DashboardBackend.invite_person(server.backend, {jordan, "Dana"})
 
+    cookies = "__Host-harklight=#{kept_cookie}; #{BrowserAuth.account_cookie(person)}=#{person_cookie}"
+
+    named_request = fn path, account ->
+      Plug.Test.conn(:get, path <> "?account=" <> account)
+      |> Plug.Conn.put_req_header("cookie", cookies)
+      |> Plug.Conn.put_req_header("origin", @origin)
+    end
+
+    assert %Plug.Conn{status: 200} =
+             Router.call(named_request.("/v2/me", person), web_router(server))
+
+    assert_named_access_revoked = fn server ->
+      assert %Plug.Conn{status: 401, resp_cookies: cookies} =
+               Router.call(named_request.("/v2/me", person), web_router(server))
+
+      assert cookies == %{}
+
+      assert %Plug.Conn{status: 401, resp_cookies: cookies} =
+               call(server, named_request.("/connections", person))
+
+      assert cookies == %{}
+      assert %Plug.Conn{status: 200} = Router.call(named_request.("/v2/me", kept), web_router(server))
+    end
+
     assert {:error, :not_locked} = DashboardBackend.delete_person(server.backend, {owner, person})
     :ok = DashboardBackend.lock_person(server.backend, {owner, person})
+    assert_named_access_revoked.(server)
     assert {:error, :not_deletable} = DashboardBackend.delete_person(server.backend, {owner, owner.person_id})
     assert :ok = DashboardBackend.delete_person(server.backend, {owner, person})
     assert {:error, :not_found} = DashboardBackend.delete_person(server.backend, {owner, person})
 
     gone = fn server ->
+      assert_named_access_revoked.(server)
       {:ok, %{people: people, invitations: []}} = DashboardBackend.list_people(server.backend, owner)
       assert Enum.sort(Enum.map(people, & &1.person_id)) == Enum.sort([owner.person_id, second, kept])
       assert sign_in(server, passkey).status == 401
