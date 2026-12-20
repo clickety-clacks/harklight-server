@@ -1005,6 +1005,7 @@ defmodule AttentionServer.DashboardView do
         [{"Connections", "/connections"}]
       else
         [{"Connections", "/connections"}, {"Setup", "/components"}] ++
+          if(Keyword.get(chrome, :people) == true, do: [{"People", "/people"}], else: []) ++
           if(Keyword.get(chrome, :prioritization) == true,
             do: [
               {"Activity", "/admin/activity"},
@@ -1064,6 +1065,8 @@ defmodule AttentionServer.DashboardView do
       ".hk .steps > li{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 12px;padding:18px 0;border-top:1px solid var(--line)}" <>
       ".hk .steps > li > i{font:300 1.75rem/1 var(--serif);font-style:normal;color:var(--muted)}" <>
       ".hk .steps > li:first-child{border-top:0;padding-top:4px}.hk .steps > li:last-child{padding-bottom:4px}" <>
+      ".hk .member .tags{display:inline-flex;gap:8px;flex:none}" <>
+      ".hk .linkbox{margin-top:16px;padding:16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field)}.hk .linkbox b{font-weight:500}.hk .linkbox code{display:block;margin:6px 0 10px;font:.875rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}.hk .linkbox .actions{margin:12px 0}" <>
       ".hk .steps .btn{margin-top:12px}.hk .steps strong{font-weight:600}" <>
       ".hk .card-b > p.muted + .steps{margin-top:10px}" <>
       ".hk-head .actions a{font-size:.875rem}" <>
@@ -1103,6 +1106,263 @@ defmodule AttentionServer.DashboardView do
       ".hk .activity td.from{font:13px ui-monospace,SFMono-Regular,monospace;color:var(--muted)}" <>
       ".hk .activity-more{margin-top:16px}" <>
       "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
+  end
+
+  @doc """
+  The People page, for an administrator. `page` may carry `:refusal`, `:notice`
+  and `:invitation`, an open invitation whose link is shown.
+  """
+  def people(person_name, you, %{people: people, invitations: invitations}, chrome, page \\ []) do
+    rows =
+      people
+      |> Enum.with_index(1)
+      |> Enum.map_join(fn {person, index} -> person_row(person, index, you) end)
+
+    invited =
+      if invitations == [],
+        do: "",
+        else:
+          ~s(<section class="card" aria-labelledby="invited-heading"><div class="card-h"><h2 id="invited-heading">Invited</h2></div><ul class="rows" style="margin-top:12px">#{Enum.map_join(invitations, &invitation_row/1)}</ul></section>)
+
+    content =
+      ~s(<div class="hk-head"><div><h1>People</h1><p class="sub">Everyone with an account on this Harklight Server.</p></div></div>) <>
+        ~s(<p class="intro">Each person has their own account, messages and devices. Administrators can invite people, lock them out and choose other administrators.</p>) <>
+        notice(Keyword.get(page, :notice)) <>
+        ~s(<div class="stack"><section class="card" aria-labelledby="people-heading"><div class="card-h"><h2 id="people-heading">People</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>) <>
+        invited <>
+        ~s(<section class="card" aria-labelledby="invite-heading"><div class="card-h"><h2 id="invite-heading">Invite someone</h2></div><div class="card-b"><p class="muted">They get a new account on this Server. You can do this while the Server is running.</p>) <>
+        ~s(<form class="inline-form" style="margin-top:14px" action="/people/invitations" method="post"><div class="field"><label for="invite-name">Their name</label><input class="inp" type="text" id="invite-name" name="name" maxlength="200" required autocomplete="off" placeholder="For example, Dana Whitfield"></div><button type="submit" class="btn btn-primary">Create invitation link</button></form>) <>
+        invitation_link(Keyword.get(page, :invitation)) <> ~s(</div></section></div>)
+
+    layout(person_name, "People", content, chrome,
+      page: "devices-page",
+      refusal: Keyword.get(page, :refusal),
+      current: "/people"
+    )
+  end
+
+  defp invitation_link(nil), do: ""
+
+  defp invitation_link(%{name: name, link: link}) do
+    ~s(<div class="linkbox"><b>Send this link to #{escape(name)}</b><code id="tappable-link">#{escape(link)}</code>) <>
+      ~s(<div class="actions"><button class="btn btn-secondary btn-sm" id="copy-link" type="button">Copy link</button></div><p class="muted small" id="share-status" role="status" aria-live="polite"></p>) <>
+      ~s(<p class="muted small">The link works once. When #{escape(name)} opens it, they set up their own sign-in and get a new account on this Server. Harklight doesn’t send it for you.</p></div><script src="/invitation-share.js" defer></script>)
+  end
+
+  defp person_row(person, index, you) do
+    you? = person.person_id == you
+    id = escape(person.person_id)
+    label = escape(person.name || "No name yet")
+
+    protected? = you? or person.configured_owner
+    locked? = person.locks != []
+    administrator_lock = Enum.find(person.locks, &(&1.source == "administrator"))
+
+    tags =
+      if(person.administrator, do: ~s(<span class="tag">Administrator</span>), else: "") <>
+        if(you?, do: ~s(<span class="tag">You</span>), else: "") <>
+        if(locked?, do: ~s(<span class="pill warn">Locked out</span>), else: "")
+
+    name_item =
+      ~s(<a class="item" href="/people/#{id}/name" data-rename="name-#{index}">#{if person.name, do: "Change name", else: "Add a name"}</a>)
+
+    role_item =
+      cond do
+        protected? or locked? -> []
+        person.administrator -> [role_form(id, "no", "Remove administrator role")]
+        true -> [role_form(id, "yes", "Make administrator")]
+      end
+
+    lock_items =
+      cond do
+        administrator_lock ->
+          [
+            ~s(<form method="post" action="/people/#{id}/unlock"><input type="hidden" name="confirm" value="unlock"><button class="item" type="submit">Let back in</button></form>)
+          ]
+
+        protected? or locked? ->
+          []
+
+        true ->
+          [
+            ~s(<a class="item" href="/people/#{id}/lock" data-confirm="lock-#{index}">Lock out…</a>)
+          ]
+      end
+
+    delete_item =
+      if locked? and not protected?,
+        do: [
+          ~s(<a class="item" href="/people/#{id}/delete" data-confirm="delete-#{index}">Delete account…</a>)
+        ],
+        else: []
+
+    confirm_panel =
+      cond do
+        protected? -> ""
+        locked? -> confirm_panel(person, index, "delete")
+        true -> confirm_panel(person, index, "lock")
+      end
+
+    panel =
+      ~s(<form method="post" action="/people/#{id}/name" class="rename" id="name-#{index}" hidden><div class="field"><label for="name-#{index}-field">Name</label><input type="text" id="name-#{index}-field" name="name" value="#{escape(person.name || "")}" maxlength="200" required autocomplete="off"></div><span class="actions"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary" data-rename-cancel>Cancel</button></span></form>)
+
+    line =
+      if locked? do
+        [locked_line(administrator_lock || hd(person.locks))] ++
+          if(is_nil(person.name), do: devices_line(person), else: [])
+      else
+        if(person.joined_at, do: ["Joined " <> date(person.joined_at)], else: []) ++
+          devices_line(person)
+      end
+
+    member_row(
+      label,
+      initials(person.name),
+      Enum.join(line, " · "),
+      tags,
+      [name_item | role_item ++ lock_items ++ delete_item],
+      panel <> confirm_panel
+    )
+  end
+
+  defp locked_line(%{at: at, by: nil}), do: "Locked out " <> date(at)
+  defp locked_line(%{at: at, by: by}), do: "Locked out #{date(at)} by #{escape(by)}"
+
+  defp confirm_panel(person, index, operation) do
+    {label, question} = confirmation(operation, person)
+    panel = "#{operation}-#{index}"
+
+    ~s(<form method="post" action="/people/#{escape(person.person_id)}/#{operation}" class="confirm" id="#{panel}" role="group" aria-labelledby="#{panel}-q" hidden><input type="hidden" name="confirm" value="#{operation}"><span id="#{panel}-q">#{question}</span><span class="actions"><button type="submit" class="btn btn-danger btn-sm">#{label}</button><button type="button" class="btn btn-secondary btn-sm" data-confirm-cancel>Cancel</button></span></form>)
+  end
+
+  defp confirmation("lock", person),
+    do:
+      {"Lock out",
+       "Lock out #{person_label(person)}? They’re signed out everywhere right away, and their devices and agents stop working. Their messages are kept. You can let them back in, or delete their account, later."}
+
+  defp confirmation("delete", person),
+    do:
+      {"Delete account",
+       "Delete #{person_label(person)}’s account? Their messages, devices and sign-ins on this Server are deleted. This can’t be undone."}
+
+  defp person_label(%{name: nil}), do: "this person"
+  defp person_label(%{name: name}), do: "<b>#{escape(name)}</b>"
+
+  @doc "The page that Lock out and Delete account open without JavaScript."
+  def confirm_person(person_name, operation, person, chrome) do
+    {label, question} = confirmation(operation, person)
+
+    body =
+      back_link("/people", "People") <>
+        ~s(<section class="card dialog-card"><h1>#{label}</h1><p>#{question}</p><form action="/people/#{escape(person.person_id)}/#{operation}" method="post" class="actions"><input type="hidden" name="confirm" value="#{operation}"><button type="submit" class="btn btn-danger">#{label}</button><a class="btn btn-secondary" href="/people">Cancel</a></form></section>)
+
+    layout(person_name, label, body, chrome,
+      page: "narrow devices-page",
+      current: "/people"
+    )
+  end
+
+  # Device names tell apart the people who have no name.
+  defp devices_line(%{devices: []}), do: ["No devices"]
+  defp devices_line(%{name: nil, devices: devices}), do: [escape(Enum.join(devices, ", "))]
+  defp devices_line(%{devices: [_]}), do: ["1 device"]
+  defp devices_line(%{devices: devices}), do: ["#{length(devices)} devices"]
+
+  defp role_form(id, value, label),
+    do:
+      ~s(<form method="post" action="/people/#{id}/administrator"><input type="hidden" name="administrator" value="#{value}"><button class="item" type="submit">#{label}</button></form>)
+
+  defp invitation_row(invitation) do
+    id = escape(invitation.id)
+    by = if invitation.invited_by, do: " by " <> escape(invitation.invited_by), else: ""
+
+    items = [
+      ~s(<a class="item" href="/people/invitations/#{id}">Show the link again</a>),
+      ~s(<form method="post" action="/people/invitations/#{id}/cancel"><input type="hidden" name="confirm" value="cancel"><button class="item danger" type="submit">Cancel invitation</button></form>)
+    ]
+
+    member_row(
+      escape(invitation.name),
+      initials(invitation.name),
+      "Invited #{date(invitation.invited_at)}#{by} · hasn’t joined yet",
+      "",
+      items,
+      ""
+    )
+  end
+
+  defp member_row(label, initials, line, tags, items, panel) do
+    {class, menu} =
+      if items == [],
+        do: {"", ""},
+        else:
+          {" has-menu",
+           ~s(<details class="rowmenu"><summary class="btn btn-secondary btn-sm" aria-label="Actions for #{label}">Actions#{icon("down")}</summary><div class="rowmenu-list">#{Enum.join(items, ~s(<div class="sep" role="presentation"></div>))}</div></details>)}
+
+    ~s(<li class="member dev#{class}"><span class="ini" aria-hidden="true">#{initials}</span><span class="who"><span><b>#{label}</b><span class="sub2">#{line}</span></span><span class="tags">#{tags}</span></span><span class="acts">#{menu}</span>#{panel}</li>)
+  end
+
+  defp initials(nil), do: "?"
+
+  defp initials(name) do
+    words = String.split(name)
+
+    [List.first(words), if(length(words) > 1, do: List.last(words))]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map_join(&(&1 |> String.first() |> String.upcase()))
+    |> escape()
+  end
+
+  defp date(ms),
+    do: ms |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%b %-d, %Y")
+
+  @doc "The page that Add a name and Change name open without JavaScript."
+  def name_person(person_name, person_id, current, chrome) do
+    title = if current, do: "Change name", else: "Add a name"
+
+    body =
+      back_link("/people", "People") <>
+        ~s(<section class="card dialog-card"><h1>#{title}</h1><form action="/people/#{escape(person_id)}/name" method="post"><div class="field"><label for="person-name">Name</label><input type="text" id="person-name" name="name" value="#{escape(current || "")}" maxlength="200" required autocomplete="off"></div>) <>
+        ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/people">Cancel</a></div></form></section>)
+
+    layout(person_name, title, body, chrome,
+      page: "narrow devices-page",
+      current: "/people"
+    )
+  end
+
+  @doc "The modal for a refused or failed change on the People page."
+  def people_refusal(reason) do
+    {title, text, tone} =
+      case reason do
+        :invalid_name ->
+          {"That name can’t be used", "A name needs at least one character and at most 200.", :warn}
+
+        :not_found ->
+          {"That’s no longer there", "It changed since this page was opened. Nothing was changed.",
+           :warn}
+
+        :invalid_form ->
+          {"This page is out of date", "Nothing was changed. Try again.", :warn}
+
+        reason when reason in [:own_role, :configured_owner] ->
+          {"This role can’t be removed", "Nothing was changed.", :warn}
+
+        :not_lockable ->
+          {"This person can’t be locked out", "Nothing was changed.", :warn}
+
+        :not_deletable ->
+          {"This account can’t be deleted", "Nothing was changed.", :warn}
+
+        :not_locked ->
+          {"This person isn’t locked out", "Lock them out first. Nothing was changed.", :warn}
+
+        _ ->
+          {"The change was not saved", "Harklight couldn’t save it just now. Nothing was changed.",
+           :bad}
+      end
+
+    refusal(title, text, tone: tone, close_href: "/people")
   end
 
   def agent_logs(person_name, kind, rows, chrome) do

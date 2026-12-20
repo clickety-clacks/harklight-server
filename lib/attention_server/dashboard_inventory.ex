@@ -44,6 +44,15 @@ defmodule AttentionServer.DashboardInventory do
     end
   end
 
+  @doc "The names of each person's current connections, by person."
+  def device_names(%Engine{} = engine) do
+    engine
+    |> snapshot(:all, nil)
+    |> Map.fetch!(:devices)
+    |> Enum.reject(& &1.revoked)
+    |> Enum.group_by(& &1.person_name, & &1.label)
+  end
+
   defp snapshot(engine, scope, display_name) do
     device_rows =
       engine.devices

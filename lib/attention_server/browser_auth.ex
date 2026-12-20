@@ -249,24 +249,38 @@ defmodule AttentionServer.BrowserAuth do
 
   def remove_session(db, hash) do
     case RecordTable.transaction(db, fn ->
-           with :ok <- AttentionServer.BrowserPush.retire_session(db, hash),
-                :ok <-
-                  RecordTable.run(
-                    db,
-                    "DELETE FROM harklight_browser_activity WHERE session_hash = ?",
-                    [{:blob, hash}]
-                  ),
-                :ok <-
-                  RecordTable.run(
-                    db,
-                    "DELETE FROM harklight_browser_sessions WHERE session_hash = ?",
-                    [{:blob, hash}]
-                  ) do
-             {:ok, :removed}
-           end
+           with :ok <- delete_session(db, hash), do: {:ok, :removed}
          end) do
       {:ok, :removed} -> :ok
       error -> error
     end
+  end
+
+  @doc "Removes a session inside the caller's transaction."
+  def delete_session(db, hash) do
+    with :ok <- AttentionServer.BrowserPush.retire_session(db, hash),
+         :ok <-
+           RecordTable.run(
+             db,
+             "DELETE FROM harklight_browser_activity WHERE session_hash = ?",
+             [{:blob, hash}]
+           ),
+         do:
+           RecordTable.run(
+             db,
+             "DELETE FROM harklight_browser_sessions WHERE session_hash = ?",
+             [{:blob, hash}]
+           )
+  end
+
+  @doc "The hashes of a person's browser sessions."
+  def person_sessions(db, person) do
+    with {:ok, rows} <-
+           RecordTable.select(
+             db,
+             "SELECT session_hash FROM harklight_browser_sessions WHERE person_id = ?",
+             [person]
+           ),
+         do: {:ok, List.flatten(rows)}
   end
 end

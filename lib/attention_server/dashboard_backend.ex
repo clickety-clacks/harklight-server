@@ -10,10 +10,119 @@ defmodule AttentionServer.DashboardBackend do
 
   alias AttentionServer.{DashboardBrowserSession, GuidedJoin, Relay}
 
-  defstruct [:relay, :sessions, :configured_owner_person, :origin]
+  # `people` is the temporary people and administrators flag
+  # (docs/feature-flags.md).
+  defstruct [:relay, :sessions, :configured_owner_person, :origin, people: false]
 
-  def resolve_session(%__MODULE__{sessions: sessions}, cookie),
-    do: DashboardBrowserSession.resolve(sessions, cookie)
+  def resolve_session(%__MODULE__{sessions: sessions} = backend, cookie) do
+    with {:ok, %{person_id: person} = principal} <-
+           DashboardBrowserSession.resolve(sessions, cookie) do
+      case people(backend, :name, person) do
+        {:ok, name} when is_binary(name) -> {:ok, Map.put(principal, :display_name, name)}
+        _ -> {:ok, principal}
+      end
+    end
+  end
+
+  @doc """
+  Whether this person is an administrator of this Server. The configured owner
+  always is, also with the people flag off.
+  """
+  def administrator?(%__MODULE__{configured_owner_person: person}, %{person_id: person})
+      when is_binary(person),
+      do: true
+
+  def administrator?(%__MODULE__{} = backend, %{person_id: person}),
+    do: people(backend, :administrator?, {backend.configured_owner_person, person}) == {:ok, true}
+
+  def list_people(%__MODULE__{} = backend, principal),
+    do: administer(backend, principal, :list, backend.configured_owner_person)
+
+  def name_person(%__MODULE__{} = backend, {principal, person, name}),
+    do: administer(backend, principal, :set_name, {principal.person_id, person, name})
+
+  # The configured owner is an administrator by configuration, so there is no
+  # mark to remove.
+  def set_administrator(%__MODULE__{} = backend, {principal, person, administrator?}) do
+    cond do
+      administrator? -> change_administrator(backend, principal, person, true)
+      person == principal.person_id -> {:error, :own_role}
+      person == backend.configured_owner_person -> {:error, :configured_owner}
+      true -> change_administrator(backend, principal, person, false)
+    end
+  end
+
+  defp change_administrator(backend, principal, person, administrator?),
+    do:
+      administer(
+        backend,
+        principal,
+        :set_administrator,
+        {principal.person_id, person, administrator?}
+      )
+
+  @doc "Locks a person out. Nothing of theirs is deleted."
+  def lock_person(%__MODULE__{} = backend, {principal, person}) do
+    if protected?(backend, principal, person),
+      do: {:error, :not_lockable},
+      else: administer(backend, principal, :lock, {person, "administrator", principal.person_id})
+  end
+
+  @doc "Deletes the account of a person who is locked out."
+  def delete_person(%__MODULE__{} = backend, {principal, person}) do
+    if protected?(backend, principal, person),
+      do: {:error, :not_deletable},
+      else: administer(backend, principal, :delete, {person, principal.person_id})
+  end
+
+  defp protected?(backend, principal, person),
+    do: person in [principal.person_id, backend.configured_owner_person]
+
+  @doc "Takes back an administrator's lock. A lock from another source stays."
+  def unlock_person(%__MODULE__{} = backend, {principal, person}),
+    do: administer(backend, principal, :unlock, {person, "administrator", principal.person_id})
+
+  def invite_person(%__MODULE__{} = backend, {principal, name}),
+    do: administer(backend, principal, :invite, {principal.person_id, name})
+
+  @doc "An open invitation with its link, for an administrator."
+  def person_invitation(%__MODULE__{origin: origin} = backend, {principal, id}) do
+    with {:ok, invitation} <- administer(backend, principal, :invitation, {:id, id}) do
+      link = String.trim_trailing(origin, "/") <> "/invitation#" <> invitation.token
+      {:ok, Map.put(invitation, :link, link)}
+    end
+  end
+
+  def cancel_person_invitation(%__MODULE__{} = backend, {principal, id}),
+    do: administer(backend, principal, :cancel_invitation, {principal.person_id, id})
+
+  # The invited person has no session: the token in their link is what they hold.
+  def open_invitation(%__MODULE__{} = backend, token),
+    do: people(backend, :invitation, {:token, token})
+
+  def join_options(%__MODULE__{} = backend, token), do: people(backend, :join_options, token)
+
+  def join_finish(%__MODULE__{} = backend, {token, request}),
+    do: people(backend, :join_finish, {token, request})
+
+  defp administer(backend, principal, operation, payload) do
+    if administrator?(backend, principal),
+      do: people(backend, operation, payload),
+      else: {:error, :forbidden}
+  end
+
+  defp people(%__MODULE__{people: true, relay: relay}, operation, payload),
+    do: Relay.people(relay, operation, payload)
+
+  defp people(_backend, _operation, _payload), do: {:error, :disabled}
+
+  # Relay gives its Server-wide pages to the configured owner. Any other
+  # administrator opens them in that place, under their own owner key.
+  defp server_owner(%__MODULE__{configured_owner_person: configured} = backend, person) do
+    if person != configured and administrator?(backend, %{person_id: person}),
+      do: person,
+      else: configured
+  end
 
   def redeem_sign_in(%__MODULE__{sessions: sessions}, token),
     do: DashboardBrowserSession.redeem(sessions, token)
@@ -71,7 +180,7 @@ defmodule AttentionServer.DashboardBackend do
     do: Relay.local_passkey(relay, operation, payload)
 
   def list_devices(%__MODULE__{} = backend, %{person_id: person, owner_key: key} = principal) do
-    case Relay.dashboard_inventory(backend.relay, person, key, backend.configured_owner_person) do
+    case Relay.dashboard_inventory(backend.relay, person, key, server_owner(backend, person)) do
       {:ok, snapshot} ->
         devices =
           Enum.map(snapshot.devices, fn device ->
@@ -112,16 +221,11 @@ defmodule AttentionServer.DashboardBackend do
         backend.relay,
         person,
         key,
-        backend.configured_owner_person,
+        server_owner(backend, person),
         kind
       )
 
   def agent_logs(_, _), do: {:error, :forbidden}
-
-  # The one place that says who is an administrator. Until people can be chosen,
-  # that is the configured dashboard owner.
-  def administrator?(%__MODULE__{configured_owner_person: owner}, %{person_id: person}),
-    do: is_binary(owner) and person == owner
 
   def activity(%__MODULE__{relay: relay} = backend, {%{person_id: person, owner_key: key}, request}) do
     if administrator?(backend, %{person_id: person}),
@@ -132,15 +236,15 @@ defmodule AttentionServer.DashboardBackend do
   def activity(_, _), do: {:error, :forbidden}
 
   def prioritization(
-        %__MODULE__{relay: relay, configured_owner_person: configured_owner_person},
+        %__MODULE__{relay: relay} = backend,
         %{person_id: person, owner_key: key}
       ),
-      do: Relay.dashboard_prioritization(relay, person, key, configured_owner_person)
+      do: Relay.dashboard_prioritization(relay, person, key, server_owner(backend, person))
 
   def prioritization(_, _), do: {:error, :forbidden}
 
   def save_prioritization(
-        %__MODULE__{relay: relay, configured_owner_person: configured_owner_person},
+        %__MODULE__{relay: relay} = backend,
         {%{person_id: person, owner_key: key}, algorithm, endpoint, model}
       ),
       do:
@@ -148,7 +252,7 @@ defmodule AttentionServer.DashboardBackend do
           relay,
           person,
           key,
-          configured_owner_person,
+          server_owner(backend, person),
           algorithm,
           endpoint,
           model
@@ -207,8 +311,7 @@ defmodule AttentionServer.DashboardBackend do
 
     %{
       snapshot
-      | person_name:
-          if(snapshot.person_name == person, do: display_name, else: snapshot.person_name),
+      | person_name: display_name,
         devices: Enum.map(snapshot.devices, relabel),
         waiting: Enum.map(snapshot.waiting, relabel)
     }

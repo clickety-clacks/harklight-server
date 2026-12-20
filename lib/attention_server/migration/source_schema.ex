@@ -58,6 +58,10 @@ defmodule AttentionServer.Migration.SourceSchema do
     "harklight_passkey_challenges" =>
       ~w(reference purpose browser_hash native_reference challenge expires_ms),
     "harklight_passkeys" => ~w(credential_id person_id owner_key owner_revision public_key),
+    "harklight_people" => ~w(person_id name administrator joined_at_ms),
+    "harklight_person_locks" => ~w(person_id source locked_by locked_at_ms),
+    "harklight_person_invitations" => ~w(id token person_id name invited_by invited_at_ms),
+    "hosted_person_file_deletions" => ~w(deletion kind file_id),
     "relay_advisories" => ~w(person origin session seq item advisory_id),
     "relay_audit" => ~w(id person_id actor_id action at_ms),
     "relay_authority" => ~w(owner key),

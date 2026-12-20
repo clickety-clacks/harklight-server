@@ -37,6 +37,15 @@ defmodule AttentionServer.NativeSignIn do
 
   def create_tables(db), do: Sqlite3.execute(db, @schema)
 
+  @doc "Withdraws app sign-ins a person approved but has not finished."
+  def withdraw_authorized(db, person) do
+    RecordTable.run(
+      db,
+      "DELETE FROM harklight_native_transactions WHERE person_id = ? AND redeemed_device IS NULL",
+      [person]
+    )
+  end
+
   def begin(db, verifier_hash, now, pending_window_ms) do
     if DeviceProof.hash?(verifier_hash) do
       reference = BrowserAuth.new_secret()

@@ -156,6 +156,7 @@ defmodule AttentionServer.Server do
         if dashboard_opts do
           dashboard_opts
           |> Keyword.put(:deployment_mode, deployment_mode)
+          |> Keyword.put(:people, Keyword.get(opts, :people, false))
           |> Keyword.put(
             :push_relay_dispatcher,
             if(deployment_mode == :saas and apns_opts != nil, do: dispatcher_name)

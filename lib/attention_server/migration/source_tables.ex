@@ -35,6 +35,9 @@ defmodule AttentionServer.Migration.SourceTables do
     "harklight_owner_codes" => ~w(code_hash),
     "harklight_passkey_challenges" => ~w(reference),
     "harklight_passkeys" => ~w(credential_id),
+    "harklight_people" => ~w(person_id),
+    "harklight_person_locks" => ~w(person_id source),
+    "harklight_person_invitations" => ~w(id),
     "relay_audit" => ~w(id),
     "relay_data_migrations" => ~w(name),
     "relay_device_progress" => ~w(id),
@@ -54,7 +57,9 @@ defmodule AttentionServer.Migration.SourceTables do
   # API version usage per connection is evidence rebuilt by use; it is not
   # carried either. PostgreSQL does not serve browser push, so its tables
   # (present once browser push has been configured) are not carried.
-  @source_only ~w(harklight_feedback_log harklight_intent_log harklight_api_connections harklight_browser_push_bindings harklight_browser_push_deliveries harklight_browser_push_intents harklight_browser_push_sessions agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
+  # hosted_person_file_deletions (present once an account was deleted) only names
+  # files of this store still to be unlinked.
+  @source_only ~w(hosted_person_file_deletions harklight_feedback_log harklight_intent_log harklight_api_connections harklight_browser_push_bindings harklight_browser_push_deliveries harklight_browser_push_intents harklight_browser_push_sessions agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
 
   def disposition(table) do
     cond do

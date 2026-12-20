@@ -29,6 +29,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     DashboardView,
     DeviceProof,
     Diagnostics,
+    InvitationPage,
     JSON,
     LocalSignInPage,
     Message
@@ -199,6 +200,34 @@ defmodule AttentionServer.DashboardReadHTTP do
       conn.method == "POST" and conn.request_path == "/devices/passkey/finish" ->
         local_passkey_request(fetch_cookies(conn), opts, :registration_finish)
 
+      conn.method == "GET" and conn.request_path == "/invitation" ->
+        if people?(opts) do
+          conn
+          |> connections_sign_in_csp()
+          |> put_resp_content_type("text/html", "utf-8")
+          |> send_resp(200, InvitationPage.html())
+        else
+          send_resp(conn, 404, "")
+        end
+
+      conn.method == "GET" and conn.request_path == "/invitation.js" ->
+        if people?(opts) do
+          conn
+          |> put_resp_content_type("text/javascript", "utf-8")
+          |> send_resp(200, InvitationPage.script())
+        else
+          send_resp(conn, 404, "")
+        end
+
+      conn.method == "POST" and conn.request_path == "/invitation/open" ->
+        invitation_request(conn, opts, :open_invitation)
+
+      conn.method == "POST" and conn.request_path == "/invitation/passkey/options" ->
+        invitation_request(conn, opts, :join_options)
+
+      conn.method == "POST" and conn.request_path == "/invitation/passkey/finish" ->
+        invitation_request(conn, opts, :join_finish)
+
       conn.method == "POST" and conn.request_path == "/sign-in/code" ->
         redeem_local_code(conn, opts)
 
@@ -262,7 +291,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       opaque ->
         case backend_call(opts.backend, :resolve_session, opaque) do
-          {:ok, principal} -> route(conn, opts, principal)
+          {:ok, principal} -> route(conn, Map.put(opts, :principal, principal), principal)
           {:error, :storage_unavailable} -> send_resp(conn, 503, "Session unavailable")
           _ -> no_session(conn, opts)
         end
@@ -355,6 +384,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp self_hosted_page_request?(path) do
     path in ["/connections", "/devices", "/components", "/prioritization", "/inbox", "/settings", "/admin/activity"] or
+      path == "/people" or
       String.starts_with?(path, "/app/")
   end
 
@@ -423,7 +453,8 @@ defmodule AttentionServer.DashboardReadHTTP do
       invitations_configured: opts.invitations_configured,
       sign_out: local_code?,
       local_sign_in_code: local_code?,
-      agent_enrollment_only: local_code?
+      agent_enrollment_only: local_code?,
+      people: administrator?(opts)
     ]
   end
 
@@ -1093,6 +1124,14 @@ defmodule AttentionServer.DashboardReadHTTP do
         _ -> conn
       end
     end)
+  end
+
+  defp route(%{path_info: ["people" | _]} = conn, opts, principal) do
+    cond do
+      not people?(opts) -> send_resp(conn, 404, "Not found")
+      administrator?(opts) -> people_route(conn, opts, principal)
+      true -> send_resp(conn, 403, "Forbidden")
+    end
   end
 
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
@@ -1832,6 +1871,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     const copyFields = [
       ["copy-invitation", link, "Tappable invitation copied.", "tappable link"],
       ["copy-full-invitation", full, "Full invitation copied.", "full link"],
+      ["copy-link", link, "Link copied.", "link"],
     ];
 
     for (const [id, field, copied, label] of copyFields) {
@@ -2326,6 +2366,234 @@ defmodule AttentionServer.DashboardReadHTTP do
       else
         _ ->
           record_passkey(conn, opts, operation, "request refused", %{})
+          send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+      end
+    else
+      send_resp(conn, 404, "")
+    end
+  end
+
+  defp people?(%{backend: {_module, %{people: true}}} = opts), do: local_code_available?(opts)
+  defp people?(_opts), do: false
+
+  defp administrator?(%{principal: principal} = opts),
+    do: people?(opts) and backend_call(opts.backend, :administrator?, principal)
+
+  defp administrator?(_opts), do: false
+
+  defp people_route(%{method: "GET", path_info: ["people"]} = conn, opts, principal),
+    do: people_page(conn, opts, principal, 200)
+
+  defp people_route(
+         %{method: "GET", path_info: ["people", "invitations", id]} = conn,
+         opts,
+         principal
+       ) do
+    case backend_call(opts.backend, :person_invitation, {principal, id}) do
+      {:ok, invitation} ->
+        notice =
+          if conn.query_string == "created=1",
+            do: "Invitation created for #{invitation.name}."
+
+        people_page(conn, opts, principal, 200, invitation: invitation, notice: notice)
+
+      {:error, reason} ->
+        people_refused(conn, opts, principal, reason)
+    end
+  end
+
+  defp people_route(
+         %{method: "POST", path_info: ["people", "invitations"]} = conn,
+         opts,
+         principal
+       ) do
+    with {:ok, %{"name" => name}, conn} <- form(conn, opts, ~w(name), 4_096) do
+      case backend_call(opts.backend, :invite_person, {principal, name}) do
+        {:ok, %{id: id}} -> people_changed(conn, "/people/invitations/" <> id <> "?created=1")
+        {:error, reason} -> people_refused(conn, opts, principal, reason)
+      end
+    else
+      {_, reason, conn} -> people_refused(conn, opts, principal, reason)
+    end
+  end
+
+  defp people_route(
+         %{method: "POST", path_info: ["people", "invitations", id, "cancel"]} = conn,
+         opts,
+         principal
+       ) do
+    with {:ok, %{"confirm" => "cancel"}, conn} <- form(conn, opts, ~w(confirm)) do
+      opts.backend
+      |> backend_call(:cancel_person_invitation, {principal, id})
+      |> people_result(conn, opts, principal)
+    else
+      {_, _, conn} -> people_refused(conn, opts, principal, :invalid_form)
+    end
+  end
+
+  defp people_route(%{method: "GET", path_info: ["people", person, "name"]} = conn, opts, principal) do
+    with {:ok, %{people: people}} <- backend_call(opts.backend, :list_people, principal),
+         %{name: name} <- Enum.find(people, :missing, &(&1.person_id == person)) do
+      conn
+      |> put_resp_content_type("text/html", "utf-8")
+      |> send_resp(
+        200,
+        DashboardView.name_person(display_name(principal), person, name, chrome(opts))
+      )
+    else
+      :missing -> people_refused(conn, opts, principal, :not_found)
+      {:error, reason} -> people_refused(conn, opts, principal, reason)
+    end
+  end
+
+  defp people_route(
+         %{method: "POST", path_info: ["people", person, "name"]} = conn,
+         opts,
+         principal
+       ) do
+    with {:ok, %{"name" => name}, conn} <- form(conn, opts, ~w(name), 4_096) do
+      opts.backend
+      |> backend_call(:name_person, {principal, person, name})
+      |> people_result(conn, opts, principal)
+    else
+      {_, _, conn} -> people_refused(conn, opts, principal, :invalid_form)
+    end
+  end
+
+  defp people_route(
+         %{method: "GET", path_info: ["people", person, operation]} = conn,
+         opts,
+         principal
+       )
+       when operation in ["lock", "delete"] do
+    with {:ok, %{people: people}} <- backend_call(opts.backend, :list_people, principal),
+         %{} = found <- Enum.find(people, &(&1.person_id == person)) do
+      conn
+      |> put_resp_content_type("text/html", "utf-8")
+      |> send_resp(
+        200,
+        DashboardView.confirm_person(display_name(principal), operation, found, chrome(opts))
+      )
+    else
+      nil -> people_refused(conn, opts, principal, :not_found)
+      {:error, reason} -> people_refused(conn, opts, principal, reason)
+    end
+  end
+
+  defp people_route(
+         %{method: "POST", path_info: ["people", person, operation]} = conn,
+         opts,
+         principal
+       )
+       when operation in ["lock", "unlock", "delete"] do
+    change =
+      case operation do
+        "lock" -> :lock_person
+        "unlock" -> :unlock_person
+        "delete" -> :delete_person
+      end
+
+    with {:ok, %{"confirm" => ^operation}, conn} <- form(conn, opts, ~w(confirm)) do
+      opts.backend
+      |> backend_call(change, {principal, person})
+      |> people_result(conn, opts, principal)
+    else
+      {_, _, conn} -> people_refused(conn, opts, principal, :invalid_form)
+    end
+  end
+
+  defp people_route(
+         %{method: "POST", path_info: ["people", person, "administrator"]} = conn,
+         opts,
+         principal
+       ) do
+    with {:ok, %{"administrator" => value}, conn} when value in ["yes", "no"] <-
+           form(conn, opts, ~w(administrator)) do
+      opts.backend
+      |> backend_call(:set_administrator, {principal, person, value == "yes"})
+      |> people_result(conn, opts, principal)
+    else
+      {_, _, conn} -> people_refused(conn, opts, principal, :invalid_form)
+    end
+  end
+
+  defp people_route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp people_result(:ok, conn, _opts, _principal), do: people_changed(conn, "/people")
+
+  defp people_result({:error, reason}, conn, opts, principal),
+    do: people_refused(conn, opts, principal, reason)
+
+  defp people_changed(conn, location),
+    do: conn |> put_resp_header("location", location) |> send_resp(303, "")
+
+  defp people_refused(conn, opts, principal, reason) do
+    status =
+      case reason do
+        :not_found -> 404
+        reason when reason in [:invalid_name, :own_role, :configured_owner, :not_lockable, :not_deletable, :not_locked] -> 400
+        :invalid_form -> 403
+        _ -> 503
+      end
+
+    people_page(conn, opts, principal, status, refusal: DashboardView.people_refusal(reason))
+  end
+
+  defp people_page(conn, opts, principal, status, page \\ []) do
+    case backend_call(opts.backend, :list_people, principal) do
+      {:ok, listed} ->
+        conn
+        |> put_resp_content_type("text/html", "utf-8")
+        |> send_resp(
+          status,
+          DashboardView.people(
+            display_name(principal),
+            principal.person_id,
+            listed,
+            chrome(opts),
+            page
+          )
+        )
+
+      _ ->
+        send_resp(conn, 503, "People unavailable")
+    end
+  end
+
+  # What an invited person's browser sends carries the token from their link.
+  defp invitation_request(conn, opts, operation) do
+    if people?(opts) do
+      case json_body(conn, opts, 16_384) do
+        {:ok, %{"token" => token} = request, conn} ->
+          payload =
+            if operation == :join_finish, do: {token, Map.delete(request, "token")}, else: token
+
+          case backend_call(opts.backend, operation, payload) do
+            {:ok, %{cookie: cookie, method: method}} ->
+              conn
+              |> BrowserAuth.put_cookie(cookie, true)
+              |> send_levels_json(%{"method" => method}, 200)
+
+            {:ok, %{name: name}} ->
+              send_levels_json(conn, %{"name" => name}, 200)
+
+            {:ok, options} ->
+              send_levels_json(conn, options, 200)
+
+            {:error, :not_found} ->
+              send_levels_json(conn, %{"error" => "invitation_gone"}, 410)
+
+            {:error, :invalid_passkey} ->
+              send_levels_json(conn, %{"error" => "unauthorized"}, 401)
+
+            _ ->
+              send_levels_json(conn, %{"error" => "storage_unavailable"}, 503)
+          end
+
+        {_, _, conn} ->
+          send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+
+        {:error, conn} ->
           send_levels_json(conn, %{"error" => "invalid_request"}, 400)
       end
     else

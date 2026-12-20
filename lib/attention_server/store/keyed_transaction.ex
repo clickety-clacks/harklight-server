@@ -214,6 +214,10 @@ defmodule AttentionServer.Store.KeyedTransaction do
          do: DeviceMigration.set_phase(db, device, "removed")
   end
 
+  # Side-table rows about a person, in the commit that creates or locks them.
+  def write_auth_changes(db, %{person_rows: write}) when is_function(write, 1),
+    do: write.(db)
+
   def write_auth_changes(_db, _audit), do: :ok
 
   def write_audit(db, audit) do

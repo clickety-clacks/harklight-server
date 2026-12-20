@@ -40,6 +40,7 @@ defmodule AttentionServer.Relay do
     ImportanceFeedback,
     Message,
     NativeSignIn,
+    People,
     JevClient,
     JevRanking,
     LocalPasskeys,
@@ -298,6 +299,13 @@ defmodule AttentionServer.Relay do
 
   def local_passkey(server, operation, payload),
     do: GenServer.call(server, {:local_passkey, operation, payload}, :infinity)
+
+  @doc """
+  Names, administrators and invitations on a self-hosted Server. The dashboard
+  checks that the signed-in person is an administrator before a change.
+  """
+  def people(server, operation, payload),
+    do: GenServer.call(server, {:people, operation, payload}, :infinity)
 
   def redeem_browser_fragment(server, token, session_hash),
     do: GenServer.call(server, {:redeem_browser_fragment, token, session_hash}, :infinity)
@@ -883,7 +891,8 @@ defmodule AttentionServer.Relay do
       end
 
     with {:ok, ready} <- result,
-         :ok <- prepare_browser_activity(ready) do
+         :ok <- prepare_browser_activity(ready),
+         :ok <- prepare_people(ready, opts) do
       enable_change_log(ready, opts)
     else
       {:error, reason} ->
@@ -896,6 +905,12 @@ defmodule AttentionServer.Relay do
 
   defp prepare_browser_activity(%{auth_schema: %{}, db: db}), do: BrowserAuth.ensure_activity(db)
   defp prepare_browser_activity(_store), do: :ok
+
+  defp prepare_people(%{db: db}, opts) do
+    if is_nil(db) or Keyword.get(opts, :deployment_mode, :self_hosted) != :self_hosted,
+      do: :ok,
+      else: People.ensure_tables(db)
+  end
 
   defp enable_change_log(store, opts) do
     case Store.enable_change_log(store) do
@@ -1597,6 +1612,16 @@ defmodule AttentionServer.Relay do
     {:reply, result, state}
   end
 
+  defp dispatch_call(
+         {:people, operation, payload},
+         _from,
+         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}}} = state
+       ),
+       do: people_operation(state, operation, payload)
+
+  defp dispatch_call({:people, _operation, _payload}, _from, state),
+    do: {:reply, {:error, :disabled}, state}
+
   defp dispatch_call({:owner_sign_in_code, person, key}, _from, state) do
     result =
       case {state.deployment_mode, state.store} do
@@ -1909,39 +1934,10 @@ defmodule AttentionServer.Relay do
          %{deployment_mode: :saas, store: %{db: db}} = state
        )
        when not is_nil(db) do
-    engine = state.store.engine
-
-    if Engine.hosted_account(engine, person) do
-      keys = for {key, %{person: ^person}} <- engine.devices, do: key
-      agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
-
-      {next_engine, :deleted, touched} =
-        AttentionServer.HostedPersonDeletion.prepare(engine, person)
-
-      files = AttentionServer.Store.PersonDeletion.files_before_commit(engine, next_engine)
-
-      audit = %{
-        person: person,
-        actor: "hosted_component",
-        action: "hosted_person_delete",
-        delete_person: %{person: person, agent_keys: Enum.uniq(keys ++ agent_keys), files: files}
-      }
-
-      next_engine =
-        if state.store.mode == :keyed,
-          do: %{next_engine | touched_keys: touched},
-          else: next_engine
-
-      case commit(state.store, next_engine, audit) do
-        {:ok, store} ->
-          ChangeLog.notify_closing([{{:person, person}, :revoked}])
-          next = %{state | store: store} |> refresh_shared_upload_index()
-          next = Enum.reduce(keys ++ agent_keys, next, &remove_focus_device(&2, &1, person))
-          next = forget_person_runtime(next, person, keys ++ agent_keys)
-          {:reply, hosted_person_cleanup(next.store, person, :deleted), next}
-
-        {:error, _, _} ->
-          {:reply, {:error, :storage_unavailable}, state}
+    if Engine.hosted_account(state.store.engine, person) do
+      case delete_person(state, person, "hosted_component", "hosted_person_delete") do
+        {:ok, next} -> {:reply, hosted_person_cleanup(next.store, person, :deleted), next}
+        {:error, reason} -> {:reply, {:error, reason}, state}
       end
     else
       {:reply, hosted_person_cleanup(state.store, person, :unknown), state}
@@ -2991,11 +2987,15 @@ defmodule AttentionServer.Relay do
 
     with {:ok, next_engine} <- Engine.operator_bootstrap(state.store.engine, person, key),
          {:ok, next_engine} <- Engine.set_local_organization_member(next_engine, person, true) do
-      case commit(state.store, next_engine, %{
-             person: person,
-             actor: "local_operator",
-             action: "owner_bootstrap"
-           }) do
+      now = state.clock.()
+      audit = %{person: person, actor: "local_operator", action: "owner_bootstrap"}
+
+      audit =
+        if state.deployment_mode == :self_hosted,
+          do: Map.put(audit, :person_rows, &People.record_joined(&1, person, nil, now)),
+          else: audit
+
+      case commit(state.store, next_engine, audit) do
         {:ok, store} ->
           next_state = ensure_priority_view_if_missing(%{state | store: store}, person)
           {:reply, {:ok, person}, next_state}
@@ -5142,6 +5142,42 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  # Deletes a person and everything of theirs in one commit. The files it names
+  # for removal are unlinked afterwards by `hosted_person_cleanup/3`.
+  defp delete_person(state, person, actor, action) do
+    engine = state.store.engine
+    keys = for {key, %{person: ^person}} <- engine.devices, do: key
+    agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
+
+    {next_engine, :deleted, touched} =
+      AttentionServer.HostedPersonDeletion.prepare(engine, person)
+
+    files = AttentionServer.Store.PersonDeletion.files_before_commit(engine, next_engine)
+
+    audit = %{
+      person: person,
+      actor: actor,
+      action: action,
+      delete_person: %{person: person, agent_keys: Enum.uniq(keys ++ agent_keys), files: files}
+    }
+
+    next_engine =
+      if state.store.mode == :keyed,
+        do: %{next_engine | touched_keys: touched},
+        else: next_engine
+
+    case commit(state.store, next_engine, audit) do
+      {:ok, store} ->
+        ChangeLog.notify_closing([{{:person, person}, :revoked}])
+        next = %{state | store: store} |> refresh_shared_upload_index()
+        next = Enum.reduce(keys ++ agent_keys, next, &remove_focus_device(&2, &1, person))
+        {:ok, forget_person_runtime(next, person, keys ++ agent_keys)}
+
+      {:error, _, _} ->
+        {:error, :storage_unavailable}
+    end
+  end
+
   defp hosted_person_cleanup(store, person, status) do
     with :ok <- AttentionServer.Store.PersonDeletion.cleanup(store, person), do: {:ok, status}
   end
@@ -5782,6 +5818,171 @@ defmodule AttentionServer.Relay do
   end
 
   defp local_passkey_operation(_state, _operation, _request), do: {:error, :invalid_passkey}
+
+  defp people_operation(state, :join_options, token) do
+    result =
+      with {:ok, invitation} <- People.invitation(state.store.db, :token, token) do
+        LocalPasskeys.registration_options(
+          state.store.db,
+          state.dashboard_origin,
+          nil,
+          invitation.person_id,
+          state.clock.()
+        )
+      end
+
+    {:reply, result, state}
+  end
+
+  defp people_operation(state, :join_finish, {token, request}) do
+    case LocalPasskeys.verify_registration(state.store.db, nil, request, state.clock.()) do
+      {:ok, credential} ->
+        join_invitation(state, token, "passkey", &LocalPasskeys.save_registration(&1, credential, &2))
+
+      error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp people_operation(state, :lock, {person, source, by}) do
+    db = state.store.db
+
+    with true <- Map.has_key?(state.store.engine.persons, person) || {:error, :not_found},
+         {:ok, sessions} <- BrowserAuth.person_sessions(db, person),
+         next = Engine.set_delivery_state(state.store.engine, person, "STOPPED"),
+         write = &People.lock(&1, person, source, by, sessions, state.clock.()),
+         {:ok, state} <- change_lock(state, next, person, by, "person_lock", write) do
+      {:reply, :ok, Enum.reduce(sessions, state, &close_browser_session(&2, &1))}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp people_operation(state, :unlock, {person, source, by}) do
+    with {:ok, locks} <- People.locks(state.store.db, person) do
+      next =
+        if Enum.map(locks, & &1.source) == [source],
+          do: Engine.set_delivery_state(state.store.engine, person, "RESTORED"),
+          else: state.store.engine
+
+      case change_lock(state, next, person, by, "person_unlock", &People.unlock(&1, person, source)) do
+        {:ok, state} -> {:reply, :ok, state}
+        error -> {:reply, error, state}
+      end
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  # Only a person who is locked out, whichever source holds the lock.
+  defp people_operation(state, :delete, {person, by}) do
+    with true <- Map.has_key?(state.store.engine.persons, person) || {:error, :not_found},
+         true <- Engine.locked_out?(state.store.engine, person) || {:error, :not_locked},
+         {:ok, next} <- delete_person(state, person, by, "person_delete") do
+      # The account is gone even when a file could not be unlinked, which is logged.
+      _ = hosted_person_cleanup(next.store, person, :deleted)
+      {:reply, :ok, next}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp people_operation(state, operation, payload),
+    do: {:reply, people_result(state, operation, payload), state}
+
+  # The lock's row and the account state it decides change in one transaction.
+  # When another source still holds a lock, only the row changes.
+  defp change_lock(state, next, person, by, action, write) do
+    if next == state.store.engine do
+      result =
+        AttentionServer.Store.RecordTable.transaction(state.store.db, fn ->
+          with :ok <- write.(state.store.db), do: {:ok, :saved}
+        end)
+
+      with {:ok, :saved} <- result, do: {:ok, state}
+    else
+      audit = %{person: person, actor: by || action, action: action, person_rows: write}
+
+      case commit(state.store, next, audit) do
+        {:ok, store} -> {:ok, %{state | store: store}}
+        {:error, _, _} -> {:error, :storage_unavailable}
+      end
+    end
+  end
+
+  defp people_result(%{store: %{db: db}}, :locks, person), do: People.locks(db, person)
+
+  defp people_result(%{store: %{db: db}}, :administrator?, {configured, person}),
+    do: {:ok, People.administrator?(db, configured, person)}
+
+  defp people_result(%{store: %{db: db}}, :name, person), do: {:ok, People.name(db, person)}
+
+  defp people_result(%{store: %{db: db, engine: engine}}, :list, configured),
+    do: People.list(db, engine, configured)
+
+  defp people_result(%{store: %{db: db, engine: engine}}, :set_name, {_actor, person, name}),
+    do: People.set_name(db, engine, person, name)
+
+  defp people_result(
+         %{store: %{db: db, engine: engine}},
+         :set_administrator,
+         {_actor, person, administrator?}
+       ),
+       do: People.set_administrator(db, engine, person, administrator?)
+
+  defp people_result(%{store: %{db: db}} = state, :invite, {actor, name}),
+    do: People.invite(db, random_uuid_v4(), random_uuid_v4(), name, actor, state.clock.())
+
+  defp people_result(%{store: %{db: db}}, :invitation, {field, value}),
+    do: People.invitation(db, field, value)
+
+  defp people_result(%{store: %{db: db}}, :cancel_invitation, {_actor, id}),
+    do: People.cancel(db, id)
+
+  # Creates the invited person in the running Server. The owner key is held by
+  # the Server, as for a hosted account: this person signs in without one.
+  # `save_sign_in` stores how they proved who they are, in the same commit.
+  defp join_invitation(state, token, method, save_sign_in) do
+    db = state.store.db
+    now = state.clock.()
+    key = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+    cookie = BrowserAuth.new_secret()
+
+    with {:ok, %{person_id: person} = invitation} <- People.invitation(db, :token, token),
+         {:ok, next} <- Engine.operator_bootstrap(state.store.engine, person, key),
+         {:ok, revision} <- Engine.owner_revision(next, person, key),
+         {:ok, next} <- Engine.set_local_organization_member(next, person, true) do
+      sign_in = fn db ->
+        with :ok <- save_sign_in.(db, %{person: person, key: key, revision: revision}) do
+          BrowserAuth.add_session(
+            db,
+            BrowserAuth.hash(cookie),
+            person,
+            key,
+            revision,
+            "self_hosted",
+            now
+          )
+        end
+      end
+
+      case commit(state.store, next, %{
+             person: person,
+             actor: "invitation",
+             action: "invitation_join",
+             person_rows: &People.join(&1, invitation, now, sign_in)
+           }) do
+        {:ok, store} ->
+          next_state = ensure_priority_view_if_missing(%{state | store: store}, person)
+          {:reply, {:ok, %{cookie: cookie, method: method}}, next_state}
+
+        {:error, _, _} ->
+          {:reply, {:error, :storage_unavailable}, state}
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
 
   defp consume_browser_fragment(state, token, session_hash) do
     with {:ok, hash} <- AttentionServer.BrowserSignIn.token_hash(token),
