@@ -2317,6 +2317,8 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp record_sign_in(_conn, _opts, _outcome, _method, _hints), do: :ok
 
+  # A first set-up refused for the setup secret ends at the options step.
+  defp passkey_method(:claim_options), do: "first passkey set-up"
   defp passkey_method(:claim_finish), do: "first passkey set-up"
   defp passkey_method(:assertion_finish), do: "passkey"
   defp passkey_method(_), do: nil
