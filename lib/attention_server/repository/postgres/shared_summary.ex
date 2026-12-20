@@ -48,6 +48,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
       }
       |> Resources.put_progress_dismissal(message, recipient)
       |> Map.merge(Map.take(record, ["created_at_ms"]))
+      |> SharedMessages.put_thread(record)
       |> AttentionServer.Via.put(via)
       item_body = if Map.has_key?(record, :group_id),
         do: put_in(item_body, ["shared", "group"], %{"id" => record.group_id, "name" => group_name || Map.get(record, :group_name)}),

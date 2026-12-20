@@ -1417,6 +1417,58 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                message["item_id"]
     end
 
+    test "a message keeps its thread on every read, open or closed", ctx do
+      path = "/v2/agent/messages"
+      ui = %{"schema" => "attention-client.actions/1",
+        "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}
+
+      send = fn n, message, fields ->
+        content = Map.merge(%{"title" => "Part #{n}", "created_at" => n, "message_type" => "request",
+          "answer_ui" => ui}, message)
+        body = Map.merge(%{"sender" => "app:test", "session" => @first_session, "message" => content}, fields)
+        response = request(ctx, "a1", "POST", path, body, n)
+        assert response.status == 200, response.body
+        contract(ctx, "AgentWriteResult", response)["message"]["item_id"]
+      end
+
+      first = send.(1, %{"thread" => "idea"}, %{})
+      response = request(ctx, "a1", "PUT", "#{path}/#{first}",
+        %{"message" => %{"title" => "Part 1, revised", "created_at" => 2}}, 2, [{"if-match", "1"}])
+      assert response.status == 200, response.body
+      heir = send.(3, %{}, %{"supersedes" => [first]})
+      retracted = send.(4, %{"thread" => "idea"}, %{})
+      moved = send.(5, %{"thread" => "idea"}, %{})
+      response = request(ctx, "a1", "PUT", "#{path}/#{moved}",
+        %{"message" => %{"title" => "Moved", "created_at" => 6, "thread" => "other"}}, 6, [{"if-match", "1"}])
+      assert response.status == 200, response.body
+      bare = send.(7, %{}, %{})
+
+      progress = send.(10, %{"thread" => "idea", "message_type" => "progress", "progress" => %{"percent" => 10},
+        "answer_ui" => AttentionServer.Message.seen_descriptor()}, %{})
+
+      response = request(ctx, "a2", "POST", "/v2/items/#{heir}/answer",
+        %{"request_revision" => 1, "comment" => "Yes"}, 8)
+      assert response.status == 200, response.body
+      assert %{"item" => %{"thread" => "idea", "terminal" => %{"state" => "answered"}}} = decode_response(response)
+      assert request(ctx, "a1", "POST", "#{path}/#{retracted}/retract", %{}, 9).status == 200
+
+      threads = %{first => "idea", heir => "idea", retracted => "idea", moved => "other", bare => nil, progress => "idea"}
+      seen = fn items -> Map.new(items, &{&1["item_id"], &1["thread"]}) end
+      kind = fn changes, kind -> for %{"kind" => ^kind, "data" => data} <- changes, do: data end
+      json = [{"accept", "application/json"}]
+
+      assert seen.(decode_response(get(ctx, "a2", "/v2/inbox"))["items"]) == threads
+      assert seen.(decode_response(get(ctx, "a2", "/v2/search"))["items"]) == threads
+      assert seen.(kind.(decode_response(get(ctx, "a2", "/v2/changes?after=0", json))["changes"], "item")) == threads
+      assert seen.(contract(ctx, "SentMessagesPage", get(ctx, "a1", path))["messages"]) == threads
+      assert seen.(kind.(decode_response(get(ctx, "a1", "/v2/agent/changes?after=0", json))["changes"], "message")) == threads
+
+      for {id, thread} <- threads do
+        assert decode_response(get(ctx, "a2", "/v2/items/#{id}"))["item"]["thread"] == thread
+        assert decode_response(get(ctx, "a1", "#{path}/#{id}"))["message"]["thread"] == thread
+      end
+    end
+
     test "mementos survive agent writes, revisions, feeds and account search but never person reads", ctx do
       path = "/v2/agent/messages"
       original = %{"title" => "Tracked", "created_at" => 1, "mementos" => ["topline:7", "", "topline:7"]}

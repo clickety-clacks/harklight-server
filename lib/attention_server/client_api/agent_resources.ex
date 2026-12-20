@@ -1,7 +1,7 @@
 defmodule AttentionServer.ClientAPI.AgentResources do
   @moduledoc "Shared agent snapshot and change-feed projections."
 
-  alias AttentionServer.{AgentChangeLog, ChangeLog, ChatWindow, Conversation, Engine, RouteBIndex}
+  alias AttentionServer.{AgentChangeLog, ChangeLog, ChatWindow, Conversation, Engine, Placement, RouteBIndex}
   alias AttentionServer.ClientAPI.{Projection, Resources}
 
   alias AttentionServer.Repository.AgentItems
@@ -35,6 +35,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       "acknowledged" => acknowledged,
       "chat" => ChatWindow.sent_chat(ChatWindow.record_closes_at(record), false, ChatWindow.now())
     }
+    |> put("thread", Placement.thread(engine, key, record))
     |> put("session", Map.get(record, :session_handle))
     |> put("created_at_ms", Map.get(record, :accepted_at))
     |> put("legacy_message_id", if(!Map.get(record, :agent_api_v2, false), do: id))

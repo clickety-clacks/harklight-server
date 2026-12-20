@@ -26,7 +26,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   alias AttentionServer.ClientAPI.Projection
 
-  alias AttentionServer.{BounceDecision, ChatWindow, ChoiceGroups, Conversation, Engine, ImportanceFeedback, LargeData, Message, ReplyPriority}
+  alias AttentionServer.{BounceDecision, ChatWindow, ChoiceGroups, Conversation, Engine, ImportanceFeedback, LargeData, Message, Placement, ReplyPriority}
   alias AttentionServer.Repository.Postgres.LargeText
 
   @viewer "_viewer"
@@ -280,8 +280,8 @@ defmodule AttentionServer.ClientAPI.Resources do
     # area; created_at_ms is display only and absent when the record has none.
     |> put_present("created_at_ms", time_ms(Map.get(record, :accepted_at)))
     |> put_present("arrival", positive(Map.get(record, :free_order)))
-    # Round 9: the effective group thread, so clients form today's thread rows
-    # from adjacent items with the same (sender, thread).
+    # Round 9: the item's thread, in every state. Clients form today's thread
+    # rows from adjacent open items with the same (sender, thread).
     |> put_present("thread", thread)
     |> put_present("availability", facts.availability)
     |> put_present("result", origin_result(record))
@@ -703,14 +703,14 @@ defmodule AttentionServer.ClientAPI.Resources do
     keys = rank_keys(previous, Enum.map(units, &unit_id/1))
 
     Enum.reduce(units, %{}, fn
-      {:item, id, {_, sender, message_id}, section, group}, acc ->
+      {:item, id, {_, sender, message_id} = key, section, group}, acc ->
         entry = Map.get(entries, {sender, message_id}, %{})
 
         rank =
           %{"key" => Map.fetch!(keys, id), "section" => section}
           |> put_present("group", group)
           |> put_view_fields(entry)
-          |> put_present("_thread", view_thread(entry))
+          |> put_present("_thread", Placement.thread(engine, key, Map.fetch!(engine.messages, key)))
 
         case acc do
           %{^id => %{"_reply" => reply}} -> Map.put(acc, id, Map.put(rank, "_reply", reply))
@@ -825,12 +825,6 @@ defmodule AttentionServer.ClientAPI.Resources do
   end
 
   defp list_unit(_row, _id, _key, _record), do: :skip
-
-  # The effective group thread, as the view's entry carries it: Placement
-  # builds each entry from Placement.items, where the thread is inherited
-  # through supersedes. Reading it here avoids rescanning every message.
-  defp view_thread(%{"thread" => thread}) when is_binary(thread) and thread != "", do: thread
-  defp view_thread(_entry), do: nil
 
   # Today's per-reply priority view entries, by item and conversation sequence.
   defp view_reply_entries(%{reply_entries_by_item: index}), do: index

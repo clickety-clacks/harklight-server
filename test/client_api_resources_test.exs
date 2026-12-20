@@ -598,11 +598,11 @@ defmodule AttentionServer.ClientAPIResourcesTest do
 
       assert by_rank == listed
 
-      # Round 9: open members of one (sender, thread) group are adjacent, and
-      # carry the thread; resolved and unthreaded items carry none.
+      # Round 9: open members of one (sender, thread) group are adjacent.
+      # Every threaded item carries its thread, resolved ones too.
       threads = Map.new(items, fn {{_, _, id}, item} -> {id, item["thread"]} end)
       assert threads["t-b"] == "plan" and threads["t-d"] == "plan" and threads["t-c"] == "other"
-      assert threads["solo"] == nil and threads["t-a"] == nil
+      assert threads["solo"] == nil and threads["t-a"] == "plan"
       b = Enum.find_index(by_rank, &(&1 == "t-b"))
       d = Enum.find_index(by_rank, &(&1 == "t-d"))
       assert abs(b - d) == 1

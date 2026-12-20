@@ -729,6 +729,17 @@ defmodule AttentionServer.Message do
 
   def valid_thread(_), do: nil
 
+  @doc """
+  The thread the sender last gave: the current message's, else the newest
+  earlier revision's. A revision that leaves the thread out keeps it.
+  """
+  def sender_thread(message, revisions) when is_map(revisions) do
+    valid_thread(message) ||
+      revisions
+      |> Enum.sort_by(&elem(&1, 0), :desc)
+      |> Enum.find_value(fn {_revision, earlier} -> valid_thread(earlier) end)
+  end
+
   @doc "Returns the accepted default and its first matching value-action label, if valid."
   def default_answer(message, accepted_at) when is_map(message) and is_integer(accepted_at) do
     with %{"value" => value, "at" => at} = default <- Map.get(message, "default"),

@@ -397,7 +397,7 @@ defmodule AttentionServer.MessageFieldsTest do
            ]
   end
 
-  test "cross-id supersede chains inherit the original sequence and thread" do
+  test "cross-id supersede chains inherit the original sequence and the thread the sender last gave" do
     person = "person-a"
     sender = "app:test"
     source_key = {person, sender, "source"}
@@ -416,7 +416,7 @@ defmodule AttentionServer.MessageFieldsTest do
       terminal: %{state: "superseded"}
     }
 
-    first_message = %{"thread" => "wrong-thread", "urgency" => "normal"}
+    first_message = %{"urgency" => "normal"}
 
     first = %{
       accepted_seq: 3,
@@ -429,7 +429,7 @@ defmodule AttentionServer.MessageFieldsTest do
       placement_origin_target: source_key
     }
 
-    second_message = %{"thread" => "also-wrong", "urgency" => "normal"}
+    second_message = %{"urgency" => "normal"}
 
     second = %{
       accepted_seq: 4,
@@ -463,10 +463,21 @@ defmodule AttentionServer.MessageFieldsTest do
 
     assert [replacement, other_entry] = Placement.baseline(engine, person)
     assert replacement["message_id"] == "replacement-2"
-    assert replacement["thread"] == "original-thread"
+    assert replacement["thread"] == "revised-thread"
     refute Map.has_key?(replacement, "priority")
     refute Map.has_key?(replacement, "score")
     assert other_entry["message_id"] == "other"
     refute Map.has_key?(other_entry, "thread")
+
+    # Closed messages keep it, a later revision without it keeps it, and a
+    # replacement's own thread wins.
+    assert Placement.thread(engine, first_key, first) == "revised-thread"
+
+    dropped = %{source | revision: 3, message: other_message,
+                revisions: Map.put(source.revisions, 3, other_message)}
+
+    assert Placement.thread(engine, source_key, dropped) == "revised-thread"
+    own = %{second | message: %{"thread" => "own-thread"}}
+    assert Placement.thread(engine, second_key, own) == "own-thread"
   end
 end
