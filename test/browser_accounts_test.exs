@@ -176,6 +176,9 @@ defmodule AttentionServer.BrowserAccountsTest do
     assert {303, headers, browser} = sign_out(c, browser, nil)
     assert {"location", "#{@origin}/account/sign-out?account=#{c.ben}"} in headers
     assert Map.keys(browser) == [cookie(c.anna)]
+    assert {200, _, page} = get(c, browser, "/connections?account=#{c.anna}")
+    assert [_, script] = Regex.run(~r/src="(\/dashboard\.js[^"]*)"/, page)
+    assert {200, _, _} = get(c, browser, script)
     assert {401, _, _} = get(c, browser, "/v2/me")
     assert me(c, browser, account: c.anna) == c.anna
     assert {[%{"person_id" => left}], browser} = accounts(c, browser)

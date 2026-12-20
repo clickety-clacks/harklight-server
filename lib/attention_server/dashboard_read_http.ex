@@ -312,8 +312,8 @@ defmodule AttentionServer.DashboardReadHTTP do
     end)
   end
 
-  # A page opened for one account keeps naming it in its links, forms and
-  # redirects on this origin.
+  # A page opened for one account keeps naming it in its links, forms, scripts
+  # and redirects on this origin.
   defp carry_account(conn) do
     case BrowserAuth.account(conn) do
       nil -> conn
@@ -332,7 +332,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       ["text/html" <> _] when conn.state == :set ->
         body =
           Regex.replace(
-            ~r/(\s(?:href|action)=")([^"]*)"/,
+            ~r/(\s(?:href|action|src)=")([^"]*)"/,
             IO.iodata_to_binary(conn.resp_body),
             fn _, attribute, url -> attribute <> with_account(url, account, "&amp;") <> ~s(") end
           )
