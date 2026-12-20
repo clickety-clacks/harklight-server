@@ -13,3 +13,4 @@
 # Documented threads: one UUID per idea, on every message that belongs to it.
 # A new self-hosted Server is claimed from the setup link bootstrap prints.
 2026-12-20
+2026-12-20: Sender-written ask on messages; CLI/MCP send and revise.

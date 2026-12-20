@@ -3867,6 +3867,12 @@ defmodule AttentionServer.Engine do
               {seq, Message.valid_thread(message), nil}
           end
 
+        message =
+          case origin_target do
+            {_, target} -> Map.merge(Map.take(target.message, ["ask"]), message)
+            nil -> message
+          end
+
         record = %{
           message: message,
           origin: device,
@@ -5184,7 +5190,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp effective_revised_message(stored, revised) do
-    revised = Map.merge(Map.take(stored, ["mementos", "thread"]), revised)
+    revised = Map.merge(Map.take(stored, ["mementos", "thread", "ask"]), revised)
     revised =
       if Message.alarm?(stored), do: Map.put_new(revised, "alarm", true), else: revised
 

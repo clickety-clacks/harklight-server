@@ -283,6 +283,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     # Round 9: the item's thread, in every state. Clients form today's thread
     # rows from adjacent open items with the same (sender, thread).
     |> put_present("thread", thread)
+    |> Map.merge(Map.take(record.message, ["ask"]))
     |> put_present("availability", facts.availability)
     |> put_present("result", origin_result(record))
     |> put_present("via", Map.get(facts, :via))

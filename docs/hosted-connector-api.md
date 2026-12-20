@@ -68,7 +68,7 @@ comparison. Items and replies the connector sends carry
 Send creates one ordinary item in a new conversation. Message content requires
 a nonempty string `title` and integer `created_at` in milliseconds. It accepts
 the ordinary optional fields `body`, `alarm`, `message_type`, `answer_ui`,
-`callback`, `open`, `progress`, `urgency`, `kind`, `thread`, `default`,
+`callback`, `open`, `progress`, `urgency`, `kind`, `thread`, `ask`, `default`,
 `expires_at` and `display_name`. The Server applies ordinary message
 validation and optional-field normalization. Native `message_type: "progress"`
 is accepted; legacy FYI messages with progress normalize to the native kind.
