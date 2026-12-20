@@ -1114,7 +1114,9 @@ defmodule AttentionServer.ClientAPIResourcesTest do
           %{
             record
             | message:
-                Map.put(record.message, "answer_ui", %{
+                record.message
+                |> Map.put("body", "![missing](attachment:1)")
+                |> Map.put("answer_ui", %{
                   "schema" => "attention-client.ui/1",
                   "body" => [%{"kind" => "image", "file" => "plan.png"}]
                 }),
@@ -1130,6 +1132,17 @@ defmodule AttentionServer.ClientAPIResourcesTest do
 
       assert {:ok, {:inline, %{"name" => "plan.png"}}} =
                Resources.file_source(engine, "A", file_id)
+
+      # Item.files keeps an inherited UI/1 download, but placement must use the
+      # current revision manifest. attachment:1 is out of range for this body.
+      current = engine.messages[key("revised")]
+      engine = put_in(engine.messages[key("revised")].revisions[2], current.message)
+      assert {:ok, revision} = Resources.revision(engine, key("revised"), 2)
+      assert revision["message"]["body"] == "![missing](attachment:1)"
+      assert revision["files"] == []
+      assert Enum.at(revision["files"], 0) == nil
+      assert {:ok, historical} = Resources.revision(engine, key("revised"), 1)
+      assert Enum.map(historical["files"], & &1["name"]) == ["unused.png", "plan.png"]
 
       GenServer.stop(relay)
     end

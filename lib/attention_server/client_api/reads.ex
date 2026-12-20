@@ -40,7 +40,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   alias AttentionServer.Migration.PrepareBulkSeen
 
   # The client features still behind an operator flag at 0.2 (contract §4).
-  @client_features ~w(server_matched_push_routing priority_level_editing)
+  @client_features ~w(server_matched_push_routing priority_level_editing message_files)
   @retention_days 30
 
   @default_limit 50

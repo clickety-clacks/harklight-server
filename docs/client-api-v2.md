@@ -618,7 +618,9 @@ show the label alone. Push payloads carry the sender label only.
   - `progress_inbox`: on for everyone, so it is retired and not carried;
   - `server_matched_push_routing`: carried; off unless the operator turns it
     on;
-  - `priority_level_editing`: carried; off unless the operator turns it on.
+  - `priority_level_editing`: carried; off unless the operator turns it on;
+  - `message_files`: carried; off unless the operator turns it on; see the
+    inline image and document placement contract below.
 - **`GET /v2/me` features: `choice_notes`.** `choice_notes: true` advertises
   the choices-plus-Other contract in §5 (**Choices and Other**): the Server
   adds Other to every request with choices, and accepts and serves a note on
@@ -2956,3 +2958,32 @@ No agent or person API offers log reads.
 The isolated PostgreSQL runtime reports these features as false. Feedback/intent
 capture, log import and admin reads follow the PostgreSQL rollout when it serves
 agents. FORMAT32 exports include the separate log tables.
+
+### Inline image and document placement (default off)
+
+`GET /v2/me` advertises `features.message_files` from the operator's
+`message_files` feature flag (false by default). This capability covers placement
+using the existing message and Chat file transports. It does not advertise a
+new storage backend, task-file endpoint, or Hosted allowance enforcement.
+
+A standalone Markdown image `![description](attachment:N)` or document link
+`[description](attachment:N)` between body paragraphs refers to the one-based
+position N in that specific revision or Chat entry's ordered file manifest.
+Resolve only against that entry, including historical revisions; never against
+the latest version, another item or another Chat entry. For a recipient Item's
+current body, use `GET /v2/items/{item_id}/revisions/{request_revision}` and its
+`files` manifest. `Item.files` also includes earlier revisions' files named by
+UI/1 answer forms, so it is not the placement manifest. Keep that combined list
+for answer forms and ordinary downloads. A marker beyond the revision's own
+manifest is missing even if the same index exists in the combined Item list.
+History uses that revision's `files`; Chat uses that entry's `files`. The Agent's
+`SentMessage.files` already uses its own revision-specific manifest. The body and file
+manifest remain stored unchanged. Supported images may render inline; documents
+use an open/download card. HTML uses its existing download path. A missing,
+malformed or unsupported placement leaves readable text and the ordinary
+attachment list available. Legacy bodies and files remain valid.
+
+Uploads, file commits, authorization, retention, IDs and authenticated downloads
+use the existing APIs. Self-hosted upload limits keep their operator setting and
+uncapped default; Hosted retains its existing 25 MiB per-file cap. Clients should
+keep their normal attachment view when the capability is absent or false.
