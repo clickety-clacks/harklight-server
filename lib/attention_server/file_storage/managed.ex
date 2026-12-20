@@ -57,6 +57,20 @@ defmodule AttentionServer.FileStorage.Managed do
 
   def with_file(metadata, use_file), do: use_file.(metadata)
 
+  def delete_uncommitted(files) do
+    Enum.each(files, fn
+      {%{id: id}, {:remote, location}} ->
+        # Never delete a reused locator belonging to another retained upload.
+        if String.ends_with?(location["key"], "/" <> id) do
+          result = with {:ok, adapter} <- backend(location),
+            do: FileStorage.delete(adapter, location["key"])
+          AttentionServer.Diagnostics.result(:upload_cleanup, :uncommitted_remote_delete, result, :unavailable)
+        end
+      _ -> :ok
+    end)
+    :ok
+  end
+
   # An older copy retains the same instance ID. Absence from its snapshot is
   # not deletion authority for remote bytes, so there is no destructive sweep.
 

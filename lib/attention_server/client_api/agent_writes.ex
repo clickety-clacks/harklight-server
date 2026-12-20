@@ -268,7 +268,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp mutate_with_files(ctx, {:shared_mutation, _, _, _, _, :revise, _, %{"file_ids" => [_ | _]}, _capability} = request) do
     case call(ctx, {:prepare_shared_revision, request}) do
       {:ok, dir, files} ->
-        result = SharedAttachments.stage_and_apply(dir, files, &call(ctx, Tuple.append(request, &1)))
+        result = SharedAttachments.stage_and_apply(dir, files, &call(ctx, Tuple.append(request, &1)),
+          &SharedAttachments.uncommitted(ctx.relay, &1))
         if match?({:error, _}, result), do: refusal(result), else: result
 
       reply -> reply
@@ -283,7 +284,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     case call(ctx, request) do
       {:ok, dir, files} ->
         case SharedAttachments.stage_and_apply(dir, files,
-               &call(ctx, {:shared_send, ctx.principal, key, digest, body, &1, capability})) do
+               &call(ctx, {:shared_send, ctx.principal, key, digest, body, &1, capability}),
+               &SharedAttachments.uncommitted(ctx.relay, &1)) do
           {:error, _} = error -> refusal(error)
           result -> result
         end
@@ -388,7 +390,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
            {:ok, _} <- SharedMessages.select_organization(engine, person, people, org),
            {:ok, files} <- SharedAttachments.prepare(state.store, scope, body["file_ids"],
              shared_id(scope, key), body["sender"], key, state.clock.()) do
-        {:ok, state.store.upload_dir, files}
+        case admit_shared_send(state, scope, key, digest, body, files, false) do
+          {:ok, _, _, _} -> {:ok, state.store.upload_dir, files}
+          {:reply, {:not_committed, error}, _} -> error
+          {:reply, error, _} -> error
+        end
       else
         {:ok, %{digest: ^digest, status: status, body: stored}} -> {:stored, status, stored}
         {:ok, %{}} -> refusal({:error, :idempotency_conflict})
@@ -404,7 +410,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     with :ok <- authorize_shared_send(state, scope, body, capability) do
       shared_send(state, scope, key, digest, body, staged)
     else
-      error -> {:reply, refusal(error), state}
+      error -> {:reply, SharedAttachments.not_committed(refusal(error), staged), state}
     end
   end
 
@@ -421,7 +427,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
            new_ids = Enum.reject(body["file_ids"], &MapSet.member?(current, &1)),
            attrs = %{message_id: id, sender: record.sender_id, revision: record.revision + 1,
                      op_id: key || ConversationFiles.new_upload_id(), now: state.clock.(), kind: "agent"},
-           {:ok, prepared} <- SharedAttachments.prepare(state.store, scope, new_ids, attrs) do
+           {:ok, prepared} <- SharedAttachments.prepare(state.store, scope, new_ids, attrs),
+           {:ok, _} <- shared_mutation(state, record, :revise, match, body, prepared) do
         {:ok, state.store.upload_dir, prepared}
       else
         {:ok, %{digest: ^digest, status: status, body: stored}} -> {:stored, status, stored}
@@ -439,23 +446,23 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     with {:ok, record} <- shared_mutation_record(state, scope, id, operation, capability) do
       case lookup(state, receipt_scope(scope), key) do
         {:ok, %{digest: ^digest, status: status, body: stored}} ->
-          {:reply, {:stored, status, stored}, state}
+          {:reply, SharedAttachments.not_committed({:stored, status, stored}, staged), state}
 
         {:ok, %{}} ->
-          {:reply, refusal({:error, :idempotency_conflict}), state}
+          {:reply, SharedAttachments.not_committed(refusal({:error, :idempotency_conflict}), staged), state}
 
         {:ok, nil} ->
           apply_shared_mutation(state, scope, record, key, digest, operation, match, body, staged)
 
         error ->
-          {:reply, refusal(error), state}
+          {:reply, SharedAttachments.not_committed(refusal(error), staged), state}
       end
     else
       result when is_nil(result) or is_map(result) ->
-        {:reply, refusal({:error, :not_found}), state}
+        {:reply, SharedAttachments.not_committed(refusal({:error, :not_found}), staged), state}
 
       error ->
-        {:reply, refusal(error), state}
+        {:reply, SharedAttachments.not_committed(refusal(error), staged), state}
     end
   end
 
@@ -746,20 +753,20 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp shared_send(state, scope, key, digest, body, staged) do
     case lookup(state, receipt_scope(scope), key) do
       {:ok, %{digest: ^digest, status: status, body: stored}} ->
-        {:reply, {:stored, status, stored}, state}
+        {:reply, SharedAttachments.not_committed({:stored, status, stored}, staged), state}
 
       {:ok, %{}} ->
-        {:reply, refusal({:error, :idempotency_conflict}), state}
+        {:reply, SharedAttachments.not_committed(refusal({:error, :idempotency_conflict}), staged), state}
 
       {:ok, nil} ->
         admit_shared_send(state, scope, key, digest, body, staged)
 
       error ->
-        {:reply, refusal(error), state}
+        {:reply, SharedAttachments.not_committed(refusal(error), staged), state}
     end
   end
 
-  defp admit_shared_send(state, {person, origin} = scope, key, digest, body, staged) do
+  defp admit_shared_send(state, {person, origin} = scope, key, digest, body, staged, commit? \\ true) do
     engine = state.store.engine
     sender = body["sender"]
 
@@ -789,16 +796,18 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       attrs = if group, do: Map.merge(attrs, %{group_id: group.id, group_name: group.name}), else: attrs
       case SharedMessages.create(engine, attrs, people, org) do
         {:ok, next, _record, outcomes} ->
-          commit_shared_send(state, next, scope, key, digest, id, send_receipt(group, outcomes), staged)
+          if commit?,
+            do: commit_shared_send(state, next, scope, key, digest, id, send_receipt(group, outcomes), staged),
+            else: {:ok, next, id, send_receipt(group, outcomes)}
 
         {:error, reason, _outcomes} when not is_nil(group) and reason in [:no_recipients, :decider_unreachable] ->
-          {:reply, refusal({:error, reason}), state}
+          {:reply, SharedAttachments.not_committed(refusal({:error, reason}), staged), state}
 
         error ->
-          {:reply, shared_send_refusal(error), state}
+          {:reply, SharedAttachments.not_committed(shared_send_refusal(error), staged), state}
       end
     else
-      error -> {:reply, shared_send_refusal(error), state}
+      error -> {:reply, SharedAttachments.not_committed(shared_send_refusal(error), staged), state}
     end
   end
 
@@ -839,15 +848,21 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     end
   end
 
-  defp apply_shared_mutation(state, {person, origin} = scope, record, key, digest, operation, match, body, staged) do
-    with {:ok, next} <- shared_mutation(state, record, operation, match, body, staged),
-         audit = %{
-           person: person, actor: origin, action: "shared_message_" <> Atom.to_string(operation),
-           shared_mutation_receipt: {scope, key, digest, record.id},
-           mementos_only: next.shared_messages[record.id].revision == record.revision and
-             AttentionServer.Mementos.agent_revision(next.shared_messages[record.id]) != AttentionServer.Mementos.agent_revision(record)
-         },
-         {:ok, store} <- SharedAttachments.commit(state.store, next, audit, staged) do
+  defp apply_shared_mutation(state, scope, record, key, digest, operation, match, body, staged) do
+    case shared_mutation(state, record, operation, match, body, staged) do
+      {:ok, next} -> commit_shared_mutation(state, scope, record, key, digest, operation, next, staged)
+      error -> {:reply, SharedAttachments.not_committed(refusal(error), staged), state}
+    end
+  end
+
+  defp commit_shared_mutation(state, {person, origin} = scope, record, key, digest, operation, next, staged) do
+    audit = %{
+      person: person, actor: origin, action: "shared_message_" <> Atom.to_string(operation),
+      shared_mutation_receipt: {scope, key, digest, record.id},
+      mementos_only: next.shared_messages[record.id].revision == record.revision and
+        AttentionServer.Mementos.agent_revision(next.shared_messages[record.id]) != AttentionServer.Mementos.agent_revision(record)
+    }
+    with {:ok, store} <- SharedAttachments.commit(state.store, next, audit, staged) do
       result =
         with {:ok, head} <- AgentChangeLog.head(store, scope),
              {:ok, rev} <- AgentChangeLog.rev(store, scope, {:shared_message, record.id}) do

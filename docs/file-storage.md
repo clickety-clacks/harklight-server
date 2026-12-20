@@ -130,3 +130,15 @@ retained remote keys; opening it never deletes newer objects. Neither copying a
 database nor a migration bundle alone is a complete self-hosted SQLite restore.
 A migration bundle's included bytes are for the existing migration importer;
 it does not rewrite source.sqlite3 locations into local paths.
+
+
+Shared send, revision and Chat preparation validate their pure transitions
+before transferring bytes, then revalidate at admission. Only an explicit pre-commit refusal
+asks the same live writer for its freshly generated upload IDs: cleanup is
+allowed only when its durable generation matches and those IDs were not
+committed. Partial staging failures never reach admission and can clean their
+fresh objects directly. Deletes run outside Relay and never target a reused
+locator. Commit/readback uncertainty retains objects. Delete failures are logged
+and may leave unreachable bytes; no inventory-based startup deletion is used.
+The fixture covers definite refusal, partial batch failure and uncertain
+outcomes, plus TLS initial send with files and carried revision references.

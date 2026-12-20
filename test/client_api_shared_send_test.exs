@@ -745,6 +745,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert :sys.get_state(relay).store.engine.shared_messages == %{}
   end
 
+  @tag :file_storage_shared
   test "shared attachments have one durable copy and retain the frozen recipient access", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)
@@ -761,6 +762,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert %{status: 201, body: staged} = raw_request(ctx, server, "a1", "POST", "/v2/files", headers, bytes)
     assert {:ok, %{"file_id" => handle}} = JSON.decode_line(staged <> "\n")
     body = Map.put(body([first]), "file_ids", [handle])
+    invalid = put_in(body["message"]["title"], 17)
+    assert {400, _, _} = send_request(ctx, server, op_key(96), invalid, true)
+    assert :sys.get_state(relay).store.engine.uploads == %{}
 
     assert {200, %{"message" => %{"item_id" => id, "files" => [%{"file_id" => file_id, "name" => "scope.txt"}]}}, _} =
              send_request(ctx, server, @key, body, true)
@@ -775,12 +779,22 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert %{status: 404} = raw_request(ctx, server, "a2", "GET", path, [], nil)
     assert %{status: 404} = raw_request(ctx, server, "b1", "GET", path, opt_in, nil)
     assert %{status: 200, body: ^bytes} = raw_request(ctx, server, "a1", "GET", path, opt_in, nil)
+    # Carry an existing file through a revision without publishing new bytes.
+    carry = %{"message" => %{"title" => "Keep attachment", "created_at" => 2}, "file_ids" => [file_id]}
+    assert {200, %{"message" => %{"files" => [%{"file_id" => ^file_id}], "revision" => 2}}, _} =
+      write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(95), carry, [{"if-match", "1"} | opt_in])
+    assert map_size(:sys.get_state(relay).store.engine.uploads) == 1
+    assert %{status: 200, body: ^bytes} = raw_request(ctx, server, "a2", "GET", path, opt_in, nil)
+    if System.get_env("FILE_FIXTURE_EXPECT_REMOTE") == "1" do
+      assert is_map(upload[:storage])
+      refute File.exists?(Path.join(store.upload_dir, upload.id))
+    end
     assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, second])
-    revision = %{"message" => %{"title" => "Clear attachment", "created_at" => 2}, "file_ids" => []}
+    revision = %{"message" => %{"title" => "Clear attachment", "created_at" => 3}, "file_ids" => []}
     revision_key = "10000000-0000-4000-8000-000000000006"
-    assert {200, %{"message" => %{"files" => [], "revision" => 2}}, _} =
+    assert {200, %{"message" => %{"files" => [], "revision" => 3}}, _} =
              write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, revision_key,
-               revision, [{"if-match", "1"} | opt_in])
+               revision, [{"if-match", "2"} | opt_in])
 
     assert %{status: 200, body: ^bytes} = raw_request(ctx, server, "a2", "GET", path, opt_in, nil)
     assert %{status: 404} = raw_request(ctx, server, "b1", "GET", path, opt_in, nil)

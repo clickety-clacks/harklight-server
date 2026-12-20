@@ -27,7 +27,8 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp execute(relay, {_, _, _, :reply, %{"file_ids" => [_ | _]}, _, _, _} = request) do
     case call(relay, {:prepare, request}) do
       {:ok, dir, files} ->
-        case SharedAttachments.stage_and_apply(dir, files, &call(relay, {:apply, request, &1})) do
+        case SharedAttachments.stage_and_apply(dir, files, &call(relay, {:apply, request, &1}),
+               &SharedAttachments.uncommitted(relay, &1)) do
           {:error, _} = error -> reply_error(error)
           result -> result
         end
@@ -91,10 +92,10 @@ defmodule AttentionServer.ClientAPI.SharedChat do
          {:ok, stored} <- lookup(state.store, scope, key) do
       case stored do
         %{digest: ^digest, body: body} ->
-          {:reply, {:ok, 200, body, true}, state}
+          {:reply, SharedAttachments.not_committed({:ok, 200, body, true}, staged), state}
 
         %{} ->
-          {:reply, reply_error({:error, :idempotency_conflict}), state}
+          {:reply, SharedAttachments.not_committed(reply_error({:error, :idempotency_conflict}), staged), state}
 
         nil ->
           chat = %{
@@ -106,7 +107,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
           apply_chat(state, record, recipient, params, body, chat, staged)
       end
     else
-      error -> {:reply, reply_error(error), state}
+      error -> {:reply, SharedAttachments.not_committed(reply_error(error), staged), state}
     end
   end
 
@@ -143,7 +144,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp lookup(_store, _scope, nil), do: {:ok, nil}
   defp lookup(store, scope, key), do: Idempotency.lookup(store, scope, key)
 
-  defp apply_chat(state, record, recipient, _params, body, chat, :prepare) do
+  defp apply_chat(state, record, recipient, params, body, chat, :prepare) do
     kind = if chat.direction == :sender, do: "agent", else: "client"
     attrs = %{message_id: record.id, sender: record.sender_id, revision: record.revision,
               op_id: chat.key, now: chat.now, kind: kind}
@@ -152,7 +153,9 @@ defmodule AttentionServer.ClientAPI.SharedChat do
       with :ok <- room_authority(state.store.engine, chat, record, recipient),
            :ok <- SharedMessages.replyable(state.store.engine, record, chat.now),
            :ok <- SharedAttachments.validate_ids(body["file_ids"]),
-           {:ok, prepared} <- SharedAttachments.prepare(state.store, {chat.person, chat.actor}, body["file_ids"], attrs) do
+           {:ok, prepared} <- SharedAttachments.prepare(state.store, {chat.person, chat.actor}, body["file_ids"], attrs),
+           {:ok, _, _} <- transition(state.store.engine, record, recipient, params, body,
+             Map.put(chat, :files, SharedAttachments.references(prepared))) do
         {:ok, state.store.upload_dir, prepared}
       else
         error -> reply_error(error)
@@ -172,8 +175,16 @@ defmodule AttentionServer.ClientAPI.SharedChat do
          {:ok, next, chat} <- transition(engine, record, recipient, params, body, chat),
          audit = %{person: chat.person, actor: chat.actor, action: "shared_chat_" <> Atom.to_string(chat.operation),
                    shared_chat: chat},
-         audit = trace_answer(audit, state, next, record, recipient, chat),
-         {:ok, store} <- commit_chat(state.store, engine, next, audit, staged),
+         audit = trace_answer(audit, state, next, record, recipient, chat) do
+      commit_prepared_chat(state, engine, next, audit, staged, chat)
+    else
+      {:answer_conflict, _} = conflict -> {:reply, SharedAttachments.not_committed(conflict, staged), state}
+      error -> {:reply, SharedAttachments.not_committed(reply_error(error), staged), state}
+    end
+  end
+
+  defp commit_prepared_chat(state, engine, next_engine, audit, staged, chat) do
+    with {:ok, store} <- commit_chat(state.store, engine, next_engine, audit, staged),
          {:ok, response} <- result(store, store.engine, chat) do
       next = %{state | store: store}
       next = if staged == [], do: next, else: Relay.refresh_shared_upload_index(next)

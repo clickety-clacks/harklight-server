@@ -3463,7 +3463,8 @@ defmodule AttentionServer.Relay do
 
       _ ->
         # Remote objects remain unreachable until metadata commits. A refused
-        # or uncertain commit is reconciled at the next open, outside the core.
+        # or uncertain commit must be retained without affirmative deletion
+        # evidence; opening an older snapshot is never deletion authority.
         if is_binary(published), do: File.rm(published)
         result
     end
