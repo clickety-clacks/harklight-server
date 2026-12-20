@@ -1,3 +1,46 @@
+# Harklight Server v0.2.84
+
+- **People is on by default.** On a self-hosted Server with browser sign-in, an
+  administrator can invite people, name them, choose other administrators, lock
+  someone out and delete their account while the Server runs. This applies to
+  existing installs when they upgrade. To turn it off, add
+  `export ATTENTION_SERVER_PEOPLE=0` to `server.env` and restart the Server.
+  Hosted is unaffected.
+- **A new install is claimed through a setup link.** `harklight-bootstrap`, given
+  a web address, now prints a private one-time link as its last line. While the
+  owner is unclaimed, the first passkey can be created only from that link. If
+  it is lost, sign in with `harklight owner sign-in-code` on the Server machine.
+  Installs made by earlier releases behave as before.
+- **Activity records People changes:** invitations and cancellations, joins,
+  name and administrator role changes, lockouts, restorations and account
+  deletions.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Store.** No new tables since 0.2.83.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1, all
+unchanged from 0.2.83. API versions 2026-12-09 through 2026-12-13 are accepted.
+The package bundles Harklight Web 0.2.58, which uses API version 2026-12-13.
+Harklight Agent 0.2.49 is the current Agent release.
+
+**Going back to 0.2.83** was tried using the published 0.2.83 package and a
+build of this release's code before the version change. 0.2.83 started on the
+store, the owner signed in with a passkey, a locked-out person stayed locked
+out, the Activity page showed the People lines and the PostgreSQL export
+succeeded. Three limits:
+
+- **An unclaimed new install is no longer protected by its setup link.** On
+  0.2.83, anyone who reaches its web address can create the owner's account.
+  Claim the Server before going back.
+- **People is off again by default.** The People page and an unused invitation
+  link answer "not found". `export ATTENTION_SERVER_PEOPLE=1` brings the page
+  back.
+- **While People is off, only the configured owner can open Activity.** Other
+  administrators can still sign in.
+
+Other cases of going back, including account deletion, were not tried.
+
 # Harklight Server v0.2.83
 
 - **Activity.** The self-hosted dashboard has a new **Activity** page for
