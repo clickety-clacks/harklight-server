@@ -1,6 +1,6 @@
 defmodule AttentionServer.FileStorage.Managed do
   @moduledoc """
-  Retained upload locations. Only new ordinary uploads opt in; unmarked legacy
+  Retained upload locations. New ordinary and shared uploads opt in; unmarked legacy
   records always use their original local path. Backend credentials remain in
   operator configuration, never in retained metadata.
   """

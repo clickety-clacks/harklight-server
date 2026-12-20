@@ -1,10 +1,10 @@
 # File storage implementation
 
-Local disk remains the default. The default-off ordinary retained upload slice
+Local disk remains the default. The default-off retained upload slice
 selects a configured backend with `ATTENTION_SERVER_MESSAGE_FILES=1` and an
 operator Config file. See [self-host configuration](../SELF_HOST.md#retained-file-storage-unfinished-default-off).
 Existing attachment paths, IDs, authority, retention and upload caps are
-preserved. Shared-file backend selection, task APIs and quota integration are
+preserved. Task APIs and quota integration are
 still unfinished and remain separate slices.
 
 Retained upload metadata carries only a backend ID and object key. Unmarked old
@@ -94,5 +94,12 @@ The retained-store leg uses an isolated SQLite store and authenticated HTTP
 file routes. It proves legacy local and S3-backed uploads, reader scope denial,
 restart, orphan cleanup, rollout-off new local writes with old remote reads,
 missing/corrupt object refusal and repair at the same locator. This is not a
-packaged release migration rehearsal or AWS/R2 certification. Shared backend
-selection, task files and quota admission remain separate work.
+packaged release migration rehearsal or AWS/R2 certification. Task files and quota admission remain separate work.
+
+
+Shared send/revision/Chat file publication uses the connection's staging phase;
+the serialized commit installs metadata and references only. Successful remote
+objects are never removed by the staging cleanup block. If staging or admission
+fails, unreachable objects reconcile at the next enabled startup. The shared
+fixture uses real TLS HTTP uploads, revision and Chat commits/replay, departure
+history fences and restart, and asserts that retained bytes are remote.

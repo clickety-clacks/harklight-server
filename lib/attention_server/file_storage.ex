@@ -4,9 +4,8 @@ defmodule AttentionServer.FileStorage do
   and retention belong to the caller. All functions perform I/O in the calling
   process; call them outside the serialized Relay.
 
-  Ordinary retained uploads can select a configured backend behind the
-  message-files rollout. Unmarked legacy uploads keep their local paths;
-  shared-file backend selection remains a separate slice.
+  Retained uploads can select a configured backend behind the message-files
+  rollout. Unmarked legacy uploads keep their local paths.
   """
 
   @callback put_file(term(), String.t(), Path.t()) :: :ok | {:error, :storage_unavailable}

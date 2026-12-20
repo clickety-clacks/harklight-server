@@ -786,6 +786,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert %{status: 404} = raw_request(ctx, server, "b1", "GET", path, opt_in, nil)
   end
 
+  @tag :file_storage_shared
   test "revision and Chat attachments survive replay and use separate departure fences", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)
@@ -838,6 +839,13 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, _, _} = get_request(ctx, server, "b1", second_path, opt_in)
 
     assert map_size(:sys.get_state(relay).store.engine.uploads) == 3
+
+    if System.get_env("FILE_FIXTURE_EXPECT_REMOTE") == "1" do
+      store = :sys.get_state(relay).store
+      assert Enum.all?(store.engine.uploads, fn {id, metadata} ->
+        is_map(metadata[:storage]) and not File.exists?(Path.join(store.upload_dir, id))
+      end)
+    end
     assert :ok = stop_supervised(Server)
     restarted = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     assert %{status: 200, body: ^later_bytes} =

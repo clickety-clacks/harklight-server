@@ -31,3 +31,5 @@ docker exec "$fixture-beam" mix run scripts/file-storage/failures.exs /tmp/failu
 docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/retained.exs /tmp/retained-fixture http://s3:5000'
 
 docker exec -e ATTENTION_SERVER_MESSAGE_FILES=1 -e ATTENTION_SERVER_FILE_STORAGE_CONFIG=/work/scripts/file-storage/operator-config.exs -e FILE_FIXTURE_ENDPOINT=http://s3:5000 "$fixture-beam" mix run scripts/file-storage/config-check.exs
+
+docker exec -e ATTENTION_SERVER_MESSAGE_FILES=1 -e ATTENTION_SERVER_FILE_STORAGE_CONFIG=/work/scripts/file-storage/operator-config.exs -e FILE_FIXTURE_ENDPOINT=http://s3:5000 -e FILE_FIXTURE_BUCKET=harklight-fixture -e FILE_FIXTURE_EXPECT_REMOTE=1 "$fixture-beam" sh -c 'MIX_ENV=test mix test test/client_api_shared_send_test.exs --only file_storage_shared'

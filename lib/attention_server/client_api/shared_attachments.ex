@@ -23,6 +23,7 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
             last_activity_ms: attrs.now, content_type: file.content_type, staged_file_id: id
           }
 
+          metadata = AttentionServer.FileStorage.Managed.select(metadata, store.engine.relay_instance_id)
           {:cont, {:ok, [{metadata, file.path} | files]}}
 
         {:error, :not_found} ->
@@ -81,7 +82,7 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
 
   def stage(dir, files) do
     Enum.reduce_while(files, {:ok, []}, fn {metadata, source}, {:ok, staged} ->
-      case Store.stage_upload(dir, metadata, source) do
+      case stage_file(dir, metadata, source) do
         {:ok, path} -> {:cont, {:ok, [{metadata, path} | staged]}}
         error ->
           discard(staged)
@@ -94,9 +95,28 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
     end
   end
 
+  defp stage_file(dir, %{storage: location} = metadata, source) do
+    with {:ok, path} <- Store.stage_upload(dir, metadata, source) do
+      try do
+        AttentionServer.FileStorage.Managed.publish(location, path)
+      after
+        File.rm(path)
+      end
+    end
+  end
+
+  defp stage_file(dir, metadata, source), do: Store.stage_upload(dir, metadata, source)
+
+  # Remote bytes were published by stage_file in the connection. The serialized
+  # commit only installs references; failed/uncertain objects reconcile on open.
+  defp publish_file(_store, _metadata, {:remote, _} = source), do: {:ok, source}
+
+  defp publish_file(store, metadata, path),
+    do: Store.publish_staged_upload(store.upload_dir, metadata, path)
+
   def publish(store, staged) do
     Enum.reduce_while(staged, {:ok, []}, fn {metadata, path}, {:ok, published} ->
-      case Store.publish_staged_upload(store.upload_dir, metadata, path) do
+      case publish_file(store, metadata, path) do
         {:ok, target} -> {:cont, {:ok, [{metadata, target} | published]}}
         error ->
           discard(published)
@@ -105,7 +125,10 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
     end)
   end
 
-  def discard(files), do: Enum.each(files, fn {_, path} -> File.rm(path) end)
+  def discard(files), do: Enum.each(files, fn
+    {_, path} when is_binary(path) -> File.rm(path)
+    {_, {:remote, _}} -> :ok
+  end)
 
   def attach(engine, files) do
     Enum.reduce(files, engine, fn {metadata, _}, next ->

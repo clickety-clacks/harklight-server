@@ -1379,7 +1379,7 @@ an earlier release is ignored.
 ### Retained file storage (unfinished, default off)
 
 Local disk remains the default. `ATTENTION_SERVER_MESSAGE_FILES=1` enables the
-ordinary-upload storage slice and inline discovery. Set
+retained-upload storage slice and inline discovery. Set
 `ATTENTION_SERVER_FILE_STORAGE_CONFIG` to an absolute path to an operator-owned
 Elixir Config file to configure named S3-compatible backends and the selected
 write backend. For example:
@@ -1402,8 +1402,8 @@ credentials out of reports and guidance. Omit the write backend to use existing
 local disk. Keep every previously used named backend configured and retain its
 endpoint/bucket mapping so old object-backed files remain readable. Changing the
 write selection does not migrate files or change download IDs. Turning the
-rollout off returns new ordinary uploads to local disk while old remote reads
-remain available. Shared attachments still use local storage in this slice.
+rollout off returns new uploads to local disk while old remote reads
+remain available. Shared send, revision and Chat attachments use the same selected backend.
 Task-file and Hosted quota routes are not implemented by this slice.
 
 Files are staged locally while uploading. Object bytes publish before their
@@ -1413,7 +1413,7 @@ retained metadata. Retained legacy local files keep their original paths.
 At startup with the rollout on, Server reconciles unreachable objects in its own
 `harklight/<server-id>/uploads/` namespace. It never scans other namespaces.
 Retained object keys are preserved across backend aliases. Metadata released by
-ordinary retention may leave object bytes until the next enabled startup; there
+existing retention may leave object bytes until the next enabled startup; there
 is no live remote sweep in this slice. A missing backend or object refuses the
 file request; it does not prevent text or unrelated local downloads.
 
