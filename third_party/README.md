@@ -25,3 +25,7 @@ Telemetry. Build-time-only dependencies are not presented as shipped runtimes.
   WOFF2 copies of the bundled Web client's 300 and 400 faces (Latin, Latin
   Extended and Vietnamese) from `priv/dashboard/fonts/`. The CSS maps these
   faces to same-origin URLs so the browser can load the subsets it uses.
+
+- Preact 11.2.0 is compiled into the bundled Web client
+  (`priv/harklight-web/`). Unchanged MIT LICENSE from the published npm package
+  of the version pinned by the Web source commit in its `manifest.json`.
