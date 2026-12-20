@@ -420,7 +420,7 @@ defmodule AttentionServer.Store.KeyedValidation do
   #   :pending_secret secret hashes across pending requests and history (#10, #13)
   #   :hosted_person  one hosted account per person (#19)
   #   :agent_id       agents by {person, id} (#40)
-  #   :push_address   active push addresses (#24)
+  #   :push_address   active push addresses by {person, address} (#24)
   # Devices, agents and retired keys are each keyed by the key itself, so one
   # carrier per principal key is exactly the pairwise checks of #6-#8 and #39.
   @unique_rows [
@@ -519,9 +519,9 @@ defmodule AttentionServer.Store.KeyedValidation do
     end
   end
 
-  defp unique_values(engine, {:row, :push_bindings, key}) do
+  defp unique_values(engine, {:row, :push_bindings, {person, _device} = key}) do
     case Map.get(engine.push_bindings, key) do
-      %{active: true, address: address} -> [{:push_address, address}]
+      %{active: true, address: address} -> [{:push_address, {person, address}}]
       _ -> []
     end
   end

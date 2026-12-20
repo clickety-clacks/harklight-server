@@ -61,6 +61,12 @@ identity from the verified key. The request carries no message text, title,
 sender, item locator or sync cursor. The Server chooses the kind and
 presentation before sending the request.
 
+For an account-scoped collapse ID, the Server sends the optional
+`Harklight-Push-Collapse-Scope` header with a stable 32-character lowercase hex
+digest for the account. The relay combines it with the authenticated Server
+identity. An older relay ignores the header and continues to collapse by
+Server. The header carries no account identifier.
+
 ### APNs delivery
 
 The relay sends to the requested APNs environment with the topic
@@ -69,13 +75,12 @@ ID selection as direct delivery.
 
 | Request | `apns-push-type` | `apns-priority` | `apns-collapse-id` |
 | --- | --- | --- | --- |
-| Alert | `alert` | `10` | `attention-sync-<server id>` |
-| Background with a badge | `alert` | `10` | `attention-terminal-sync-<server id>` |
-| Background without a badge | `background` | `5` | `attention-terminal-sync-<server id>` |
+| Alert | `alert` | `10` | `attention-sync-<scope>` |
+| Background with a badge | `alert` | `10` | `attention-terminal-sync-<scope>` |
+| Background without a badge | `background` | `5` | `attention-terminal-sync-<scope>` |
 
-`<server id>` is the requesting Server's persisted identity, so one Server's
-notification never replaces another's on a phone with accounts on several
-Servers.
+`<scope>` identifies the account on the requesting Server when the optional
+header is present. Otherwise it is the requesting Server's persisted identity.
 
 Every push contains the [v2 sync hint](client-api-v2.md#62-push-payload)
 with the authenticated Server identity and no locator. For example, the
