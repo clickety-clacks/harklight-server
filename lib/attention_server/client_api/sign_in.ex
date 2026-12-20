@@ -75,7 +75,7 @@ defmodule AttentionServer.ClientAPI.SignIn do
     handle_json(conn, fn conn, request ->
       case Relay.redeem_native_transaction(relay, request) do
         {:ok, result} ->
-          record_redemption(conn, relay, result)
+          record_redemption(conn, relay, request, result)
           Errors.send_json(conn, 200, result)
 
         {:error, :disabled} = error ->
@@ -88,10 +88,13 @@ defmodule AttentionServer.ClientAPI.SignIn do
     end)
   end
 
-  # A repeat of a redemption that already succeeded is the same sign-in.
-  defp record_redemption(_conn, _relay, %{"duplicate" => true}), do: :ok
+  # A "token" request is the app swapping its device certificate for a session on
+  # its own, not a person signing in. A repeat of a redemption that already
+  # succeeded is the same sign-in.
+  defp record_redemption(_conn, _relay, %{"token" => _}, _result), do: :ok
+  defp record_redemption(_conn, _relay, _request, %{"duplicate" => true}), do: :ok
 
-  defp record_redemption(conn, relay, result) do
+  defp record_redemption(conn, relay, _request, result) do
     Relay.record_activity(relay, %{
       kind: "sign_in",
       actor_person_id: result["person_id"],
@@ -101,6 +104,8 @@ defmodule AttentionServer.ClientAPI.SignIn do
       detail: proved_by(result["method"])
     })
   end
+
+  defp record_refusal(_conn, _relay, %{"token" => _}, _error), do: :ok
 
   defp record_refusal(conn, relay, request, {:error, reason}) do
     Relay.record_activity(relay, %{

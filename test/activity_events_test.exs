@@ -24,7 +24,8 @@ defmodule AttentionServer.ActivityEventsTest do
   @person "00000000-0000-4000-8000-000000000001"
   @owner String.duplicate("a", 64)
   @origin "https://local.example.test"
-  @name "Harklight person"
+  # The fixture owner has no name.
+  @name nil
 
   setup %{tmp_dir: dir} do
     certs = TLSFixtures.create!()
@@ -97,6 +98,52 @@ defmodule AttentionServer.ActivityEventsTest do
     assert addresses(path) == ["127.0.0.1"]
   end
 
+  test "setting up a first passkey and signing in with it are lines", ctx do
+    %{path: path} = ctx
+    assert %{status: 200} = options = post(ctx, "/sign-in/create/options", %{})
+    %{"reference" => reference, "publicKey" => %{"challenge" => challenge}} = body(options)
+
+    {<<4, x::binary-size(32), y::binary-size(32)>>, private} =
+      :crypto.generate_key(:ecdh, :secp256r1)
+
+    id = :crypto.strong_rand_bytes(32)
+    cose = CBOR.encode(%{1 => 2, 3 => -7, -1 => 1, -2 => bytes(x), -3 => bytes(y)})
+    rp = :crypto.hash(:sha256, "local.example.test")
+    auth = <<rp::binary, 0x45, 0::32, 0::128, byte_size(id)::16, id::binary, cose::binary>>
+    attestation = CBOR.encode(%{"fmt" => "none", "authData" => bytes(auth), "attStmt" => %{}})
+
+    assert %{status: 200} =
+             post(ctx, "/sign-in/create/finish", %{
+               "reference" => reference,
+               "attestation" => encode(attestation),
+               "client_data" => encode(client_data("webauthn.create", challenge))
+             })
+
+    assert %{status: 200} = options = post(ctx, "/sign-in/passkey/options", %{})
+    %{"reference" => reference, "publicKey" => %{"challenge" => challenge}} = body(options)
+    data = <<rp::binary, 0x05, 0::32>>
+    client = client_data("webauthn.get", challenge)
+
+    signature =
+      :crypto.sign(:ecdsa, :sha256, data <> :crypto.hash(:sha256, client), [private, :secp256r1])
+
+    assert %{status: 200} =
+             post(ctx, "/sign-in/passkey/finish", %{
+               "reference" => reference,
+               "credential_id" => encode(id),
+               "authenticator_data" => encode(data),
+               "client_data" => encode(client),
+               "signature" => encode(signature)
+             })
+
+    assert lines(path) == [
+             ["sign_in", @name, "first passkey set-up", nil, nil],
+             ["sign_in", @name, "passkey", nil, nil]
+           ]
+
+    assert query(path, "SELECT DISTINCT actor_person_id FROM harklight_activity") == [[@person]]
+  end
+
   test "the app's sign-in and its removal of a device are lines", ctx do
     %{relay: relay, router: router, path: path, tmp_dir: dir} = ctx
     verifier = BrowserAuth.new_secret()
@@ -124,6 +171,9 @@ defmodule AttentionServer.ActivityEventsTest do
     redeem = fn body ->
       Plug.Test.conn(:post, "/v2/auth/sign-in", JSON.encode!(body)) |> Router.call(router)
     end
+
+    # The app's own certificate swap is not a sign-in, refused or not.
+    assert %{status: 401} = redeem.(Map.put(Map.delete(request, "transaction"), "token", BrowserAuth.new_secret()))
 
     assert %{status: 401} = redeem.(%{request | "verifier" => BrowserAuth.new_secret()})
     assert %{status: 200} = signed_in = redeem.(request)
@@ -193,6 +243,12 @@ defmodule AttentionServer.ActivityEventsTest do
 
     assert addresses(path) == ["10.0.0.5", "127.0.0.1"]
   end
+
+  defp bytes(value), do: %CBOR.Tag{tag: :bytes, value: value}
+  defp encode(value), do: Base.url_encode64(value, padding: false)
+
+  defp client_data(type, challenge),
+    do: JSON.encode!(%{"type" => type, "challenge" => challenge, "origin" => @origin, "crossOrigin" => false})
 
   defp request_to_join(ctx, certs, name, label, n) do
     request = "00000000-0000-4000-8000-" <> String.pad_leading("#{n}", 12, "0")

@@ -21,13 +21,16 @@ defmodule AttentionServer.ActivityLog do
   named with `:device_id` (looked up) or `:target_device_name`. `:address` is
   `conn.remote_ip` or nil. `:method` is free text.
 
+  A keyed commit that names no changed record writes nothing, its line
+  included. Code already inside the Relay must not call `record_activity/2`,
+  which would call itself and drop the line.
+
   Device and settings changes are recorded by the Relay. An HTTP handler that
   can cause one calls `put_address/1`, and the Relay function it calls sends the
   address along with `call/2`.
   """
 
   alias AttentionServer.Store.RecordTable
-  alias AttentionServer.ClientAPI.PeopleProfiles
   alias Exqlite.Sqlite3
 
   @columns ~w(at_ms kind actor_person_id actor_name target_person_id target_name
@@ -80,8 +83,9 @@ defmodule AttentionServer.ActivityLog do
     |> then(fn row -> Map.new(@columns, &{&1, row[&1]}) end)
   end
 
+  # Only a name the person has; never the placeholder shown for those without one.
   defp name(_engine, nil), do: nil
-  defp name(engine, person), do: PeopleProfiles.for_person(engine, person)["display_name"]
+  defp name(engine, person), do: get_in(engine.people_profiles, [person, "display_name"])
 
   defp address(nil), do: nil
   defp address(ip) when is_tuple(ip), do: ip |> :inet.ntoa() |> to_string()
@@ -92,6 +96,8 @@ defmodule AttentionServer.ActivityLog do
   def write_audit(_db, _audit), do: :ok
 
   @doc "Adds one resolved row."
+  def insert(_db, nil), do: :ok
+
   def insert(db, row) do
     with :ok <- ensure_table(db) do
       RecordTable.run(
