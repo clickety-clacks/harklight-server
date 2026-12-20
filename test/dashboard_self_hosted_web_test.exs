@@ -20,6 +20,8 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
 
     def resolve_session(_state, _cookie), do: {:error, :invalid_session}
 
+    def session_person(_state, _cookie), do: {:ok, "fixture-owner"}
+
     def end_session(state, cookie) do
       Agent.update(state, &Map.update!(&1, :ended, fn ended -> [cookie | ended] end))
       :ok

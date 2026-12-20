@@ -2923,6 +2923,18 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert %{status: 200, resp_body: ^initial} = Router.call(conn, postgres)
       assert [tag] = Plug.Conn.get_resp_header(original, "etag")
 
+      # A request that names an account is answered only with that account's session.
+      own = Plug.Test.conn(:get, "/v2/settings")
+        |> Plug.Conn.put_req_header("cookie", "__Host-harklight-a-#{person}=" <> cookie)
+
+      for path_conn <- [conn, own], opts <- [sqlite, postgres] do
+        named = &Plug.Conn.put_req_header(path_conn, "harklight-account", &1)
+        assert %{status: 200, resp_body: ^initial} = Router.call(named.(person), opts)
+        assert %{status: 401} = Router.call(named.("synthetic-other"), opts)
+      end
+
+      assert %{status: 401} = Router.call(own, postgres)
+
       assert {:ok, 200, _, false} = Writes.alerts(relay, principal, "all", tag)
       assert %{status: 200, resp_body: body} = updated = Router.call(conn, sqlite)
       assert {:ok, %{"rev" => head, "settings" => %{"rev" => rev, "alerts" => "all"}}} =

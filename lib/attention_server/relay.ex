@@ -313,8 +313,26 @@ defmodule AttentionServer.Relay do
   def browser_session(server, hash),
     do: GenServer.call(server, {:browser_session, hash}, :infinity)
 
-  def hosted_browser_grant(server, person, transaction, method),
-    do: GenServer.call(server, {:hosted_browser_grant, person, transaction, method}, :infinity)
+  @doc "Whose live session this is, without extending it."
+  def browser_session_person(server, hash),
+    do: GenServer.call(server, {:browser_session_person, hash}, :infinity)
+
+  @doc """
+  The Hosted accounts signed in in one browser. `newest` is the session hash in
+  `__Host-harklight` (or `nil`) and `named` the `{person, hash}` pairs of the
+  per-person cookies. Extends no session. `copy` is the person whose own cookie
+  should now hold the newest sign-in; the session that replaced there is ended.
+  """
+  def browser_accounts(server, newest, named, capability),
+    do: GenServer.call(server, {:browser_accounts, newest, named, capability}, :infinity)
+
+  def hosted_browser_grant(server, person, transaction, method, signed_in_as \\ nil),
+    do:
+      GenServer.call(
+        server,
+        {:hosted_browser_grant, person, transaction, method, signed_in_as},
+        :infinity
+      )
 
   def redeem_hosted_browser_grant(server, grant, transaction),
     do: GenServer.call(server, {:redeem_hosted_browser_grant, grant, transaction}, :infinity)
@@ -2344,14 +2362,23 @@ defmodule AttentionServer.Relay do
     {:reply, result, state}
   end
 
-  defp dispatch_call({:hosted_browser_grant, person, transaction, method}, _from, state) do
+  defp dispatch_call({:hosted_browser_grant, person, transaction, method, signed_in_as}, _from, state) do
     result =
       with :saas <- state.deployment_mode,
            %{auth_schema: %{}, db: db, engine: engine} <- state.store,
            {:ok, _record} <- hosted_record(engine, person),
            key when is_binary(key) <- Engine.hosted_owner_key(engine, person),
            {:ok, revision} <- Engine.owner_revision(engine, person, key) do
-        BrowserAuth.issue_hosted(db, transaction, person, key, revision, method, state.clock.())
+        BrowserAuth.issue_hosted(
+          db,
+          transaction,
+          person,
+          key,
+          revision,
+          method,
+          signed_in_as,
+          state.clock.()
+        )
       else
         :self_hosted -> {:error, :disabled}
         %Store{auth_schema: nil} -> {:error, :disabled}
@@ -2427,6 +2454,21 @@ defmodule AttentionServer.Relay do
 
     {:reply, result, state}
   end
+
+  defp dispatch_call({:browser_session_person, hash}, _from, state),
+    do: {:reply, session_owner(hash, state), state}
+
+  defp dispatch_call(
+         {:browser_accounts, newest, named, capability},
+         _from,
+         %{deployment_mode: :saas, store: %{auth_schema: %{}}} = state
+       ) do
+    {reply, state} = signed_in_accounts(newest, named, capability, state)
+    {:reply, reply, state}
+  end
+
+  defp dispatch_call({:browser_accounts, _newest, _named, _capability}, _from, state),
+    do: {:reply, {:error, :disabled}, state}
 
   defp dispatch_call({:browser_session, hash}, _from, state) do
     now = state.clock.()
@@ -6067,6 +6109,86 @@ defmodule AttentionServer.Relay do
       end
     else
       _ -> {:reply, {:error, :invalid_sign_in}, state}
+    end
+  end
+
+  defp session_owner(hash, %{store: %{auth_schema: %{}, db: db, engine: engine}} = state) do
+    with {:ok, %{person: person, key: key, revision: revision}} <-
+           BrowserAuth.session(db, hash, state.clock.()),
+         {:ok, ^revision} <- Engine.owner_revision(engine, person, key) do
+      {:ok, person}
+    else
+      {:ok, _} -> {:error, :invalid_session}
+      {:error, reason} when reason in [:invalid_session, :forbidden] -> {:error, :invalid_session}
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp session_owner(_hash, _state), do: {:error, :invalid_session}
+
+  defp signed_in_accounts(newest, named, capability, state) do
+    with {:ok, sessions} <- live_named_sessions(named, state),
+         {:ok, person} <- newest_person(newest, state),
+         old = Map.get(sessions, person),
+         {:ok, state} <- replace_browser_session(state, old, newest),
+         sessions = if(person, do: Map.put(sessions, person, newest), else: sessions),
+         {:ok, accounts} <- browser_account_rows(sessions, capability, state) do
+      copy = if person && List.keyfind(named, person, 0) != {person, newest}, do: person
+      {{:ok, %{accounts: accounts, copy: copy}}, state}
+    else
+      _ -> {{:error, :storage_unavailable}, state}
+    end
+  end
+
+  # A per-person cookie counts only when its session really is that person's.
+  defp live_named_sessions(named, state) do
+    Enum.reduce_while(named, {:ok, %{}}, fn {person, hash}, {:ok, sessions} ->
+      case session_owner(hash, state) do
+        {:ok, ^person} -> {:cont, {:ok, Map.put(sessions, person, hash)}}
+        {:error, :storage_unavailable} = error -> {:halt, error}
+        _ -> {:cont, {:ok, sessions}}
+      end
+    end)
+  end
+
+  defp newest_person(nil, _state), do: {:ok, nil}
+
+  defp newest_person(hash, state) do
+    case session_owner(hash, state) do
+      {:error, :invalid_session} -> {:ok, nil}
+      result -> result
+    end
+  end
+
+  defp replace_browser_session(state, old, newest) when old in [nil, newest], do: {:ok, state}
+
+  defp replace_browser_session(state, old, newest) do
+    with :ok <- BrowserAuth.replace_session(state.store.db, old, newest),
+         do: {:ok, close_browser_session(state, old)}
+  end
+
+  # Oldest sign-in first; sessions older than the recorded time come before.
+  defp browser_account_rows(sessions, capability, state) do
+    with {:ok, rows} <-
+           Enum.reduce_while(sessions, {:ok, []}, fn {person, hash}, {:ok, rows} ->
+             case BrowserAuth.session_details(state.store.db, hash) do
+               {:ok, details} when is_map(details) ->
+                 {:cont, {:ok, [{details.created_at || 0, person, details.signed_in_as} | rows]}}
+
+               _ ->
+                 {:halt, {:error, :storage_unavailable}}
+             end
+           end) do
+      {:ok,
+       for {_at, person, signed_in_as} <- Enum.sort(rows) do
+         %{
+           "person_id" => person,
+           "signed_in_as" => signed_in_as,
+           "display_name" => nil,
+           "waiting" => AttentionServer.ClientAPI.Reads.unseen(state, person, capability)
+         }
+         |> with_hosted_label("display_name", state.store.engine, person)
+       end}
     end
   end
 

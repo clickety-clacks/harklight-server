@@ -156,6 +156,9 @@ defmodule AttentionServer.DashboardBackend do
   def browser_context(%__MODULE__{sessions: sessions}, cookie),
     do: DashboardBrowserSession.context(sessions, cookie)
 
+  def session_person(%__MODULE__{sessions: sessions}, cookie),
+    do: DashboardBrowserSession.person(sessions, cookie)
+
   def agent_connected(%__MODULE__{relay: relay}, %{person_id: person}),
     do: Relay.hosted_agent_connected(relay, person)
 

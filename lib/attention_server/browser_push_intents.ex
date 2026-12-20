@@ -265,16 +265,16 @@ defmodule AttentionServer.BrowserPush.Intents do
   end
 
   # Without its text, or when the text would not fit, the push still goes,
-  # carrying only the intent.
+  # carrying only the intent and the account it is for.
   defp payload(engine, person, item, intent) do
-    bare = %{"intent_id" => intent}
+    bare = %{"intent_id" => intent, "person_id" => person}
     full = Map.merge(Engine.notification_text(engine, person, item), bare)
 
     if byte_size(AttentionServer.JSON.encode!(full)) <= @max_payload_bytes,
       do: full,
       else: bare
   rescue
-    _ -> %{"intent_id" => intent}
+    _ -> %{"intent_id" => intent, "person_id" => person}
   end
 
   # An attempted delivery is deleted rather than kept, so next/1 only ever

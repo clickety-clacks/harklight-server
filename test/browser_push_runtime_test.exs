@@ -121,7 +121,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver)
 
     assert {:ok, %{"subscription_id" => id}} =
-             Relay.browser_push(relay, c.principal, {:put, subscription, [guard]})
+             Relay.browser_push(relay, c.principal, {:put, subscription, [guard], []})
 
     assert is_binary(id)
 
@@ -149,7 +149,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
            ])
 
     payload = decrypt(body, receiver)
-    assert Enum.sort(Map.keys(payload)) == ["body", "intent_id", "title"]
+    assert Enum.sort(Map.keys(payload)) == ["body", "intent_id", "person_id", "title"]
     assert is_binary(payload["intent_id"])
     refute body =~ "Private question"
 
@@ -175,7 +175,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     assert {:ok, %{"session_guard" => guard}} = Relay.browser_push(relay, c.principal, :get)
     receiver = receiver_keys()
     subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver)
-    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard]})
+    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard], []})
     long = String.duplicate("word\n\t", 60)
 
     cases = [
@@ -206,7 +206,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     assert {:ok, %{"session_guard" => guard}} = Relay.browser_push(relay, c.principal, :get)
     receiver = receiver_keys()
     subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver)
-    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard]})
+    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard], []})
 
     push = fn id, name ->
       question(relay, id, %{"display_name" => name, "body" => "b"})
@@ -220,7 +220,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
 
     assert {4096, %{"title" => ^longest, "body" => "b"}} = push.("fits", longest)
     {_, over} = push.("over", longest <> "n")
-    assert Map.keys(over) == ["intent_id"]
+    assert Enum.sort(Map.keys(over)) == ["intent_id", "person_id"]
   end
 
   test "unset: no browser push settings leave the feature off and send nothing", c do
@@ -249,7 +249,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver_keys())
 
     assert {:error, :not_found} =
-             Relay.browser_push(relay, c.principal, {:put, subscription, ["any"]})
+             Relay.browser_push(relay, c.principal, {:put, subscription, ["any"], []})
 
     assert {:error, :not_found} = Relay.browser_push(relay, c.principal, {:delete, ["any"]})
     question(relay, "unconfigured")
@@ -276,7 +276,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     provision_origin(relay, c.principal.person)
     assert {:ok, %{"session_guard" => guard}} = Relay.browser_push(relay, c.principal, :get)
     subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver_keys())
-    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard]})
+    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard], []})
     question(relay, "before-off")
     assert_receive {:provider, "/push/opaque-endpoint", _, _}, 5_000
     Supervisor.stop(server)

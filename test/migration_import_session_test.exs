@@ -106,6 +106,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         :ok = AttentionServer.BrowserAuth.add_session(sqlite,
           :crypto.hash(:sha256, "synthetic migration browser session"),
           session_person, session_owner.key, session_owner.revision, "fixture")
+        :ok = AttentionServer.Store.RecordTable.run(sqlite,
+          "INSERT INTO harklight_browser_signed_in_as VALUES (?, ?)",
+          [{:blob, :crypto.hash(:sha256, "synthetic migration browser session")}, "synthetic@example.com"])
         :ok = AttentionServer.BrowserAuth.add_session(sqlite,
           :crypto.hash(:sha256, "synthetic stale browser session"),
           session_person, session_owner.key, session_owner.revision + 5, "fixture")
@@ -3051,7 +3054,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
               assert person == row["person_id"]
               if kind == "browser" do
                 assert revision == row["owner_revision"]
-                assert_typed(text, row)
+                signed_in? = hash == :crypto.hash(:sha256, "synthetic migration browser session")
+                assert_typed(text, if(signed_in?, do: Map.put(row, "signed_in_as", "synthetic@example.com"), else: row))
               else
                 assert revision == principal_revision
                 assert_typed(text, %{pending: row["pending"] == 1,

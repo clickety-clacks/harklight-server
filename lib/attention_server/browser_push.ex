@@ -19,11 +19,50 @@ defmodule AttentionServer.BrowserPush do
              session_hash BLOB PRIMARY KEY NOT NULL,
              person_id TEXT NOT NULL,
              subscription_id TEXT UNIQUE NOT NULL,
-             endpoint TEXT UNIQUE NOT NULL,
-             subscription TEXT NOT NULL
+             endpoint TEXT NOT NULL,
+             subscription TEXT NOT NULL,
+             UNIQUE (person_id, endpoint)
            );
            """),
+         :ok <- allow_several_accounts(db),
          do: AttentionServer.BrowserPush.Intents.initialize(db)
+  end
+
+  # Earlier stores allowed each push address one registration. Several accounts
+  # in one browser share its address, so each person gets one.
+  defp allow_several_accounts(db) do
+    with {:ok, [[sql]]} <-
+           RecordTable.select(
+             db,
+             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'harklight_browser_push_bindings'"
+           ) do
+      if sql =~ "UNIQUE (person_id, endpoint)" do
+        :ok
+      else
+        with {:ok, :rebuilt} <-
+               RecordTable.transaction(db, fn ->
+                 with :ok <-
+                        Sqlite3.execute(db, """
+                        CREATE TABLE harklight_browser_push_bindings_new (
+                          session_hash BLOB PRIMARY KEY NOT NULL,
+                          person_id TEXT NOT NULL,
+                          subscription_id TEXT UNIQUE NOT NULL,
+                          endpoint TEXT NOT NULL,
+                          subscription TEXT NOT NULL,
+                          UNIQUE (person_id, endpoint)
+                        );
+                        INSERT INTO harklight_browser_push_bindings_new
+                          SELECT session_hash, person_id, subscription_id, endpoint, subscription
+                          FROM harklight_browser_push_bindings;
+                        DROP TABLE harklight_browser_push_bindings;
+                        ALTER TABLE harklight_browser_push_bindings_new
+                          RENAME TO harklight_browser_push_bindings;
+                        """),
+                      do: {:ok, :rebuilt}
+               end),
+             do: :ok
+      end
+    end
   end
 
   def request(store, config, principal, operation) do
@@ -96,13 +135,15 @@ defmodule AttentionServer.BrowserPush do
          do: retire_binding(db, principal.session_id)
   end
 
-  defp perform(%{db: db}, config, principal, {:put, input, headers}) do
+  # `presented` holds the session of every Harklight cookie in the request.
+  defp perform(%{db: db}, config, principal, {:put, input, headers, presented}) do
     with {:ok, guard} <- check_guard(db, principal.session_id, headers),
          {:ok, subscription} <- subscription(input) do
       RecordTable.transaction(db, fn ->
         encoded = JSON.encode!(subscription)
 
-        with {:ok, rows} <-
+        with :ok <- retire_others(db, subscription["endpoint"], [principal.session_id | presented]),
+             {:ok, rows} <-
                RecordTable.select(
                  db,
                  "SELECT subscription_id, subscription FROM harklight_browser_push_bindings WHERE session_hash = ?",
@@ -117,14 +158,24 @@ defmodule AttentionServer.BrowserPush do
     end
   end
 
+  # An account this browser is no longer signed in to stops notifying it.
+  defp retire_others(db, endpoint, presented) do
+    RecordTable.run(
+      db,
+      "DELETE FROM harklight_browser_push_bindings WHERE endpoint = ? AND session_hash NOT IN (" <>
+        Enum.map_join(presented, ", ", fn _ -> "?" end) <> ")",
+      [endpoint | Enum.map(presented, &{:blob, &1})]
+    )
+  end
+
   defp replace(db, config, principal, subscription, encoded, guard) do
     id = BrowserAuth.new_secret()
 
     with :ok <-
            RecordTable.run(
              db,
-             "DELETE FROM harklight_browser_push_bindings WHERE session_hash = ? OR endpoint = ?",
-             [{:blob, principal.session_id}, subscription["endpoint"]]
+             "DELETE FROM harklight_browser_push_bindings WHERE session_hash = ? OR (person_id = ? AND endpoint = ?)",
+             [{:blob, principal.session_id}, principal.person, subscription["endpoint"]]
            ),
          :ok <-
            RecordTable.run(
@@ -163,23 +214,28 @@ defmodule AttentionServer.BrowserPush do
     end
   end
 
-  defp retire_binding(db, hash) do
+  defp retire_binding(db, hash),
+    do:
+      change_bindings(db, "DELETE FROM harklight_browser_push_bindings WHERE session_hash = ?", [
+        {:blob, hash}
+      ])
+
+  @doc "Moves a registration to another session of the same person that has none."
+  def move_binding(db, from, to),
+    do:
+      change_bindings(
+        db,
+        "UPDATE OR IGNORE harklight_browser_push_bindings SET session_hash = ? WHERE session_hash = ?",
+        [{:blob, to}, {:blob, from}]
+      )
+
+  defp change_bindings(db, sql, params) do
     with {:ok, tables} <-
            RecordTable.select(
              db,
              "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'harklight_browser_push_bindings'"
            ) do
-      case tables do
-        [] ->
-          :ok
-
-        _ ->
-          RecordTable.run(
-            db,
-            "DELETE FROM harklight_browser_push_bindings WHERE session_hash = ?",
-            [{:blob, hash}]
-          )
-      end
+      if tables == [], do: :ok, else: RecordTable.run(db, sql, params)
     end
   end
 

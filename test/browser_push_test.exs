@@ -275,7 +275,7 @@ defmodule AttentionServer.BrowserPushTest do
     assert_receive {:push, _, second}
     refute_receive {:push, _, _}
     refute first["intent_id"] == second["intent_id"]
-    assert Enum.sort(Map.keys(first)) == ["body", "intent_id", "title"]
+    assert Enum.sort(Map.keys(first)) == ["body", "intent_id", "person_id", "title"]
     assert first["title"] == "app:test"
     first_item = json(intent(router, "session-one", first["intent_id"]))["item_id"]
     assert is_binary(first_item)

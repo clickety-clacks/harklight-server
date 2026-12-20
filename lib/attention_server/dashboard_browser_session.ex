@@ -19,6 +19,10 @@ defmodule AttentionServer.DashboardBrowserSession do
   # The checked session behind a cookie, for the client API's browser principal.
   def context(server, cookie), do: GenServer.call(server, {:browser_context, cookie}, :infinity)
 
+  @doc false
+  # Whose live session a cookie holds, without extending the session.
+  def person(server, cookie), do: GenServer.call(server, {:person, cookie}, :infinity)
+
   @impl true
   def init(opts) do
     {:ok,
@@ -58,6 +62,21 @@ defmodule AttentionServer.DashboardBrowserSession do
     case end_browser_session(state.relay, session_hash) do
       :ok -> {:reply, :ok, %{state | sessions: Map.delete(state.sessions, session_hash)}}
       error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:person, cookie}, _from, state) do
+    session_hash = digest(cookie)
+
+    case Map.get(state.sessions, session_hash) do
+      %{person: person, key: key, revision: revision} ->
+        case Relay.owner_revision(state.relay, person, key) do
+          {:ok, ^revision} -> {:reply, {:ok, person}, state}
+          _ -> {:reply, {:error, :invalid_session}, state}
+        end
+
+      _ ->
+        {:reply, Relay.browser_session_person(state.relay, session_hash), state}
     end
   end
 

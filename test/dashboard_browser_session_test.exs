@@ -54,11 +54,13 @@ defmodule AttentionServer.DashboardBrowserSessionTest do
 
   defmodule SignOutBackend do
     def resolve_session(browser, cookie), do: DashboardBrowserSession.resolve(browser, cookie)
+    def session_person(browser, cookie), do: DashboardBrowserSession.person(browser, cookie)
     def end_session(browser, cookie), do: DashboardBrowserSession.end_session(browser, cookie)
   end
 
   defmodule UnavailableSessionBackend do
     def resolve_session(_context, _cookie), do: {:error, :storage_unavailable}
+    def session_person(_context, _cookie), do: {:ok, "person"}
 
     def end_session(context, cookie) do
       send(context, {:attempted_delete, cookie})
@@ -162,7 +164,12 @@ defmodule AttentionServer.DashboardBrowserSessionTest do
 
       response = post.(opts, "confirm=sign_out", origin, form_type)
       assert response.status == 303
-      assert Plug.Conn.get_resp_header(response, "location") == [origin <> "/account/sign-out"]
+      assert Plug.Conn.get_resp_header(response, "location") == [
+               if(state == :valid,
+                 do: origin <> "/account/sign-out?account=" <> URI.encode_www_form(c.person),
+                 else: origin <> "/account/sign-out"
+               )
+             ]
 
       assert %{"__Host-harklight" => %{max_age: 0, secure: true, http_only: true}} =
                response.resp_cookies

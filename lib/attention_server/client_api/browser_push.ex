@@ -2,7 +2,7 @@ defmodule AttentionServer.ClientAPI.BrowserPush do
   @moduledoc false
   @behaviour AttentionServer.ClientAPI.Routes
   import Plug.Conn
-  alias AttentionServer.{JSON, Relay}
+  alias AttentionServer.{BrowserAuth, JSON, Relay}
   alias AttentionServer.ClientAPI.Errors
 
   @impl true
@@ -31,7 +31,7 @@ defmodule AttentionServer.ClientAPI.BrowserPush do
           {:ok, _guard} ->
             with {:ok, body, conn} <- read_body(conn),
                  {:ok, input} <- JSON.decode_line(body <> "\n") do
-              request(conn, ctx, {:put, input, headers})
+              request(conn, ctx, {:put, input, headers, presented(conn)})
             else
               _ -> Errors.send_error(conn, "invalid_field", field: "subscription")
             end
@@ -49,7 +49,16 @@ defmodule AttentionServer.ClientAPI.BrowserPush do
   end
 
   def put(conn, ctx),
-    do: request(conn, ctx, {:put, nil, get_req_header(conn, "harklight-push-session")})
+    do: request(conn, ctx, {:put, nil, get_req_header(conn, "harklight-push-session"), []})
+
+  # The session of every account this browser is signed in to.
+  defp presented(conn) do
+    {newest, accounts} = BrowserAuth.all_cookies(conn)
+
+    for value <- [newest | Enum.map(accounts, &elem(&1, 1))],
+        is_binary(value),
+        do: BrowserAuth.hash(value)
+  end
 
   defp request(conn, ctx, operation),
     do: respond(conn, Relay.browser_push(ctx.relay, ctx.principal, operation))

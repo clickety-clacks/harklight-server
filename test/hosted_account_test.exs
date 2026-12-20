@@ -1420,6 +1420,8 @@ defmodule AttentionServer.HostedAccountTest do
     def resolve_session("plain-session"), do: {:ok, %{person_id: @alice}}
     def resolve_session(_), do: {:error, :invalid_session}
 
+    def session_person("hosted-session"), do: {:ok, @alice}
+
     def end_session(cookie) do
       send(self(), {:session_ended, cookie})
       :ok
@@ -1510,7 +1512,10 @@ defmodule AttentionServer.HostedAccountTest do
     } do
       conn = sign_out_post(addressed, @origin, "hosted-session")
       assert conn.status == 303
-      assert Plug.Conn.get_resp_header(conn, "location") == [@origin <> "/signed-out"]
+      assert Plug.Conn.get_resp_header(conn, "location") == [
+               @origin <> "/signed-out?account=00000000-0000-4000-8000-00000000a11c"
+             ]
+
       assert %{"__Host-harklight" => %{max_age: 0}} = conn.resp_cookies
       assert_received {:session_ended, "hosted-session"}
 
