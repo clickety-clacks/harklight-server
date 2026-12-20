@@ -1005,6 +1005,7 @@ defmodule AttentionServer.DashboardView do
         [{"Connections", "/connections"}]
       else
         [{"Connections", "/connections"}, {"Setup", "/components"}] ++
+          if(Keyword.get(chrome, :people) == true, do: [{"People", "/people"}], else: []) ++
           if(Keyword.get(chrome, :prioritization) == true,
             do: [
               {"Activity", "/admin/activity"},
@@ -1064,6 +1065,8 @@ defmodule AttentionServer.DashboardView do
       ".hk .steps > li{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 12px;padding:18px 0;border-top:1px solid var(--line)}" <>
       ".hk .steps > li > i{font:300 1.75rem/1 var(--serif);font-style:normal;color:var(--muted)}" <>
       ".hk .steps > li:first-child{border-top:0;padding-top:4px}.hk .steps > li:last-child{padding-bottom:4px}" <>
+      ".hk .member .tags{display:inline-flex;gap:8px;flex:none}" <>
+      ".hk .linkbox{margin-top:16px;padding:16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field)}.hk .linkbox .actions{margin:12px 0}" <>
       ".hk .steps .btn{margin-top:12px}.hk .steps strong{font-weight:600}" <>
       ".hk .card-b > p.muted + .steps{margin-top:10px}" <>
       ".hk-head .actions a{font-size:.875rem}" <>
@@ -1103,6 +1106,180 @@ defmodule AttentionServer.DashboardView do
       ".hk .activity td.from{font:13px ui-monospace,SFMono-Regular,monospace;color:var(--muted)}" <>
       ".hk .activity-more{margin-top:16px}" <>
       "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
+  end
+
+  @doc """
+  The People page, for an administrator. `page` may carry `:refusal`, `:notice`
+  and `:invitation`, an open invitation whose link is shown.
+  """
+  def people(person_name, you, %{people: people, invitations: invitations}, chrome, page \\ []) do
+    rows =
+      people
+      |> Enum.with_index(1)
+      |> Enum.map_join(fn {person, index} -> person_row(person, index, you) end)
+
+    invited =
+      if invitations == [],
+        do: "",
+        else:
+          ~s(<section class="card" aria-labelledby="invited-heading"><div class="card-h"><h2 id="invited-heading">Invited</h2></div><ul class="rows" style="margin-top:12px">#{Enum.map_join(invitations, &invitation_row/1)}</ul></section>)
+
+    content =
+      ~s(<div class="hk-head"><div><h1>People</h1><p class="sub">Everyone with an account on this Harklight Server.</p></div></div>) <>
+        ~s(<p class="intro">Each person has their own account, messages and devices. Administrators can invite people and choose other administrators.</p>) <>
+        notice(Keyword.get(page, :notice)) <>
+        ~s(<div class="stack"><section class="card" aria-labelledby="people-heading"><div class="card-h"><h2 id="people-heading">People</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>) <>
+        invited <>
+        ~s(<section class="card" aria-labelledby="invite-heading"><div class="card-h"><h2 id="invite-heading">Invite someone</h2></div><div class="card-b"><p class="muted">They get a new account on this Server.</p>) <>
+        ~s(<form class="inline-form" style="margin-top:14px" action="/people/invitations" method="post"><div class="field"><label for="invite-name">Their name</label><input class="inp" type="text" id="invite-name" name="name" maxlength="200" required autocomplete="off"></div><button type="submit" class="btn btn-primary">Create invitation link</button></form>) <>
+        invitation_link(Keyword.get(page, :invitation)) <> ~s(</div></section></div>)
+
+    layout(person_name, "People", content, chrome,
+      page: "devices-page",
+      refusal: Keyword.get(page, :refusal),
+      current: "/people"
+    )
+  end
+
+  defp invitation_link(nil), do: ""
+
+  defp invitation_link(%{name: name, link: link}) do
+    ~s(<div class="linkbox"><div class="field"><label for="tappable-link">Send this link to #{escape(name)}</label><input id="tappable-link" type="text" readonly value="#{escape(link)}"></div>) <>
+      ~s(<div class="actions"><button class="btn btn-secondary btn-sm" id="copy-link" type="button">Copy link</button></div><p class="muted small" id="share-status" role="status" aria-live="polite"></p>) <>
+      ~s(<p class="muted small">The link works once. The person who opens it sets up their own sign-in and gets a new account on this Server. Harklight doesn’t send it for you.</p></div><script src="/invitation-share.js" defer></script>)
+  end
+
+  defp person_row(person, index, you) do
+    you? = person.person_id == you
+    id = escape(person.person_id)
+    label = escape(person.name || "No name yet")
+
+    tags =
+      if(person.administrator, do: ~s(<span class="tag">Administrator</span>), else: "") <>
+        if(you?, do: ~s(<span class="tag">You</span>), else: "")
+
+    name_item =
+      if is_nil(person.name),
+        do: [
+          ~s(<a class="item" href="/people/#{id}/name" data-rename="name-#{index}">Add a name</a>)
+        ],
+        else: []
+
+    role_item =
+      cond do
+        you? or person.configured_owner -> []
+        person.administrator -> [role_form(id, "no", "Remove administrator role")]
+        true -> [role_form(id, "yes", "Make administrator")]
+      end
+
+    panel =
+      if is_nil(person.name),
+        do:
+          ~s(<form method="post" action="/people/#{id}/name" class="rename" id="name-#{index}" hidden><div class="field"><label for="name-#{index}-field">Name</label><input type="text" id="name-#{index}-field" name="name" maxlength="200" required autocomplete="off"></div><span class="actions"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary" data-rename-cancel>Cancel</button></span></form>),
+        else: ""
+
+    joined = if person.joined_at, do: ["Joined " <> date(person.joined_at)], else: []
+
+    member_row(
+      label,
+      initials(person.name),
+      Enum.join(joined ++ devices_line(person), " · "),
+      tags,
+      name_item ++ role_item,
+      panel
+    )
+  end
+
+  # Device names tell apart the people who have no name.
+  defp devices_line(%{devices: []}), do: ["No devices"]
+  defp devices_line(%{name: nil, devices: devices}), do: [escape(Enum.join(devices, ", "))]
+  defp devices_line(%{devices: [_]}), do: ["1 device"]
+  defp devices_line(%{devices: devices}), do: ["#{length(devices)} devices"]
+
+  defp role_form(id, value, label),
+    do:
+      ~s(<form method="post" action="/people/#{id}/administrator"><input type="hidden" name="administrator" value="#{value}"><button class="item" type="submit">#{label}</button></form>)
+
+  defp invitation_row(invitation) do
+    id = escape(invitation.id)
+    by = if invitation.invited_by, do: " by " <> escape(invitation.invited_by), else: ""
+
+    items = [
+      ~s(<a class="item" href="/people/invitations/#{id}">Show the link again</a>),
+      ~s(<form method="post" action="/people/invitations/#{id}/cancel"><input type="hidden" name="confirm" value="cancel"><button class="item danger" type="submit">Cancel invitation</button></form>)
+    ]
+
+    member_row(
+      escape(invitation.name),
+      initials(invitation.name),
+      "Invited #{date(invitation.invited_at)}#{by} · hasn’t joined yet",
+      "",
+      items,
+      ""
+    )
+  end
+
+  defp member_row(label, initials, line, tags, items, panel) do
+    {class, menu} =
+      if items == [],
+        do: {"", ""},
+        else:
+          {" has-menu",
+           ~s(<details class="rowmenu"><summary class="btn btn-secondary btn-sm" aria-label="Actions for #{label}">Actions#{icon("down")}</summary><div class="rowmenu-list">#{Enum.join(items, ~s(<div class="sep" role="presentation"></div>))}</div></details>)}
+
+    ~s(<li class="member dev#{class}"><span class="ini" aria-hidden="true">#{initials}</span><span class="who"><span><b>#{label}</b><span class="sub2">#{line}</span></span><span class="tags">#{tags}</span></span><span class="acts">#{menu}</span>#{panel}</li>)
+  end
+
+  defp initials(nil), do: "?"
+
+  defp initials(name) do
+    words = String.split(name)
+
+    [List.first(words), if(length(words) > 1, do: List.last(words))]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map_join(&(&1 |> String.first() |> String.upcase()))
+    |> escape()
+  end
+
+  defp date(ms),
+    do: ms |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%b %-d, %Y")
+
+  @doc "The page Add a name opens without JavaScript."
+  def name_person(person_name, person_id, chrome) do
+    body =
+      back_link("/people", "People") <>
+        ~s(<section class="card dialog-card"><h1>Add a name</h1><form action="/people/#{escape(person_id)}/name" method="post"><div class="field"><label for="person-name">Name</label><input type="text" id="person-name" name="name" maxlength="200" required autocomplete="off"></div>) <>
+        ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/people">Cancel</a></div></form></section>)
+
+    layout(person_name, "Add a name", body, chrome,
+      page: "narrow devices-page",
+      current: "/people"
+    )
+  end
+
+  @doc "The modal for a refused or failed change on the People page."
+  def people_refusal(reason) do
+    {title, text, tone} =
+      case reason do
+        :invalid_name ->
+          {"That name can’t be used", "A name needs at least one character and at most 200.", :warn}
+
+        :not_found ->
+          {"That’s no longer there", "It changed since this page was opened. Nothing was changed.",
+           :warn}
+
+        :invalid_form ->
+          {"This page is out of date", "Nothing was changed. Try again.", :warn}
+
+        reason when reason in [:own_role, :configured_owner] ->
+          {"This role can’t be removed", "Nothing was changed.", :warn}
+
+        _ ->
+          {"The change was not saved", "Harklight couldn’t save it just now. Nothing was changed.",
+           :bad}
+      end
+
+    refusal(title, text, tone: tone, close_href: "/people")
   end
 
   def agent_logs(person_name, kind, rows, chrome) do

@@ -392,6 +392,7 @@ The dashboard has its own HTTPS port and defaults to loopback binding.
 - `ATTENTION_SERVER_DASHBOARD_OWNER_PERSON`: the trusted person ID in
   `$STATE/person-id`. Only that person's current owner key can view device
   metadata across the self-hosted server; other owners stay person-scoped.
+  An administrator chosen on the People page (below) can view it too.
 - `ATTENTION_SERVER_DASHBOARD_SKILL_PATH`: the installed package's absolute
   `skills/harklight-agent/SKILL.md` path.
 - `ATTENTION_SERVER_DASHBOARD_SKILL_PATH_SAAS` (optional): the installed
@@ -399,6 +400,32 @@ The dashboard has its own HTTPS port and defaults to loopback binding.
   omitted, the dashboard derives this path from the configured
   `skills/harklight-agent/SKILL.md` path, so existing `server.env` files remain
   valid after an upgrade.
+
+### People and administrators
+
+An administrator can add people while the Server runs. This is off by default
+for now: set `export ATTENTION_SERVER_PEOPLE=1` in `server.env` and restart
+once. It needs the dashboard and S1 sign-in, which bootstrap with a web address
+sets up.
+
+The person named by `ATTENTION_SERVER_DASHBOARD_OWNER_PERSON` is an
+administrator. Open **People** in the dashboard to:
+
+- **Invite someone.** Type their name and choose **Create invitation link**, then
+  send them the link yourself; the Server does not send it. The link works once.
+  The person who opens it creates a passkey and gets their own new account.
+  Until then they are listed under **Invited**, where **Actions** shows the link
+  again or cancels the invitation.
+- **Make someone an administrator**, or remove the role, from their **Actions**.
+  Administrators can use People, Prioritization and the agent logs, and see
+  everyone's connections. You cannot remove your own role, and the person named
+  in `server.env` stays an administrator.
+- **Add a name** for a person added with `harklight operator bootstrap`, who is
+  listed as **No name yet** with the names of their devices.
+
+`harklight operator bootstrap` still works with the Server stopped. Someone who
+joined from an invitation has no owner certificate. They sign in with their
+passkey, and can get one-time codes for other devices from **Connections**.
 
 The dashboard serves the two skills, Hosted guide and shared core without
 requiring sign-in. The signed-in **Components** page links to all four.

@@ -114,6 +114,43 @@ defmodule AttentionServer.PeopleTest do
     stop(server)
   end
 
+  test "an administrator uses the People page", %{path: path, owner: owner, second: second} do
+    server = start(path, owner)
+    {:ok, %{"code" => code}} = Relay.owner_sign_in_code(server.relay, owner.person_id, @owner_key)
+    signed_in = post_conn(server, "/sign-in/code", %{"code" => code})
+    cookie = signed_in.resp_cookies["__Host-harklight"].value
+
+    assert %{status: 200, resp_body: page} = get(server, "/people", cookie)
+    assert page =~ "No name yet"
+    assert page =~ ~s(aria-current="page">People</a>)
+    assert page =~ "/people/#{second}/administrator"
+    refute page =~ "/people/#{owner.person_id}/administrator"
+
+    assert submit(server, "/people/#{second}/name", %{"name" => "Priya <Shah>"}, cookie).status == 303
+    assert submit(server, "/people/#{second}/administrator", %{"administrator" => "yes"}, cookie).status == 303
+    page = get(server, "/people", cookie).resp_body
+    assert page =~ "Priya &lt;Shah&gt;"
+    assert page =~ "Remove administrator role"
+
+    invited = submit(server, "/people/invitations", %{"name" => "Dana"}, cookie)
+    assert invited.status == 303
+    [location] = Plug.Conn.get_resp_header(invited, "location")
+    shown = get(server, location, cookie).resp_body
+    assert [_, token] = Regex.run(~r{value="#{@origin}/invitation#([^"]+)"}, shown)
+
+    dana = finish(server, token, options(server, token)).resp_cookies["__Host-harklight"].value
+    assert get(server, "/people", dana).status == 403
+    assert submit(server, "/people/invitations", %{"name" => "X"}, dana).status == 403
+    refute get(server, "/connections", dana).resp_body =~ ~s(href="/people")
+
+    assert %{status: 400, resp_body: refused} =
+             submit(server, "/people/invitations", %{"name" => " "}, cookie)
+
+    assert refused =~ "That name can’t be used"
+    assert get(server, location, cookie).status == 404
+    stop(server)
+  end
+
   test "people an earlier Server added keep the date they joined", %{path: path, owner: owner} do
     {:ok, store} = Store.open_relay(path)
     :ok = RecordTable.run(store.db, "DROP TABLE harklight_people", [])
@@ -199,7 +236,22 @@ defmodule AttentionServer.PeopleTest do
   defp bytes(value), do: %CBOR.Tag{tag: :bytes, value: value}
   defp encode(value), do: Base.url_encode64(value, padding: false)
 
-  defp get(server, path), do: call(server, Plug.Test.conn(:get, path))
+  defp get(server, path, cookie \\ nil),
+    do: call(server, with_cookie(Plug.Test.conn(:get, path), cookie))
+
+  defp submit(server, path, fields, cookie) do
+    conn =
+      Plug.Test.conn(:post, path, URI.encode_query(fields))
+      |> Plug.Conn.put_req_header("origin", @origin)
+      |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
+
+    call(server, with_cookie(conn, cookie))
+  end
+
+  defp with_cookie(conn, nil), do: conn
+
+  defp with_cookie(conn, cookie),
+    do: Plug.Conn.put_req_header(conn, "cookie", "__Host-harklight=" <> cookie)
 
   defp post(server, path, payload) do
     conn = post_conn(server, path, payload)
