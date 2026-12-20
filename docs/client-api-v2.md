@@ -618,7 +618,9 @@ show the label alone. Push payloads carry the sender label only.
   - `progress_inbox`: on for everyone, so it is retired and not carried;
   - `server_matched_push_routing`: carried; off unless the operator turns it
     on;
-  - `priority_level_editing`: carried; off unless the operator turns it on.
+  - `priority_level_editing`: carried; off unless the operator turns it on;
+  - `message_files`: carried; off unless the operator turns it on; see the
+    inline image and document placement contract below.
 - **`GET /v2/me` features: `choice_notes`.** `choice_notes: true` advertises
   the choices-plus-Other contract in §5 (**Choices and Other**): the Server
   adds Other to every request with choices, and accepts and serves a note on
@@ -2968,7 +2970,14 @@ A standalone Markdown image `![description](attachment:N)` or document link
 `[description](attachment:N)` between body paragraphs refers to the one-based
 position N in that specific revision or Chat entry's ordered file manifest.
 Resolve only against that entry, including historical revisions; never against
-the latest version, another item or another Chat entry. The body and file
+the latest version, another item or another Chat entry. For a recipient Item's
+current body, use `GET /v2/items/{item_id}/revisions/{request_revision}` and its
+`files` manifest. `Item.files` also includes earlier revisions' files named by
+UI/1 answer forms, so it is not the placement manifest. Keep that combined list
+for answer forms and ordinary downloads. A marker beyond the revision's own
+manifest is missing even if the same index exists in the combined Item list.
+History uses that revision's `files`; Chat uses that entry's `files`. The Agent's
+`SentMessage.files` already uses its own revision-specific manifest. The body and file
 manifest remain stored unchanged. Supported images may render inline; documents
 use an open/download card. HTML uses its existing download path. A missing,
 malformed or unsupported placement leaves readable text and the ordinary
