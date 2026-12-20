@@ -1,5 +1,6 @@
 defmodule AttentionServer.DashboardView do
   alias AttentionServer.{DashboardBrand, JevClient}
+  alias AttentionServer.ActivityText
 
   @moduledoc """
   Render the person-scoped device page for an already authenticated browser session.
@@ -1006,6 +1007,7 @@ defmodule AttentionServer.DashboardView do
         [{"Connections", "/connections"}, {"Setup", "/components"}] ++
           if(Keyword.get(chrome, :prioritization) == true,
             do: [
+              {"Activity", "/admin/activity"},
               {"Prioritization", "/prioritization"},
               {"Agent feedback", "/admin/agent-logs/feedback"},
               {"Agent intents", "/admin/agent-logs/intent"}
@@ -1094,6 +1096,12 @@ defmodule AttentionServer.DashboardView do
       ".hk .legacy .status{display:inline-block;color:var(--muted);font-size:14px;margin:0}" <>
       ".hk .legacy .notice{padding:12px 16px;border:1px solid var(--edge-warn);border-radius:12px;background:var(--tint-warn)}" <>
       ".hk .legacy code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" <>
+      ".hk .activity{overflow-x:auto}.hk .activity table{width:100%;border-collapse:collapse;font-size:.9375rem}" <>
+      ".hk .activity th,.hk .activity td{padding:12px 18px;text-align:left;vertical-align:top;border-top:1px solid var(--line)}" <>
+      ".hk .activity th{border-top:0;color:var(--muted);font-weight:500;font-size:.875rem}" <>
+      ".hk .activity td:first-child{color:var(--muted);white-space:nowrap}" <>
+      ".hk .activity td.from{font:13px ui-monospace,SFMono-Regular,monospace;color:var(--muted)}" <>
+      ".hk .activity-more{margin-top:16px}" <>
       "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
   end
 
@@ -1113,6 +1121,46 @@ defmodule AttentionServer.DashboardView do
         cells <> "</tbody></table>"
 
     layout(person_name, "Agent logs", content, chrome)
+  end
+
+  @doc "The Activity page: one page of the record, newest first."
+  def activity(person_name, %{rows: rows, total: total, newer: newer}, chrome) do
+    cells =
+      Enum.map_join(rows, "", fn row ->
+        at = DateTime.from_unix!(row.at_ms, :millisecond)
+
+        "<tr><td><time datetime=\"" <>
+          DateTime.to_iso8601(at) <>
+          "\">" <>
+          Calendar.strftime(at, "%b %-d, %Y, %-I:%M %p UTC") <>
+          "</time></td><td>" <>
+          escape(ActivityText.who(row)) <>
+          "</td><td>" <>
+          escape(ActivityText.sentence(row)) <>
+          ~s(</td><td class="from">) <> escape(row.address || "") <> "</td></tr>"
+      end)
+
+    older =
+      if newer + length(rows) < total,
+        do: ~s(<a class="btn btn-secondary" href="/admin/activity?before=#{List.last(rows).id}">Older</a>),
+        else: ""
+
+    shown =
+      cond do
+        rows == [] -> "Nothing recorded yet"
+        newer == 0 -> "Showing the newest #{length(rows)} of #{total}"
+        true -> "Showing #{newer + 1} to #{newer + length(rows)} of #{total}, newest first"
+      end
+
+    content =
+      ~s(<div class="hk-head"><div><h1>Activity</h1><p class="sub">Who signed in and what was changed on this Server, newest first.</p></div>) <>
+        ~s(<div class="actions"><a class="btn btn-secondary" href="/admin/activity.csv">Save a copy</a></div></div>) <>
+        ~s(<p class="intro">This is the Server’s record of sign-ins, including failed ones, and of changes to devices and settings. It never includes what messages say. Only administrators can read it. Security teams call this an audit log.</p>) <>
+        ~s(<div class="card activity"><table><thead><tr><th>When</th><th>Who</th><th>What happened</th><th>Where from</th></tr></thead><tbody>) <>
+        cells <>
+        ~s(</tbody></table></div><div class="actions activity-more"><span class="muted">#{shown}</span><span class="push">#{older}</span></div>)
+
+    layout(person_name, "Activity", content, chrome, page: "wide", current: "/admin/activity")
   end
 
   defp escape(value) do

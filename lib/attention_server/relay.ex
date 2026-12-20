@@ -395,6 +395,10 @@ defmodule AttentionServer.Relay do
   def dashboard_agent_logs(server, person, key, owner, kind),
     do: GenServer.call(server, {:dashboard_agent_logs, person, key, owner, kind}, :infinity)
 
+  @doc "The Activity record for a signed-in administrator: `request` is `{:page, before}` or `{:older, before}`."
+  def dashboard_activity(server, person, key, request),
+    do: GenServer.call(server, {:dashboard_activity, person, key, request}, :infinity)
+
   def hosted_connections(server, person),
     do: GenServer.call(server, {:hosted_connections, person}, :infinity)
 
@@ -1785,6 +1789,22 @@ defmodule AttentionServer.Relay do
     else
       {:reply, {:error, :forbidden}, state}
     end
+  end
+
+  defp dispatch_call({:dashboard_activity, person, key, request}, _from, state) do
+    result =
+      with true <- ActivityLog.enabled?(state.deployment_mode),
+           {:ok, ^person, _} <- Engine.owner_identity(state.store.engine, key) do
+        case request do
+          {:page, before} -> ActivityLog.page(state.store.db, before, 50)
+          {:older, before} -> ActivityLog.older(state.store.db, before, 500)
+        end
+      else
+        false -> {:error, :not_found}
+        _ -> {:error, :forbidden}
+      end
+
+    {:reply, result, state}
   end
 
   defp dispatch_call({:hosted_connections, person}, _from, state) do

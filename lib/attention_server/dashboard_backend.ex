@@ -118,6 +118,19 @@ defmodule AttentionServer.DashboardBackend do
 
   def agent_logs(_, _), do: {:error, :forbidden}
 
+  # The one place that says who is an administrator. Until people can be chosen,
+  # that is the configured dashboard owner.
+  def administrator?(%__MODULE__{configured_owner_person: owner}, %{person_id: person}),
+    do: is_binary(owner) and person == owner
+
+  def activity(%__MODULE__{relay: relay} = backend, {%{person_id: person, owner_key: key}, request}) do
+    if administrator?(backend, %{person_id: person}),
+      do: Relay.dashboard_activity(relay, person, key, request),
+      else: {:error, :forbidden}
+  end
+
+  def activity(_, _), do: {:error, :forbidden}
+
   def prioritization(
         %__MODULE__{relay: relay, configured_owner_person: configured_owner_person},
         %{person_id: person, owner_key: key}

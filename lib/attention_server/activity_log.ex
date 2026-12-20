@@ -109,5 +109,39 @@ defmodule AttentionServer.ActivityLog do
     end
   end
 
+  @doc "Newest first: up to `limit` lines older than line `before` (nil for the newest), with the total."
+  def page(db, before, limit) do
+    with :ok <- ensure_table(db),
+         {:ok, [[total]]} <- RecordTable.select(db, "SELECT count(*) FROM harklight_activity", []),
+         {:ok, [[newer]]} <-
+           RecordTable.select(
+             db,
+             "SELECT count(*) FROM harklight_activity WHERE ?1 IS NOT NULL AND id >= ?1",
+             [before]
+           ),
+         {:ok, rows} <- select(db, "WHERE ?1 IS NULL OR id < ?1", [before], "LIMIT #{limit}") do
+      {:ok, %{rows: rows, total: total, newer: newer}}
+    end
+  end
+
+  @doc "The same lines without the counts, for reading the whole record a piece at a time."
+  def older(db, before, limit) do
+    with :ok <- ensure_table(db),
+         do: select(db, "WHERE ?1 IS NULL OR id < ?1", [before], "LIMIT #{limit}")
+  end
+
+  defp select(db, where, values, limit) do
+    keys = [:id | @columns]
+
+    with {:ok, rows} <-
+           RecordTable.select(
+             db,
+             "SELECT #{Enum.join(keys, ", ")} FROM harklight_activity #{where} ORDER BY id DESC #{limit}",
+             values
+           ) do
+      {:ok, Enum.map(rows, &Map.new(Enum.zip(keys, &1)))}
+    end
+  end
+
   defp ensure_table(db), do: Sqlite3.execute(db, @schema)
 end

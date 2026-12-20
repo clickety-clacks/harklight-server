@@ -21,6 +21,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   import Plug.Conn
 
   alias AttentionServer.{
+    ActivityText,
     BrowserAuth,
     ConnectionsSignInPage,
     DashboardBrand,
@@ -353,7 +354,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp agent_connect_path?(_), do: false
 
   defp self_hosted_page_request?(path) do
-    path in ["/connections", "/devices", "/components", "/prioritization", "/inbox", "/settings"] or
+    path in ["/connections", "/devices", "/components", "/prioritization", "/inbox", "/settings", "/admin/activity"] or
       String.starts_with?(path, "/app/")
   end
 
@@ -1053,7 +1054,93 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
+  @activity_csv_header ~w(when_utc who what_happened where_from kind person_id about_person about_person_id device how detail)
+
+  defp route(
+         %{method: "GET", request_path: "/admin/activity"} = conn,
+         %{hosted: false} = opts,
+         principal
+       ) do
+    conn = fetch_query_params(conn)
+
+    before =
+      case Integer.parse(to_string(conn.query_params["before"])) do
+        {id, ""} when id > 0 and id < 9_223_372_036_854_775_807 -> id
+        _ -> nil
+      end
+
+    activity(conn, opts, principal, {:page, before}, fn page ->
+      conn
+      |> put_resp_content_type("text/html", "utf-8")
+      |> send_resp(200, DashboardView.activity(display_name(principal), page, chrome(opts)))
+    end)
+  end
+
+  defp route(
+         %{method: "GET", request_path: "/admin/activity.csv"} = conn,
+         %{hosted: false} = opts,
+         principal
+       ) do
+    activity(conn, opts, principal, {:older, nil}, fn rows ->
+      conn =
+        conn
+        |> put_resp_content_type("text/csv", "utf-8")
+        |> put_resp_header("content-disposition", ~s(attachment; filename="harklight-activity.csv"))
+        |> send_chunked(200)
+
+      case chunk(conn, csv_lines([@activity_csv_header])) do
+        {:ok, conn} -> send_activity(conn, opts, principal, rows)
+        _ -> conn
+      end
+    end)
+  end
+
   defp route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp activity(conn, opts, principal, request, send) do
+    case backend_call(opts.backend, :activity, {principal, request}) do
+      {:ok, result} -> send.(result)
+      {:error, :forbidden} -> send_resp(conn, 403, "Forbidden")
+      {:error, :not_found} -> send_resp(conn, 404, "Not found")
+      _ -> send_resp(conn, 503, "Activity unavailable")
+    end
+  end
+
+  # The record is read a piece at a time, so a send never waits for all of it.
+  defp send_activity(conn, _opts, _principal, []), do: conn
+
+  defp send_activity(conn, opts, principal, rows) do
+    with {:ok, conn} <- chunk(conn, csv_lines(Enum.map(rows, &activity_csv_row/1))),
+         {:ok, older} <-
+           backend_call(opts.backend, :activity, {principal, {:older, List.last(rows).id}}) do
+      send_activity(conn, opts, principal, older)
+    else
+      # Cut the connection, so a partial file is not taken for the whole record.
+      _ -> raise "activity copy interrupted"
+    end
+  end
+
+  defp activity_csv_row(row) do
+    [
+      row.at_ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601(),
+      ActivityText.who(row),
+      ActivityText.sentence(row),
+      row.address,
+      row.kind,
+      row.actor_person_id,
+      ActivityText.about(row),
+      row.target_person_id,
+      row.target_device_name,
+      row.method,
+      row.detail
+    ]
+  end
+
+  defp csv_lines(lines),
+    do: Enum.map(lines, fn line -> [Enum.map_intersperse(line, ",", &csv_field/1), "\r\n"] end)
+
+  defp csv_field(value),
+    do: [?", String.replace(to_string(value), "\"", "\"\""), ?"]
 
   defp agent_connect_decision(conn, opts, principal, ref, operation, connection_name \\ nil) do
     case backend_call(opts.backend, :agent_connect, {principal, operation, ref, connection_name}) do
