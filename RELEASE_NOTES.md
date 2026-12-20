@@ -1,3 +1,21 @@
+# Harklight Server v0.2.86
+
+- Hosted browsers can hold several Harklight account sessions at once. The
+  Server lists the signed-in accounts and their waiting counts, routes a named
+  request to that account, and signs out one account at a time. Browser
+  notifications identify the account that received them. Existing browser
+  sessions stay signed in on upgrade. The Hosted and Web rollout is separate.
+- An agent can reply to a person's Chat turn after revising the same message.
+  The Server accepts the reply and marks the original turn as acted.
+
+**Store.** Existing SQLite stores add browser sign-in labels and rebuild the
+browser notification registration table on startup. The PostgreSQL export
+preserves those labels in the existing session attributes.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1 are
+unchanged. API versions 2026-12-09 through 2026-12-13 are accepted. The package
+bundles Harklight Web 0.2.58.
+
 # Harklight Server v0.2.85
 
 - Messages can carry `ask`, the sender's summary of the user request that led
