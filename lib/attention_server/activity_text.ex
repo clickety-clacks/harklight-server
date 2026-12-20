@@ -30,7 +30,9 @@ defmodule AttentionServer.ActivityText do
   def sentence(%{kind: "invitation_cancelled"} = row), do: "Cancelled the invitation for " <> person(row)
   def sentence(%{kind: "person_joined"}), do: "Joined from an invitation"
   def sentence(%{kind: "person_renamed"} = row), do: "Changed " <> person(row) <> "’s name"
-  def sentence(%{kind: "person_removed"} = row), do: "Removed " <> person(row) <> " and their account"
+  def sentence(%{kind: "person_locked_out"} = row), do: "Locked out " <> person(row)
+  def sentence(%{kind: "person_let_back_in"} = row), do: "Let " <> person(row) <> " back in"
+  def sentence(%{kind: "person_deleted"} = row), do: "Deleted " <> person(row) <> "’s account"
   def sentence(%{kind: "administrator_added"} = row), do: "Made " <> person(row) <> " an administrator"
 
   def sentence(%{kind: "administrator_removed"} = row),

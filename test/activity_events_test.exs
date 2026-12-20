@@ -310,6 +310,25 @@ defmodule AttentionServer.ActivityEventsTest do
     end
   end
 
+  test "lines about people read as sentences", ctx do
+    cookie = sign_in(ctx)
+
+    for kind <- ~w(person_locked_out person_let_back_in person_deleted person_renamed) do
+      assert :ok = Relay.record_activity(ctx.relay, %{kind: kind, target_name: "Sam Ortiz"})
+    end
+
+    page = get(ctx, "/admin/activity", cookie).resp_body
+
+    for sentence <- [
+          "Locked out Sam Ortiz",
+          "Let Sam Ortiz back in",
+          "Deleted Sam Ortiz’s account",
+          "Changed Sam Ortiz’s name"
+        ] do
+      assert page =~ "<td>#{sentence}</td>"
+    end
+  end
+
   defp bytes(value), do: %CBOR.Tag{tag: :bytes, value: value}
   defp encode(value), do: Base.url_encode64(value, padding: false)
 
