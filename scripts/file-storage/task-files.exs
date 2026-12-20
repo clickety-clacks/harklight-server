@@ -46,10 +46,16 @@ req = fn relay, cert, method, url, bytes, headers ->
   |> Router.call(Router.init(relay: relay))
 end
 
-url = "/v2/agent/messages/i1/files"
 Application.put_env(:attention_server, :message_files, false)
+url = "/v2/agent/messages/i1/files"
+Application.put_env(:attention_server, :task_files, false)
 %{status: 404} = req.(relay, cert, :get, url, "", [])
-Application.put_env(:attention_server, :message_files, true)
+Application.put_env(:attention_server, :task_files, true)
+%{status: 200, resp_body: discovery} = req.(relay, cert, :get, "/v2/me", "", [])
+
+{:ok, %{"features" => %{"task_files" => true, "message_files" => false}}} =
+  JSON.decode_line(discovery <> "\n")
+
 bytes = "synthetic task bytes"
 
 headers = [
@@ -96,6 +102,40 @@ end
 %{status: 200, resp_body: empty} = req.(relay, cert, :get, "/v2/agent/messages/i3/files", "", [])
 {:ok, %{"files" => []}} = JSON.decode_line(empty <> "\n")
 %{status: 200, resp_body: ^bytes} = req.(relay, cert, :get, "/v2/files/" <> file, "", [])
+# A task list must catch an ordinary Agent entry projection fault at the route
+# boundary, leaving the writer and unrelated authenticated reads available.
+frame = %{
+  "v" => 1,
+  "type" => "forward",
+  "op_id" => ConversationFiles.new_upload_id(),
+  "session_handle" => ConversationFiles.new_upload_id(),
+  "message" => %{
+    "sender_id" => "app:task",
+    "message_id" => "fault",
+    "created_at" => 4,
+    "title" => "Fixture"
+  }
+}
+
+{:ok, reply} = Relay.request_line(relay, actor, JSON.encode!(frame) <> "\n")
+{:ok, %{"type" => "ok"}} = JSON.decode_line(reply)
+
+%{status: 200} =
+  req.(relay, peer, :post, "/v2/items/i4/replies", JSON.encode!(%{"text" => "Fixture"}), [
+    {"idempotency-key", ConversationFiles.new_upload_id()},
+    {"content-type", "application/json"}
+  ])
+
+Application.put_env(:attention_server, :client_api_projection_fault, fn
+  {:entry, _} -> raise "synthetic task-list projection fault"
+  _ -> :ok
+end)
+
+%{status: 500} = req.(relay, cert, :get, "/v2/agent/messages/i4/files", "", [])
+true = Process.alive?(relay)
+%{status: 200} = req.(relay, cert, :get, "/v2/me", "", [])
+Application.delete_env(:attention_server, :client_api_projection_fault)
+%{status: 200} = req.(relay, cert, :get, "/v2/agent/messages/i4/files", "", [])
 :ok = GenServer.stop(relay)
 {:ok, relay} = Relay.start_link(store_path: path)
 %{status: 200, resp_body: ^bytes} = req.(relay, cert, :get, "/v2/files/" <> file, "", [])
@@ -103,5 +143,5 @@ end
 File.rm_rf!(certs)
 
 IO.puts(
-  "task files: authorized thread list/save, no Chat, replay/conflict, scope, restart passed"
+  "task files: authorized thread list/save, no Chat, replay/conflict, scope, independent discovery/rendering off, projection isolation, restart passed"
 )

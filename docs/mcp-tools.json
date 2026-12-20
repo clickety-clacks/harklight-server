@@ -1854,7 +1854,7 @@
     },
     {
       "name": "task_files_list",
-      "description": "List readable files for the task containing this item, using GET /v2/agent/messages/{item_id}/files. Requires features.message_files. A thread ID alone grants no access.",
+      "description": "List readable files for the task containing this item, using GET /v2/agent/messages/{item_id}/files. Requires features.task_files. A thread ID alone grants no access.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1879,7 +1879,7 @@
     },
     {
       "name": "task_files_save",
-      "description": "Save uploaded file handles to an authorized task without sending Chat, using POST /v2/agent/messages/{item_id}/files. Requires features.message_files; replay identical op_id and arguments.",
+      "description": "Save uploaded file handles to an authorized task without sending Chat, using POST /v2/agent/messages/{item_id}/files. Requires features.task_files; replay identical op_id and arguments.",
       "inputSchema": {
         "type": "object",
         "properties": {

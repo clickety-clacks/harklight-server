@@ -2310,7 +2310,22 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
         me = Plug.Test.conn(:get, "/v2/me") |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
         assert %{status: 200, resp_body: body} = Router.call(me, web)
-        assert {:ok, %{"features" => %{"bulk_seen" => true}}} = JSON.decode_line(body <> "\n")
+        assert {:ok, %{"features" => %{"bulk_seen" => true, "task_files" => false}}} = JSON.decode_line(body <> "\n")
+        previous_task_files = Application.get_env(:attention_server, :task_files)
+        Application.put_env(:attention_server, :task_files, true)
+        try do
+          assert %{status: 200, resp_body: unsupported} = Router.call(me, web)
+          assert {:ok, %{"features" => %{"task_files" => false}}} = JSON.decode_line(unsupported <> "\n")
+          for method <- [:get, :post] do
+            request = Plug.Test.conn(method, "/v2/agent/messages/i2/files", "{}")
+              |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
+            assert %{status: 404} = Router.call(request, web)
+          end
+        after
+          if is_nil(previous_task_files),
+            do: Application.delete_env(:attention_server, :task_files),
+            else: Application.put_env(:attention_server, :task_files, previous_task_files)
+        end
       end)
     end
 

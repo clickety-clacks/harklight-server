@@ -628,20 +628,6 @@ and creates no message, digest or notification. Every tool accepts optional
 intent and do not support feedback; a feedback 404 means it is unsupported.
 
 
-When Server discovery reports `features.message_files: true`, a standalone
-Markdown image `![description](attachment:1)` or document link
-`[description](attachment:1)` between body paragraphs places the first file from
-that revision or Chat entry's ordered manifest. Indices start at one; keep files
-and references on the same entry. For recipient items, resolve against the
-revision-specific files from `GET /v2/items/{item_id}/revisions/{request_revision}`;
-the combined `Item.files` list can also include earlier UI/1 files and is only
-for forms and downloads. An out-of-range marker must not reach that inherited
-tail. Use the existing file upload and message/Chat
-commands. Missing or unsupported placements leave normal attachment access.
-HTML remains a download. When discovery is absent or false, use normal file
-attachments. This capability includes task-file APIs below. The global Server rollout also enables Hosted quota accounting.
-
-
 Server file storage target changes keep existing file IDs and download APIs.
 Old local files remain available; configured object-backed downloads use the
 same authorization. A storage-unavailable file response preserves metadata for
@@ -649,12 +635,13 @@ operator repair. It does not mean the message or file was deleted; avoid
 replacing the message or re-uploading solely to change the backend.
 
 
-When features.message_files is enabled, task_files_list lists readable files
+When features.task_files is enabled, task_files_list lists readable files
 from an authorized item and task_files_save saves upload handles independently
 of Chat. Both take item_id; save also takes file_ids and optional op_id. Reuse
 the exact request/key for retries, and download returned file IDs through the
 existing authenticated file API. Shared/group capability headers remain needed.
 A task thread never grants access to another Agent's messages.
+
 
 When an attachment request returns retryable 409 `storage_quota_exceeded`, keep
 its draft, staged handles and operation key. Retry that same prepared operation

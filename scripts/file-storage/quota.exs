@@ -1,6 +1,8 @@
 alias AttentionServer.{ConversationFiles, HostedHTTP, JSON, Relay}
 alias AttentionServer.ClientAPI.Router
 [root | args] = System.argv()
+Application.put_env(:attention_server, :message_files, false)
+Application.put_env(:attention_server, :task_files, false)
 
 if args != [] do
   [endpoint] = args
@@ -75,7 +77,7 @@ legacy_attrs = %{
     Base.encode16(:crypto.hash(:sha256, "ll"), case: :lower)
   )
 
-Application.put_env(:attention_server, :message_files, false)
+Application.put_env(:attention_server, :task_files, false)
 {:ok, hosted} = HostedHTTP.start_link(relay: relay, ip: {127, 0, 0, 1}, port: 0)
 port = HostedHTTP.port(hosted)
 :inets.start()
@@ -92,7 +94,9 @@ control = fn method, ref, body ->
 end
 
 {404, nil} = control.(:get, "team", nil)
-Application.put_env(:attention_server, :message_files, true)
+Application.put_env(:attention_server, :task_files, true)
+%{status: 200, resp_body: discovery} = req.(relay, cert_a, :get, "/v2/me", "", [])
+{:ok, %{"features" => %{"task_files" => true, "message_files" => false}}} = JSON.decode_line(discovery <> "\n")
 
 projection = %{
   "version" => 1,

@@ -291,6 +291,7 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
                  "choice_groups" => true,
                  "handoff_captions" => true,
                  "message_files" => false,
+      "task_files" => false,
       "server_matched_push_routing" => false,
                  "priority_level_editing" => false
                }

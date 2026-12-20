@@ -30,7 +30,7 @@ defmodule AttentionServer.StorageAccounts do
   CREATE TABLE IF NOT EXISTS storage_reservations (id TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL);
   """
 
-  def enabled?, do: Application.get_env(:attention_server, :message_files, false) == true
+  def enabled?, do: Application.get_env(:attention_server, :task_files, false) == true
 
   def handle_call({operation, ref, body}, _from, %{store: store} = state) do
     result =
