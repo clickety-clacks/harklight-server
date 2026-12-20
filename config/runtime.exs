@@ -284,6 +284,8 @@ if server_enabled? and backend == "sqlite" do
     native_passkeys: System.get_env("ATTENTION_SERVER_NATIVE_PASSKEYS") == "1",
     # Temporary flag (docs/feature-flags.md): Seen, unseen badge, Progress reminders.
     progress_seen: System.get_env("ATTENTION_SERVER_PROGRESS_SEEN", "1") == "1",
+    # Temporary flag (docs/feature-flags.md): people, invitations and administrators.
+    people: System.get_env("ATTENTION_SERVER_PEOPLE") == "1",
     hosted_sign_in_methods:
       (case System.get_env("ATTENTION_SERVER_HOSTED_SIGN_IN_METHODS") do
          nil -> nil

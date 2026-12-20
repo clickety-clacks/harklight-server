@@ -29,6 +29,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     DashboardView,
     DeviceProof,
     Diagnostics,
+    InvitationPage,
     JSON,
     LocalSignInPage,
     Message
@@ -198,6 +199,34 @@ defmodule AttentionServer.DashboardReadHTTP do
 
       conn.method == "POST" and conn.request_path == "/devices/passkey/finish" ->
         local_passkey_request(fetch_cookies(conn), opts, :registration_finish)
+
+      conn.method == "GET" and conn.request_path == "/invitation" ->
+        if people?(opts) do
+          conn
+          |> connections_sign_in_csp()
+          |> put_resp_content_type("text/html", "utf-8")
+          |> send_resp(200, InvitationPage.html())
+        else
+          send_resp(conn, 404, "")
+        end
+
+      conn.method == "GET" and conn.request_path == "/invitation.js" ->
+        if people?(opts) do
+          conn
+          |> put_resp_content_type("text/javascript", "utf-8")
+          |> send_resp(200, InvitationPage.script())
+        else
+          send_resp(conn, 404, "")
+        end
+
+      conn.method == "POST" and conn.request_path == "/invitation/open" ->
+        invitation_request(conn, opts, :open_invitation)
+
+      conn.method == "POST" and conn.request_path == "/invitation/passkey/options" ->
+        invitation_request(conn, opts, :join_options)
+
+      conn.method == "POST" and conn.request_path == "/invitation/passkey/finish" ->
+        invitation_request(conn, opts, :join_finish)
 
       conn.method == "POST" and conn.request_path == "/sign-in/code" ->
         redeem_local_code(conn, opts)
@@ -2326,6 +2355,50 @@ defmodule AttentionServer.DashboardReadHTTP do
       else
         _ ->
           record_passkey(conn, opts, operation, "request refused", %{})
+          send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+      end
+    else
+      send_resp(conn, 404, "")
+    end
+  end
+
+  defp people?(%{backend: {_module, %{people: true}}} = opts), do: local_code_available?(opts)
+  defp people?(_opts), do: false
+
+  # What an invited person's browser sends carries the token from their link.
+  defp invitation_request(conn, opts, operation) do
+    if people?(opts) do
+      case json_body(conn, opts, 16_384) do
+        {:ok, %{"token" => token} = request, conn} ->
+          payload =
+            if operation == :join_finish, do: {token, Map.delete(request, "token")}, else: token
+
+          case backend_call(opts.backend, operation, payload) do
+            {:ok, %{cookie: cookie, method: method}} ->
+              conn
+              |> BrowserAuth.put_cookie(cookie, true)
+              |> send_levels_json(%{"method" => method}, 200)
+
+            {:ok, %{name: name}} ->
+              send_levels_json(conn, %{"name" => name}, 200)
+
+            {:ok, options} ->
+              send_levels_json(conn, options, 200)
+
+            {:error, :not_found} ->
+              send_levels_json(conn, %{"error" => "invitation_gone"}, 410)
+
+            {:error, :invalid_passkey} ->
+              send_levels_json(conn, %{"error" => "unauthorized"}, 401)
+
+            _ ->
+              send_levels_json(conn, %{"error" => "storage_unavailable"}, 503)
+          end
+
+        {_, _, conn} ->
+          send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+
+        {:error, conn} ->
           send_levels_json(conn, %{"error" => "invalid_request"}, 400)
       end
     else

@@ -35,6 +35,8 @@ defmodule AttentionServer.Migration.SourceTables do
     "harklight_owner_codes" => ~w(code_hash),
     "harklight_passkey_challenges" => ~w(reference),
     "harklight_passkeys" => ~w(credential_id),
+    "harklight_people" => ~w(person_id),
+    "harklight_person_invitations" => ~w(id),
     "relay_audit" => ~w(id),
     "relay_data_migrations" => ~w(name),
     "relay_device_progress" => ~w(id),

@@ -127,33 +127,48 @@ defmodule AttentionServer.LocalPasskeys do
   end
 
   def register(db, browser_hash, principal, request, now, finish \\ nil) do
+    with {:ok, credential} <- verify_registration(db, browser_hash, request, now) do
+      RecordTable.transaction(db, fn ->
+        with :ok <- save_registration(db, credential, principal) do
+          if finish, do: finish.(), else: {:ok, %{"registered" => true}}
+        end
+      end)
+    end
+  end
+
+  # Checks a new passkey without storing anything.
+  def verify_registration(db, browser_hash, request, now) do
     with %{"reference" => reference, "attestation" => attestation, "client_data" => client} <-
            request,
          {:ok, attestation} <- decode(attestation),
          {:ok, client} <- decode(client),
          {:ok, challenge, nil} <- challenge(db, reference, "register", browser_hash, now),
          {:ok, {data, _result}} <- Wax.register(attestation, client, challenge) do
-      id = data.attested_credential_data.credential_id
-      cose = data.attested_credential_data.credential_public_key
-
-      consume_challenge(db, reference, fn ->
-        with :ok <-
-               RecordTable.run(
-                 db,
-                 "INSERT INTO harklight_passkeys VALUES (?, ?, ?, ?, ?)",
-                 [
-                   {:blob, id},
-                   principal.person,
-                   principal.key,
-                   principal.revision,
-                   {:blob, :erlang.term_to_binary(cose)}
-                 ]
-               ) do
-          if finish, do: finish.(), else: {:ok, %{"registered" => true}}
-        end
-      end)
+      {:ok,
+       %{
+         reference: reference,
+         id: data.attested_credential_data.credential_id,
+         key: data.attested_credential_data.credential_public_key
+       }}
     else
       _ -> {:error, :invalid_passkey}
+    end
+  end
+
+  # Uses up the challenge and stores the passkey, inside the caller's transaction.
+  def save_registration(db, credential, principal) do
+    with :ok <- spend_challenge(db, credential.reference) do
+      RecordTable.run(
+        db,
+        "INSERT INTO harklight_passkeys VALUES (?, ?, ?, ?, ?)",
+        [
+          {:blob, credential.id},
+          principal.person,
+          principal.key,
+          principal.revision,
+          {:blob, :erlang.term_to_binary(credential.key)}
+        ]
+      )
     end
   end
 
@@ -276,16 +291,20 @@ defmodule AttentionServer.LocalPasskeys do
 
   defp consume_challenge(db, reference, finish) do
     RecordTable.transaction(db, fn ->
-      with :ok <-
-             RecordTable.run(db, "DELETE FROM harklight_passkey_challenges WHERE reference = ?", [
-               reference
-             ]),
-           {:ok, 1} <- Sqlite3.changes(db) do
-        finish.()
-      else
-        _ -> {:error, :invalid_passkey}
-      end
+      with :ok <- spend_challenge(db, reference), do: finish.()
     end)
+  end
+
+  defp spend_challenge(db, reference) do
+    with :ok <-
+           RecordTable.run(db, "DELETE FROM harklight_passkey_challenges WHERE reference = ?", [
+             reference
+           ]),
+         {:ok, 1} <- Sqlite3.changes(db) do
+      :ok
+    else
+      _ -> {:error, :invalid_passkey}
+    end
   end
 
   defp encode(bytes), do: Base.url_encode64(bytes, padding: false)
