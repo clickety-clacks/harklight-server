@@ -165,6 +165,12 @@ defmodule AttentionServer.HostedPersonDeletionTest do
     assert {200, %{"status" => "deleted"}} = hosted(port, "DELETE", "/persons/#{person}")
     assert {200, %{"used_bytes" => 12, "reserved_bytes" => 0}} =
       hosted(port, "GET", "/storage-accounts/deletion-fixture")
+    projection = %{"version" => 1, "allowance_bytes" => nil,
+      "person_ids" => [person, peer], "billing_person_ids" => []}
+    assert {200, %{"version" => 1, "used_bytes" => 12}} =
+      hosted(port, "PUT", "/storage-accounts/deletion-fixture", projection)
+    assert {422, %{"error" => "unknown_person", "person_id" => ^person}} =
+      hosted(port, "PUT", "/storage-accounts/deletion-fixture", %{projection | "version" => 2})
     {conn, feed, closing} = until_closing(conn, feed)
     assert closing == %{event: "closing", data: %{"reason" => "revoked"}}
     assert {_conn, %{done: true}} = drain(conn, feed)

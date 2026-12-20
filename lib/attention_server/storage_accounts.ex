@@ -69,10 +69,10 @@ defmodule AttentionServer.StorageAccounts do
 
   def put(store, ref, body) do
     with {:ok, attrs} <- validate(ref, body),
-         :ok <- known_people(store.engine, attrs.people),
          :ok <- ensure(store.db) do
       RecordTable.transaction(store.db, fn ->
         with :ok <- version(store.db, ref, attrs),
+             :ok <- known_people(store.engine, attrs.people),
              :ok <- replace_people(store.db, ref, attrs),
              :ok <-
                run(
