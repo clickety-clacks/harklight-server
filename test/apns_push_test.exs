@@ -166,6 +166,70 @@ defmodule AttentionServer.APNSPushTest do
     end
   end
 
+  test "one APNs endpoint delivers for both accounts and removes only the signed-out binding", ctx do
+    store_path = Path.join(ctx.dir, "multi-account-push.sqlite3")
+    server = start_apns_server(ctx, store_path)
+    relay = Server.relay(server)
+    {sender_a, _device_a} = setup_test_devices(relay, ctx.certs)
+
+    assert :ok = Relay.setup_person(relay, "person-b")
+
+    assert {:ok, device_b} =
+             Relay.setup_device_certificate(
+               relay,
+               "person-b",
+               TLSFixtures.certificate_der!(ctx.certs, "b1")
+             )
+
+    assert :ok = Relay.setup_sender(relay, device_b, "app:test")
+
+    assert register_push(server, ctx.certs, "a1", @device_token, 1, op(1)).status == 200
+    assert register_push(server, ctx.certs, "a2", @device_token, 1, op(2)).status == 200
+    assert register_push(server, ctx.certs, "b1", @device_token, 1, op(4)).status == 200
+    assert %{"state" => "canceled", "revision" => 1} = push_settings(server, ctx.certs, "a1")
+
+    assert :ok = Supervisor.stop(server)
+    server = start_apns_server(ctx, store_path)
+    relay = Server.relay(server)
+
+    assert %{"state" => "ready", "binding_id" => binding_a} =
+             push_settings(server, ctx.certs, "a2")
+
+    assert %{"state" => "ready", "binding_id" => binding_b} =
+             push_settings(server, ctx.certs, "b1")
+
+    forward_test_message(relay, sender_a)
+    forward_test_message(relay, device_b)
+
+    notifications =
+      for _ <- 1..2, into: %{} do
+        assert_receive {:apns_request, "POST", path, headers, body}, 12_000
+        assert path == "/3/device/#{@device_token}"
+
+        assert {:ok, %{"attention" => %{"locator" => locator}}} =
+                 JSON.decode_line(body <> "\n")
+
+        {locator["person_id"], {locator["binding_id"], Map.new(headers)["apns-collapse-id"]}}
+      end
+
+    assert %{"person-a" => {^binding_a, collapse_a}, "person-b" => {^binding_b, collapse_b}} =
+             notifications
+
+    assert is_binary(collapse_a) and is_binary(collapse_b)
+    refute collapse_a == collapse_b
+
+    assert :ok = Supervisor.terminate_child(server, :push_dispatcher)
+
+    removed =
+      v2(server, ctx.certs, "a2", "DELETE", "/v2/devices/me/push", nil, [
+        {"idempotency-key", op(5)}
+      ])
+
+    assert removed.status == 200
+    assert %{"state" => "canceled", "revision" => 2} = json(removed)["settings"]["push"]
+    assert %{"revision" => 1, "binding_id" => ^binding_b} = push_settings(server, ctx.certs, "b1")
+  end
+
   defp assert_bounded_push_log(log) do
     assert log =~ ~r/event=harklight_apns_attempt duration_ms=\d+ outcome=timeout\b/
 
@@ -1909,6 +1973,35 @@ defmodule AttentionServer.APNSPushTest do
         assert aps["alert"] == %{"body" => "New message in Harklight"}
       end
     end
+  end
+
+  test "the push relay keeps each account's Apple collapse ID distinct", ctx do
+    hosted = start_push_relay_server(ctx, "account_collapse", :saas, relay_apns_options(ctx))
+
+    config =
+      PushRelayClient.prepare!(
+        "https://127.0.0.1:#{dashboard_port(hosted)}",
+        @test_server,
+        [ca_der(ctx.certs)]
+      )
+
+    assert {:ok, key} = PushRelayClient.register(config)
+
+    collapse_ids =
+      for person <- ["person-a", "person-b", "person-a"] do
+        claim = Map.put(dispatcher_claim(), :person, person)
+        assert {%{state: "provider_accepted"}, ^key} = PushRelayClient.send(config, claim, key)
+
+        assert_receive {:apns_request, "POST", path, headers, body}
+        assert path == "/3/device/#{@device_token}"
+        refute body =~ person
+        assert {"apns-collapse-id", collapse_id} = List.keyfind(headers, "apns-collapse-id", 0)
+        assert byte_size(collapse_id) <= 64
+        collapse_id
+      end
+
+    assert [first, second, first] = collapse_ids
+    refute first == second
   end
 
   test "a stale relay key is re-registered and a 410 preserves Apple's invalidation timestamp",
