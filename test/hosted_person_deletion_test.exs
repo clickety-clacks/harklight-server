@@ -35,11 +35,22 @@ defmodule AttentionServer.HostedPersonDeletionTest do
 
   test "Hosted deletes account authority and private history while another recipient keeps their copy",
        %{server: server, relay: relay, port: port, certs: certs, opts: opts} do
+    previous_task_files = Application.get_env(:attention_server, :task_files)
+    Application.put_env(:attention_server, :task_files, true)
+    on_exit(fn ->
+      if is_nil(previous_task_files), do: Application.delete_env(:attention_server, :task_files),
+        else: Application.put_env(:attention_server, :task_files, previous_task_files)
+    end)
+
     assert {200, %{"person_id" => person}} =
              hosted(port, "POST", "/accounts", %{"account_ref" => "trial"})
 
     assert {200, %{"person_id" => peer}} =
              hosted(port, "POST", "/accounts", %{"account_ref" => "paid"})
+
+    assert {200, %{"used_bytes" => 0, "reserved_bytes" => 0}} =
+      hosted(port, "PUT", "/storage-accounts/deletion-fixture", %{
+        "version" => 1, "allowance_bytes" => nil, "person_ids" => [person, peer], "billing_person_ids" => []})
 
     assert {204, _} =
              hosted(port, "PUT", "/organizations/team/members", %{"person_ids" => [person, peer]})
@@ -144,11 +155,22 @@ defmodule AttentionServer.HostedPersonDeletionTest do
     assert %{status: 200, body: "Shared bytes"} =
              client(server, certs, "a2", "GET", "/v2/files/#{file}", @features)
 
+    assert {200, %{"used_bytes" => 12, "reserved_bytes" => 16}} =
+      hosted(port, "GET", "/storage-accounts/deletion-fixture")
+
     {conn, feed} = open_feed(connect(Server.port(server), certs, "a1"))
     {conn, feed} = await_open(conn, feed)
     assert feed.status == 200
 
     assert {200, %{"status" => "deleted"}} = hosted(port, "DELETE", "/persons/#{person}")
+    assert {200, %{"used_bytes" => 12, "reserved_bytes" => 0}} =
+      hosted(port, "GET", "/storage-accounts/deletion-fixture")
+    projection = %{"version" => 1, "allowance_bytes" => nil,
+      "person_ids" => [person, peer], "billing_person_ids" => []}
+    assert {200, %{"version" => 1, "used_bytes" => 12}} =
+      hosted(port, "PUT", "/storage-accounts/deletion-fixture", projection)
+    assert {422, %{"error" => "unknown_person", "person_id" => ^person}} =
+      hosted(port, "PUT", "/storage-accounts/deletion-fixture", %{projection | "version" => 2})
     {conn, feed, closing} = until_closing(conn, feed)
     assert closing == %{event: "closing", data: %{"reason" => "revoked"}}
     assert {_conn, %{done: true}} = drain(conn, feed)

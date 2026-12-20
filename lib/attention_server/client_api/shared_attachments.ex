@@ -77,6 +77,12 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
   def not_committed(reply, [_ | _]), do: {:not_committed, self(), reply}
   def not_committed(reply, _), do: reply
 
+  # Quota refusal happens before COMMIT. Confirm against this exact writer
+  # before the connection removes any objects published by this attempt.
+  def commit_refusal({:error, {:storage_quota_exceeded, _}, _} = error, staged, render),
+    do: not_committed(render.(error), staged)
+  def commit_refusal(error, _staged, render), do: render.(error)
+
   def commit(store, transition, audit, []), do: Store.commit(store, transition, audit)
 
   def commit(store, transition, audit, staged) do
@@ -215,7 +221,9 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
            %{} = record <- engine.shared_messages[message_id],
            true <- SharedCapability.visible?(record, capability) || {:error, :not_found},
            {:ok, high, cutoff} <- allowed_history(engine, principal, record),
-           true <- visible_upload?(engine, record, upload, high, cutoff) || {:error, :not_found},
+           true <- (visible_upload?(engine, record, upload, high, cutoff) or
+             (principal.person == record.sender_person and principal.key == record.sender_key and
+              Enum.any?(Map.get(record, :task_files, []), &(&1["upload_id"] == upload.id)))) || {:error, :not_found},
            {:ok, path} <- Store.get_upload(state.store, upload_id) do
         {:ok, %{path: path, size: upload.size, sha256: upload.sha256,
                 name: upload.name, content_type: upload.content_type}}
@@ -276,6 +284,6 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
     current = Map.get(record, :files, [])
     historical = for {_, version} <- Map.get(record, :history, %{}), file <- Map.get(version, :files, []), do: file
 
-    MapSet.new(current ++ historical, & &1["upload_id"])
+    MapSet.new(current ++ historical ++ Map.get(record, :task_files, []), & &1["upload_id"])
   end
 end

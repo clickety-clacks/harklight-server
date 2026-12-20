@@ -1360,7 +1360,7 @@ that same artifact for clean-install evidence and publication.
 Optionally set `ATTENTION_SERVER_FEATURE_FLAGS_PATH` to a small nonsecret JSON
 object file containing names and boolean values. `GET /v2/me` reports the
 client features the Server still controls (`server_matched_push_routing`,
-`priority_level_editing` and `message_files`) in `features`, each `true` only when the file sets
+`priority_level_editing`, `message_files` and `task_files`) in `features`, each `true` only when the file sets
 it to `true`, alongside the Server's persisted identity in `server.id`. The
 Server reads the file on each `GET /v2/me`, so file changes reach the next
 read without restarting. Other names and nonboolean entries are ignored. An
@@ -1378,8 +1378,9 @@ an earlier release is ignored.
 
 ### Retained file storage (unfinished, default off)
 
-Local disk remains the default. `ATTENTION_SERVER_MESSAGE_FILES=1` enables the
-retained-upload storage slice and inline discovery. Set
+Local disk remains the default. `ATTENTION_SERVER_TASK_FILES=1` enables the
+retained-upload storage slice and task routes. Keep `ATTENTION_SERVER_MESSAGE_FILES`
+unset or `0`; inline rendering is paused and is not needed for task storage. Set
 `ATTENTION_SERVER_FILE_STORAGE_CONFIG` to an absolute path to an operator-owned
 Elixir Config file to configure named S3-compatible backends and the selected
 write backend. For example:
@@ -1404,7 +1405,13 @@ endpoint/bucket mapping so old object-backed files remain readable. Changing the
 write selection does not migrate files or change download IDs. Turning the
 rollout off returns new uploads to local disk while old remote reads
 remain available. Shared send, revision and Chat attachments use the same selected backend.
-Task-file and Hosted quota routes are not implemented by this slice.
+Task list/save uses `/v2/agent/messages/{item_id}/files`; discovery is
+`features.task_files`, true only on supported enabled SQLite task routes.
+PostgreSQL advertises false. JSON `task_files: true` can enable local task routes
+without inline placement or external backend selection.
+The same global task-storage rollout enables Hosted loopback storage-account
+projections and SQLite admission; see [the contract and activation limits](docs/file-storage.md#hosted-storage-accounts-unfinished-default-off).
+Existing per-file caps and the uncapped local default are unchanged.
 
 Files are staged locally while uploading. Object bytes publish before their
 metadata commits; downloads materialize temporarily outside the Relay and check

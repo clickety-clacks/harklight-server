@@ -39,6 +39,7 @@ defmodule AttentionServer.ClientAPI.Errors do
     "not_answered" => {409, false},
     "idempotency_conflict" => {409, false},
     "conflict" => {409, false},
+    "storage_quota_exceeded" => {409, true},
     "organization_required" => {409, false},
     "group_name_conflict" => {409, false},
     "already_member" => {409, false},
@@ -131,7 +132,7 @@ defmodule AttentionServer.ClientAPI.Errors do
       |> Map.merge(
         Map.take(
           Keyword.get(opts, :details, %{}),
-          ~w(organization_ids recipients terminal reason message sender_id granted_senders min_ios_app_build)
+          ~w(organization_ids recipients terminal reason message sender_id granted_senders min_ios_app_build allowance_bytes used_bytes reserved_bytes billing_url)
         )
       )
       |> with_account_paused_message(token)

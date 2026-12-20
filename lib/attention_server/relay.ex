@@ -3371,7 +3371,7 @@ defmodule AttentionServer.Relay do
       case previous do
         {_id, upload} ->
           if Map.drop(upload, [:id, :last_activity_ms, :uploader_kind, :staged_file_id, :storage]) ==
-               Map.drop(base, [:last_activity_ms, :uploader_kind, :storage]) do
+               Map.drop(base, [:last_activity_ms, :uploader_kind, :staged_file_id, :storage]) do
             {:reply, {:ok, :duplicate, upload_reply(upload, true)}, state}
           else
             {:reply, {:error, :upload_conflict}, state}
@@ -3401,6 +3401,10 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  defp put_client_content_type(base, %{client_api_v2_content_type: type, client_api_v2_staged_file_id: id})
+       when is_binary(type) and is_binary(id),
+    do: base |> Map.put(:content_type, type) |> Map.put(:staged_file_id, id)
+
   defp put_client_content_type(base, %{client_api_v2_content_type: type}) when is_binary(type),
     do: Map.put(base, :content_type, type)
 
@@ -3429,7 +3433,7 @@ defmodule AttentionServer.Relay do
         case previous do
           {_id, stored} ->
             if Map.drop(stored, [:id, :last_activity_ms, :uploader_kind, :staged_file_id, :storage]) ==
-                 Map.drop(upload, [:id, :last_activity_ms, :uploader_kind, :storage]) do
+                 Map.drop(upload, [:id, :last_activity_ms, :uploader_kind, :staged_file_id, :storage]) do
               {:reply, {:ok, upload_reply(stored, true)}, state}
             else
               {:reply, {:error, :upload_conflict}, state}
@@ -4244,6 +4248,9 @@ defmodule AttentionServer.Relay do
 
           {reply, refresh_new_agent_session(state, next_state, key, original)}
 
+        {:error, {:storage_quota_exceeded, details}, _} ->
+          {quota_failure(original, details), state}
+
         {:error, _, _} ->
           {storage_failure(original), state}
       end
@@ -4254,6 +4261,16 @@ defmodule AttentionServer.Relay do
     defp storage_failure(raw) when is_binary(raw),
       do: {:ok, error_line(raw, "storage_unavailable")}
   end
+
+  if Mix.env() == :test do
+    defp quota_failure(raw, details) when is_binary(raw) do
+      {:ok, request} = JSON.decode_line(raw)
+      body = Map.merge(details, %{"v" => 1, "type" => "error", "error" => "storage_quota_exceeded",
+        "retryable" => true, "op_id" => request["op_id"]})
+      {:ok, JSON.encode!(body) <> "\n"}
+    end
+  end
+  defp quota_failure(_command, details), do: {:error, {:storage_quota_exceeded, details}, nil, nil}
 
   defp storage_failure(_command), do: {:error, "storage_unavailable", nil, nil}
 
@@ -7093,6 +7110,11 @@ defmodule AttentionServer.Relay do
 
         add_upload_references(index, person, ids)
       end)
+
+    references = Enum.reduce(engine.messages, references, fn {{person, _, _}, record}, index ->
+      ids = MapSet.new(Map.get(record, :task_files, []), & &1["upload_id"])
+      add_upload_references(index, person, ids)
+    end)
 
     references =
       Enum.reduce(engine.shared_messages, references, fn {_id, record}, index ->

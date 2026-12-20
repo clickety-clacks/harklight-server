@@ -191,7 +191,7 @@ defmodule AttentionServer.ClientAPI.SharedChat do
       {:reply, {:ok, 200, response, false}, next}
     else
       {:answer_conflict, _} = conflict -> {:reply, conflict, state}
-      error -> {:reply, reply_error(error), state}
+      error -> {:reply, SharedAttachments.commit_refusal(error, staged, &reply_error/1), state}
     end
   end
 
@@ -388,6 +388,9 @@ defmodule AttentionServer.ClientAPI.SharedChat do
       {:ok, Map.merge(body, Map.get(chat, :outcome, %{}))}
     end
   end
+
+  defp reply_error({:error, {:storage_quota_exceeded, details}, _store}),
+    do: {:error, {"storage_quota_exceeded", details}, nil, false}
 
   defp reply_error({:error, token, field}), do: {:error, to_string(token), field, false}
   defp reply_error({:error, token}) when is_atom(token), do: {:error, to_string(token), nil, false}

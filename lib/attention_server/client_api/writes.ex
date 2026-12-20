@@ -847,6 +847,9 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp result({:ok, status, body}, replayed?), do: {:ok, status, body, replayed?}
   defp result({:retained_replay, status, body}, _replayed?), do: {:ok, status, body, true}
   defp result({:error, %Projection{} = fault}, _replayed?), do: {:error, fault}
+  defp result({:error, {:storage_quota_exceeded, details}}, replayed?),
+    do: {:error, {"storage_quota_exceeded", details}, nil, replayed?}
+
   defp result({:error, token}, replayed?), do: {:error, to_string(token), nil, replayed?}
 
   defp result({:error, token, field}, replayed?),
@@ -865,6 +868,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   defp apply_reply({:ok, fields}), do: {:ok, fields}
+  defp apply_reply({:error, {:storage_quota_exceeded, _} = reason, _, _}), do: {:error, reason}
   defp apply_reply({:error, {:typed_message, _code, reason}, field, _terminal}),
     do: refusal(reason, %{"field" => field})
 
@@ -923,7 +927,8 @@ defmodule AttentionServer.ClientAPI.Writes do
         "message_id" => frame["message_id"],
         "revision" => frame["request_revision"],
         "name" => file.name,
-        client_api_v2_content_type: file.content_type
+        client_api_v2_content_type: file.content_type,
+        client_api_v2_staged_file_id: file.file_id
       }
 
       case upload(relay, engine_key, attrs, file) do
@@ -954,6 +959,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       {:error, :upload_cap_exceeded} -> {:error, "payload_too_large"}
       {:error, :upload_conflict} -> {:error, "invalid_field", "file_ids"}
       {:error, :forbidden} -> {:error, "forbidden"}
+      {:error, {:storage_quota_exceeded, _}} = error -> error
       {:error, :storage_unavailable} -> {:error, "storage_unavailable"}
       _ -> {:error, "retry_later"}
     end
@@ -1578,6 +1584,8 @@ defmodule AttentionServer.ClientAPI.Writes do
 
       {:error, :disabled} ->
         {:error, :not_found}
+
+      {:error, {:storage_quota_exceeded, _}} = error -> error
 
       _ ->
         {:error, :storage_unavailable}

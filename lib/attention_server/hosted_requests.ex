@@ -35,6 +35,12 @@ defmodule AttentionServer.HostedRequests do
     conn = put_resp_header(conn, "cache-control", "no-store")
 
     case {conn.method, conn.request_path, conn.path_info} do
+      {"PUT", _, ["storage-accounts", ref]} ->
+        storage_request(conn, opts.relay, ref)
+
+      {"GET", _, ["storage-accounts", ref]} ->
+        storage_response(conn, storage_call(opts.relay, :get, ref, nil))
+
       {"PUT", _, ["organizations", ref, "members"]} ->
         with_request(conn, &replace_organization(&1, &2, opts, ref))
 
@@ -114,6 +120,47 @@ defmodule AttentionServer.HostedRequests do
       Diagnostics.failure(:hosted_http, :request_dispatch, error, :outcome_unknown)
       reraise error, __STACKTRACE__
   end
+
+  # A pooled account's roster is not subject to the small control-body limit.
+  defp storage_request(conn, relay, ref, chunks \\ []) do
+    if AttentionServer.StorageAccounts.enabled?() do
+      case read_body(conn) do
+        {:more, chunk, conn} -> storage_request(conn, relay, ref, [chunk | chunks])
+        {:ok, chunk, conn} ->
+          bytes = IO.iodata_to_binary(Enum.reverse([chunk | chunks]))
+          case JSON.decode_line(bytes <> "\n", byte_size(bytes) + 1) do
+            {:ok, body} when is_map(body) -> storage_response(conn, storage_call(relay, :put, ref, body))
+            _ -> json(conn, 400, %{"error" => "invalid_request"})
+          end
+        {:error, _} -> send_resp(conn, 400, "")
+      end
+    else
+      send_resp(conn, 404, "")
+    end
+  end
+
+  defp storage_call(:postgres, _, _, _), do: {:error, :storage_unavailable}
+  defp storage_call(relay, operation, ref, body) do
+    if AttentionServer.StorageAccounts.enabled?() do
+      GenServer.call(relay, {:client_api, AttentionServer.StorageAccounts, {operation, ref, body}}, :infinity)
+    else
+      {:error, :disabled}
+    end
+  catch
+    :exit, _ -> {:error, :storage_unavailable}
+  end
+
+  defp storage_response(conn, {:ok, value}), do: json(conn, 200, value)
+  defp storage_response(conn, {:error, :disabled}), do: send_resp(conn, 404, "")
+  defp storage_response(conn, {:error, {:unknown_person, person}}),
+    do: json(conn, 422, %{"error" => "unknown_person", "person_id" => person})
+  defp storage_response(conn, {:error, reason}) when reason in [:stale_version, :version_conflict],
+    do: json(conn, 409, %{"error" => Atom.to_string(reason)})
+  defp storage_response(conn, {:error, :unknown_storage_account}),
+    do: json(conn, 404, %{"error" => "unknown_storage_account"})
+  defp storage_response(conn, {:error, :invalid_request}),
+    do: json(conn, 400, %{"error" => "invalid_request"})
+  defp storage_response(conn, _), do: json(conn, 503, %{"error" => "storage_unavailable"})
 
   # This read accepts the supplied roster without the small write-body limit.
   defp first_messages_request(conn, relay, chunks \\ []) do
