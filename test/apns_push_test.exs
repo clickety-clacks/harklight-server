@@ -192,10 +192,28 @@ defmodule AttentionServer.APNSPushTest do
     server = start_apns_server(ctx, store_path)
     relay = Server.relay(server)
 
-    assert %{"state" => "ready", "binding_id" => binding_a} =
-             push_settings(server, ctx.certs, "a2")
+    # The canceled row persists across restart, like a binding canceled by
+    # the former cross-account rule. An authenticated fresh PUT recovers it.
+    assert %{"state" => "canceled", "revision" => 1} = push_settings(server, ctx.certs, "a1")
 
     assert %{"state" => "ready", "binding_id" => binding_b} =
+             push_settings(server, ctx.certs, "b1")
+
+    assert register_push(server, ctx.certs, "a1", @device_token, 1, op(6)).status == 412
+    restored = register_push(server, ctx.certs, "a1", @device_token, 2, op(7))
+    assert restored.status == 200
+
+    assert %{"revision" => 2, "binding_id" => binding_a} =
+             json(restored)["settings"]["push"]
+
+    assert :ok = Supervisor.stop(server)
+    server = start_apns_server(ctx, store_path)
+    relay = Server.relay(server)
+
+    assert %{"state" => "ready", "binding_id" => ^binding_a} =
+             push_settings(server, ctx.certs, "a1")
+
+    assert %{"state" => "ready", "binding_id" => ^binding_b} =
              push_settings(server, ctx.certs, "b1")
 
     forward_test_message(relay, sender_a)
@@ -221,12 +239,12 @@ defmodule AttentionServer.APNSPushTest do
     assert :ok = Supervisor.terminate_child(server, :push_dispatcher)
 
     removed =
-      v2(server, ctx.certs, "a2", "DELETE", "/v2/devices/me/push", nil, [
+      v2(server, ctx.certs, "a1", "DELETE", "/v2/devices/me/push", nil, [
         {"idempotency-key", op(5)}
       ])
 
     assert removed.status == 200
-    assert %{"state" => "canceled", "revision" => 2} = json(removed)["settings"]["push"]
+    assert %{"state" => "canceled", "revision" => 3} = json(removed)["settings"]["push"]
     assert %{"revision" => 1, "binding_id" => ^binding_b} = push_settings(server, ctx.certs, "b1")
   end
 
