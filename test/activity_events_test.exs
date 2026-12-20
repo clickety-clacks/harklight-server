@@ -60,7 +60,14 @@ defmodule AttentionServer.ActivityEventsTest do
 
     router = Router.init(relay: relay, auth: {:browser, backend, @origin})
 
-    %{path: path, relay: relay, certs: certs, dashboard: dashboard, router: router}
+    %{
+      path: path,
+      relay: relay,
+      certs: certs,
+      backend: backend,
+      dashboard: dashboard,
+      router: router
+    }
   end
 
   test "each sign-in and each refused sign-in is one line", ctx do
@@ -242,6 +249,65 @@ defmodule AttentionServer.ActivityEventsTest do
            ]
 
     assert addresses(path) == ["10.0.0.5", "127.0.0.1"]
+  end
+
+  test "an administrator reads the record page by page and saves all of it", ctx do
+    assert %{status: 401} = post(ctx, "/sign-in/code", %{"code" => "WRONGWRONG"})
+    cookie = sign_in(ctx)
+
+    page = get(ctx, "/admin/activity", cookie)
+    assert page.status == 200
+    assert page.resp_body =~ "<td>Not known</td><td>Sign-in failed: wrong one-time code</td>"
+    assert page.resp_body =~ "<td>No name yet 00000000</td><td>Signed in with a one-time code</td>"
+    assert page.resp_body =~ ~s(<td class="from">127.0.0.1</td>)
+    assert page.resp_body =~ "Showing the newest 2 of 2"
+    refute page.resp_body =~ ">Older</a>"
+
+    for _ <- 1..1_100 do
+      assert :ok = Relay.record_activity(ctx.relay, %{kind: "sign_in_failed", method: "passkey"})
+    end
+
+    newest = get(ctx, "/admin/activity", cookie)
+    assert newest.resp_body =~ "Showing the newest 50 of 1102"
+    assert [_, before] = Regex.run(~r|href="/admin/activity\?before=(\d+)">Older</a>|, newest.resp_body)
+
+    older = get(ctx, "/admin/activity?before=" <> before, cookie)
+    assert older.resp_body =~ "Showing 51 to 100 of 1102"
+
+    older = get(ctx, "/admin/activity?before=3", cookie)
+    assert older.resp_body =~ "Showing 1101 to 1102 of 1102"
+    assert older.resp_body =~ "Sign-in failed: wrong one-time code"
+    refute older.resp_body =~ ">Older</a>"
+
+    saved = get(ctx, "/admin/activity.csv", cookie)
+    assert saved.status == 200
+    assert [disposition] = Plug.Conn.get_resp_header(saved, "content-disposition")
+    assert disposition =~ "harklight-activity.csv"
+    assert [header | lines] = String.split(saved.resp_body, "\r\n", trim: true)
+    assert header =~ ~s("when_utc","who","what_happened","where_from")
+    assert length(lines) == 1102
+    assert List.last(lines) =~ ~s("Not known","Sign-in failed: wrong one-time code","127.0.0.1")
+    assert Enum.at(lines, -2) =~ ~s("No name yet 00000000","Signed in with a one-time code")
+    assert Enum.at(lines, -2) =~ ~s("#{@person}")
+
+    # Signed in, but not an administrator.
+    {DashboardBackend, backend} = ctx.backend
+
+    other =
+      DashboardReadHTTP.init(
+        backend: {DashboardBackend, %{backend | configured_owner_person: "someone-else"}},
+        skill_path: __ENV__.file,
+        expected_origin: @origin
+      )
+
+    for path <- ["/admin/activity", "/admin/activity.csv"] do
+      refused = get(%{ctx | dashboard: other}, path, cookie)
+      assert refused.status == 403
+      refute refused.resp_body =~ "one-time"
+
+      # Not signed in.
+      assert get(ctx, path, nil).status in [303, 401]
+    end
   end
 
   defp bytes(value), do: %CBOR.Tag{tag: :bytes, value: value}

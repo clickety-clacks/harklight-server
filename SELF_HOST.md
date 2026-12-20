@@ -485,6 +485,35 @@ is no rotation or retention job. It records existing applied scores only and
 never triggers scoring. Reused scores with unchanged values and model are not
 appended again while they remain in the applied set during the same server run.
 
+### Activity: who signed in and what was changed
+
+The self-hosted dashboard has an **Activity** page, `/admin/activity`, for
+administrators. Until the Server can have more than one administrator, that is
+the person in `ATTENTION_SERVER_DASHBOARD_OWNER_PERSON`. It needs no setting of
+its own, and security teams call what it shows an audit log.
+
+Each line says when, who, what happened and the network address the request came
+from, newest first. **Older** pages back. **Save a copy** downloads the whole
+record as one CSV file, `harklight-activity.csv`. Times are UTC.
+
+The record holds:
+
+- every successful and every failed sign-in, by browser passkey, first passkey
+  set-up, one-time code, one-use link and the app. **Not known** means the Server
+  could not tell who was trying. A device presenting its certificate on each
+  request is not a sign-in.
+- devices approved, declined, renamed and removed, from the dashboard, the owner
+  command line or the device itself.
+- changes to Prioritization and to priority levels.
+
+It never holds what a message says, its title, or who sent what to whom. The
+address is the one the connection came from: behind a proxy it is the proxy's.
+
+Nothing is removed from the record automatically, no page can edit it, and
+removing a person keeps the lines about them. It starts when you run a release
+that keeps it; earlier activity is not filled in. It is stored in the
+`harklight_activity` table of the Server's database, so it is backed up with it.
+
 ## Connect Claude Code or Codex
 
 Set `ATTENTION_SERVER_JOIN_NAME` to the Server DNS name clients validate. Use
