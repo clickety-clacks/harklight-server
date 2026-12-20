@@ -49,13 +49,23 @@ defmodule AttentionServer.PushRelay do
       {:ok, server} ->
         with_request(conn, fn conn, request ->
           case claim(request, server) do
-            {:ok, claim} -> deliver(conn, claim, apns, state.dispatcher)
+            {:ok, claim} ->
+              claim = Map.put(claim, :account_collapse_scope, account_collapse_scope(conn))
+              deliver(conn, claim, apns, state.dispatcher)
+
             {:error, reason} -> error(conn, 400, reason)
           end
         end)
 
       :error ->
         error(conn, 401, "unknown_key")
+    end
+  end
+
+  defp account_collapse_scope(conn) do
+    case get_req_header(conn, "harklight-push-collapse-scope") do
+      [scope] -> if Regex.match?(@server_id, scope), do: scope
+      _ -> nil
     end
   end
 
