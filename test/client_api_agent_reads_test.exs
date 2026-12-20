@@ -1443,13 +1443,16 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert response.status == 200, response.body
       bare = send.(7, %{}, %{})
 
+      progress = send.(10, %{"thread" => "idea", "message_type" => "progress", "progress" => %{"percent" => 10},
+        "answer_ui" => AttentionServer.Message.seen_descriptor()}, %{})
+
       response = request(ctx, "a2", "POST", "/v2/items/#{heir}/answer",
         %{"request_revision" => 1, "comment" => "Yes"}, 8)
       assert response.status == 200, response.body
       assert %{"item" => %{"thread" => "idea", "terminal" => %{"state" => "answered"}}} = decode_response(response)
       assert request(ctx, "a1", "POST", "#{path}/#{retracted}/retract", %{}, 9).status == 200
 
-      threads = %{first => "idea", heir => "idea", retracted => "idea", moved => "other", bare => nil}
+      threads = %{first => "idea", heir => "idea", retracted => "idea", moved => "other", bare => nil, progress => "idea"}
       seen = fn items -> Map.new(items, &{&1["item_id"], &1["thread"]}) end
       kind = fn changes, kind -> for %{"kind" => ^kind, "data" => data} <- changes, do: data end
       json = [{"accept", "application/json"}]
