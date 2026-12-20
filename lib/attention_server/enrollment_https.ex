@@ -541,6 +541,7 @@ defmodule AttentionServer.EnrollmentHTTPS do
     with {:ok, cert} <- :ssl.peercert(socket),
          {:ok, key} <- DeviceIdentity.from_certificate(cert),
          true <- key == expected,
+         _ = put_peer_address(socket),
          {:ok, status} <-
            Diagnostics.result(
              :enrollment_https,
@@ -556,6 +557,11 @@ defmodule AttentionServer.EnrollmentHTTPS do
   end
 
   defp remove_device(_relay, _socket, _request), do: {400, %{"error" => "invalid_request"}}
+
+  defp put_peer_address(socket) do
+    with {:ok, {address, _port}} <- :ssl.peername(socket),
+         do: AttentionServer.ActivityLog.put_address(address)
+  end
 
   defp enrollment_kind(request) do
     case Map.fetch(request, "enrollment_kind") do

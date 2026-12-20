@@ -43,6 +43,8 @@ defmodule AttentionServer.ClientAPI.Devices do
   def sign_out(conn, ctx), do: removal(conn, ctx, :sign_out)
 
   defp removal(conn, ctx, operation) do
+    AttentionServer.ActivityLog.put_address(conn.remote_ip)
+
     case request(ctx, operation) do
       :ok -> send_resp(conn, 204, "")
       error -> failure(conn, error)
@@ -50,7 +52,7 @@ defmodule AttentionServer.ClientAPI.Devices do
   end
 
   defp request(ctx, operation),
-    do: GenServer.call(ctx.relay, {:client_devices, ctx.principal, operation}, :infinity)
+    do: AttentionServer.ActivityLog.call(ctx.relay, {:client_devices, ctx.principal, operation})
 
   defp failure(conn, {:error, :disabled}), do: Errors.send_error(conn, "not_found")
   defp failure(conn, {:error, :not_found}), do: Errors.send_error(conn, "not_found")

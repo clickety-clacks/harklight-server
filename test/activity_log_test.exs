@@ -30,7 +30,7 @@ defmodule AttentionServer.ActivityLogTest do
 
     assert rows(path) == [
              ["sign_in_failed", nil, nil, "passkey", "203.0.113.9", "refused"],
-             ["sign_in", "person-a", "Harklight person", "one-time code", "::1", nil]
+             ["sign_in", "person-a", nil, "one-time code", "::1", nil]
            ]
   end
 
@@ -68,7 +68,7 @@ defmodule AttentionServer.ActivityLogTest do
     assert {:ok, store} = Store.commit(store, store.engine, deletion)
     Store.close(store)
 
-    assert rows(path) == [["person_removed", "admin", "Harklight person", nil, nil, nil]]
+    assert rows(path) == [["person_removed", "admin", nil, nil, nil, nil]]
   end
 
   test "the PostgreSQL migration carries the record" do

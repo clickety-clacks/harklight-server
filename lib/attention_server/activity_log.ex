@@ -20,10 +20,17 @@ defmodule AttentionServer.ActivityLog do
   set one yourself, such as for a person the same change removes. A device is
   named with `:device_id` (looked up) or `:target_device_name`. `:address` is
   `conn.remote_ip` or nil. `:method` is free text.
+
+  A keyed commit that names no changed record writes nothing, its line
+  included. Code already inside the Relay must not call `record_activity/2`,
+  which would call itself and drop the line.
+
+  Device and settings changes are recorded by the Relay. An HTTP handler that
+  can cause one calls `put_address/1`, and the Relay function it calls sends the
+  address along with `call/2`.
   """
 
   alias AttentionServer.Store.RecordTable
-  alias AttentionServer.ClientAPI.PeopleProfiles
   alias Exqlite.Sqlite3
 
   @columns ~w(at_ms kind actor_person_id actor_name target_person_id target_name
@@ -45,12 +52,25 @@ defmodule AttentionServer.ActivityLog do
   )
   """
 
+  @address_key :harklight_remote_address
+
+  @doc "An HTTP handler names the address of the request it is serving."
+  def put_address(address), do: Process.put(@address_key, address)
+
+  @doc "A Relay call that carries the current request's address, when there is one."
+  def call(server, message) do
+    case Process.get(@address_key) do
+      nil -> GenServer.call(server, message, :infinity)
+      address -> GenServer.call(server, {:from_address, address, message}, :infinity)
+    end
+  end
+
   @doc "The one place that says which deployments keep the record."
   def enabled?(deployment_mode), do: deployment_mode == :self_hosted
 
   @doc "Turns an event into a complete row, naming people and devices as they are now."
   def resolve(engine, %{kind: kind} = event, now_ms) when is_binary(kind) do
-    device = engine.devices[event[:device_id]]
+    device = event[:device_id] && engine.devices[event[:device_id]]
     target = event[:target_person_id] || (device && device.person)
 
     event
@@ -63,8 +83,9 @@ defmodule AttentionServer.ActivityLog do
     |> then(fn row -> Map.new(@columns, &{&1, row[&1]}) end)
   end
 
+  # Only a name the person has; never the placeholder shown for those without one.
   defp name(_engine, nil), do: nil
-  defp name(engine, person), do: PeopleProfiles.for_person(engine, person)["display_name"]
+  defp name(engine, person), do: get_in(engine.people_profiles, [person, "display_name"])
 
   defp address(nil), do: nil
   defp address(ip) when is_tuple(ip), do: ip |> :inet.ntoa() |> to_string()
@@ -75,6 +96,8 @@ defmodule AttentionServer.ActivityLog do
   def write_audit(_db, _audit), do: :ok
 
   @doc "Adds one resolved row."
+  def insert(_db, nil), do: :ok
+
   def insert(db, row) do
     with :ok <- ensure_table(db) do
       RecordTable.run(
