@@ -297,7 +297,7 @@ File.cp!(legacy_path, Path.join(root, "backup-copy"))
 # Moving B's future bytes to a new payer preserves the original payer of old bytes.
 {200, _} =
   control.(:put, "personal-b", %{
-    "version" => 1,
+    "version" => 6,
     "person_ids" => ["B"],
     "billing_person_ids" => [],
     "allowance_bytes" => nil
@@ -342,7 +342,7 @@ Application.put_env(:attention_server, :file_storage_backends, %{})
 {:ok, manifest, _} = AttentionServer.Migration.Bundle.verify(bundle)
 
 for table <-
-      ~w(storage_accounts storage_account_people storage_objects storage_object_refs storage_reservations storage_upload_objects) do
+      ~w(storage_accounts storage_account_people storage_objects storage_object_refs storage_reservations storage_upload_objects storage_person_claims) do
   true = Map.has_key?(manifest.data.tables, table)
 end
 

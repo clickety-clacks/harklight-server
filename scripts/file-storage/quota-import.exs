@@ -27,7 +27,7 @@ identity = %{
 :ok = ImportTables.run(db, identity, bundle)
 
 for table <-
-      ~w(storage_accounts storage_account_people storage_objects storage_object_refs storage_reservations storage_upload_objects) do
+      ~w(storage_accounts storage_account_people storage_objects storage_object_refs storage_reservations storage_upload_objects storage_person_claims) do
   source = Map.fetch!(manifest.data.tables, table)
 
   {:ok, _} =

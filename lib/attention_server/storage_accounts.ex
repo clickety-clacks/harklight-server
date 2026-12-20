@@ -29,6 +29,10 @@ defmodule AttentionServer.StorageAccounts do
   CREATE INDEX IF NOT EXISTS storage_object_refs_id ON storage_object_refs(id);
   CREATE TABLE IF NOT EXISTS storage_reservations (id TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS storage_upload_objects (upload_id TEXT PRIMARY KEY, object_id TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS storage_person_claims (person_id TEXT PRIMARY KEY, version INTEGER NOT NULL);
+  INSERT OR IGNORE INTO storage_person_claims(person_id,version)
+    SELECT p.person_id,a.version FROM storage_account_people p
+      JOIN storage_accounts a ON a.account_ref=p.account_ref;
   """
 
   def enabled?, do: Application.get_env(:attention_server, :task_files, false) == true
@@ -199,13 +203,43 @@ defmodule AttentionServer.StorageAccounts do
   end
 
   defp replace_people(db, ref, attrs) do
-    with :ok <- run(db, "DELETE FROM storage_account_people WHERE account_ref=?", [ref]) do
+    people = MapSet.new(attrs.people)
+
+    with {:ok, current} <-
+           select(db, "SELECT person_id FROM storage_account_people WHERE account_ref=?", [ref]),
+         :ok <-
+           each(current, fn [person] ->
+             if MapSet.member?(people, person),
+               do: :ok,
+               else:
+                 run(
+                   db,
+                   "DELETE FROM storage_account_people WHERE person_id=? AND account_ref=?",
+                   [person, ref]
+                 )
+           end) do
       each(attrs.people, fn person ->
-        run(
-          db,
-          "INSERT INTO storage_account_people VALUES (?, ?, ?) ON CONFLICT(person_id) DO UPDATE SET account_ref=excluded.account_ref, billing=excluded.billing",
-          [person, ref, if(person in attrs.billing, do: 1, else: 0)]
-        )
+        with :ok <-
+               run(
+                 db,
+                 """
+                 INSERT INTO storage_person_claims(person_id,version) VALUES (?, ?)
+                 ON CONFLICT(person_id) DO UPDATE SET version=excluded.version
+                   WHERE excluded.version > storage_person_claims.version
+                 """,
+                 [person, attrs.version]
+               ),
+             {:ok, claimed} <- Sqlite3.changes(db) do
+          if claimed == 1 do
+            run(
+              db,
+              "INSERT INTO storage_account_people VALUES (?, ?, ?) ON CONFLICT(person_id) DO UPDATE SET account_ref=excluded.account_ref, billing=excluded.billing",
+              [person, ref, if(person in attrs.billing, do: 1, else: 0)]
+            )
+          else
+            :ok
+          end
+        end
       end)
     end
   end

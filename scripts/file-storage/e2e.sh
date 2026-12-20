@@ -56,3 +56,16 @@ cat "$root"/priv/postgres/00*.sql | docker exec -i "$fixture-pg" psql -X -v ON_E
 docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/quota-import.exs /tmp/quota-fixture/export postgres://fixture:fixture-password@pg:5432/fixture'
 
 docker exec -e ATTENTION_SERVER_TASK_FILES=1 -e ATTENTION_SERVER_FILE_STORAGE_CONFIG=/work/scripts/file-storage/operator-config.exs -e FILE_FIXTURE_ENDPOINT=http://s3:5000 -e FILE_FIXTURE_BUCKET=harklight-fixture "$fixture-beam" sh -c 'MIX_ENV=test mix test test/hosted_person_deletion_test.exs:36'
+
+# Build the exact predecessor in its own tree and VM. Driver code creates only
+# synthetic input through its ordinary APIs; no predecessor source is patched.
+predecessor=c984891ef9767cb03103704642a29732f4cf7fd1
+if ! git -C "$root" cat-file -e "$predecessor^{commit}" 2>/dev/null; then
+  git -C "$root" fetch --no-tags --depth=1 origin "$predecessor"
+fi
+docker exec "$fixture-beam" mkdir /tmp/predecessor-source
+git -C "$root" archive "$predecessor" | docker exec -i "$fixture-beam" tar -x -C /tmp/predecessor-source
+docker exec "$fixture-beam" ln -s /work/deps /tmp/predecessor-source/deps
+docker exec "$fixture-beam" sh -c 'cd /tmp/predecessor-source && MIX_ENV=test mix run /work/scripts/file-storage/predecessor-create.exs /tmp/predecessor-store'
+docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/predecessor-upgrade.exs /tmp/predecessor-store http://s3:5000'
+docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/storage-claims.exs /tmp/storage-claims'

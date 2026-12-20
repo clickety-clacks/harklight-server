@@ -4,6 +4,7 @@ defmodule AttentionServer.Migration.SourceTables do
 
   # FORMAT32 durable SQL identities. These are source keys, never row ordinals.
   @keys %{
+    "storage_person_claims" => ~w(person_id),
     "storage_accounts" => ~w(account_ref),
     "storage_account_people" => ~w(person_id),
     "storage_objects" => ~w(id),
