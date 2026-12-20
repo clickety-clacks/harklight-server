@@ -738,12 +738,11 @@ defmodule AttentionServer.Store do
   def put_published_upload(%__MODULE__{db: nil}, _metadata),
     do: {:error, :storage_unavailable}
 
-  def put_published_upload(%__MODULE__{mode: :keyed, engine: engine} = store, metadata) do
-    next = %{engine | uploads: Map.put(engine.uploads, metadata.id, metadata)}
-    touched = MapSet.new([{:row, :uploads, metadata.id}])
+  def put_published_upload(%__MODULE__{mode: :keyed} = store, metadata) do
+    proposal = upload_proposal(store, &Engine.put_row(&1, :uploads, metadata.id, metadata))
     audit = %{person: metadata.person, actor: metadata.uploader, action: "file_upload"}
 
-    case commit(store, {next, touched}, audit) do
+    case commit(store, proposal, audit) do
       {:ok, committed} -> {:ok, committed}
       _ -> {:error, :storage_unavailable}
     end
@@ -877,6 +876,15 @@ defmodule AttentionServer.Store do
     end)
   end
 
+  # Upload writes also serve stores whose engine does not collect marks, so
+  # they collect their own.
+  defp upload_proposal(%__MODULE__{engine: engine, mode: mode}, change) do
+    {next, :ok, touched} = Engine.with_touches(engine, &{change.(&1), :ok})
+    next = %{next | touched_keys: engine.touched_keys}
+
+    if mode == :keyed, do: {next, touched}, else: next
+  end
+
   # Name the retained uploads that halt orphan cleanup so an operator can
   # find and repair them. Only well-formed upload ids are logged.
   defp log_unavailable_retained_uploads(%__MODULE__{engine: engine, upload_dir: directory}) do
@@ -914,20 +922,10 @@ defmodule AttentionServer.Store do
   def delete_uploads(%__MODULE__{} = store, [], _audit), do: {:ok, store}
 
   def delete_uploads(%__MODULE__{} = store, ids, audit) when is_list(ids) do
-    next = %{store.engine | uploads: Map.drop(store.engine.uploads, ids)}
-
     proposal =
-      if store.mode == :keyed do
-        touched =
-          for id <- ids,
-              Map.has_key?(store.engine.uploads, id),
-              into: MapSet.new(),
-              do: {:row, :uploads, id}
-
-        {next, touched}
-      else
-        next
-      end
+      upload_proposal(store, fn engine ->
+        Enum.reduce(ids, engine, &Engine.delete_row(&2, :uploads, &1))
+      end)
 
     case commit(store, proposal, audit) do
       {:ok, updated} ->

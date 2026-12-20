@@ -441,18 +441,6 @@ defmodule AttentionServer.Conversation do
     item = if stored_item["request_revision"] != item["request_revision"],
       do: Map.put(item, "agent_request_revision", agent_revision), else: item
 
-    by_handle = Map.get(feed, :entry_seqs_by_handle, %{})
-    handle = item["session_handle"]
-
-    updated =
-      feed
-      |> Map.put(:high, seq)
-      |> Map.put(:entries, Map.put(feed.entries, seq, stored_item))
-      |> Map.put(
-        :entry_seqs_by_handle,
-        Map.update(by_handle, handle, MapSet.new([seq]), &MapSet.put(&1, seq))
-      )
-
     origin_entries =
       if item["kind"] == "revision" and item["author"] == "origin" and
            is_binary(item["session_handle"]) and is_binary(item["sender_id"]) and
@@ -466,13 +454,9 @@ defmodule AttentionServer.Conversation do
       end
 
     engine =
-      %{
-        engine
-        | origin_feeds: Map.put(engine.origin_feeds, key, updated),
-          bounce_origin_entries: origin_entries
-      }
-      |> Engine.touch_fact({:origin_feed, key, :high})
-      |> Engine.touch_fact({:origin_feed, key, {:entry, seq}})
+      %{engine | bounce_origin_entries: origin_entries}
+      |> Engine.put_feed_fact({:origin_feed, key, :high}, seq)
+      |> Engine.put_feed_fact({:origin_feed, key, {:entry, seq}}, stored_item)
 
     {engine, item}
   end
@@ -528,9 +512,7 @@ defmodule AttentionServer.Conversation do
     case answer_baseline_attempt(entry) do
       nil ->
         updated = Map.put(entry, @answer_baseline_attempt, attempt)
-
-        put_in(engine.origin_feeds[scope].entries[seq], updated)
-        |> Engine.touch_fact({:origin_feed, scope, {:entry, seq}})
+        Engine.put_feed_fact(engine, {:origin_feed, scope, {:entry, seq}}, updated)
 
       _ ->
         engine

@@ -439,11 +439,8 @@ defmodule AttentionServer.BounceDecision do
                "already_delivered" => true
              }}
           else
-            updated = %{feed | receipts: MapSet.put(feed.receipts, advisory_id)}
-
             engine =
-              %{engine | advisory_feeds: Map.put(engine.advisory_feeds, feed_key, updated)}
-              |> Engine.touch_fact({:advisory, feed_key, {:receipt, advisory_id}})
+              Engine.put_feed_fact(engine, {:advisory, feed_key, {:receipt, advisory_id}}, true)
 
             {:ok, engine,
              %{
@@ -1007,24 +1004,17 @@ defmodule AttentionServer.BounceDecision do
       "text" => advisory_text(sub_revision, now_ms)
     }
 
-    updated_feed = %{
-      feed
-      | high: sequence,
-        entries: Map.put(feed.entries, sequence, entry)
-    }
-
     engine = %{
       engine
-      | advisory_feeds: Map.put(engine.advisory_feeds, feed_key, updated_feed),
-        advisory_id_index: Map.put(engine.advisory_id_index, {feed_key, advisory_id}, sequence),
+      | advisory_id_index: Map.put(engine.advisory_id_index, {feed_key, advisory_id}, sequence),
         route_b_index:
           AttentionServer.RouteBIndex.put_advisory(engine.route_b_index, key, sequence)
     }
 
     engine =
       engine
-      |> Engine.touch_fact({:advisory, feed_key, :high})
-      |> Engine.touch_fact({:advisory, feed_key, {:entry, sequence}})
+      |> Engine.put_feed_fact({:advisory, feed_key, :high}, sequence)
+      |> Engine.put_feed_fact({:advisory, feed_key, {:entry, sequence}}, entry)
 
     engine
     |> full_bounce(key, record, now_ms)
