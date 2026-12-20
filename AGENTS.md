@@ -68,7 +68,7 @@ shared dependencies. Do not invent a flag service for this process.
 ## Verification and packaging
 
 [Server CI](.github/workflows/server-ci.yml) runs on PRs to `main` and pushes to
-`main`, using Elixir 1.19.5 and Erlang/OTP 27.3.3 on Ubuntu 24.04. It runs
+`main`, using Elixir 1.19.5 and Erlang/OTP 27.3.4.21 on Ubuntu 24.04. It runs
 `mix deps.get`, `MIX_ENV=prod mix compile` and `mix test`. Read the integrated
 result. These checks do not build or install a release package or establish
 deployment behavior.
