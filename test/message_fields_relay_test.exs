@@ -725,7 +725,7 @@ defmodule AttentionServer.MessageFieldsRelayTest do
     GenServer.stop(relay)
   end
 
-  test "revisions tolerate invalid optional fields and keep the original message group", %{
+  test "revisions tolerate invalid optional fields and move the message to the thread the sender gave", %{
     path: path
   } do
     relay = start_relay(path)
@@ -793,7 +793,7 @@ defmodule AttentionServer.MessageFieldsRelayTest do
       |> :sys.get_state()
       |> then(&Placement.baseline(&1.store.engine, "person-a"))
 
-    assert view_entry["thread"] == "original-thread"
+    assert view_entry["thread"] == "new-thread"
     refute Map.has_key?(view_entry, "priority")
     refute Map.has_key?(view_entry, "score")
     refute Map.has_key?(view_entry, "due_at")

@@ -31,6 +31,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, person, other])
     headers = [{"harklight-features", "shared_messages"}]
     content = put_in(body([person])["message"]["mementos"], ["topline:shared", "", "topline:shared"])
+    content = put_in(content["message"]["thread"], "idea")
     assert {200, %{"message" => %{"item_id" => id, "message" => %{"mementos" => values}}}, _} =
       send_request(ctx, server, @key, content, true)
     assert values == ["topline:shared", "", "topline:shared"]
@@ -53,6 +54,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, %{"revision" => %{"message" => %{"mementos" => ["shared:after"]}}}, _} =
       get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/2", headers)
     visible = put_in(update["message"]["title"], "Visible shared content")
+    visible = %{visible | "message" => Map.delete(visible["message"], "thread")}
     assert {200, %{"message" => %{"revision" => 3}}, _} =
       write_request(ctx, server, "a1", "PUT", "/v2/agent/messages/" <> id, op_key(90), visible, [{"if-match", "2"} | headers])
     assert {200, %{"rev" => agent_head, "continuation" => agent_token}, _} =
@@ -66,6 +68,11 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert answer["request_revision"] == 3
     assert {200, %{"revision" => %{"message" => %{"title" => "Visible shared content"}}}, _} =
       get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/#{answer["request_revision"]}", headers)
+    # The revision left the thread out, and the message is answered: both sides keep it.
+    assert {200, %{"item" => %{"thread" => "idea", "terminal" => %{"state" => "answered"}}}, _} =
+      get_request(ctx, server, "a2", person_path, headers)
+    assert {200, %{"message" => %{"thread" => "idea"}}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
   end
 
   test "people manage accepted group membership and Agents only see their own joined group IDs", ctx do

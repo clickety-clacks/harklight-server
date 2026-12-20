@@ -1,7 +1,7 @@
 defmodule AttentionServer.FreeOrder do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Message}
+  alias AttentionServer.{BounceDecision, Placement}
 
   # Sort units, then flatten: reply rows never split a parent thread.
   def list_items(engine, person, replies, summaries) do
@@ -9,14 +9,11 @@ defmodule AttentionServer.FreeOrder do
       engine.messages
       |> Enum.filter(fn {{p, _, _}, record} -> p == person and BounceDecision.person_visible?(record) end)
       |> Enum.group_by(fn {{_, sender, id}, record} ->
-        original = Map.get(record, :revisions, %{}) |> Map.get(1, record.message)
+        thread =
+          if BounceDecision.inbox_open?(record),
+            do: Placement.thread(engine, {person, sender, id}, record)
 
-        thread = Map.get(record, :group_thread, Message.valid_thread(original))
-
-        case BounceDecision.inbox_open?(record) and is_binary(thread) do
-          true -> {:thread, sender, thread}
-          _ -> {:message, sender, id}
-        end
+        if is_binary(thread), do: {:thread, sender, thread}, else: {:message, sender, id}
       end)
       |> Enum.map(fn {_, members} ->
         members = Enum.sort_by(members, &parent_order/1)

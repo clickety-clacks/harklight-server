@@ -131,13 +131,14 @@ defmodule AttentionServer.Placement do
       {{^person, sender, id}, %{terminal: nil} = record}
       when not is_map_key(record, "full_bounced_at_ms") ->
         message = record.message
-        {placement_seq, group_thread} = inherited_placement(engine, {person, sender, id}, record)
+        key = {person, sender, id}
+        placement_seq = inherited_placement(engine, key, record)
 
         [
           %{
             identity: {sender, id},
             message:
-              case group_thread do
+              case thread(engine, key, record) do
                 thread when is_binary(thread) -> Map.put(message, "thread", thread)
                 _ -> Map.delete(message, "thread")
               end,
@@ -360,31 +361,42 @@ defmodule AttentionServer.Placement do
     |> Enum.reject(&Message.progress_message?(&1.message))
   end
 
+  @doc """
+  An item's thread, open or closed: the one its sender last gave, else the
+  thread of the message it superseded.
+  """
+  def thread(engine, key, record), do: thread(engine, key, record, MapSet.new())
+
+  defp thread(engine, key, record, seen) do
+    Message.sender_thread(record.message, Map.get(record, :revisions, %{})) ||
+      with {_, _, _} = target_key <- Map.get(record, :placement_origin_target),
+           false <- MapSet.member?(seen, target_key),
+           %{accepted_seq: _} = target <- Map.get(engine.messages, target_key) do
+        thread(engine, target_key, target, MapSet.put(seen, key))
+      else
+        _ -> Map.get(record, :group_thread)
+      end
+  end
+
   defp inherited_placement(engine, key, record),
     do: inherited_placement(engine, key, record, MapSet.new())
 
   defp inherited_placement(engine, key, record, seen) do
     if MapSet.member?(seen, key) do
-      {Map.get(record, :placement_seq, record.accepted_seq), Map.get(record, :group_thread)}
+      Map.get(record, :placement_seq, record.accepted_seq)
     else
-      seen = MapSet.put(seen, key)
-
       case Map.get(record, :placement_origin_target) do
         {_, _, _} = target_key ->
           case Map.get(engine.messages, target_key) do
             %{accepted_seq: _} = target ->
-              inherited_placement(engine, target_key, target, seen)
+              inherited_placement(engine, target_key, target, MapSet.put(seen, key))
 
             _ ->
-              {Map.get(record, :placement_seq, record.accepted_seq),
-               Map.get(record, :group_thread)}
+              Map.get(record, :placement_seq, record.accepted_seq)
           end
 
         _ ->
-          original =
-            Map.get(record, :revisions, %{1 => record.message}) |> Map.get(1, record.message)
-
-          {Map.get(record, :accepted_seq, 0), Message.valid_thread(original)}
+          Map.get(record, :accepted_seq, 0)
       end
     end
   end

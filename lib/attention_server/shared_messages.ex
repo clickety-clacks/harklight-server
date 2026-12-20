@@ -160,7 +160,7 @@ defmodule AttentionServer.SharedMessages do
   end
 
   def revise(%Engine{} = engine, record, revision, message, files, now) do
-    message = Message.normalize_kind(message)
+    message = Map.merge(Map.take(record.message, ["thread"]), Message.normalize_kind(message))
     with :ok <- writable_sender(record),
          true <- not Map.has_key?(record, :answer_id) and not Map.has_key?(record, :terminal) ||
                    {:error, :already_closed},
@@ -658,6 +658,7 @@ defmodule AttentionServer.SharedMessages do
     }
     |> Resources.put_progress_dismissal(record.message, frozen || recipient)
     |> Map.merge(Map.take(record, ["created_at_ms"]))
+    |> put_thread(record)
     |> Via.put(via(engine, record))
     |> maybe_group(if(frozen, do: Map.get(frozen, :group) || group_identity(engine, record), else: group_identity(engine, record)))
   end
@@ -744,10 +745,24 @@ defmodule AttentionServer.SharedMessages do
       }
     }
     |> Map.merge(Map.take(record, ["session", "created_at_ms"]))
+    |> put_thread(record)
     |> Via.put(via(engine, record))
     |> maybe_terminal(answers.terminal)
     |> maybe_group(if(frozen, do: Map.get(record, :sender_frozen_group), else: group_identity(engine, record)))
     |> put_advisories(SharedReminders.advisory_projection(engine, record))
+  end
+
+  @doc false
+  # The message's thread, kept through revisions that leave it out.
+  def put_thread(wire, record) do
+    earlier =
+      for {n, %{message: message}} <- Map.get(record, :history, %{}), n < record.revision,
+        into: %{}, do: {n, message}
+
+    case Message.sender_thread(record.message, earlier) do
+      nil -> wire
+      thread -> Map.put(wire, "thread", thread)
+    end
   end
 
   defp maybe_group(wire, nil), do: wire

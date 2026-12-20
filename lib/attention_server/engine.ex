@@ -23,6 +23,7 @@ defmodule AttentionServer.Engine do
     JSON,
     LargeData,
     Message,
+    Placement,
     ProgressReminders,
     RouteBIndex,
     SenderNames,
@@ -3841,10 +3842,9 @@ defmodule AttentionServer.Engine do
         {placement_seq, group_thread, placement_origin_target} =
           case origin_target do
             {target_key, target} ->
-              original = Map.get(target, :revisions, %{}) |> Map.get(1, target.message)
-
               {Map.get(target, :placement_seq, target.accepted_seq),
-               Map.get(target, :group_thread, Message.valid_thread(original)), target_key}
+               Message.valid_thread(message) || Placement.thread(engine, target_key, target),
+               target_key}
 
             nil ->
               {seq, Message.valid_thread(message), nil}
@@ -5167,7 +5167,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp effective_revised_message(stored, revised) do
-    revised = Map.merge(Map.take(stored, ["mementos"]), revised)
+    revised = Map.merge(Map.take(stored, ["mementos", "thread"]), revised)
     revised =
       if Message.alarm?(stored), do: Map.put_new(revised, "alarm", true), else: revised
 
