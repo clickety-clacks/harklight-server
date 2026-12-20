@@ -6,9 +6,9 @@
 - Push notifications for different accounts can arrive independently. A
   separately operated push relay needs the update for account-level
   notification coalescing.
-- This package includes default-off message file discovery and the local
-  and S3-compatible storage adapters. Inline rendering remains off by
-  default.
+- This package includes an off-by-default message file discovery flag.
+  The local and S3-compatible adapters are dormant. Existing uploads still
+  use the Server's local directory.
 
 **Store.** The stored row format is unchanged. After two accounts have active
 bindings for one Apple push endpoint, older Servers that require globally
@@ -18,8 +18,8 @@ or a later one.
 **Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1 remain
 unchanged. API versions 2026-12-09 through 2026-12-13 remain accepted. The
 package bundles Harklight Web 0.2.58. The native push registration and
-notification payload formats are unchanged. This release adds no Agent API
-requirements.
+notification payload formats are unchanged. Native app compatibility was not
+newly verified for this release. This release adds no Agent API requirements.
 
 # Harklight Server v0.2.86
 
