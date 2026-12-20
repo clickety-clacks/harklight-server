@@ -269,7 +269,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     case call(ctx, {:prepare_shared_revision, request}) do
       {:ok, dir, files} ->
         result = SharedAttachments.stage_and_apply(dir, files, &call(ctx, Tuple.append(request, &1)),
-          &SharedAttachments.uncommitted(ctx.relay, &1))
+          &SharedAttachments.uncommitted/2)
         if match?({:error, _}, result), do: refusal(result), else: result
 
       reply -> reply
@@ -285,7 +285,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       {:ok, dir, files} ->
         case SharedAttachments.stage_and_apply(dir, files,
                &call(ctx, {:shared_send, ctx.principal, key, digest, body, &1, capability}),
-               &SharedAttachments.uncommitted(ctx.relay, &1)) do
+               &SharedAttachments.uncommitted/2) do
           {:error, _} = error -> refusal(error)
           result -> result
         end
@@ -392,7 +392,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
              shared_id(scope, key), body["sender"], key, state.clock.()) do
         case admit_shared_send(state, scope, key, digest, body, files, false) do
           {:ok, _, _, _} -> {:ok, state.store.upload_dir, files}
-          {:reply, {:not_committed, error}, _} -> error
+          {:reply, {:not_committed, _writer, error}, _} -> error
           {:reply, error, _} -> error
         end
       else

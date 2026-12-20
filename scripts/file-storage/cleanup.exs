@@ -17,7 +17,7 @@ adapter =
 Application.put_env(:attention_server, :message_files, true)
 Application.put_env(:attention_server, :file_storage_backends, %{"fixture" => adapter})
 Application.put_env(:attention_server, :file_storage_write_backend, "fixture")
-{:ok, relay} = Relay.start_link(store_path: Path.join(root, "relay.sqlite3"))
+{:ok, relay} = Relay.start_link(store_path: Path.join(root, "relay.sqlite3"), name: :cleanup_writer)
 :ok = Relay.setup_person(relay, "A")
 :ok = Relay.setup_device(relay, "A", "actor")
 store = :sys.get_state(relay).store
@@ -42,13 +42,13 @@ meta = fn ->
 end
 
 first = meta.()
-confirm = &SharedAttachments.uncommitted(relay, &1)
+confirm = &SharedAttachments.uncommitted/2
 
 {:error, :invalid_field} =
   SharedAttachments.stage_and_apply(
     store.upload_dir,
     [{first, source}],
-    fn staged -> SharedAttachments.not_committed({:error, :invalid_field}, staged) end,
+    fn _ -> {:not_committed, relay, {:error, :invalid_field}} end,
     confirm
   )
 
@@ -80,12 +80,24 @@ uncertain = meta.()
     store.upload_dir,
     [{uncertain, source}],
     fn _ -> {:error, :storage_unavailable} end,
-    fn _ -> {:error, :uncertain} end
+    fn _, _ -> {:error, :uncertain} end
   )
 
 {:ok, _} =
   ExAws.S3.head_object("cleanup-fixture", uncertain.storage["key"]) |> ExAws.request(options)
 
 :ok = FileStorage.delete(adapter, uncertain.storage["key"])
-:ok = GenServer.stop(relay)
+# A tagged refusal bound to a dead writer must not be confirmed by the new
+# process holding the same registered name, even at the same durable state.
+replaced = meta.()
+{:error, :invalid_field} = SharedAttachments.stage_and_apply(store.upload_dir, [{replaced, source}],
+  fn _ ->
+    :ok = GenServer.stop(relay)
+    {:ok, _replacement} = Relay.start_link(store_path: Path.join(root, "relay.sqlite3"), name: :cleanup_writer)
+    {:not_committed, relay, {:error, :invalid_field}}
+  end, confirm)
+{:ok, _} = ExAws.S3.head_object("cleanup-fixture", replaced.storage["key"]) |> ExAws.request(options)
+:ok = FileStorage.delete(adapter, replaced.storage["key"])
+:ok = GenServer.stop(Process.whereis(:cleanup_writer))
+IO.puts("tagged refusal/replaced writer: failed PID confirmation retained object")
 IO.puts("uncertain outcome: object retained, no destructive snapshot sweep")
