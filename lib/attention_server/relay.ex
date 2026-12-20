@@ -20,6 +20,7 @@ defmodule AttentionServer.Relay do
   @hosted_test_device "Test device"
 
   alias AttentionServer.{
+    ActivityLog,
     AppliedScoreRecord,
     BrowserAuth,
     BrowserRecipient,
@@ -255,6 +256,20 @@ defmodule AttentionServer.Relay do
 
   def pending_cancel(server, secret, code, expected_key, deadline),
     do: GenServer.call(server, {:pending_cancel, secret, code, expected_key, deadline}, :infinity)
+
+  @doc """
+  Adds one line to the activity record (`AttentionServer.ActivityLog`) for
+  something that happened outside a Relay commit, such as a sign-in. It never
+  fails the caller: a Server that keeps no record, or cannot write it, answers
+  `:ok` all the same.
+  """
+  def record_activity(:postgres, _event), do: :ok
+
+  def record_activity(server, event) do
+    GenServer.call(server, {:record_activity, event}, :infinity)
+  catch
+    :exit, _ -> :ok
+  end
 
   @doc "Key argument must come from TLS CertificateVerify, never a body-supplied identity."
   def device_remove(server, verified_key),
@@ -2635,6 +2650,16 @@ defmodule AttentionServer.Relay do
     else
       _ -> {:reply, {:error, :not_found}, state}
     end
+  end
+
+  defp dispatch_call({:record_activity, event}, _from, state) do
+    with %{} = row <- activity(state, event),
+         %Store{db: db} when not is_nil(db) <- state.store,
+         {:error, reason} <- ActivityLog.insert(db, row) do
+      Diagnostics.failure(:server_storage, :state_commit, reason, :unavailable)
+    end
+
+    {:reply, :ok, state}
   end
 
   defp dispatch_call(:legacy_device_enrollment?, _from, state),
@@ -5785,6 +5810,13 @@ defmodule AttentionServer.Relay do
       _ ->
         {:error, :invalid_sign_in}
     end
+  end
+
+  # The row for `AttentionServer.ActivityLog`, or nil on a deployment that keeps
+  # no record. A change puts it in its commit audit as `activity:`.
+  defp activity(state, event) do
+    if ActivityLog.enabled?(state.deployment_mode),
+      do: ActivityLog.resolve(state.store.engine, event, state.clock.())
   end
 
   defp commit(store, next, audit) do

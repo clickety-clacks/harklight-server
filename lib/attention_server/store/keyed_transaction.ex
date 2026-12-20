@@ -74,6 +74,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
          :ok <- write_audit(db, audit),
          :ok <- write_auth_activation(db, transaction.auth_engine, audit),
          :ok <- write_auth_changes(db, audit),
+         :ok <- AttentionServer.ActivityLog.write_audit(db, audit),
          {:ok, heads, agent_heads} <- append_change_logs(db, transaction.log, generation),
          :ok <- write_shared_receipt(db, transaction.change_log?, transaction.shared_receipt),
          :ok <- write_shared_chat_receipt(store, engine, audit),

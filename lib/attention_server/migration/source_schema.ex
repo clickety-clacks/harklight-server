@@ -26,6 +26,8 @@ defmodule AttentionServer.Migration.SourceSchema do
     "client_selected_ranks" => ~w(person_id generation entries),
     "client_staged_file_owners" => ~w(file_id owner_key),
     "client_staged_files" => ~w(file_id person_id name content_type size sha256 at_ms),
+    "harklight_activity" =>
+      ~w(id at_ms kind actor_person_id actor_name target_person_id target_name target_device_name method address detail),
     "harklight_app_receipts" =>
       ~w(person_id idempotency_key digest status body at_ms original_response),
     "harklight_feedback_log" => ~w(at_ms tool text),

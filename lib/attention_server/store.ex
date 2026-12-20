@@ -2489,6 +2489,7 @@ defmodule AttentionServer.Store do
          :ok <- AttentionServer.BrowserPush.Intents.write(db, Map.get(store, :browser_push, [])),
          :ok <- record_committed_migration(db, audit),
          :ok <- KeyedTransaction.write_auth_changes(db, audit),
+         :ok <- AttentionServer.ActivityLog.write_audit(db, audit),
          :ok <- AttentionServer.Store.PersonDeletion.write(db, audit),
          :ok <- AttentionServer.ImportanceFeedback.write(db, audit),
          :ok <- Sqlite3.execute(db, "COMMIT") do
