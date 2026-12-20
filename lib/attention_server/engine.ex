@@ -3959,6 +3959,12 @@ defmodule AttentionServer.Engine do
         {:ok, next, fields}
 
       record ->
+        message =
+          case Map.get(engine.messages, Map.get(record, :placement_origin_target)) do
+            %{message: inherited} -> Map.merge(Map.take(inherited, ["ask"]), message)
+            _ -> message
+          end
+
         if Map.get(frame, "session_handle") != Map.get(record, :session_handle) or
              Map.get(frame, "vendor_session_id") != Map.get(record, :vendor_session_id) or
              (not is_nil(support) and Map.get(record, :support) != support) or
