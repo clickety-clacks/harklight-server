@@ -1,3 +1,27 @@
+# Harklight Server v0.2.80
+
+- Browser and Mac notifications (Web Push) now carry the title and body the
+  iPhone notification shows for the same message: the sender's name and a
+  preview of the message.
+  - If the Server cannot resolve that text, or it is too large for push
+    services to accept (over 3993 bytes of payload), the notification is sent
+    with its identifier alone, as before. It is not shortened to fit.
+  - Browser notifications are sent only for new request items, one per item,
+    so they never carry a Chat reply preview or the iPhone's grouped wording.
+  - Who is notified, and when, is unchanged.
+
+The bundled Harklight Web does not show the new text yet; its notifications
+read as before. There is no store change since 0.2.79.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1, all
+unchanged from 0.2.79. API versions 2026-12-09 through 2026-12-13 are accepted.
+The package bundles Harklight Web 0.2.58, which uses API version 2026-12-13.
+Harklight Agent 0.2.46 is the current Agent release. Exact v0.2.80 package and
+App compatibility remain to be verified. A shared FORMAT32 number alone does
+not establish downgrade compatibility.
+
 # Harklight Server v0.2.79
 
 - For contributors, fixes the packaged end-to-end test stack:
