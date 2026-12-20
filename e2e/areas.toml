@@ -25,6 +25,7 @@ paths = [
   "lib/attention_server/cli/owner.ex",
   "lib/attention_server/connector_grants.ex",
   "lib/attention_server/client_api/auth.ex",
+  "lib/attention_server/client_api/browser_accounts.ex",
   "lib/attention_server/client_api/sign_in.ex",
   "lib/attention_server/client_api/devices.ex",
   "lib/mix/tasks/attention.device.ex",

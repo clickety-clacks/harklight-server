@@ -539,6 +539,15 @@ defmodule AttentionServer.ClientAPI.Router do
        ),
        do: AttentionServer.ClientAPI.SignIn.redeem(conn, relay)
 
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{auth: {:browser, _, _}, relay: relay},
+         ["browser-accounts"],
+         _route,
+         _request_id
+       ),
+       do: AttentionServer.ClientAPI.BrowserAccounts.read(conn, relay)
+
   defp authenticated(conn, opts, segments, route, request_id) do
     case authenticate(conn, opts) do
       {:ok, principal} ->

@@ -267,8 +267,9 @@ defmodule AttentionServer.ClientAPI.Reads do
   def get_postgres_settings(conn, %Context{}) do
     result =
       case AttentionServer.ClientAPI.Auth.web_credential(conn) do
-        {:browser, cookie} ->
-          AttentionServer.Repository.Postgres.Settings.browser(cookie)
+        :browser ->
+          with {:ok, cookie} <- Auth.browser_cookie(conn, Identities),
+               do: AttentionServer.Repository.Postgres.Settings.browser(cookie)
 
         {:native, bearer} ->
           case AttentionServer.Repository.Postgres.Settings.native(bearer) do
@@ -924,6 +925,27 @@ defmodule AttentionServer.ClientAPI.Reads do
   def shared_available?(state, person) do
     state.shared_messages and
       MapSet.size(SharedMessages.organizations(state.store.engine, person)) > 0
+  end
+
+  @doc """
+  The person's `counts.unseen` as `GET /v2/inbox` gives it to a client with this
+  capability, or `nil` while this Server does not count Seen.
+  """
+  def unseen(state, person, capability) do
+    engine = state.store.engine
+
+    counts =
+      if capability.shared? and shared_readable?(state, person),
+        do:
+          SharedMessages.counts(
+            engine,
+            person,
+            %{capability | groups?: capability.groups? and state.groups},
+            viewed_available?(state)
+          ),
+        else: Resources.counts(engine, person, viewed_available?(state))
+
+    Map.get(counts, "unseen")
   end
 
   @doc false

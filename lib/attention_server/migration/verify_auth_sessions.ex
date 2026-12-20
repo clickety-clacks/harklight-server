@@ -1,12 +1,13 @@
 defmodule AttentionServer.Migration.VerifyAuthSessions do
   @moduledoc false
-  alias AttentionServer.Migration.{Bundle, Frames, ImportSession, SourceTables, VerifyAuthority}
+  alias AttentionServer.Migration.{Bundle, Frames, ImportAuth, ImportSession, SourceTables, VerifyAuthority}
   alias AttentionServer.Repository.Postgres.Attributes
 
   def run(db, identity, bundle) do
     with {:ok, _} <- VerifyAuthority.run(db, identity, bundle),
          {:ok, manifest, _} <- Bundle.verify(bundle),
-         {:ok, count} <- tables(db, bundle, manifest),
+         {:ok, signed_in_as} <- ImportAuth.signed_in_as(bundle, manifest),
+         {:ok, count} <- tables(db, bundle, manifest, signed_in_as),
          {:ok, %{rows: [[^count]]}} <- ImportSession.query(db,
            "SELECT count(*) FROM harklight.auth_sessions", []) do
       {:ok, %{auth_sessions: count}}
@@ -16,7 +17,7 @@ defmodule AttentionServer.Migration.VerifyAuthSessions do
     end
   end
 
-  defp tables(db, bundle, manifest) do
+  defp tables(db, bundle, manifest, signed_in_as) do
     Enum.reduce_while(~w(harklight_browser_sessions harklight_device_sessions), {:ok, 0},
       fn table, {:ok, count} ->
         result = case Map.fetch(manifest.data.tables, table) do
@@ -24,7 +25,7 @@ defmodule AttentionServer.Migration.VerifyAuthSessions do
           {:ok, source} -> Frames.fold(Path.join(bundle, source.file), source.summary, count,
             fn values, acc ->
               with {:ok, _, row} <- SourceTables.fact(table, values),
-                   {:ok, n} <- session(db, table, row), do: {:ok, acc + n}
+                   {:ok, n} <- session(db, table, ImportAuth.with_signed_in_as(row, signed_in_as)), do: {:ok, acc + n}
             end)
         end
         case result do

@@ -285,59 +285,162 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp authenticated_request(conn, opts) do
-    case Map.get(conn.req_cookies, @cookie) do
-      nil ->
-        no_session(conn, opts)
+    case session(conn, opts) do
+      {:ok, _cookie, principal} ->
+        conn |> carry_account() |> route(Map.put(opts, :principal, principal), principal)
 
-      opaque ->
-        case backend_call(opts.backend, :resolve_session, opaque) do
-          {:ok, principal} -> route(conn, Map.put(opts, :principal, principal), principal)
-          {:error, :storage_unavailable} -> send_resp(conn, 503, "Session unavailable")
-          _ -> no_session(conn, opts)
-        end
+      {:error, :storage_unavailable} -> send_resp(conn, 503, "Session unavailable")
+      _ -> no_session(conn, opts)
     end
   end
 
+  # The first cookie with a live session, of the named account if one is named.
+  defp session(conn, opts) do
+    account = BrowserAuth.account(conn)
+
+    Enum.reduce_while(BrowserAuth.cookies(conn), {:error, :invalid_session}, fn cookie, refused ->
+      case backend_call(opts.backend, :resolve_session, cookie) do
+        {:ok, principal} when is_nil(account) or :erlang.map_get(:person_id, principal) == account ->
+          {:halt, {:ok, cookie, principal}}
+
+        {:error, :storage_unavailable} = error ->
+          {:halt, error}
+
+        _ ->
+          {:cont, refused}
+      end
+    end)
+  end
+
+  # A page opened for one account keeps naming it in its links, forms and
+  # redirects on this origin.
+  defp carry_account(conn) do
+    case BrowserAuth.account(conn) do
+      nil -> conn
+      account -> register_before_send(conn, &name_account(&1, account))
+    end
+  end
+
+  defp name_account(conn, account) do
+    conn =
+      case get_resp_header(conn, "location") do
+        [location] -> put_resp_header(conn, "location", with_account(location, account, "&"))
+        _ -> conn
+      end
+
+    case get_resp_header(conn, "content-type") do
+      ["text/html" <> _] when conn.state == :set ->
+        body =
+          Regex.replace(
+            ~r/(\s(?:href|action)=")([^"]*)"/,
+            IO.iodata_to_binary(conn.resp_body),
+            fn _, attribute, url -> attribute <> with_account(url, account, "&amp;") <> ~s(") end
+          )
+
+        %{conn | resp_body: body}
+
+      _ ->
+        conn
+    end
+  end
+
+  defp with_account("//" <> _ = url, _account, _separator), do: url
+
+  defp with_account("/" <> _ = url, account, separator) do
+    [path | fragment] = String.split(url, "#", parts: 2)
+    joiner = if String.contains?(path, "?"), do: separator, else: "?"
+    Enum.join([path <> joiner <> account_query(account) | fragment], "#")
+  end
+
+  defp with_account(url, _account, _separator), do: url
+
+  defp account_query(account), do: URI.encode_query(%{"account" => account})
+
+  # Ends the named account's session in this browser, or the newest sign-in when
+  # none is named, and clears only the cookies that held it.
   defp sign_out(conn, opts) do
-    session = Map.get(conn.req_cookies, @cookie)
+    account = BrowserAuth.account(conn)
+    newest = Map.get(conn.req_cookies, @cookie)
 
-    case form(conn, opts, ~w(confirm)) do
-      {:ok, %{"confirm" => "sign_out"}, conn} ->
-        result = if session, do: backend_call(opts.backend, :end_session, session), else: :ok
-        complete_sign_out(conn, opts, result)
+    with {:ok, %{"confirm" => "sign_out"}, conn} <- form(conn, opts, ~w(confirm)),
+         {:ok, newest_person} <- session_person(opts, newest),
+         person = account || newest_person,
+         own = if(person, do: Map.get(conn.req_cookies, BrowserAuth.account_cookie(person))),
+         {:ok, own_person} <- session_person(opts, own),
+         newest? = is_nil(account) or newest_person == account,
+         sessions =
+           Enum.uniq(
+             if(newest? and newest, do: [newest], else: []) ++
+               if(own && own_person == person, do: [own], else: [])
+           ),
+         :ok <- end_sessions(opts, sessions) do
+      conn = if newest?, do: BrowserAuth.delete_cookie(conn), else: conn
 
-      {_, _, conn} ->
-        send_resp(conn, 403, "Sign out refused")
+      conn =
+        if own, do: BrowserAuth.delete_cookie(conn, BrowserAuth.account_cookie(person)), else: conn
+
+      conn |> put_resp_header("location", signed_out_location(opts, person)) |> send_resp(303, "")
+    else
+      {:error, :storage_unavailable} -> send_resp(conn, 503, "Sign out unavailable")
+      {_, _, conn} -> send_resp(conn, 403, "Sign out refused")
     end
   end
 
-  defp complete_sign_out(conn, opts, :ok) do
-    location =
-      if opts.hosted,
-        do: opts.hosted_addresses.sign_out || "/connections",
-        else: @signed_out_path
+  defp session_person(_opts, nil), do: {:ok, nil}
 
-    conn
-    |> delete_resp_cookie(@cookie, secure: true, http_only: true, same_site: "Lax", path: "/")
-    |> put_resp_header("location", location)
-    |> send_resp(303, "")
+  defp session_person(opts, cookie) do
+    case backend_call(opts.backend, :session_person, cookie) do
+      {:ok, person} -> {:ok, person}
+      {:error, :storage_unavailable} = error -> error
+      _ -> {:ok, nil}
+    end
   end
 
-  defp complete_sign_out(conn, _opts, _error), do: send_resp(conn, 503, "Sign out unavailable")
+  defp end_sessions(opts, sessions) do
+    Enum.reduce_while(sessions, :ok, fn session, :ok ->
+      case backend_call(opts.backend, :end_session, session) do
+        :ok -> {:cont, :ok}
+        _ -> {:halt, {:error, :storage_unavailable}}
+      end
+    end)
+  end
 
-  # A hosted deployment sends a browser with no usable dashboard session to its
-  # sign-in page for other requests.
+  defp signed_out_location(%{hosted: false}, _person), do: @signed_out_path
+
+  defp signed_out_location(%{hosted_addresses: addresses}, person) do
+    location = addresses.sign_out || "/connections"
+
+    # Only Hosted's own sign-out takes the account, not the sign-in page used
+    # when no sign-out address is configured.
+    if person && location not in [addresses.sign_in, "/connections"] do
+      joiner = if String.contains?(location, "?"), do: "&", else: "?"
+      location <> joiner <> account_query(person)
+    else
+      location
+    end
+  end
+
+  # A request for an account that is not signed in here says so, and leaves the
+  # other accounts' cookies alone. Otherwise a hosted deployment sends a browser
+  # with no usable dashboard session to its sign-in page.
   defp no_session(%{method: "GET", request_path: "/api/connect-agent"} = conn, %{hosted: true}),
     do: send_levels_json(conn, %{"error" => "unauthorized"}, 401)
 
-  defp no_session(conn, %{hosted: true, hosted_addresses: %{sign_in: url}}) when is_binary(url) do
+  defp no_session(conn, opts) do
+    if BrowserAuth.account(conn),
+      do: send_resp(conn, 401, "Sign in to view your devices"),
+      else: no_browser_session(conn, opts)
+  end
+
+  defp no_browser_session(conn, %{hosted: true, hosted_addresses: %{sign_in: url}})
+       when is_binary(url) do
     conn
-    |> delete_resp_cookie(@cookie, secure: true, http_only: true, same_site: "Lax", path: "/")
+    |> BrowserAuth.delete_cookie()
     |> put_resp_header("location", url)
     |> send_resp(303, "")
   end
 
-  defp no_session(conn, %{hosted: false} = opts) do
+  defp no_browser_session(conn, %{hosted: false} = opts) do
     cond do
       conn.method == "GET" and agent_connect_path?(conn.path_info) ->
         if local_code_available?(opts) do
@@ -375,7 +478,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
   end
 
-  defp no_session(conn, _opts), do: send_resp(conn, 401, "Sign in to view your devices")
+  defp no_browser_session(conn, _opts), do: send_resp(conn, 401, "Sign in to view your devices")
 
   defp agent_connect_path?(["account", "agents", "connect", ref]),
     do: Regex.match?(~r/\A[A-Za-z0-9_-]{1,64}\z/, ref)
@@ -2346,7 +2449,7 @@ defmodule AttentionServer.DashboardReadHTTP do
            {:ok, request} when is_map(request) <- JSON.decode_line(raw <> "\n") do
         payload =
           if operation in [:registration_options, :registration_finish],
-            do: {Map.get(conn.req_cookies, @cookie), request},
+            do: {passkey_cookie(conn, opts), request},
             else: request
 
         case backend_call(opts.backend, :local_passkey, {operation, payload}) do
@@ -2607,6 +2710,14 @@ defmodule AttentionServer.DashboardReadHTTP do
       end
     else
       send_resp(conn, 404, "")
+    end
+  end
+
+  defp passkey_cookie(conn, opts) do
+    if BrowserAuth.account(conn) do
+      with {:ok, cookie, _principal} <- session(conn, opts), do: cookie
+    else
+      Map.get(conn.req_cookies, @cookie)
     end
   end
 

@@ -26,6 +26,7 @@ defmodule AttentionServer.Migration.SourceTables do
     "harklight_browser_activity" => ~w(session_hash),
     "harklight_browser_grants" => ~w(grant_hash),
     "harklight_browser_sessions" => ~w(session_hash),
+    "harklight_browser_signed_in_as" => ~w(hash),
     "harklight_device_sessions" => ~w(session_hash),
     "harklight_importance_people" => ~w(person_id),
     "harklight_importance_trace" => ~w(id),

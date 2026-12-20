@@ -36,18 +36,19 @@ defmodule AttentionServer.ClientAPI.Auth do
   - **Device listener**: enrolled device certificates. Each request checks
     enrollment again.
   - **Browser**: the existing sign-in cookie session on the web origin. A
-    missing, ended or expired session is refused. Writes also require the exact
+    missing, ended or expired session is refused. A request can name its
+    account (`BrowserAuth.account/1`); it is answered only with that person's
+    session. Writes also require the exact
     web origin, as the existing browser routes do.
   """
 
   require Logger
 
-  alias AttentionServer.{BrowserOrigin, DeviceIdentity, Relay}
+  alias AttentionServer.{BrowserAuth, BrowserOrigin, DeviceIdentity, Relay}
 
   alias AttentionServer.ClientAPI.{Errors, Principal}
   alias AttentionServer.Repository.Postgres.NativeSessions
 
-  @cookie "__Host-harklight"
   @write_methods ~w(POST PUT PATCH DELETE)
 
   @doc "The enrolled principal for a request on the device listener."
@@ -124,10 +125,9 @@ defmodule AttentionServer.ClientAPI.Auth do
   """
   @spec browser(Plug.Conn.t(), term()) :: {:ok, Principal.t()} | {:error, :unauthorized | :unavailable}
   def browser(conn, backend) do
-    with cookie when is_binary(cookie) <- browser_cookie(conn),
-         {:ok, %{person: person, key: key, browser_session_id: session, revision: revision}}
+    with {:ok, _cookie, %{person: person, key: key, browser_session_id: session, revision: revision}}
          when is_binary(person) and is_binary(key) and is_binary(session) <-
-           backend_call(backend, :browser_context, cookie) do
+           browser_session(conn, backend) do
       {:ok,
        %Principal{
          person: person,
@@ -144,9 +144,27 @@ defmodule AttentionServer.ClientAPI.Auth do
     _ -> {:error, :unauthorized}
   end
 
+  # The first cookie with a live session, of the named account if one is named.
+  defp browser_session(conn, backend) do
+    account = BrowserAuth.account(conn)
+
+    Enum.reduce_while(BrowserAuth.cookies(conn), {:error, :unauthorized}, fn cookie, refused ->
+      case backend_call(backend, :browser_context, cookie) do
+        {:ok, %{person: person} = context} when is_nil(account) or person == account ->
+          {:halt, {:ok, cookie, context}}
+
+        {:error, :storage_unavailable} = error ->
+          {:halt, error}
+
+        _ ->
+          {:cont, refused}
+      end
+    end)
+  end
+
   def web(conn, backend, relay) do
     case web_credential(conn) do
-      {:browser, _cookie} ->
+      :browser ->
         browser(conn, backend)
 
       {:native, secret} ->
@@ -187,14 +205,27 @@ defmodule AttentionServer.ClientAPI.Auth do
 
   @doc false
   def web_credential(conn) do
-    case {browser_cookie(conn), Plug.Conn.get_req_header(conn, "authorization")} do
-      {cookie, []} when is_binary(cookie) -> {:browser, cookie}
-      {nil, ["Bearer " <> secret]} -> {:native, secret}
+    case {BrowserAuth.cookies(conn), Plug.Conn.get_req_header(conn, "authorization")} do
+      {[_ | _], []} -> :browser
+      {[], ["Bearer " <> secret]} -> {:native, secret}
       _ -> :missing
     end
   end
 
-  defp browser_cookie(conn), do: Map.get(Plug.Conn.fetch_cookies(conn).req_cookies, @cookie)
+  @doc "The cookie whose session answers this request, for a read that rechecks it."
+  def browser_cookie(conn, backend) do
+    case {BrowserAuth.account(conn), BrowserAuth.cookies(conn)} do
+      {nil, [cookie]} ->
+        {:ok, cookie}
+
+      _ ->
+        case browser_session(conn, backend) do
+          {:ok, cookie, _context} -> {:ok, cookie}
+          {:error, :storage_unavailable} -> {:error, :retry_later}
+          _ -> {:error, :unauthorized}
+        end
+    end
+  end
 
   @doc """
   Whether a browser request may proceed past the origin check. Reads pass.

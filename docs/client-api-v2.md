@@ -54,6 +54,7 @@ It is the only client protocol in Server 0.2.x.
 | `Last-Event-ID` | request | On the feed. Takes precedence over `?after`. |
 | `Harklight-Api-Version` | request | Optional. The dated API version this client build speaks, `YYYY-MM-DD` (§2.1). Where a header cannot be set, `?api_version=` carries the same value; the header wins. |
 | `Harklight-Api-Version` | response | Every response. The version applied to the request (§2.1). |
+| `Harklight-Account` | request | Optional, on the web origin. The `person_id` of the signed-in account this request is for (§4 Several accounts in one browser). Where a header cannot be set, `?account=` carries the same value; the header wins. |
 
 ## 2.1 Versions
 
@@ -482,6 +483,7 @@ show the label alone. Push payloads carry the sender label only.
 | `GET /v2/settings` | `SettingsResponse` |
 | `GET /v2/files/{file_id}` | The file bytes, with `Content-Length` and `ETag`; its type as described under Files below |
 | `GET /v2/me` | `Me`. Answerable while the account is paused. |
+| `GET /v2/browser-accounts` | On Hosted's web origin: the accounts signed in in this browser (Several accounts in one browser, below) |
 
 ```json
 {
@@ -662,6 +664,49 @@ show the label alone. Push payloads carry the sender label only.
   everyone else, for every self-hosted Server, for agent connections and on
   the PostgreSQL API. Without it, send none of them. It can change during a
   session, so refresh it with the normal `/v2/me` lifecycle.
+
+### Several accounts in one browser
+
+A browser on Hosted can be signed in to several accounts at once. Each has its
+own session cookie beside the newest sign-in's.
+
+- **Naming an account.** A browser request carries `Harklight-Account:
+  <person_id>`, or `?account=<person_id>` where a header is impossible: the
+  feed, file links, and the Server's pages and `POST /sign-out`. Any `/v2`
+  route, `GET /api/profile` and the Server's pages accept either. If that
+  account is not signed in in this browser the answer is `401`, never another
+  account's data, and no cookie is removed. An empty value is refused the same
+  way. A request that names no account is for the newest sign-in, as before.
+- **`GET /v2/browser-accounts`** returns the accounts with a live session in
+  this browser, oldest sign-in first. Signing in to an account again moves it to
+  the end. Nobody signed in is an empty list, not `401`. Self-hosted Servers
+  answer `404`.
+
+  ```json
+  {"accounts": [
+    {"person_id": "<person>", "display_name": "Sample person",
+     "signed_in_as": "sample@example.com", "waiting": 3}
+  ]}
+  ```
+
+  `signed_in_as` is what Hosted sent with the sign-in: the email, or a label.
+  It is `null` for a sign-in made before the Server kept it. `waiting` is
+  `counts.unseen` as `GET /v2/inbox` gives it for the same `Harklight-Features`
+  header, and `null` while the Server does not count Seen. The read ignores
+  `Harklight-Account` and extends no session. It can set a cookie: it keeps the
+  newest sign-in signed in when another account signs in later. When the newest
+  sign-in is to an account already listed, the read ends the session it
+  replaced and moves its notification registration to the new one.
+- **Sign-out.** `POST /sign-out` ends the named account's session in this
+  browser, or the newest sign-in when none is named, and leaves the others
+  signed in. It redirects to Hosted's sign-out with `?account=` naming the
+  account it ended.
+- **Notifications.** Each account registers separately at
+  `/v2/browser-push/subscription`, with its own `subscription_id` and
+  `session_guard`, for the browser's one push address. Registering also removes
+  that address's registrations for accounts no longer signed in there. A
+  notification carries its `person_id` beside `intent_id`; name that account when
+  reading `GET /v2/browser-push/intents/{intent_id}`.
 
 ## 5. Writes
 
