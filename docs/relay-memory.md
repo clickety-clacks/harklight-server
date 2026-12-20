@@ -19,6 +19,30 @@ SQLite, active connections, and temporary request data add to process RSS.
 Unique Agent Show receipts add a traffic-dependent term for their existing
 30-day retention window.
 
+## Memory and the saved store
+
+The Relay answers from memory and saves only the records a change names. Once a
+second, between requests, it compares one range of 200 records with the saved
+store: first every saved row with memory, then every record in memory with the
+saved keys. After the last range it starts again. The place it has reached is
+not saved, so a restart starts over.
+
+A record that differs is saved again from memory through the normal commit,
+together with its index rows, and logged:
+
+```
+event=harklight_store_mismatch record=messages key=<sha256> difference=not_saved outcome=repaired
+```
+
+`key` is the SHA-256 of the row's `relay_records` key, since keys can hold
+people's ids. `difference` is `not_saved`, `only_saved`, `changed` or
+`unreadable`. `outcome` is `repaired`, `not_repaired` when the commit refused
+the record in memory, or `saved_is_newer` when the saved generation is ahead of
+memory. The last two change nothing. Any of these lines means that a change was
+saved without its mark, or that the saved row was damaged, and is worth a report.
+
+A restart before the comparison reaches a record loads the saved side.
+
 ## Reproduce
 
 Use a Linux development environment with Elixir 1.19.5 and OTP 27.3.4.21.

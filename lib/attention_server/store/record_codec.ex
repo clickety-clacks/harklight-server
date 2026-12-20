@@ -26,6 +26,14 @@ defmodule AttentionServer.Store.RecordCodec do
 
   def derived_fields, do: @derived
 
+  # The saved fields other than the two feeds, as {kind, field}.
+  def collections, do: for({field, kind} <- @fields, do: {kind, field})
+
+  # Earlier keyed rehearsal builds saved these derived members. Loading
+  # ignores them.
+  def retired?({:member, field, _key}), do: field in @bounce_caches
+  def retired?(_address), do: false
+
   # Enumerate at boot or migration. Routine writes only call encode_row/2
   # for records named by the transition.
   def encode(%Engine{} = engine, prepare \\ &Function.identity/1) do
@@ -95,6 +103,47 @@ defmodule AttentionServer.Store.RecordCodec do
   defp feed_record(feed, {:receipt, id}) do
     if MapSet.member?(Map.get(feed, :receipts, MapSet.new()), id), do: {:ok, true}, else: :error
   end
+
+  @doc false
+  # The inverse of lookup/2: the engine as if lookup returned `found`. It marks
+  # nothing and leaves derived indexes alone, so the result only serves as the
+  # previous state of a commit.
+  def replace(engine, {:field, field}, found), do: replace_key(engine, field, found)
+
+  def replace(engine, {:row, field, key}, found),
+    do: Map.update!(engine, field, &replace_key(&1, key, found))
+
+  def replace(engine, {:member, field, key}, found),
+    do: Map.update!(engine, field, &replace_member(&1, key, found))
+
+  def replace(engine, {:origin_feed, scope, fact}, found),
+    do: replace_feed(engine, :origin_feeds, scope, fact, found)
+
+  def replace(engine, {:advisory, scope, fact}, found),
+    do: replace_feed(engine, :advisory_feeds, scope, fact, found)
+
+  defp replace_feed(engine, field, scope, fact, found) do
+    feeds = Map.fetch!(engine, field)
+    feed = feeds |> Map.get(scope, %{entries: %{}, receipts: MapSet.new()}) |> replace_fact(fact, found)
+    Map.replace!(engine, field, Map.put(feeds, scope, feed))
+  end
+
+  defp replace_fact(feed, :high, found), do: replace_key(feed, :high, found)
+
+  defp replace_fact(feed, {:entry, seq}, found),
+    do: Map.update!(feed, :entries, &replace_key(&1, seq, found))
+
+  defp replace_fact(feed, {:delivery_ack, seq}, found),
+    do: Map.put(feed, :delivery_acks, replace_key(Map.get(feed, :delivery_acks, %{}), seq, found))
+
+  defp replace_fact(feed, {:receipt, id}, found),
+    do: Map.update!(feed, :receipts, &replace_member(&1, id, found))
+
+  defp replace_key(rows, key, {:ok, value}), do: Map.put(rows, key, value)
+  defp replace_key(rows, key, :error), do: Map.delete(rows, key)
+
+  defp replace_member(members, key, {:ok, true}), do: MapSet.put(members, key)
+  defp replace_member(members, key, :error), do: MapSet.delete(members, key)
 
   def encode_key(address), do: :erlang.term_to_binary({@record_version, address}, @term_options)
 
@@ -207,7 +256,6 @@ defmodule AttentionServer.Store.RecordCodec do
     end
   end
 
-  # Earlier keyed rehearsal builds persisted these derived memberships.
   defp insert(engine, required, {:member, field, _key}, true) when field in @bounce_caches,
     do: {:ok, engine, required}
 

@@ -1301,7 +1301,12 @@ defmodule AttentionServer.Store do
         |> group_roster_log(old, next, touched)
         |> shared_chat_log(next, audit)
         |> shared_reminder_log(next, audit)
-      derived = DerivedIndex.changes(old, next, touched)
+      derived =
+        case audit do
+          %{store_repair: true} -> DerivedIndex.repairs(old, next, touched)
+          _ -> DerivedIndex.changes(old, next, touched)
+        end
+
       transaction = KeyedTransaction.prepare(store, next, prepared, derived, log, audit,
         AttentionServer.BrowserPush.Intents.prepare(store, next, touched))
       result = KeyedTransaction.commit(transaction)

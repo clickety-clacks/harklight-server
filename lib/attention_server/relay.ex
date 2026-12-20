@@ -751,6 +751,7 @@ defmodule AttentionServer.Relay do
                 ),
               client_rank_cache: %{},
               client_rank_retry: nil,
+              scrub: AttentionServer.Store.Scrub.new(),
               priority_views: %{},
               priority_recorded_scores: %{},
               priority_generations: %{},
@@ -790,6 +791,7 @@ defmodule AttentionServer.Relay do
             state = reschedule_bounce_sweep(state)
             if opts[:browser_push], do: send(self(), :browser_push_dispatch)
             schedule_change_log_prune(0)
+            schedule_scrub()
             {:ok, AttentionServer.AgentAPI.FeedActivity.reset(state)}
 
           error ->
@@ -877,6 +879,12 @@ defmodule AttentionServer.Relay do
   @change_log_retention_ms 30 * 24 * 60 * 60 * 1_000
   @change_log_prune_interval_ms 24 * 60 * 60 * 1_000
   @client_rank_retry_ms 250
+
+  # Store.Scrub compares one range of records per interval: about a thousandth
+  # of the Relay's time, and seven minutes for a store of 40,000 records.
+  @scrub_interval_ms 1_000
+
+  defp schedule_scrub, do: Process.send_after(self(), :scrub, @scrub_interval_ms)
 
   defp schedule_change_log_prune(delay_ms),
     do: Process.send_after(self(), :change_log_prune, delay_ms)
@@ -3701,6 +3709,12 @@ defmodule AttentionServer.Relay do
       Map.reject(state.agent_show_receipts, fn {_, receipt} -> receipt.at_ms < before_ms end)
 
     {:noreply, prune_browser_sessions(%{state | agent_show_receipts: receipts})}
+  end
+
+  defp dispatch_info(:scrub, state) do
+    {store, scrub} = AttentionServer.Store.Scrub.step(state.store, state.scrub)
+    schedule_scrub()
+    {:noreply, %{state | store: store, scrub: scrub}}
   end
 
   defp dispatch_info(:refresh_bounce_sweep, state), do: {:noreply, reschedule_bounce_sweep(state)}
