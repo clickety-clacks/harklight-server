@@ -419,7 +419,7 @@ administrator. Open **People** in the dashboard to:
   Until then they are listed under **Invited**, where **Actions** shows the link
   again or cancels the invitation.
 - **Make someone an administrator**, or remove the role, from their **Actions**.
-  Administrators can use People, Prioritization and the agent logs, and see
+  Administrators can use People, Activity, Prioritization and the agent logs, and see
   everyone's connections. You cannot remove your own role, and the person named
   in `server.env` stays an administrator.
 - **Add a name** for a person added with `harklight operator bootstrap`, who is
@@ -534,9 +534,8 @@ appended again while they remain in the applied set during the same server run.
 ### Activity: who signed in and what was changed
 
 The self-hosted dashboard has an **Activity** page, `/admin/activity`, for
-administrators. Until the Server can have more than one administrator, that is
-the person in `ATTENTION_SERVER_DASHBOARD_OWNER_PERSON`. It needs no setting of
-its own, and security teams call what it shows an audit log.
+administrators. It needs no setting of its own, and security teams call what it
+shows an audit log.
 
 Each line says when, who, what happened and the network address the request came
 from, newest first. **Older** pages back. **Save a copy** downloads the whole
@@ -550,6 +549,8 @@ The record holds:
   request is not a sign-in.
 - devices approved, declined, renamed and removed, from the dashboard, the owner
   command line or the device itself.
+- People changes, including invitations, joins, name and administrator role changes,
+  lockouts, letting people back in and account deletions.
 - changes to Prioritization and to priority levels.
 
 It never holds what a message says, its title, or who sent what to whom. The
