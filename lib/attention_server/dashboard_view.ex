@@ -1066,7 +1066,7 @@ defmodule AttentionServer.DashboardView do
       ".hk .steps > li > i{font:300 1.75rem/1 var(--serif);font-style:normal;color:var(--muted)}" <>
       ".hk .steps > li:first-child{border-top:0;padding-top:4px}.hk .steps > li:last-child{padding-bottom:4px}" <>
       ".hk .member .tags{display:inline-flex;gap:8px;flex:none}" <>
-      ".hk .linkbox{margin-top:16px;padding:16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field)}.hk .linkbox .actions{margin:12px 0}" <>
+      ".hk .linkbox{margin-top:16px;padding:16px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field)}.hk .linkbox b{font-weight:500}.hk .linkbox code{display:block;margin:6px 0 10px;font:.875rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}.hk .linkbox .actions{margin:12px 0}" <>
       ".hk .steps .btn{margin-top:12px}.hk .steps strong{font-weight:600}" <>
       ".hk .card-b > p.muted + .steps{margin-top:10px}" <>
       ".hk-head .actions a{font-size:.875rem}" <>
@@ -1144,7 +1144,7 @@ defmodule AttentionServer.DashboardView do
   defp invitation_link(nil), do: ""
 
   defp invitation_link(%{name: name, link: link}) do
-    ~s(<div class="linkbox"><div class="field"><label for="tappable-link">Send this link to #{escape(name)}</label><input id="tappable-link" type="text" readonly value="#{escape(link)}"></div>) <>
+    ~s(<div class="linkbox"><b>Send this link to #{escape(name)}</b><code id="tappable-link">#{escape(link)}</code>) <>
       ~s(<div class="actions"><button class="btn btn-secondary btn-sm" id="copy-link" type="button">Copy link</button></div><p class="muted small" id="share-status" role="status" aria-live="polite"></p>) <>
       ~s(<p class="muted small">The link works once. When #{escape(name)} opens it, they set up their own sign-in and get a new account on this Server. Harklight doesn’t send it for you.</p></div><script src="/invitation-share.js" defer></script>)
   end

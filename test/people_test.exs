@@ -185,7 +185,7 @@ defmodule AttentionServer.PeopleTest do
     [location] = Plug.Conn.get_resp_header(invited, "location")
     shown = get(server, location, cookie).resp_body
     assert shown =~ "Invitation created for Dana."
-    assert [_, token] = Regex.run(~r{value="#{@origin}/invitation#([^"]+)"}, shown)
+    assert [_, token] = Regex.run(~r{<code id="tappable-link">#{@origin}/invitation#([^<]+)</code>}, shown)
 
     dana = finish(server, token, options(server, token)).resp_cookies["__Host-harklight"].value
     assert get(server, "/people", dana).status == 403
