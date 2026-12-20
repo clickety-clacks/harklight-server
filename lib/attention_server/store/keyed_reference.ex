@@ -102,6 +102,16 @@ defmodule AttentionServer.Store.KeyedReference do
     end
   end
 
+  @doc false
+  # A saved value with its large-content markers turned back into references.
+  # `rows` reads the reference rows saved at a path.
+  def attach(address, value, directory, rows) do
+    case path(address) do
+      nil -> value
+      path -> LargeData.attach_at(value, path, directory, rows)
+    end
+  end
+
   defp refs_at(engine, address) do
     with path when is_list(path) <- path(address),
          {:ok, value} <- RecordCodec.lookup(engine, address) do

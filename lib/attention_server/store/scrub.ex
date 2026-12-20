@@ -12,8 +12,8 @@ defmodule AttentionServer.Store.Scrub do
 
   require Logger
 
-  alias AttentionServer.{Diagnostics, Engine, LargeData, Store}
-  alias AttentionServer.Store.{RecordCodec, RecordTable}
+  alias AttentionServer.{Diagnostics, Engine, LargeData, RouteBIndex, Store}
+  alias AttentionServer.Store.{KeyedReference, RecordCodec, RecordTable}
 
   @range_size 200
   # Sorts before every encoded key.
@@ -21,19 +21,27 @@ defmodule AttentionServer.Store.Scrub do
 
   def new, do: {:saved, @first_key}
 
-  @doc "Compares one range and repairs it. Returns the store and where to resume."
+  @doc """
+  Compares one range and repairs what differs in it, with at most one durable
+  commit. Returns the store and where to resume.
+  """
+  def step(%Store{mode: :keyed} = store, {:repair, batches, next}),
+    do: repair(store, batches, next)
+
   def step(%Store{mode: :keyed} = store, cursor) do
     case range(store, cursor) do
-      {:ok, differing, next} ->
-        {Enum.reduce(differing, store, &reconcile(&2, &1)), next}
-
-      {:error, reason} ->
-        Diagnostics.failure(:server_storage, :periodic_cleanup, reason, :retry)
-        {store, cursor}
+      {:ok, [], next} -> {store, next}
+      {:ok, differing, next} -> repair(store, [differing], next)
+      {:error, reason} -> failed(store, cursor, reason)
     end
   end
 
   def step(store, cursor), do: {store, cursor}
+
+  defp failed(store, cursor, reason) do
+    Diagnostics.failure(:server_storage, :periodic_cleanup, reason, :retry)
+    {store, cursor}
+  end
 
   defp range(store, {:saved, last_key}) do
     with {:ok, rows} <-
@@ -61,19 +69,12 @@ defmodule AttentionServer.Store.Scrub do
   defp range(store, {:memory, walk}) do
     {addresses, walk} = take(walk, store.engine, @range_size, [])
 
-    missing =
-      Enum.reduce_while(addresses, {:ok, []}, fn address, {:ok, missing} ->
-        key = {:blob, RecordCodec.encode_key(address)}
+    keys = Map.new(addresses, &{RecordCodec.encode_key(&1), &1})
 
-        case RecordTable.select(store.db, "SELECT 1 FROM relay_records WHERE key = ?", [key]) do
-          {:ok, [_]} -> {:cont, {:ok, missing}}
-          {:ok, []} -> {:cont, {:ok, [address | missing]}}
-          error -> {:halt, error}
-        end
-      end)
-
-    with {:ok, missing} <- missing,
-         do: {:ok, missing, if(walk == [], do: new(), else: {:memory, walk})}
+    with {:ok, rows} <- rows(store, "key", Map.keys(keys)) do
+      missing = keys |> Map.drop(List.flatten(rows)) |> Map.values()
+      {:ok, missing, if(walk == [], do: new(), else: {:memory, walk})}
+    end
   end
 
   # A walk is a stack of collections still to visit. Each one keeps an
@@ -127,125 +128,172 @@ defmodule AttentionServer.Store.Scrub do
   defp iterator(%MapSet{} = members), do: members |> Map.fetch!(:map) |> :maps.iterator()
   defp iterator(rows), do: :maps.iterator(rows)
 
-  # Reads the record again, because repairing an earlier one in the range may
-  # have settled it, and a record the walk remembers may be gone.
-  defp reconcile(store, address) do
-    with {:ok, saved} <- saved(store, address),
-         memory = in_memory(store.engine, address),
-         false <- saved === memory do
-      {result, store} = repair(store, address, saved, memory)
+  # Saves everything that differs in the first batch with one commit. If the
+  # commit is refused, the next steps try each half, so one bad record is found
+  # without holding back the others and a step still makes one attempt. Reads
+  # the records again first: an earlier repair may have settled them.
+  defp repair(store, [batch | rest], next) do
+    resume = if rest == [], do: next, else: {:repair, rest, next}
 
-      Logger.warning(
-        "event=harklight_store_mismatch record=#{record_kind(address)}#{resource(address, memory, saved)} " <>
-          "key=#{key_digest(address)} " <>
-          "difference=#{difference(saved, memory)} outcome=#{result}"
-      )
+    with {:ok, generation} <- RecordTable.generation(store.db),
+         {:ok, differing} <- differing(store, batch),
+         {blocked, differing} = Map.split_with(differing, &blocked?(store, &1)),
+         {:ok, group} <- with_counters(store, differing) do
+      cond do
+        generation != store.version ->
+          log(store, Map.merge(blocked, differing), "saved_is_newer")
+          {store, resume}
 
-      store
+        group == %{} ->
+          log(store, blocked, "not_repaired")
+          {store, resume}
+
+        true ->
+          log(store, blocked, "not_repaired")
+
+          case {commit(store, group), Map.keys(differing)} do
+            {{:ok, repaired}, _} ->
+              log(store, group, "repaired")
+              {repaired, resume}
+
+            {_, [_]} ->
+              log(store, differing, "not_repaired")
+              {store, resume}
+
+            {_, addresses} ->
+              {first, second} = Enum.split(addresses, div(length(addresses), 2))
+              {store, {:repair, [first, second | rest], next}}
+          end
+      end
     else
-      _ -> store
+      {:error, reason} -> failed(store, {:repair, [batch | rest], next}, reason)
     end
   end
 
-  defp repair(store, address, saved, memory) do
-    with {:ok, generation} when generation == store.version <- RecordTable.generation(store.db),
-         true <- repairable?(address, saved, memory),
-         {:ok, group} <- group(store, address, saved) do
-      commit(store, group)
-    else
-      {:ok, _newer_generation} -> {"saved_is_newer", store}
-      _ -> {"not_repaired", store}
+  # The records among these that differ, with what is saved for each.
+  defp differing(store, addresses) do
+    with {:ok, saved} <- saved(store, addresses) do
+      {:ok,
+       Map.reject(saved, fn {address, saved} -> saved === in_memory(store.engine, address) end)}
     end
   end
+
+  # An unreadable saved row can only be written again from memory.
+  defp blocked?(store, {address, saved}),
+    do: saved == :unreadable and in_memory(store.engine, address) == :error
 
   # The commit works out every index, reference and change-log row from the old
   # and the new state, so the old one has to hold what is saved.
   defp commit(store, group) do
+    touched = MapSet.new(Map.keys(group))
+
     old =
       Enum.reduce(group, store.engine, fn
-        {_address, :unreadable}, engine -> engine
-        {address, saved}, engine -> RecordCodec.replace(engine, address, saved)
+        {_address, :unreadable}, engine ->
+          engine
+
+        {address, saved}, engine ->
+          RecordCodec.replace(engine, address, with_references(store, address, saved))
       end)
 
-    touched = MapSet.new(group, &elem(&1, 0))
+    old = update_in(old.route_b_index, &RouteBIndex.rewind(&1, old, store.engine, touched))
     audit = %{person: "system", actor: "server", action: "store_repair", store_repair: true}
 
-    case Store.commit(%{store | engine: old}, {store.engine, touched}, audit) do
-      {:ok, store} -> {"repaired", store}
-      _ -> {"not_repaired", store}
-    end
+    with {:error, _, _} <- Store.commit(%{store | engine: old}, {store.engine, touched}, audit),
+         do: :refused
   rescue
     error ->
       # If the save did land, memory is now behind it and no later save would
       # be accepted. Failing restarts the Relay from the saved store.
       if RecordTable.generation(store.db) == {:ok, store.version},
-        do: {"not_repaired", store},
+        do: :refused,
         else: reraise(error, __STACKTRACE__)
   end
 
-  # An unreadable saved row can only be written again from memory.
-  defp repairable?({:unknown, _key}, _saved, _memory), do: false
-  defp repairable?(_address, :unreadable, :error), do: false
-  defp repairable?(_address, _saved, _memory), do: true
+  # A saved row holds a marker where memory holds a reference to large content.
+  # The commit finds the rows and files to release through the references.
+  defp with_references(_store, _address, :error), do: :error
 
-  # A commit accepts new events only together with the counter that numbers
-  # them, so a missing event and its counter are repaired as one.
-  defp group(store, address, saved) do
-    case counter(address) do
-      nil ->
-        {:ok, [{address, saved}]}
+  defp with_references(store, address, {:ok, value}),
+    do:
+      {:ok, KeyedReference.attach(address, value, store.upload_dir, &reference_row(store.db, &1))}
 
-      {events, highs, person} ->
-        counter = {:row, highs, person}
-
-        with {:ok, saved_counter} <- saved(store, counter) do
-          saved_high = count(saved_counter)
-          high = count(in_memory(store.engine, counter))
-          unsaved = for seq <- (saved_high + 1)..high//1, do: {:row, events, {person, seq}}
-
-          [counter, address | unsaved]
-          |> Enum.uniq()
-          |> Enum.reduce_while({:ok, []}, fn address, {:ok, group} ->
-            case saved(store, address) do
-              {:ok, saved} ->
-                same? = saved === in_memory(store.engine, address)
-                {:cont, {:ok, if(same?, do: group, else: [{address, saved} | group])}}
-
-              error ->
-                {:halt, error}
-            end
-          end)
-        end
-    end
+  defp reference_row(db, path) do
+    sql = "SELECT path, marker, id, size, sha256 FROM relay_large_data_refs WHERE path = ?"
+    {:ok, rows} = RecordTable.select(db, sql, [{:blob, path}])
+    rows
   end
 
-  defp counter({:row, :conversation_events, {person, _}}),
-    do: {:conversation_events, :conversation_highs, person}
+  # A commit accepts new events only together with the counter that numbers
+  # them, and a feed whose high has no entry does not open. So what a counter
+  # numbers past its saved value is saved with it.
+  defp with_counters(store, differing) do
+    counters =
+      differing |> Map.keys() |> Enum.map(&counter/1) |> Enum.uniq() |> Enum.reject(&is_nil/1)
 
-  defp counter({:row, :conversation_highs, person}),
-    do: {:conversation_events, :conversation_highs, person}
+    with {:ok, saved} <- saved(store, counters),
+         related =
+           Enum.flat_map(counters, fn counter ->
+             unsaved = (count(saved[counter]) + 1)..count(in_memory(store.engine, counter))//1
+             [counter | Enum.map(unsaved, &numbered(counter, &1))]
+           end),
+         {:ok, related} <- differing(store, related),
+         do: {:ok, Map.merge(differing, related)}
+  end
 
-  defp counter({:row, :events, {person, _}}), do: {:events, :persons, person}
-  defp counter({:row, :persons, person}), do: {:events, :persons, person}
-  defp counter(_), do: nil
+  defp counter({:row, :conversation_events, {person, _}}), do: {:row, :conversation_highs, person}
+  defp counter({:row, :events, {person, _}}), do: {:row, :persons, person}
+
+  defp counter({:row, highs, _} = counter) when highs in [:conversation_highs, :persons],
+    do: counter
+
+  defp counter({feed, scope, {:entry, _}}) when feed in [:advisory, :origin_feed],
+    do: {feed, scope, :high}
+
+  defp counter({feed, _scope, :high} = counter) when feed in [:advisory, :origin_feed],
+    do: counter
+
+  defp counter(_address), do: nil
+
+  defp numbered({:row, :conversation_highs, person}, seq),
+    do: {:row, :conversation_events, {person, seq}}
+
+  defp numbered({:row, :persons, person}, seq), do: {:row, :events, {person, seq}}
+  defp numbered({feed, scope, :high}, seq), do: {feed, scope, {:entry, seq}}
 
   defp count({:ok, high}) when is_integer(high), do: high
   defp count(_), do: 0
 
-  defp saved(_store, {:unknown, _key}), do: {:ok, :unreadable}
+  defp saved(store, addresses) do
+    {unknown, known} = Enum.split_with(addresses, &match?({:unknown, _key}, &1))
+    keys = Map.new(known, &{RecordCodec.encode_key(&1), &1})
 
-  defp saved(store, address) do
-    key = RecordCodec.encode_key(address)
+    with {:ok, rows} <- rows(store, "key, payload, checksum", Map.keys(keys)) do
+      found =
+        Map.new(rows, fn [key, payload, checksum] ->
+          {keys[key], key |> read_row(payload, checksum) |> elem(0)}
+        end)
 
-    case RecordTable.select(
-           store.db,
-           "SELECT payload, checksum FROM relay_records WHERE key = ?",
-           [{:blob, key}]
-         ) do
-      {:ok, []} -> {:ok, :error}
-      {:ok, [[payload, checksum]]} -> {:ok, key |> read_row(payload, checksum) |> elem(0)}
-      error -> error
+      {:ok,
+       known
+       |> Map.new(&{&1, :error})
+       |> Map.merge(found)
+       |> Map.merge(Map.new(unknown, &{&1, :unreadable}))}
     end
+  end
+
+  defp rows(store, columns, keys) do
+    keys
+    |> Enum.chunk_every(@range_size)
+    |> Enum.reduce_while({:ok, []}, fn keys, {:ok, rows} ->
+      places = Enum.map_join(keys, ", ", fn _ -> "?" end)
+      sql = "SELECT #{columns} FROM relay_records WHERE key IN (#{places})"
+
+      case RecordTable.select(store.db, sql, Enum.map(keys, &{:blob, &1})) do
+        {:ok, found} -> {:cont, {:ok, found ++ rows}}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   defp read_row(key, payload, checksum) do
@@ -270,6 +318,17 @@ defmodule AttentionServer.Store.Scrub do
   rescue
     # A saved row of a field this version does not have.
     KeyError -> :error
+  end
+
+  defp log(store, records, outcome) do
+    for {address, saved} <- records do
+      memory = in_memory(store.engine, address)
+
+      Logger.warning(
+        "event=harklight_store_mismatch record=#{record_kind(address)}#{resource(address, memory, saved)} " <>
+          "key=#{key_digest(address)} difference=#{difference(saved, memory)} outcome=#{outcome}"
+      )
+    end
   end
 
   defp difference(:error, _memory), do: "not_saved"

@@ -27,8 +27,8 @@ store: first every saved row with memory, then every record in memory with the
 saved keys. After the last range it starts again. The place it has reached is
 not saved, so a restart starts over.
 
-A record that differs is saved again from memory through the normal commit,
-together with its index rows, and logged:
+The records of a range that differ are saved again from memory through one
+normal commit, together with their index rows, and each is logged:
 
 ```
 event=harklight_store_mismatch record=messages resource=item:i12 key=<sha256> difference=not_saved outcome=repaired
@@ -54,17 +54,22 @@ the ids. A record logged as `not_saved` and `not_repaired` has no row to find.
 `difference` is `not_saved`, `only_saved`, `changed` or
 `unreadable`. `outcome` is `repaired`, `not_repaired` when the commit refused
 the record in memory, or `saved_is_newer` when the saved generation is ahead of
-memory. The last two change nothing. Any of these lines means that a change was
+memory. The last two change nothing. When a commit of several records is
+refused, the next steps try each half of them, so that only the refused record
+is left out. Any of these lines means that a change was
 saved without its mark, or that the saved row was damaged, and is worth a report.
 
-A restart before the comparison reaches a record loads the saved side.
+A restart before the comparison reaches a record loads the saved side. If that
+side is incomplete, for example a feed entry without its feed's high, the store
+does not open.
 
 Each commit first checks the collections in which no record is named. If one of
 them changed, nothing is written, the request fails with the retryable
 `storage_unavailable`, and the Server logs
 `event=harklight_unmarked_change records=messages outcome=refused`. The check
 does not read the rows, so it cannot see a record left out of a collection in
-which another record is named. The comparison above finds that one.
+which another record is named. All feeds of a kind count as one collection.
+Only the comparison above finds such a record.
 
 ## Reproduce
 

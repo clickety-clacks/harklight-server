@@ -203,6 +203,27 @@ defmodule AttentionServer.RouteBIndex do
 
   defp index_advisories(index, _feeds), do: index
 
+  # The two parts of the index the change log compares, as they were before the
+  # records at `addresses` went from `old` to `next`. A repair uses it, because
+  # the index already follows the change that was never saved.
+  def rewind(index, old, next, addresses) do
+    Enum.reduce(addresses, index, fn
+      {:row, :messages, {person, _, _} = key}, index ->
+        case unresolved_delta(Map.get(old.messages, key), Map.get(next.messages, key)) do
+          0 -> index
+          delta -> update_in(index, [:unresolved_count_by_person, person], &((&1 || 0) - delta))
+        end
+
+      # Every event moves its item's summary.
+      {:row, :conversation_events, key}, index ->
+        event = Map.get(next.conversation_events, key) || Map.get(old.conversation_events, key)
+        update_in(index.conversation_summary_by_item, &Map.delete(&1, event.key))
+
+      _, index ->
+        index
+    end)
+  end
+
   def put_message(index, {person, sender, id} = key, previous, record) do
     index = put_request_key(index, key, previous)
     index = put_session_message(index, key, previous, record)
