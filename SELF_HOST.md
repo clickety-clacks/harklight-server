@@ -61,10 +61,11 @@ visits use **Use a passkey** on the normal sign-in page at `/sign-in`, and the
 setup link no longer does anything.
 
 While the owner is unclaimed, `/sign-in` without the setup link cannot create
-the account. `server.env` keeps only a digest of the secret, so the link cannot
-be printed again. If you lose it, or prefer not to use it, sign in with
-`harklight owner sign-in-code` over the owner TLS connection; that needs no
-setup secret, and recovery continues to work the same way. A Server
+the account. The link is printed once: `server.env` keeps only a digest of the
+secret, so it cannot be printed again. If you lose it, or prefer not to use it,
+you still get in by running `harklight owner sign-in-code` on the Server machine
+over the owner TLS connection, then choosing **Sign in with a one-time code** at
+`/sign-in`. That needs no setup secret, and recovery continues to work the same way. A Server
 bootstrapped by an earlier release has no setup secret and behaves as before.
 
 Bootstrap refuses any existing state directory. It creates private owner and CA
