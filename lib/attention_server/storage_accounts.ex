@@ -28,6 +28,7 @@ defmodule AttentionServer.StorageAccounts do
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS storage_object_refs_id ON storage_object_refs(id);
   CREATE TABLE IF NOT EXISTS storage_reservations (id TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS storage_upload_objects (upload_id TEXT PRIMARY KEY, object_id TEXT NOT NULL);
   """
 
   def enabled?, do: Application.get_env(:attention_server, :task_files, false) == true
@@ -46,7 +47,18 @@ defmodule AttentionServer.StorageAccounts do
     {:reply, result, state}
   end
 
-  defp ensure(db), do: Sqlite3.execute(db, @schema)
+  defp ensure(db) do
+    with :ok <- Sqlite3.execute(db, "SAVEPOINT storage_accounts_schema"),
+         :ok <- Sqlite3.execute(db, @schema),
+         :ok <- Sqlite3.execute(db, "RELEASE storage_accounts_schema") do
+      :ok
+    else
+      error ->
+        _ = Sqlite3.execute(db, "ROLLBACK TO storage_accounts_schema")
+        _ = Sqlite3.execute(db, "RELEASE storage_accounts_schema")
+        error
+    end
+  end
 
   defp active?(db) do
     match?(
@@ -205,10 +217,10 @@ defmodule AttentionServer.StorageAccounts do
           {key, value} <- Map.fetch!(store.engine, field),
           do: {{:row, field, key}, value}
 
-    with :ok <-
-           each(sources, fn {address, value} ->
-             write_source(store.db, address, files(address, value))
-           end),
+    changes = Enum.map(sources, fn {address, value} -> {address, files(address, value)} end)
+
+    with {:ok, changes} <- normalize_changes(store.db, changes),
+         :ok <- each(changes, fn {address, files} -> write_source(store.db, address, files) end),
          {:ok, staged} <- staged_rows(store.db) do
       each(staged, fn [id, person, size, at] ->
         reserve(store.db, id, person, size, at + 30 * 24 * 60 * 60 * 1000, false)
@@ -248,7 +260,9 @@ defmodule AttentionServer.StorageAccounts do
   # Called inside the record transaction, before receipts or publication.
   def write(db, changes, person) do
     if active?(db) do
-      with {:ok, before} <- totals(db, changes),
+      with :ok <- ensure(db),
+           {:ok, changes} <- normalize_changes(db, changes),
+           {:ok, before} <- totals(db, changes),
            :ok <- each(changes, fn {source, files} -> write_source(db, source, files) end),
            :ok <- enforce_increases(db, before, changes, person) do
         :ok
@@ -286,6 +300,40 @@ defmodule AttentionServer.StorageAccounts do
     if active?(db), do: run(db, "DELETE FROM storage_reservations WHERE id=?", [id]), else: :ok
   end
 
+  # Sender deletion deliberately removes staged_file_id from upload metadata.
+  # Preserve the logical byte identity in the ledger, independently of that
+  # field, so anonymization cannot move or erase the retained payer charge.
+  defp normalize_changes(db, changes) do
+    Enum.reduce_while(changes, {:ok, []}, fn
+      {{:row, :uploads, upload} = source, [{candidate, person, size}]}, {:ok, acc} ->
+        with {:ok, [[logical]]} <-
+               select(
+                 db,
+                 """
+                 SELECT COALESCE((SELECT object_id FROM storage_upload_objects WHERE upload_id=?1),
+                   (SELECT id FROM storage_object_refs WHERE source=?2 LIMIT 1), ?3)
+                 """,
+                 [upload, {:blob, RecordCodec.encode_key(source)}, candidate]
+               ),
+             :ok <-
+               run(db, "INSERT OR IGNORE INTO storage_upload_objects VALUES (?, ?)", [
+                 upload,
+                 logical
+               ]) do
+          {:cont, {:ok, [{source, [{logical, person, size}]} | acc]}}
+        else
+          error -> {:halt, error}
+        end
+
+      change, {:ok, acc} ->
+        {:cont, {:ok, [change | acc]}}
+    end)
+    |> case do
+      {:ok, changes} -> {:ok, Enum.reverse(changes)}
+      error -> error
+    end
+  end
+
   defp write_source(db, source, files) do
     encoded = {:blob, RecordCodec.encode_key(source)}
 
@@ -309,7 +357,7 @@ defmodule AttentionServer.StorageAccounts do
   # Restrict admission work to payers affected by these record deltas. Existing
   # objects retain their payer even when the person's projection has moved.
   defp totals(db, changes) do
-    Enum.reduce_while(changes, {:ok, MapSet.new()}, fn {source, files}, {:ok, refs} ->
+    Enum.reduce_while(changes, {:ok, MapSet.new(), %{}}, fn {source, files}, {:ok, refs, fresh} ->
       old =
         if source do
           select(
@@ -322,29 +370,44 @@ defmodule AttentionServer.StorageAccounts do
         end
 
       with {:ok, rows} <- old,
-           {:ok, refs} <-
-             Enum.reduce_while(files, {:ok, refs}, fn {id, person, _}, {:ok, acc} ->
+           {:ok, refs, fresh} <-
+             Enum.reduce_while(files, {:ok, refs, fresh}, fn {id, person, size},
+                                                             {:ok, acc, fresh} ->
                case select(
                       db,
-                      "SELECT COALESCE((SELECT payer FROM storage_objects WHERE id=?),(SELECT account_ref FROM storage_account_people WHERE person_id=?))",
-                      [id, person]
+                      "SELECT COALESCE((SELECT payer FROM storage_objects WHERE id=?1),(SELECT account_ref FROM storage_account_people WHERE person_id=?2)), EXISTS(SELECT 1 FROM storage_object_refs WHERE id=?1) OR EXISTS(SELECT 1 FROM storage_reservations WHERE id=?1 AND expires_ms>=?3)",
+                      [id, person, Clock.now_ms()]
                     ) do
-                 {:ok, [[nil]]} -> {:cont, {:ok, acc}}
-                 {:ok, [[ref]]} -> {:cont, {:ok, MapSet.put(acc, ref)}}
-                 error -> {:halt, error}
+                 {:ok, [[nil, _]]} ->
+                   {:cont, {:ok, acc, fresh}}
+
+                 {:ok, [[ref, counted]]} ->
+                   fresh =
+                     if counted == 0 and size > 0,
+                       do: Map.update(fresh, ref, MapSet.new([id]), &MapSet.put(&1, id)),
+                       else: fresh
+
+                   {:cont, {:ok, MapSet.put(acc, ref), fresh}}
+
+                 error ->
+                   {:halt, error}
                end
              end) do
-        {:cont, {:ok, Enum.reduce(rows, refs, fn [ref], acc -> MapSet.put(acc, ref) end)}}
+        {:cont, {:ok, Enum.reduce(rows, refs, fn [ref], acc -> MapSet.put(acc, ref) end), fresh}}
       else
         error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, refs} ->
+      {:ok, refs, fresh} ->
         Enum.reduce_while(refs, {:ok, %{}}, fn ref, {:ok, acc} ->
           case usage(db, ref) do
-            {:ok, used, reserved} -> {:cont, {:ok, Map.put(acc, ref, {used, reserved})}}
-            error -> {:halt, error}
+            {:ok, used, reserved} ->
+              {:cont,
+               {:ok, Map.put(acc, ref, {used, reserved, Map.get(fresh, ref, MapSet.new())})}}
+
+            error ->
+              {:halt, error}
           end
         end)
 
@@ -374,7 +437,7 @@ defmodule AttentionServer.StorageAccounts do
   end
 
   defp check_increases(db, before, _changes, person) do
-    each(before, fn {ref, {prior_used, prior_reserved}} ->
+    each(before, fn {ref, {prior_used, prior_reserved, fresh}} ->
       with {:ok, used, reserved} <- usage(db, ref),
            {:ok, [[allowance, url]]} <-
              select(
@@ -383,7 +446,7 @@ defmodule AttentionServer.StorageAccounts do
                [ref]
              ) do
         if is_integer(allowance) and used + reserved > allowance and
-             used + reserved > prior_used + prior_reserved do
+             MapSet.size(fresh) > 0 do
           with {:ok, rows} <-
                  select(
                    db,

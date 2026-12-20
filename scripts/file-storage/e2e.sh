@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 fixture="harklight-files-$$"
 beam_image=${HARKLIGHT_FILE_TEST_BEAM_IMAGE:-elixir:1.19.5-otp-27}
 cleanup() {
-  docker rm -f "$fixture-beam" "$fixture-s3" "$fixture-failures" >/dev/null 2>&1 || true
+  docker rm -f "$fixture-beam" "$fixture-s3" "$fixture-failures" "$fixture-pg" >/dev/null 2>&1 || true
   docker network rm "$fixture" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -43,3 +43,16 @@ docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/tas
 docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/quota.exs /tmp/quota-fixture'
 
 docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/quota.exs /tmp/quota-remote-fixture http://s3:5000'
+
+# Preserve the quota catalog losslessly when migrating to an unpublished target.
+# This does not activate PostgreSQL or claim runtime quota/task support there.
+docker run -d --name "$fixture-pg" --network "$fixture" --network-alias pg -e POSTGRES_USER=fixture -e POSTGRES_PASSWORD=fixture-password -e POSTGRES_DB=fixture postgres:16-alpine >/dev/null
+for attempt in $(seq 1 30); do
+  if docker exec -e PGPASSWORD=fixture-password "$fixture-pg" psql -h 127.0.0.1 -U fixture -d fixture -Atqc 'SELECT 1' >/dev/null 2>&1; then break; fi
+  if [ "$attempt" = 30 ]; then exit 1; fi
+  sleep 1
+done
+cat "$root"/priv/postgres/00*.sql | docker exec -i "$fixture-pg" psql -X -v ON_ERROR_STOP=1 -U fixture -d fixture -f - >/dev/null
+docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/quota-import.exs /tmp/quota-fixture/export postgres://fixture:fixture-password@pg:5432/fixture'
+
+docker exec -e ATTENTION_SERVER_TASK_FILES=1 -e ATTENTION_SERVER_FILE_STORAGE_CONFIG=/work/scripts/file-storage/operator-config.exs -e FILE_FIXTURE_ENDPOINT=http://s3:5000 -e FILE_FIXTURE_BUCKET=harklight-fixture "$fixture-beam" sh -c 'MIX_ENV=test mix test test/hosted_person_deletion_test.exs:36'

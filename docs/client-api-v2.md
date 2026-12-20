@@ -3025,7 +3025,7 @@ The supported caller today is an Agent device connection, including existing
 shared/group headers where applicable. No widget UI or rendering is required.
 
 
-### Storage quota refusal (default-off message-files rollout)
+### Storage quota refusal (default-off task-storage rollout)
 
 `POST /v2/files` and a retained attachment write may return HTTP 409 with
 `error: "storage_quota_exceeded"`, `retryable: true`, a plain `message`, and

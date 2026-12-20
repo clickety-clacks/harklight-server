@@ -235,3 +235,28 @@ loopback HTTP listener and authenticated client routes using synthetic accounts.
 It covers legacy attribution, version/unknown-person rollback, payer-only links,
 same-key retry after an entitlement increase, task promotion, raw/inline
 refusal, competing admission, payer moves, downloads/text and restart.
+
+
+Quota bookkeeping preserves upload-to-logical-file aliases when account deletion
+anonymizes retained shared upload metadata. Deleting a person releases their
+unattached staging reservations; shared retained files keep their original
+payer charge while authorized recipients still retain them. Admission checks
+for newly active bytes, so a smaller new replacement is refused when the result
+would still exceed a lowered allowance. Existing bytes and zero-byte files do
+not consume new capacity. Catalog initialization is atomic with a SQLite
+savepoint; a failed first entitlement push cannot leave half-created accounting
+tables in use.
+
+FORMAT32 export carries the account projection, fixed payer objects, retained
+references, reservations and upload aliases as durable tables, together with
+verified file bytes. The existing importer stages these tables losslessly as
+compatibility facts. PostgreSQL does not yet serve their runtime projection or
+quota admission; preserving facts is not a claim that PostgreSQL storage is
+ready for activation. These facts must not be silently dropped during migration.
+
+The full isolated script also starts a disposable PostgreSQL 16 service, stages
+the quota catalog into compatibility facts, verifies every original row and an
+idempotent replay, and proves the destination remains unpublished in loading
+state. It removes that service with the other fixture containers on exit. This
+is lossless migration evidence, separate from PostgreSQL runtime task or quota
+availability.

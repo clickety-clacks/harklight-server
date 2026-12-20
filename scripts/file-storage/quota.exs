@@ -1,5 +1,26 @@
 alias AttentionServer.{ConversationFiles, HostedHTTP, JSON, Relay}
 alias AttentionServer.ClientAPI.Router
+
+defmodule QuotaStoreFixture do
+  def handle_call({old_id, upload}, _from, state) do
+    alias AttentionServer.{Engine, Store}
+
+    next =
+      %{state.store.engine | touched_keys: MapSet.new()}
+      |> Engine.delete_row(:uploads, old_id)
+      |> Engine.put_row(:uploads, upload.id, upload)
+
+    case Store.commit(state.store, next, %{
+           person: upload.person,
+           actor: upload.uploader,
+           action: "fixture_replace"
+         }) do
+      {:ok, store} -> {:reply, :admitted, %{state | store: store}}
+      {:error, reason, _} -> {:reply, {:error, reason}, state}
+    end
+  end
+end
+
 [root | args] = System.argv()
 Application.put_env(:attention_server, :message_files, false)
 Application.put_env(:attention_server, :task_files, false)
@@ -67,7 +88,7 @@ legacy_attrs = %{
   "name" => "legacy.txt"
 }
 
-{:ok, _} =
+{:ok, %{"upload_id" => legacy_id}} =
   Relay.upload_file(
     relay,
     actor,
@@ -96,7 +117,9 @@ end
 {404, nil} = control.(:get, "team", nil)
 Application.put_env(:attention_server, :task_files, true)
 %{status: 200, resp_body: discovery} = req.(relay, cert_a, :get, "/v2/me", "", [])
-{:ok, %{"features" => %{"task_files" => true, "message_files" => false}}} = JSON.decode_line(discovery <> "\n")
+
+{:ok, %{"features" => %{"task_files" => true, "message_files" => false}}} =
+  JSON.decode_line(discovery <> "\n")
 
 projection = %{
   "version" => 1,
@@ -156,10 +179,18 @@ frame = %{
 {:ok, %{"type" => "ok"}} = JSON.decode_line(text)
 
 # Ordinary Chat attachment commit also promotes the same reservation.
-%{status: 200} = req.(relay, cert_reader, :post, "/v2/items/i1/replies",
-  JSON.encode!(%{"text" => "Fixture", "file_ids" => [old]}),
-  [{"idempotency-key", ConversationFiles.new_upload_id()}, {"content-type", "application/json"}])
+%{status: 200} =
+  req.(
+    relay,
+    cert_reader,
+    :post,
+    "/v2/items/i1/replies",
+    JSON.encode!(%{"text" => "Fixture", "file_ids" => [old]}),
+    [{"idempotency-key", ConversationFiles.new_upload_id()}, {"content-type", "application/json"}]
+  )
+
 {200, %{"used_bytes" => 5, "reserved_bytes" => 4}} = control.(:get, "team", nil)
+
 headers = [
   {"idempotency-key", ConversationFiles.new_upload_id()},
   {"content-type", "application/json"}
@@ -178,6 +209,47 @@ headers = [
 {:ok, %{"files" => [%{"file_id" => file}]}} = JSON.decode_line(saved <> "\n")
 {200, %{"used_bytes" => 5, "reserved_bytes" => 4}} = control.(:get, "team", nil)
 %{status: 200, resp_body: "old"} = req.(relay, cert_a, :get, "/v2/files/" <> file, "", [])
+# A store transition which releases old bytes and introduces a smaller new file
+# still cannot add new bytes while the account remains above its lowered quota.
+store = :sys.get_state(relay).store
+
+replacement =
+  Map.fetch!(store.engine.uploads, legacy_id)
+  |> Map.merge(%{
+    id: ConversationFiles.new_upload_id(),
+    op_id: ConversationFiles.new_upload_id(),
+    name: "replacement.txt",
+    size: 1,
+    sha256: Base.encode16(:crypto.hash(:sha256, "r"), case: :lower)
+  })
+  |> AttentionServer.FileStorage.Managed.select(store.engine.relay_instance_id)
+
+replacement_source = Path.join(root, "replacement")
+File.write!(replacement_source, "r")
+
+{:ok, staged} =
+  AttentionServer.Store.stage_upload(store.upload_dir, replacement, replacement_source)
+
+{:ok, published} =
+  AttentionServer.Store.publish_staged_upload(store.upload_dir, replacement, staged)
+
+{:error, {:storage_quota_exceeded, _}} =
+  GenServer.call(
+    relay,
+    {:client_api, QuotaStoreFixture, {legacy_id, replacement}}
+  )
+
+true = Map.has_key?(:sys.get_state(relay).store.engine.uploads, legacy_id)
+false = Map.has_key?(:sys.get_state(relay).store.engine.uploads, replacement.id)
+
+if is_binary(published),
+  do: File.rm!(published),
+  else:
+    AttentionServer.ClientAPI.SharedAttachments.cleanup_uncommitted([{replacement, published}])
+
+%{status: 201} = upload.(cert_a, ConversationFiles.new_upload_id(), "")
+{200, %{"used_bytes" => 5, "reserved_bytes" => 4}} = control.(:get, "team", nil)
+IO.puts("over-limit replacement: smaller new file refused atomically; zero bytes allowed")
 # New raw and inline attachments are denied without consuming the operation.
 {:error, {:storage_quota_exceeded, _}} =
   Relay.upload_file(
@@ -232,9 +304,17 @@ File.cp!(legacy_path, Path.join(root, "backup-copy"))
   })
 
 {200, _} = control.(:put, "team", %{projection | "version" => 5, "allowance_bytes" => 15})
-%{status: 201} = upload.(cert_b, ConversationFiles.new_upload_id(), "bb")
+%{status: 201, resp_body: unused_body} = upload.(cert_b, ConversationFiles.new_upload_id(), "bb")
+{:ok, %{"file_id" => unused}} = JSON.decode_line(unused_body <> "\n")
 {200, %{"used_bytes" => 0, "reserved_bytes" => 2}} = control.(:get, "personal-b", nil)
 {200, %{"used_bytes" => 8, "reserved_bytes" => 7}} = control.(:get, "team", nil)
+
+%{status: 204} =
+  req.(relay, cert_b, :delete, "/v2/files/" <> unused, "", [
+    {"idempotency-key", ConversationFiles.new_upload_id()}
+  ])
+
+{200, %{"used_bytes" => 0, "reserved_bytes" => 0}} = control.(:get, "personal-b", nil)
 
 if args != [] do
   uploads = :sys.get_state(relay).store.engine.uploads |> Map.values()
@@ -251,6 +331,25 @@ end
 
 %{status: 200, resp_body: "old"} = req.(relay, cert_a, :get, "/v2/files/" <> file, "", [])
 :ok = GenServer.stop(relay)
+bundle = Path.join(root, "export")
+
+{:ok, _} =
+  AttentionServer.Migration.Bundle.export(path, bundle,
+    supervisor: {:operator, "synthetic quota fixture", "Relay stopped"}
+  )
+
+Application.put_env(:attention_server, :file_storage_backends, %{})
+{:ok, manifest, _} = AttentionServer.Migration.Bundle.verify(bundle)
+
+for table <-
+      ~w(storage_accounts storage_account_people storage_objects storage_object_refs storage_reservations storage_upload_objects) do
+  true = Map.has_key?(manifest.data.tables, table)
+end
+
+IO.puts(
+  "quota catalog and upload aliases: FORMAT32 export/offline verification preserved durable tables"
+)
+
 File.rm_rf!(certs)
 
 IO.puts(
