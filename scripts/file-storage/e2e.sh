@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Isolated S3-compatible protocol fixture; no provider account or live state.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+fixture="harklight-files-$$"
+beam_image=${HARKLIGHT_FILE_TEST_BEAM_IMAGE:-elixir:1.19.5-otp-27}
+cleanup() {
+  docker rm -f "$fixture-beam" "$fixture-s3" >/dev/null 2>&1 || true
+  docker network rm "$fixture" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+docker build -q -t harklight-files-moto:5.1.20 -f "$root/scripts/file-storage/Dockerfile" "$root/scripts/file-storage"
+docker network create "$fixture" >/dev/null
+docker run -d --name "$fixture-s3" --network "$fixture" --network-alias s3 harklight-files-moto:5.1.20 >/dev/null
+docker run -d --name "$fixture-beam" --network "$fixture" -v "$root:/work" -w /work "$beam_image" sleep infinity >/dev/null
+# Fetch dependencies before exercising; only the synthetic fixture service is used as S3.
+docker exec "$fixture-beam" sh -c 'mix local.hex --force && mix local.rebar --force && mix deps.get && mix compile'
+for attempt in $(seq 1 60); do
+  if docker exec "$fixture-s3" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:5000/")' >/dev/null 2>&1; then break; fi
+  if [ "$attempt" = 60 ]; then exit 1; fi
+  sleep 1
+done
+for phase in write read delete; do
+  docker exec "$fixture-beam" mix run scripts/file-storage/exercise.exs "$phase" "/tmp/file-fixture" http://s3:5000
+done
