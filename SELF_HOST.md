@@ -413,12 +413,12 @@ The dashboard has its own HTTPS port and defaults to loopback binding.
 
 ### People and administrators
 
-An administrator can add people while the Server runs. This is off by default
-for now: set `export ATTENTION_SERVER_PEOPLE=1` in `server.env` and restart
-once. It needs the dashboard and S1 sign-in, which bootstrap with a web address
-sets up. On an older install without S1 sign-in, People does not appear: turn
-S1 sign-in on first, with the steps above that set
-`ATTENTION_SERVER_SIGN_IN_S1=1`.
+An administrator can add people while the Server runs. People is enabled by
+default. It needs the dashboard and S1 sign-in, which bootstrap with a web
+address sets up. On an older install without S1 sign-in, turn it on first with
+the steps above that set `ATTENTION_SERVER_SIGN_IN_S1=1`. To turn People off
+while this flag is available, set `ATTENTION_SERVER_PEOPLE=0` in `server.env`
+and restart the Server.
 
 The person named by `ATTENTION_SERVER_DASHBOARD_OWNER_PERSON` is an
 administrator. Open **People** in the dashboard to:
