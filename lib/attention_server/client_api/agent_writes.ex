@@ -1213,7 +1213,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp item_frame(state, key, record, :reply, _match, body) do
     with true <- is_binary(record.session_handle),
          :ok <- files(body),
-         {:ok, correlation, _position} <- correlation(state, key, record, body) do
+         {:ok, correlation, _position} <- correlation(state, key, record, body, :any_revision) do
       frame =
         Map.merge(
           %{"type" => "conversation_reply", "request_revision" => record.revision},
@@ -1351,15 +1351,17 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp if_match(_headers, _revision), do: {:error, :precondition_failed}
 
-  defp correlation(state, key, record, %{"in_reply_to" => id}) do
+  defp correlation(state, key, record, body, revision_policy \\ :current_revision)
+
+  defp correlation(state, key, record, %{"in_reply_to" => id}, revision_policy) do
     with {:ok, sequence, position, revision} <- AgentItems.person_turn(state.store.engine, key, id) do
-      if revision == record.revision,
+      if revision_policy == :any_revision or revision == record.revision,
         do: {:ok, %{"in_reply_to" => sequence}, position},
         else: {:error, :stale_request}
     end
   end
 
-  defp correlation(_state, _key, _record, _body), do: {:ok, %{}, nil}
+  defp correlation(_state, _key, _record, _body, _revision_policy), do: {:ok, %{}, nil}
 
   # With the progress_seen flag on, ordinary agent sends and revisions set the
   # Progress due time afresh: given, or defaulted by the engine. It travels as
