@@ -430,7 +430,8 @@ administrator. Open **People** in the dashboard to:
 
 Choose **Lock out** from the person's **Actions**. Every browser they are signed
 in on is signed out, they cannot sign in by any method, and their phones and
-agents are refused. Nothing is deleted. **Let back in** undoes it: their phones
+agents are refused. Their app can still see that the account is paused, and
+nothing else. Nothing is deleted. **Let back in** undoes it: their phones
 and agents work again, and they sign in again in the browser.
 
 You cannot lock yourself out, and the person named in `server.env` cannot be
