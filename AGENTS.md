@@ -4,6 +4,12 @@ This file holds the repository conventions for agents and contributors. Read it
 explicitly when your harness does not load it. Automatic loading by Claude has
 not been verified in this repository; no harness configuration is changed here.
 
+## Design
+
+For Server pages, follow the [Harklight design system](https://github.com/clickety-clacks/harklight-app/blob/main/docs/design-system.md#tuftian-design-in-harklight).
+Information architecture and visual decisions should be Tuftian. Group related
+content and use type, spacing and alignment to make relationships clear.
+
 ## Main-based development
 
 `main` is the long-lived integration line. Releases are tags on reviewed `main`
