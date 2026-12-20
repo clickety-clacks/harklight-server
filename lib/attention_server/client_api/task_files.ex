@@ -45,7 +45,7 @@ defmodule AttentionServer.ClientAPI.TaskFiles do
               dir,
               files,
               &call(ctx, {:save, request, &1}),
-              &SharedAttachments.uncommitted(ctx.relay, &1)
+              &SharedAttachments.uncommitted/2
             )
 
           other ->
