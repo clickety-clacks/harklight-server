@@ -19,7 +19,7 @@ s3 =
 {_, %{options: options}} = s3
 {:ok, _} = ExAws.S3.put_bucket("retained-fixture", "us-east-1") |> ExAws.request(options)
 path = Path.join(root, "relay.sqlite3")
-Application.put_env(:attention_server, :message_files, false)
+Application.put_env(:attention_server, :task_files, false)
 Application.put_env(:attention_server, :file_storage_backends, %{"fixture" => s3})
 Application.put_env(:attention_server, :file_storage_write_backend, "fixture")
 {:ok, relay} = Relay.start_link(store_path: path)
@@ -93,7 +93,7 @@ File.cp!(path, older)
 File.cp_r!(path <> ".uploads", older <> ".uploads")
 {:ok, relay} = Relay.start_link(store_path: path)
 
-Application.put_env(:attention_server, :message_files, true)
+Application.put_env(:attention_server, :task_files, true)
 remote = save.(relay, "remote.bin", :binary.copy("synthetic remote\n", 800_000))
 state = :sys.get_state(relay)
 {remote_id, _} = remote
@@ -127,7 +127,7 @@ for {id, bytes} <- [legacy, remote] do
 end
 
 # Off returns new writes to local, while previously remote bytes stay readable.
-Application.put_env(:attention_server, :message_files, false)
+Application.put_env(:attention_server, :task_files, false)
 local = save.(relay, "local-again.bin", <<4, 5, 6>>)
 {local_id, _} = local
 false = Map.has_key?(:sys.get_state(relay).store.engine.uploads[local_id], :storage)

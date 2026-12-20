@@ -832,6 +832,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       response =
         principal
         |> me_base(engine.relay_instance_id, Engine.delivery_stopped?(engine, person), flags, state.upload_cap)
+        |> me_task_files(state, principal, flags)
         |> me_bulk_acknowledge(principal)
         |> me_progress_dismissal(principal, state.store)
         |> me_seen(principal, state)
@@ -986,6 +987,7 @@ defmodule AttentionServer.ClientAPI.Reads do
       "features" =>
         @client_features
         |> Map.new(&{&1, Map.get(flags, &1) == true})
+        |> Map.put("task_files", false)
         |> Map.put("feedback", true)
         |> Map.put("intent", true)
         |> Map.put("mementos", true)
@@ -1005,6 +1007,12 @@ defmodule AttentionServer.ClientAPI.Reads do
         "retention_days" => @retention_days
       }
     }
+  end
+
+  defp me_task_files(response, state, principal, flags) do
+    enabled = principal.kind == :device and
+      AttentionServer.ClientAPI.TaskFiles.available?(state.store, flags)
+    put_in(response, ["features", "task_files"], enabled)
   end
 
   defp me_bulk_acknowledge(response, %{kind: :device}),

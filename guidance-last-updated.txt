@@ -16,4 +16,7 @@
 # Replies can act on a chat turn from an earlier revision of the same item.
 # Documented default-off message_files discovery and entry-local attachment:N placement.
 # Documented stable file IDs and repair semantics for retained backend selection.
+# Documented task-file routes and MCP list/save tools.
+# Independent task_files discovery; provisional inline guidance omitted pending Mike.
+# Documented quota refusal draft/key preservation and payer-only Manage storage links.
 2026-12-20

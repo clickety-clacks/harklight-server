@@ -14,7 +14,7 @@ adapter =
 
 {_, %{options: options}} = adapter
 {:ok, _} = ExAws.S3.put_bucket("cleanup-fixture", "us-east-1") |> ExAws.request(options)
-Application.put_env(:attention_server, :message_files, true)
+Application.put_env(:attention_server, :task_files, true)
 Application.put_env(:attention_server, :file_storage_backends, %{"fixture" => adapter})
 Application.put_env(:attention_server, :file_storage_write_backend, "fixture")
 {:ok, relay} = Relay.start_link(store_path: Path.join(root, "relay.sqlite3"), name: :cleanup_writer)

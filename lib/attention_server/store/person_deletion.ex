@@ -17,10 +17,11 @@ defmodule AttentionServer.Store.PersonDeletion do
     harklight_native_transactions harklight_migration_roster harklight_passkeys harklight_owner_codes
     harklight_browser_push_bindings harklight_browser_push_intents client_staged_files
     harklight_importance_people harklight_importance_trace
-    harklight_people harklight_person_locks
+    harklight_people harklight_person_locks storage_account_people
   )
 
   @dependent_deletes [
+    {"storage_reservations", "id IN (SELECT id FROM storage_objects WHERE person_id = ?)"},
     {"harklight_browser_signed_in_as",
      "hash IN (SELECT session_hash FROM harklight_browser_sessions WHERE person_id = ?1 " <>
        "UNION SELECT grant_hash FROM harklight_browser_grants WHERE person_id = ?1)"},

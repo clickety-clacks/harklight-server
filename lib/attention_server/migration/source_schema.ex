@@ -4,6 +4,13 @@ defmodule AttentionServer.Migration.SourceSchema do
   # Reviewed FORMAT32 source columns. New columns need an explicit migration
   # disposition; silently dropping a new durable field is never acceptable.
   @tables %{
+    "storage_person_claims" => ~w(person_id version),
+    "storage_accounts" => ~w(account_ref version allowance_bytes body billing_url),
+    "storage_account_people" => ~w(person_id account_ref billing),
+    "storage_objects" => ~w(id person_id payer size),
+    "storage_object_refs" => ~w(source id),
+    "storage_reservations" => ~w(id expires_ms),
+    "storage_upload_objects" => ~w(upload_id object_id),
     "agent_account_changes" => ~w(person_id resource_id rev agent_key session at_ms),
     "agent_account_log_meta" => ~w(person_id head floor),
     "agent_account_log_state" => ~w(id store_version),

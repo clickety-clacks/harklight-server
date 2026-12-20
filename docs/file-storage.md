@@ -1,11 +1,11 @@
 # File storage implementation
 
 Local disk remains the default. The default-off retained upload slice
-selects a configured backend with `ATTENTION_SERVER_MESSAGE_FILES=1` and an
+selects a configured backend with `ATTENTION_SERVER_TASK_FILES=1` and an
 operator Config file. See [self-host configuration](../SELF_HOST.md#retained-file-storage-unfinished-default-off).
 Existing attachment paths, IDs, authority, retention and upload caps are
-preserved. Task APIs and quota integration are
-still unfinished and remain separate slices.
+preserved. Task list/save uses independent `features.task_files` discovery and the existing file transports. Hosted quota
+admission is included below; activation is still unfinished.
 
 Retained upload metadata carries only a backend ID and object key. Unmarked old
 uploads always resolve at their original local path. A target change does not
@@ -145,3 +145,166 @@ outcomes, plus TLS initial send with files and carried revision references.
 
 A failed PID confirmation never falls back to a registered name: a replacement
 writer cannot authorize cleanup for the refused attempt.
+
+
+The storage trial runs with `ATTENTION_SERVER_TASK_FILES=1` and
+`ATTENTION_SERVER_MESSAGE_FILES` unset or `0`. Task route discovery reflects
+configured backend support; PostgreSQL reports `task_files: false` until its
+routes are implemented. Ordinary attachments remain available. Inline picture
+and document placement work/distribution is paused pending Mike; the packaged
+Agent core contains no provisional inline placement instructions.
+
+A future authorized host can use this existing HTTP sequence with its actor's
+Agent connection (the same authentication used by Agent CLI/MCP):
+
+```text
+GET /v2/me
+  -> features.task_files: true
+POST /v2/files                  (ordinary authenticated upload and upload key)
+  -> file_id: <upload-handle>
+POST /v2/agent/messages/i1/files
+  Idempotency-Key: <save-operation-key>
+  {"file_ids":["<upload-handle>"]}
+  -> {"files":[{"file_id":"<retained-file-id>", ...}]}
+GET /v2/agent/messages/i1/files
+  -> {"files":[...]}
+GET /v2/files/<retained-file-id>
+```
+
+Keep the save operation key and arguments unchanged for retries. `i1` is an
+already authorized task anchor, not an authority token. The centralized resolver
+uses its readable sender/thread group, otherwise that one message. Existing
+Agent ownership and shared/group headers apply to every candidate and download;
+there is no separate widget credential or new permission grant. Saving adds no
+Chat entry and remains independent of Chat reply timing. These operations work
+with message-body rendering off.
+
+
+## Hosted storage accounts (unfinished, default off)
+
+`ATTENTION_SERVER_TASK_FILES=1` also serves `PUT` and `GET
+/storage-accounts/{account_ref}` on the existing Hosted loopback listener. This
+uses the same listener authority as organization projections; no new credential
+or public billing endpoint is added. PostgreSQL does not serve this projection
+in this slice. Keep the rollout off pending the remaining storage lifecycle and
+paired Hosted acceptance work.
+
+PUT replaces `{version, allowance_bytes, person_ids, billing_person_ids?,
+billing_url?}`. Version is a positive integer; allowance is nonnegative bytes or
+null for unlimited counting. Hosted computes the seat pool and confirms payment
+before increasing the allowance. A person belongs to one current account;
+billing people are a subset of its people. The first accepted projection
+attributes existing local, object-backed and inline retained files, plus live
+staging reservations, where the person is known. Attribution stays with the
+original payer after a membership change. The next new file uses the new payer.
+A person without a projection keeps the existing unrestricted behavior.
+
+Both methods return `{account_ref, version, allowance_bytes, used_bytes,
+reserved_bytes}`. Used bytes count retained logical files once across upload
+references and historical revisions; reserved bytes count uncommitted staged
+files for their existing retention lifetime. Promotion from a staged handle
+counts the same file once. Backup copies are excluded. Version replay is
+idempotent without reassigning members who have since moved; lower versions
+return 409 `stale_version`, same-version changed bodies return 409
+`version_conflict`, and an unknown person returns 422 `unknown_person` with
+`person_id`, without changing the projection. Unknown account reads return 404
+`unknown_storage_account`; disabled routes return empty 404; storage failures
+return 503. Lowering an allowance below usage is accepted without deleting files.
+
+Staging reservations commit with the staged-file metadata and receipt. Retained
+reference changes and quota checks commit with the SQLite record transaction;
+competing requests cannot both consume the last available bytes. Routine writes
+inspect only changed records and their affected payer accounts. Raw uploads and
+inline attachments also pass the retained accounting check. Reusing a retained
+file or promoting already reserved bytes does not increase usage. Text and
+reads continue at the allowance. Turning the rollout off disables enforcement
+and the loopback routes; an existing ledger continues to follow committed
+retention changes so re-enabling does not discard accounting history.
+
+A client refusal is HTTP 409 `storage_quota_exceeded`, `retryable: true`, with
+`message`, `allowance_bytes`, `used_bytes` and `reserved_bytes` describing the
+accepted state before the refusal. The refusal commits neither new bytes nor
+an idempotency receipt. Keep the draft, prepared operation key and any existing
+upload handles; the same key can succeed after an upgrade. `billing_url` appears
+only when the affected person is in Hosted's `billing_person_ids`; it appends the
+URL-encoded `account` query parameter. Non-payers receive contact-admin copy and
+no billing link. No plan, price, automatic charge or per-file cap changes here.
+
+The isolated `scripts/file-storage/quota.exs` fixture exercises the actual
+loopback HTTP listener and authenticated client routes using synthetic accounts.
+It covers legacy attribution, version/unknown-person rollback, payer-only links,
+same-key retry after an entitlement increase, task promotion, raw/inline
+refusal, competing admission, payer moves, downloads/text and restart.
+
+
+Quota bookkeeping preserves upload-to-logical-file aliases when account deletion
+anonymizes retained shared upload metadata. Deleting a person releases their
+unattached staging reservations; shared retained files keep their original
+payer charge while authorized recipients still retain them. Admission checks
+for newly active bytes, so a smaller new replacement is refused when the result
+would still exceed a lowered allowance. Existing bytes and zero-byte files do
+not consume new capacity. Catalog initialization is atomic with a SQLite
+savepoint; a failed first entitlement push cannot leave half-created accounting
+tables in use.
+
+FORMAT32 export carries the account projection, fixed payer objects, retained
+references, reservations and upload aliases as durable tables, together with
+verified file bytes. The existing importer stages these tables losslessly as
+compatibility facts. PostgreSQL does not yet serve their runtime projection or
+quota admission; preserving facts is not a claim that PostgreSQL storage is
+ready for activation. These facts must not be silently dropped during migration.
+
+The full isolated script also starts a disposable PostgreSQL 16 service, stages
+the quota catalog into compatibility facts, verifies every original row and an
+idempotent replay, and proves the destination remains unpublished in loading
+state. It removes that service with the other fixture containers on exit. This
+is lossless migration evidence, separate from PostgreSQL runtime task or quota
+availability.
+
+
+Hosted `version` is a globally increasing roster snapshot sequence, allocated
+under Hosted's DB lock before reading current membership. Server persists each
+person's last successful claim version. A greater claim can change that person's
+current payer/billing mapping; delayed lower claims can update their account's
+allowance/body but cannot take the person back. Removing a person clears only
+that account's current mapping and does not advance the person's fence. This
+allows a destination claim generated before the source removal to arrive later.
+The fence survives removal and restart. Retained object payers do not move.
+
+For adoption, Hosted must seed its allocator above every previously issued
+account version, including unacknowledged snapshots, and enqueue fresh
+authority-read snapshots for all current accounts.
+Same-version replay is idempotent and does not repair a later membership move.
+After a Server-only restore, Hosted GET/readback must reproject current authority
+when an account is missing/behind. An ahead Server version requires a fresh
+Hosted authority read before allocating a new sequence; never restamp a cached
+roster. Server uses its last accepted projection until reconciliation completes.
+The isolated claims fixture covers delayed first-seen source claims, removal
+ordering, restart and older-snapshot readback/reprojection.
+
+The upgrade leg builds unmodified predecessor
+`c984891ef9767cb03103704642a29732f4cf7fd1` in a separate tree and BEAM. Its
+ordinary certificate Chat path already records the explicit staged identity.
+The fixture retains that original Chat attachment and live handle across the
+upgrade, plus a distinct live file with identical name, size and hash. Backfill
+charges the retained file once and separately reserves the independent file;
+it never guesses identity from equal contents. Old local IDs remain readable
+while new retained task bytes use S3, including after restart. The script fetches
+the pinned predecessor commit only when a shallow checkout does not contain it.
+Ordinary raw uploads bind publication/admission to the exact preparing Relay
+PID. A pre-admission refusal, quota rollback or competing duplicate carries a
+non-commit tag from that writer. The connection confirms that writer's durable
+generation and the fresh ID's absence before removing the new local/object
+location, outside Relay. A failed or mismatched confirmation retains bytes. A
+publication failure before metadata admission can clean only the fresh location
+owned by that attempt. Reused locators are excluded from cleanup.
+
+An untagged store failure or writer exit leaves publication intact for recovery.
+The caller receives storage unavailable; ending an ephemeral lease cannot mask
+that result after its writer dies. The fixture kills the persistence worker
+just after SQLite COMMIT, restarts the writer, verifies local/S3 bytes and
+replays the original upload ID. It also proves known refusal cleanup, dead or
+replaced writer retention, and preservation of the winner of a duplicate race.
+Failed remote deletes are logged; a durable deletion retry/outbox and affirmative
+retention-release lifecycle remain unfinished before activation. No startup
+inventory sweep or deletion from a restored snapshot's absence is introduced.

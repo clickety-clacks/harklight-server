@@ -41,6 +41,7 @@ defmodule AttentionServer.Store.StoredTerms do
           AttentionServer.SharedAnswers,
           AttentionServer.SharedPush,
           AttentionServer.SharedReminders,
+          AttentionServer.ClientAPI.TaskFiles,
           AttentionServer.FileStorage.Managed,
           AttentionServer.LargeData.Ref
         ] do

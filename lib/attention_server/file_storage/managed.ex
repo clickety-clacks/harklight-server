@@ -9,7 +9,7 @@ defmodule AttentionServer.FileStorage.Managed do
   def select(upload, instance) do
     backend = Application.get_env(:attention_server, :file_storage_write_backend)
 
-    if Application.get_env(:attention_server, :message_files, false) and is_binary(backend) do
+    if Application.get_env(:attention_server, :task_files, false) and is_binary(backend) do
       Map.put(upload, :storage, %{"backend" => backend, "key" => prefix(instance) <> upload.id})
     else
       upload
