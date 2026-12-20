@@ -24,6 +24,9 @@ defmodule AttentionServer.FeatureFlagsTest do
     first = me(relay)
     assert first["server"] == %{"id" => server}
     assert first["features"] == features(true, false)
+    File.write!(ctx.path, ~s({"task_files":true}))
+    assert me(relay)["features"]["task_files"] == true
+    assert me(relay)["features"]["message_files"] == false
     # Replacement rather than merge: the first flag goes back to off.
     File.write!(ctx.path, ~s({"priority_level_editing":true}))
     second = me(relay)
@@ -121,6 +124,7 @@ defmodule AttentionServer.FeatureFlagsTest do
       "choice_groups" => true,
       "handoff_captions" => true,
       "message_files" => false,
+      "task_files" => false,
       "server_matched_push_routing" => push_routing,
       "priority_level_editing" => level_editing
     }

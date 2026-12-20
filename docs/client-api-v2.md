@@ -2961,12 +2961,12 @@ The isolated PostgreSQL runtime reports these features as false. Feedback/intent
 capture, log import and admin reads follow the PostgreSQL rollout when it serves
 agents. FORMAT32 exports include the separate log tables.
 
-### Inline image and document placement (default off)
+### Inline image and document placement (default off, paused)
 
 `GET /v2/me` advertises `features.message_files` from the operator's
 `message_files` feature flag (false by default). This capability covers placement
-using the existing message and Chat file transports. It does not advertise a
-new storage backend, task-file endpoint, or Hosted allowance enforcement.
+using the existing message and Chat file transports. It also gates task-file endpoints described below; Hosted allowance enforcement
+is a separate unfinished slice.
 
 A standalone Markdown image `![description](attachment:N)` or document link
 `[description](attachment:N)` between body paragraphs refers to the one-based
@@ -2989,3 +2989,39 @@ Uploads, file commits, authorization, retention, IDs and authenticated downloads
 use the existing APIs. Self-hosted upload limits keep their operator setting and
 uncapped default; Hosted retains its existing 25 MiB per-file cap. Clients should
 keep their normal attachment view when the capability is absent or false.
+
+
+### Task files (independent task_files rollout)
+
+`GET /v2/agent/messages/{item_id}/files` lists readable files in the anchor's
+existing sender/thread group, or just the anchor when it has no thread. Each
+candidate must independently pass existing Agent origin/shared sender authority;
+thread IDs grant no access. The response is unpaged `{files:[FileRef...]}`,
+including exact revision manifests, Chat files and independent task saves.
+
+`POST` to the same path takes `Idempotency-Key` and `{file_ids:[...]}` from the
+existing upload API. It saves files independently of Chat timing and creates no
+Chat entry. Success is `200 {files:[FileRef...]}` for the saved files. Its receipt
+and retained references commit atomically; identical retries replay before
+reading upload handles, changed requests conflict. Downloads keep existing
+paths. Independent shared task files are readable by their existing sending
+Agent; other principals receive no new access until ordinary sharing commits
+reference them. Existing shared/group feature headers remain required.
+
+`features.task_files` advertises both task routes only when the configured
+backend serves them. Enable with `ATTENTION_SERVER_TASK_FILES=1`, or feature
+JSON `"task_files": true` for local task routes. Message-body rendering is
+independent: keep `message_files` false for the storage trial. PostgreSQL
+advertises `task_files: false` even if either flag is requested.
+Old local and object-backed storage use the same API. This slice does not yet
+implement Hosted allowance admission. PostgreSQL task request storage remains
+unimplemented; current rollout targets the FORMAT32 SQLite relay.
+
+A future authorized widget host can use the same task storage surface: discover
+`features.task_files`, stage bytes with `POST /v2/files`, save the returned
+handles with `POST /v2/agent/messages/{item_id}/files` and an Idempotency-Key,
+list through GET at that path, and read each returned file ID through the
+existing authenticated download route. Supply the existing authorized actor and
+anchor item context; a task/thread identifier supplies no additional authority.
+The supported caller today is an Agent device connection, including existing
+shared/group headers where applicable. No widget UI or rendering is required.

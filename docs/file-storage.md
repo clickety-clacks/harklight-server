@@ -1,11 +1,11 @@
 # File storage implementation
 
 Local disk remains the default. The default-off retained upload slice
-selects a configured backend with `ATTENTION_SERVER_MESSAGE_FILES=1` and an
+selects a configured backend with `ATTENTION_SERVER_TASK_FILES=1` and an
 operator Config file. See [self-host configuration](../SELF_HOST.md#retained-file-storage-unfinished-default-off).
 Existing attachment paths, IDs, authority, retention and upload caps are
-preserved. Task APIs and quota integration are
-still unfinished and remain separate slices.
+preserved. Task list/save uses independent `features.task_files` discovery and the existing file transports. Hosted quota
+admission is still unfinished.
 
 Retained upload metadata carries only a backend ID and object key. Unmarked old
 uploads always resolve at their original local path. A target change does not
@@ -145,3 +145,36 @@ outcomes, plus TLS initial send with files and carried revision references.
 
 A failed PID confirmation never falls back to a registered name: a replacement
 writer cannot authorize cleanup for the refused attempt.
+
+
+The storage trial runs with `ATTENTION_SERVER_TASK_FILES=1` and
+`ATTENTION_SERVER_MESSAGE_FILES` unset or `0`. Task route discovery reflects
+configured backend support; PostgreSQL reports `task_files: false` until its
+routes are implemented. Ordinary attachments remain available. Inline picture
+and document placement work/distribution is paused pending Mike; the packaged
+Agent core contains no provisional inline placement instructions.
+
+A future authorized host can use this existing HTTP sequence with its actor's
+Agent connection (the same authentication used by Agent CLI/MCP):
+
+```text
+GET /v2/me
+  -> features.task_files: true
+POST /v2/files                  (ordinary authenticated upload and upload key)
+  -> file_id: <upload-handle>
+POST /v2/agent/messages/i1/files
+  Idempotency-Key: <save-operation-key>
+  {"file_ids":["<upload-handle>"]}
+  -> {"files":[{"file_id":"<retained-file-id>", ...}]}
+GET /v2/agent/messages/i1/files
+  -> {"files":[...]}
+GET /v2/files/<retained-file-id>
+```
+
+Keep the save operation key and arguments unchanged for retries. `i1` is an
+already authorized task anchor, not an authority token. The centralized resolver
+uses its readable sender/thread group, otherwise that one message. Existing
+Agent ownership and shared/group headers apply to every candidate and download;
+there is no separate widget credential or new permission grant. Saving adds no
+Chat entry and remains independent of Chat reply timing. These operations work
+with message-body rendering off.

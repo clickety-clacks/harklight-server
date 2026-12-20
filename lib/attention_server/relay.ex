@@ -7094,6 +7094,11 @@ defmodule AttentionServer.Relay do
         add_upload_references(index, person, ids)
       end)
 
+    references = Enum.reduce(engine.messages, references, fn {{person, _, _}, record}, index ->
+      ids = MapSet.new(Map.get(record, :task_files, []), & &1["upload_id"])
+      add_upload_references(index, person, ids)
+    end)
+
     references =
       Enum.reduce(engine.shared_messages, references, fn {_id, record}, index ->
         ids = AttentionServer.ClientAPI.SharedAttachments.upload_ids(record)

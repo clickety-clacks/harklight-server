@@ -788,6 +788,19 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     if System.get_env("FILE_FIXTURE_EXPECT_REMOTE") == "1" do
       assert is_map(upload[:storage])
       refute File.exists?(Path.join(store.upload_dir, upload.id))
+      task_handle = stage_attachment(ctx, server, "a1", 97, "task.txt", "task bytes")
+      entries_before = :sys.get_state(relay).store.engine.shared_entries
+      task_path = "/v2/agent/messages/" <> id <> "/files"
+      assert {200, %{"files" => [%{"file_id" => task_id}]} = saved, _} =
+        write_request(ctx, server, "a1", "POST", task_path, op_key(98), %{"file_ids" => [task_handle]}, opt_in)
+      assert :sys.get_state(relay).store.engine.shared_entries == entries_before
+      assert {200, ^saved, replay_headers} =
+        write_request(ctx, server, "a1", "POST", task_path, op_key(98), %{"file_ids" => [task_handle]}, opt_in)
+      assert {"idempotent-replayed", "true"} in replay_headers
+      assert {200, %{"files" => listed}, _} = get_request(ctx, server, "a1", task_path, opt_in)
+      assert Enum.any?(listed, &(&1["file_id"] == task_id))
+      assert %{status: 200, body: "task bytes"} = raw_request(ctx, server, "a1", "GET", "/v2/files/" <> task_id, opt_in, nil)
+      assert %{status: 404} = raw_request(ctx, server, "a2", "GET", "/v2/files/" <> task_id, opt_in, nil)
     end
     assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, second])
     revision = %{"message" => %{"title" => "Clear attachment", "created_at" => 3}, "file_ids" => []}

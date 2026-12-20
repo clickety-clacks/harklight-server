@@ -43,7 +43,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
 
   defp projects_receipt?(audit) do
     match?(%{key: key} when is_binary(key), audit[:shared_chat]) or
-      is_map_key(audit, :group_receipt)
+      is_map_key(audit, :group_receipt) or is_map_key(audit, :task_file_receipt)
   end
 
   def commit(%{db: db, version: version, records: records} = transaction) do
@@ -80,6 +80,7 @@ defmodule AttentionServer.Store.KeyedTransaction do
          :ok <- write_shared_chat_receipt(store, engine, audit),
          :ok <- write_progress_dismissal_receipt(db, audit),
          :ok <- write_group_receipt(store, engine, audit),
+         :ok <- write_task_file_receipt(store, audit),
          :ok <- DerivedIndex.advance(db, generation),
          :ok <- AttentionServer.Store.PersonDeletion.write(db, audit),
          :ok <- AttentionServer.ImportanceFeedback.write(db, audit),
@@ -115,6 +116,10 @@ defmodule AttentionServer.Store.KeyedTransaction do
       end
     end)
   end
+
+  defp write_task_file_receipt(store, %{task_file_receipt: {scope, key, digest, body}}),
+    do: Idempotency.save(store, scope, key, digest, 200, body)
+  defp write_task_file_receipt(_, _), do: :ok
 
   defp write_group_receipt(store, engine, %{group_receipt: receipt}),
     do: GroupRoutes.save_receipt(store, engine, receipt)
