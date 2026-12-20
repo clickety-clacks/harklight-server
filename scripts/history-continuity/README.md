@@ -101,7 +101,7 @@ artifact does not satisfy publication.
 source tags and an exact candidate commit. These layouts are fixture inputs, not
 Linux release assets or published packages. It calls `fixture.sh` for the same
 bootstrap, seed, inventory and stopped upgrade; it does not implement App tests.
-Use a standard manual macOS job with Erlang/OTP 27.3.3, Elixir 1.19.5, Python 3,
+Use a standard manual macOS job with Erlang/OTP 27.3.4.21, Elixir 1.19.5, Python 3,
 OpenSSL, and GNU coreutils (`brew install coreutils`, with its `libexec/gnubin`
 on PATH for `realpath -m` and `sha256sum`). Install Hex before building.
 

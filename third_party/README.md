@@ -3,8 +3,8 @@
 These are existing runtime/dependency notices, preserved with the server
 artifact. They do not select or grant a new license for Harklight server source.
 
-- Erlang/OTP 27.3.4: unchanged LICENSE.txt from the exact upstream source tag:
-  https://github.com/erlang/otp/blob/OTP-27.3.4/LICENSE.txt
+- Erlang/OTP 27.3.4.21: unchanged LICENSE.txt from the exact upstream source tag:
+  https://github.com/erlang/otp/blob/OTP-27.3.4.21/LICENSE.txt
 - Elixir 1.19.5: unchanged LICENSE from the installed release distribution.
 - DBConnection 2.10.2: its distributed README includes Copyright 2015 James Fish
   and the Apache-2.0 declaration; include the standard Apache-2.0 license text.
