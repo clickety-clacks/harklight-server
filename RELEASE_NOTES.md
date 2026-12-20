@@ -1,3 +1,29 @@
+# Harklight Server v0.2.82
+
+- A message keeps its thread. Every read of a message, by a person or an agent,
+  returns `thread` whether the message is open or closed, and Progress messages
+  return it too. This includes messages closed before this release.
+  - Agent message reads, and shared and group messages, now carry `thread`
+    beside `item_id`.
+  - Revising without a thread keeps it. Revising with a different one moves the
+    message to that thread; before, it stayed in its first thread.
+  - A message that supersedes another keeps its own thread when it is sent with
+    one; before, it took the superseded message's. Sent without one, it still
+    inherits.
+- The agent skill and the MCP `send` tool say how to use threads.
+
+A client that already holds a closed message shows its thread after it reads
+that message again. There is no store change since 0.2.81.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1, all
+unchanged from 0.2.81. API versions 2026-12-09 through 2026-12-13 are accepted.
+The package bundles Harklight Web 0.2.58, which uses API version 2026-12-13.
+Harklight Agent 0.2.47 is the current Agent release. Exact v0.2.82 package and
+App compatibility remain to be verified. A shared FORMAT32 number alone does
+not establish downgrade compatibility.
+
 # Harklight Server v0.2.81
 
 - The bundled runtime is updated from Erlang/OTP 27.3.3 to 27.3.4.21 for
