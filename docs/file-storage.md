@@ -1,12 +1,28 @@
 # File storage implementation
 
-The Server still writes files to its existing local uploads directory by
-default. Existing attachment paths, metadata, download IDs, access checks,
-retention and upload caps are unchanged. This slice adds a dormant byte adapter;
-there is no startup setting selecting it yet. The subsequent integration slice
-will persist each file's storage location and preserve legacy local reads before
-allowing an operator to change the write backend. Selecting a backend must not
-imply migrating retained files.
+Local disk remains the default. The default-off ordinary retained upload slice
+selects a configured backend with `ATTENTION_SERVER_MESSAGE_FILES=1` and an
+operator Config file. See [self-host configuration](../SELF_HOST.md#retained-file-storage-unfinished-default-off).
+Existing attachment paths, IDs, authority, retention and upload caps are
+preserved. Shared-file backend selection, task APIs and quota integration are
+still unfinished and remain separate slices.
+
+Retained upload metadata carries only a backend ID and object key. Unmarked old
+uploads always resolve at their original local path. A target change does not
+migrate old bytes. Keep previous backend IDs and mappings configured. New remote
+bytes publish from the connection process before metadata admission; a failed
+or uncertain metadata commit leaves an unreachable object for startup recovery.
+The next enabled startup removes unreachable keys only within this Server's
+namespace. Retained keys survive aliases pointing at the same physical bucket.
+This runs before requests, not alongside uploads. Retention-released remote
+bytes are reclaimed at the next enabled startup in this slice.
+
+Authenticated downloads resolve authority first, materialize and verify remote
+bytes outside the serialized Relay, send the file, and remove temporary paths.
+Internal callers of `Relay.fetch_file` can receive a remote descriptor; use
+`FileStorage.Managed.with_file/2` around consumption rather than treating it as
+a permanent local path. Missing/corrupt remote objects return storage unavailable
+while ordinary reads remain available. Retained metadata is kept for repair.
 
 ## Byte adapter
 
@@ -72,7 +88,9 @@ Docker network and scratch state, and removes its service and client containers
 on exit. No external storage account is used. `HARKLIGHT_FILE_TEST_BEAM_IMAGE`
 can select an available Elixir 1.19.5/OTP27 build image.
 
-This is an adapter protocol test, not a retained-store migration rehearsal or
-certification against AWS/R2. Store integration, permission/scope, recovery and
-quota admission tests remain separate work. Existing Server store and file tests
-continue to cover the unchanged default local path.
+The retained-store leg uses an isolated SQLite store and authenticated HTTP
+file routes. It proves legacy local and S3-backed uploads, reader scope denial,
+restart, orphan cleanup, rollout-off new local writes with old remote reads,
+missing/corrupt object refusal and repair at the same locator. This is not a
+packaged release migration rehearsal or AWS/R2 certification. Shared backend
+selection, task files and quota admission remain separate work.
