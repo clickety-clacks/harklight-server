@@ -131,6 +131,11 @@ defmodule AttentionServer.PeopleTest do
     assert {:error, :not_found} = DashboardBackend.cancel_person_invitation(server.backend, {owner, id})
     assert {410, _} = post(server, "/invitation/open", %{"token" => token})
     assert finish(server, token, options).status == 410
+    assert {:ok, %{rows: [cancelled, invited]}} =
+             DashboardBackend.activity(server.backend, {owner, {:page, nil}})
+
+    assert %{kind: "person_invited", target_name: "Sam", target_person_id: person} = invited
+    assert %{kind: "invitation_cancelled", target_name: "Sam", target_person_id: ^person} = cancelled
     stop(server)
   end
 
@@ -169,6 +174,8 @@ defmodule AttentionServer.PeopleTest do
              DashboardBackend.set_administrator(server.backend, {other, owner.person_id, false})
 
     assert :ok = DashboardBackend.set_administrator(server.backend, {owner, second, false})
+    assert {:ok, %{rows: [%{kind: "administrator_removed", target_name: "Priya Shah"} | _]}} =
+             DashboardBackend.activity(server.backend, {owner, {:page, nil}})
     assert {:error, :forbidden} = DashboardBackend.agent_logs(server.backend, {other, :feedback})
     stop(server)
   end
@@ -392,6 +399,22 @@ defmodule AttentionServer.PeopleTest do
     assert submit(server, "/people/#{jordan}/delete", %{"confirm" => "delete"}, cookie).status == 303
     refute get(server, "/people", cookie).resp_body =~ jordan
     assert get(server, location, cookie).status == 404
+
+    assert {:ok, %{rows: activity}} = DashboardBackend.activity(server.backend, {owner, {:page, nil}})
+    assert Enum.map(Enum.filter(activity, &(&1.target_person_id == jordan)), & &1.kind) == [
+             "person_deleted",
+             "person_locked_out",
+             "person_let_back_in",
+             "person_locked_out",
+             "person_invited"
+           ]
+
+    assert [%{kind: "person_deleted", target_name: "Dana", address: "127.0.0.1"} | _] = activity
+    assert Enum.any?(activity, &match?(%{kind: "person_joined", actor_name: "Dana"}, &1))
+    assert Enum.any?(activity, &match?(%{kind: "person_renamed", target_name: "Priya <Shah>"}, &1))
+    assert Enum.any?(activity, &match?(%{kind: "administrator_added", target_name: "Priya <Shah>"}, &1))
+    refute inspect(activity) =~ token
+    assert get(server, "/admin/activity", cookie).resp_body =~ "Deleted Dana’s account"
     stop(server)
   end
 

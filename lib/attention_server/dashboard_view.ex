@@ -1126,7 +1126,7 @@ defmodule AttentionServer.DashboardView do
 
     content =
       ~s(<div class="hk-head"><div><h1>People</h1><p class="sub">Everyone with an account on this Harklight Server.</p></div></div>) <>
-        ~s(<p class="intro">Each person has their own account, messages and devices. Administrators can invite people, lock them out and choose other administrators.</p>) <>
+        ~s(<p class="intro">Each person has their own account, messages and devices. Administrators can invite people, lock them out, choose other administrators and read the Activity page.</p>) <>
         notice(Keyword.get(page, :notice)) <>
         ~s(<div class="stack"><section class="card" aria-labelledby="people-heading"><div class="card-h"><h2 id="people-heading">People</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>) <>
         invited <>
@@ -1415,7 +1415,7 @@ defmodule AttentionServer.DashboardView do
     content =
       ~s(<div class="hk-head"><div><h1>Activity</h1><p class="sub">Who signed in and what was changed on this Server, newest first.</p></div>) <>
         ~s(<div class="actions"><a class="btn btn-secondary" href="/admin/activity.csv">Save a copy</a></div></div>) <>
-        ~s(<p class="intro">This is the Server’s record of sign-ins, including failed ones, and of changes to devices and settings. It never includes what messages say. Only administrators can read it. Security teams call this an audit log.</p>) <>
+        ~s(<p class="intro">This is the Server’s record of sign-ins, including failed ones, and of changes to people, devices and settings. It never includes what messages say. Only administrators can read it. Security teams call this an audit log.</p>) <>
         ~s(<div class="card activity"><table><thead><tr><th>When</th><th>Who</th><th>What happened</th><th>Where from</th></tr></thead><tbody>) <>
         cells <>
         ~s(</tbody></table></div><div class="actions activity-more"><span class="muted">#{shown}</span><span class="push">#{older}</span></div>)

@@ -305,7 +305,7 @@ defmodule AttentionServer.Relay do
   checks that the signed-in person is an administrator before a change.
   """
   def people(server, operation, payload),
-    do: GenServer.call(server, {:people, operation, payload}, :infinity)
+    do: ActivityLog.call(server, {:people, operation, payload})
 
   def redeem_browser_fragment(server, token, session_hash),
     do: GenServer.call(server, {:redeem_browser_fragment, token, session_hash}, :infinity)
@@ -5144,7 +5144,7 @@ defmodule AttentionServer.Relay do
 
   # Deletes a person and everything of theirs in one commit. The files it names
   # for removal are unlinked afterwards by `hosted_person_cleanup/3`.
-  defp delete_person(state, person, actor, action) do
+  defp delete_person(state, person, actor, action, activity_row \\ nil) do
     engine = state.store.engine
     keys = for {key, %{person: ^person}} <- engine.devices, do: key
     agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
@@ -5158,6 +5158,7 @@ defmodule AttentionServer.Relay do
       person: person,
       actor: actor,
       action: action,
+      activity: activity_row,
       delete_person: %{person: person, agent_keys: Enum.uniq(keys ++ agent_keys), files: files}
     }
 
@@ -5848,10 +5849,15 @@ defmodule AttentionServer.Relay do
     db = state.store.db
 
     with true <- Map.has_key?(state.store.engine.persons, person) || {:error, :not_found},
+         {:ok, locks} <- People.locks(db, person),
          {:ok, sessions} <- BrowserAuth.person_sessions(db, person),
          next = Engine.set_delivery_state(state.store.engine, person, "STOPPED"),
          write = &People.lock(&1, person, source, by, sessions, state.clock.()),
-         {:ok, state} <- change_lock(state, next, person, by, "person_lock", write) do
+         row =
+           unless(Enum.any?(locks, &(&1.source == source)),
+             do: activity(state, people_event("person_locked_out", by, person))
+           ),
+         {:ok, state} <- change_lock(state, next, person, by, "person_lock", write, row) do
       {:reply, :ok, Enum.reduce(sessions, state, &close_browser_session(&2, &1))}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -5865,7 +5871,13 @@ defmodule AttentionServer.Relay do
           do: Engine.set_delivery_state(state.store.engine, person, "RESTORED"),
           else: state.store.engine
 
-      case change_lock(state, next, person, by, "person_unlock", &People.unlock(&1, person, source)) do
+      row =
+        if Enum.any?(locks, &(&1.source == source)),
+          do: activity(state, people_event("person_let_back_in", by, person))
+
+      write = &People.unlock(&1, person, source)
+
+      case change_lock(state, next, person, by, "person_unlock", write, row) do
         {:ok, state} -> {:reply, :ok, state}
         error -> {:reply, error, state}
       end
@@ -5878,7 +5890,8 @@ defmodule AttentionServer.Relay do
   defp people_operation(state, :delete, {person, by}) do
     with true <- Map.has_key?(state.store.engine.persons, person) || {:error, :not_found},
          true <- Engine.locked_out?(state.store.engine, person) || {:error, :not_locked},
-         {:ok, next} <- delete_person(state, person, by, "person_delete") do
+         row = activity(state, people_event("person_deleted", by, person)),
+         {:ok, next} <- delete_person(state, person, by, "person_delete", row) do
       # The account is gone even when a file could not be unlinked, which is logged.
       _ = hosted_person_cleanup(next.store, person, :deleted)
       {:reply, :ok, next}
@@ -5892,16 +5905,18 @@ defmodule AttentionServer.Relay do
 
   # The lock's row and the account state it decides change in one transaction.
   # When another source still holds a lock, only the row changes.
-  defp change_lock(state, next, person, by, action, write) do
+  defp change_lock(state, next, person, by, action, write, row) do
     if next == state.store.engine do
       result =
         AttentionServer.Store.RecordTable.transaction(state.store.db, fn ->
-          with :ok <- write.(state.store.db), do: {:ok, :saved}
+          with :ok <- write.(state.store.db),
+               :ok <- ActivityLog.insert(state.store.db, row),
+               do: {:ok, :saved}
         end)
 
       with {:ok, :saved} <- result, do: {:ok, state}
     else
-      audit = %{person: person, actor: by || action, action: action, person_rows: write}
+      audit = %{person: person, actor: by || action, action: action, person_rows: write, activity: row}
 
       case commit(state.store, next, audit) do
         {:ok, store} -> {:ok, %{state | store: store}}
@@ -5920,24 +5935,65 @@ defmodule AttentionServer.Relay do
   defp people_result(%{store: %{db: db, engine: engine}}, :list, configured),
     do: People.list(db, engine, configured)
 
-  defp people_result(%{store: %{db: db, engine: engine}}, :set_name, {_actor, person, name}),
-    do: People.set_name(db, engine, person, name)
+  defp people_result(%{store: %{db: db, engine: engine}} = state, :set_name, {actor, person, name}) do
+    people_write(state, fn ->
+      with :ok <- People.set_name(db, engine, person, name),
+           do: {:ok, :ok, people_event("person_renamed", actor, person)}
+    end)
+  end
 
   defp people_result(
-         %{store: %{db: db, engine: engine}},
+         %{store: %{db: db, engine: engine}} = state,
          :set_administrator,
-         {_actor, person, administrator?}
-       ),
-       do: People.set_administrator(db, engine, person, administrator?)
+         {actor, person, administrator?}
+       ) do
+    kind = if administrator?, do: "administrator_added", else: "administrator_removed"
 
-  defp people_result(%{store: %{db: db}} = state, :invite, {actor, name}),
-    do: People.invite(db, random_uuid_v4(), random_uuid_v4(), name, actor, state.clock.())
+    people_write(state, fn ->
+      with :ok <- People.set_administrator(db, engine, person, administrator?),
+           do: {:ok, :ok, people_event(kind, actor, person)}
+    end)
+  end
+
+  defp people_result(%{store: %{db: db}} = state, :invite, {actor, name}) do
+    people_write(state, fn ->
+      with {:ok, invitation} <-
+             People.invite(db, random_uuid_v4(), random_uuid_v4(), name, actor, state.clock.()) do
+        event = people_event("person_invited", actor, invitation.person_id)
+        {:ok, {:ok, invitation}, Map.put(event, :target_name, invitation.name)}
+      end
+    end)
+  end
 
   defp people_result(%{store: %{db: db}}, :invitation, {field, value}),
     do: People.invitation(db, field, value)
 
-  defp people_result(%{store: %{db: db}}, :cancel_invitation, {_actor, id}),
-    do: People.cancel(db, id)
+  defp people_result(%{store: %{db: db}} = state, :cancel_invitation, {actor, id}) do
+    people_write(state, fn ->
+      with {:ok, invitation} <- People.invitation(db, :id, id),
+           :ok <- People.cancel(db, id) do
+        event = people_event("invitation_cancelled", actor, invitation.person_id)
+        {:ok, :ok, Map.put(event, :target_name, invitation.name)}
+      end
+    end)
+  end
+
+  defp people_write(%{store: %{db: db}} = state, write) do
+    result =
+      AttentionServer.Store.RecordTable.transaction(db, fn ->
+        with {:ok, reply, event} <- write.(),
+             :ok <- ActivityLog.insert(db, activity(state, event)),
+             do: {:ok, reply}
+      end)
+
+    case result do
+      {:ok, reply} -> reply
+      error -> error
+    end
+  end
+
+  defp people_event(kind, actor, person),
+    do: %{kind: kind, actor_person_id: actor, target_person_id: person}
 
   # Creates the invited person in the running Server. The owner key is held by
   # the Server, as for a hosted account: this person signs in without one.
@@ -5970,6 +6026,13 @@ defmodule AttentionServer.Relay do
              person: person,
              actor: "invitation",
              action: "invitation_join",
+             activity:
+               activity(state, %{
+                 kind: "person_joined",
+                 actor_person_id: person,
+                 actor_name: invitation.name,
+                 method: method
+               }),
              person_rows: &People.join(&1, invitation, now, sign_in)
            }) do
         {:ok, store} ->
@@ -6058,10 +6121,24 @@ defmodule AttentionServer.Relay do
   # the state to read names from, when the change's own result holds them.
   defp activity(state, event, engine \\ nil) do
     if ActivityLog.enabled?(state.deployment_mode) do
-      event = Map.put_new(event, :address, state.request_address)
+      event =
+        event
+        |> Map.put_new(:address, state.request_address)
+        |> Map.put_new_lazy(:actor_name, fn ->
+          activity_person_name(state.store.db, event[:actor_person_id])
+        end)
+        |> Map.put_new_lazy(:target_name, fn ->
+          activity_person_name(state.store.db, event[:target_person_id])
+        end)
+
       ActivityLog.resolve(engine || state.store.engine, event, state.clock.())
     end
   end
+
+  defp activity_person_name(db, person) when not is_nil(db) and is_binary(person),
+    do: People.name(db, person)
+
+  defp activity_person_name(_db, _person), do: nil
 
   defp settings_event(person, detail),
     do: %{kind: "settings_changed", actor_person_id: person, detail: detail}
