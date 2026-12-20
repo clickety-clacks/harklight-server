@@ -400,6 +400,13 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp send_download(conn, principal, file) do
+    case AttentionServer.FileStorage.Managed.with_file(file, &send_materialized_download(conn, principal, &1)) do
+      {:error, _} -> respond(conn, {:error, :storage_unavailable})
+      result -> result
+    end
+  end
+
+  defp send_materialized_download(conn, principal, file) do
     tag = file_etag(file)
     conn = read_headers(conn, tag)
 
@@ -969,6 +976,8 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   defp me_base(principal, instance, paused?, flags, upload_cap) do
+    flags = if Application.get_env(:attention_server, :message_files, false),
+      do: Map.put(flags, "message_files", true), else: flags
     %{
       "server" => %{"id" => instance},
       "principal" => enrollment_ids(principal),

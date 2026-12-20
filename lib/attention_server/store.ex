@@ -702,6 +702,10 @@ defmodule AttentionServer.Store do
   def stage_upload(_, _, _), do: {:error, :storage_unavailable}
 
   @doc "Atomically publish verified bytes from the connection process, outside the relay."
+  def publish_staged_upload(_upload_dir, %{storage: location}, staged) do
+    AttentionServer.FileStorage.Managed.publish(location, staged)
+  end
+
   def publish_staged_upload(upload_dir, metadata, staged)
       when is_binary(upload_dir) and is_binary(staged) do
     target = Path.join(upload_dir, metadata.id)
@@ -782,9 +786,9 @@ defmodule AttentionServer.Store do
         {:error, :not_found}
 
       %{size: size} = metadata ->
-        path = Path.join(store.upload_dir, id)
+        path = AttentionServer.FileStorage.Managed.source(store.upload_dir, metadata)
 
-        case File.stat(path) do
+        case upload_stat(path, metadata) do
           {:ok, %{size: ^size}} ->
             {:ok, path}
 
@@ -824,7 +828,17 @@ defmodule AttentionServer.Store do
     end
   end
 
+  defp upload_stat({:remote, location}, metadata) do
+    if AttentionServer.FileStorage.Managed.available?(location),
+      do: {:ok, %{size: metadata.size}}, else: {:error, :storage_unavailable}
+  end
+  defp upload_stat(path, _metadata), do: File.stat(path)
+
   @doc "Verify fetched bytes in the calling connection, never in the relay process."
+  def verify_upload({:remote, _} = source, metadata) do
+    AttentionServer.FileStorage.Managed.with_file(Map.put(metadata, :path, source), fn _ -> :ok end)
+  end
+
   def verify_upload(path, %{size: size, sha256: hash} = metadata) do
     with {:ok, %{size: ^size}} <- File.stat(path),
          {:ok, ^hash} <- hash_file(path, operation_id(metadata)) do
@@ -869,7 +883,7 @@ defmodule AttentionServer.Store do
     |> Enum.reduce_while(:ok, fn {id, _address}, :ok ->
       with true <- AttentionServer.Message.uuid_v4?(id),
            {:ok, upload} <- Map.fetch(engine.uploads, id),
-           :ok <- verify.(Path.join(directory, id), upload) do
+           :ok <- verify.(AttentionServer.FileStorage.Managed.source(directory, upload), upload) do
         {:cont, :ok}
       else
         _ -> {:halt, {:error, :retained_upload_unavailable}}
@@ -896,11 +910,16 @@ defmodule AttentionServer.Store do
   defp retained_upload_available?(engine, directory, id) do
     with true <- AttentionServer.Message.uuid_v4?(id),
          {:ok, upload} <- Map.fetch(engine.uploads, id),
-         :ok <- verify_upload_size(Path.join(directory, id), upload) do
+         :ok <- verify_upload_size(AttentionServer.FileStorage.Managed.source(directory, upload), upload) do
       true
     else
       _ -> false
     end
+  end
+
+  defp verify_upload_size({:remote, location}, _metadata) do
+    if AttentionServer.FileStorage.Managed.available?(location),
+      do: :ok, else: {:error, :retained_upload_unavailable}
   end
 
   defp verify_upload_size(path, %{size: size}) do

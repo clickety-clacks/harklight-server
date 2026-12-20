@@ -173,6 +173,8 @@ defmodule AttentionServer.Relay do
     |> verify_fetched_file()
   end
 
+  defp verify_fetched_file({:ok, upload, {:remote, _} = source}), do: {:ok, upload, source}
+
   defp verify_fetched_file({:ok, upload, path}) do
     case Store.verify_upload(path, upload) do
       :ok -> {:ok, upload, path}
@@ -3368,15 +3370,17 @@ defmodule AttentionServer.Relay do
 
       case previous do
         {_id, upload} ->
-          if Map.drop(upload, [:id, :last_activity_ms, :uploader_kind, :staged_file_id]) ==
-               Map.drop(base, [:last_activity_ms, :uploader_kind]) do
+          if Map.drop(upload, [:id, :last_activity_ms, :uploader_kind, :staged_file_id, :storage]) ==
+               Map.drop(base, [:last_activity_ms, :uploader_kind, :storage]) do
             {:reply, {:ok, :duplicate, upload_reply(upload, true)}, state}
           else
             {:reply, {:error, :upload_conflict}, state}
           end
 
         nil ->
-          upload = Map.put(base, :id, ConversationFiles.new_upload_id())
+          upload = base
+            |> Map.put(:id, ConversationFiles.new_upload_id())
+            |> AttentionServer.FileStorage.Managed.select(state.store.engine.relay_instance_id)
 
           {:reply, {:ok, upload, state.store.upload_dir}, state}
       end
@@ -3424,8 +3428,8 @@ defmodule AttentionServer.Relay do
 
         case previous do
           {_id, stored} ->
-            if Map.drop(stored, [:id, :last_activity_ms, :uploader_kind, :staged_file_id]) ==
-                 Map.drop(upload, [:id, :last_activity_ms, :uploader_kind]) do
+            if Map.drop(stored, [:id, :last_activity_ms, :uploader_kind, :staged_file_id, :storage]) ==
+                 Map.drop(upload, [:id, :last_activity_ms, :uploader_kind, :storage]) do
               {:reply, {:ok, upload_reply(stored, true)}, state}
             else
               {:reply, {:error, :upload_conflict}, state}
@@ -3458,7 +3462,10 @@ defmodule AttentionServer.Relay do
         result
 
       _ ->
-        _ = File.rm(published)
+        # Remote objects remain unreachable until metadata commits. A refused
+        # or uncertain commit must be retained without affirmative deletion
+        # evidence; opening an older snapshot is never deletion authority.
+        if is_binary(published), do: File.rm(published)
         result
     end
   end

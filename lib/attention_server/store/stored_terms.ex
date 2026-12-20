@@ -41,6 +41,7 @@ defmodule AttentionServer.Store.StoredTerms do
           AttentionServer.SharedAnswers,
           AttentionServer.SharedPush,
           AttentionServer.SharedReminders,
+          AttentionServer.FileStorage.Managed,
           AttentionServer.LargeData.Ref
         ] do
       Code.ensure_loaded!(module)

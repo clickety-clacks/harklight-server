@@ -4,8 +4,8 @@ defmodule AttentionServer.FileStorage do
   and retention belong to the caller. All functions perform I/O in the calling
   process; call them outside the serialized Relay.
 
-  This preparatory adapter is not selected by Server startup yet. Existing
-  Store paths keep using local disk until the integration slice lands.
+  Retained uploads can select a configured backend behind the message-files
+  rollout. Unmarked legacy uploads keep their local paths.
   """
 
   @callback put_file(term(), String.t(), Path.t()) :: :ok | {:error, :storage_unavailable}
