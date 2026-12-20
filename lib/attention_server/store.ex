@@ -588,8 +588,6 @@ defmodule AttentionServer.Store do
 
       _ ->
         Diagnostics.result(:upload_cleanup, :startup_cleanup, result, :unavailable)
-        remote_cleanup = AttentionServer.FileStorage.Managed.reconcile(store)
-        Diagnostics.result(:upload_cleanup, :remote_startup_cleanup, remote_cleanup, :unavailable)
         {:ok, store}
     end
   end

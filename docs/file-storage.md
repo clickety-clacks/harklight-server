@@ -11,11 +11,12 @@ Retained upload metadata carries only a backend ID and object key. Unmarked old
 uploads always resolve at their original local path. A target change does not
 migrate old bytes. Keep previous backend IDs and mappings configured. New remote
 bytes publish from the connection process before metadata admission; a failed
-or uncertain metadata commit leaves an unreachable object for startup recovery.
-The next enabled startup removes unreachable keys only within this Server's
-namespace. Retained keys survive aliases pointing at the same physical bucket.
-This runs before requests, not alongside uploads. Retention-released remote
-bytes are reclaimed at the next enabled startup in this slice.
+or uncertain metadata commit can leave an unreachable object for later explicit reconciliation.
+Opening a database never deletes remote objects. A database copy can be older
+than objects committed later under the same instance ID; absence from that copy
+is not deletion evidence. Failed uploads and retention-released remote objects
+can remain until an explicit future cleanup process has affirmative evidence.
+Local retained-file cleanup keeps its existing behavior.
 
 Authenticated downloads resolve authority first, materialize and verify remote
 bytes outside the serialized Relay, send the file, and remove temporary paths.
@@ -92,7 +93,8 @@ can select an available Elixir 1.19.5/OTP27 build image.
 
 The retained-store leg uses an isolated SQLite store and authenticated HTTP
 file routes. It proves legacy local and S3-backed uploads, reader scope denial,
-restart, orphan cleanup, rollout-off new local writes with old remote reads,
+restart, opening an older snapshot without deleting later objects, rollout-off
+new local writes with old remote reads,
 missing/corrupt object refusal and repair at the same locator. This is not a
 packaged release migration rehearsal or AWS/R2 certification. Task files and quota admission remain separate work.
 
@@ -100,6 +102,31 @@ packaged release migration rehearsal or AWS/R2 certification. Task files and quo
 Shared send/revision/Chat file publication uses the connection's staging phase;
 the serialized commit installs metadata and references only. Successful remote
 objects are never removed by the staging cleanup block. If staging or admission
-fails, unreachable objects reconcile at the next enabled startup. The shared
+fails, unreachable objects are retained without deletion evidence. The shared
 fixture uses real TLS HTTP uploads, revision and Chat commits/replay, departure
 history fences and restart, and asserts that retained bytes are remote.
+
+
+## Export and backup boundaries
+
+Backend selection currently applies to the FORMAT32 SQLite relay. PostgreSQL
+request storage remains its existing database-backed upload implementation.
+The stopped FORMAT32 migration exporter resolves local and object-backed upload
+locations, downloads and verifies each object, and includes the bytes at
+`files/uploads/<upload-id>` in the sealed bundle. It retains original metadata
+and IDs. A missing backend/object or byte mismatch leaves no completion seal.
+A completed bundle verifies offline and PostgreSQL import consumes its included
+bytes; import does not need the source object service. Export starts storage
+client libraries only, never a Server listener. Load the same backend registry
+and credential providers when running the exporter.
+
+Ordinary mutable-root/installer archives include local files only. They do not
+capture object service bytes, external Config files or external credential
+providers. Back up remote objects and preserve their exact keys independently,
+include the named backend configuration, and retain those copies for the same
+recovery points as the database. Restore the matching local archive, registry
+and remote object copy together. An older SQLite snapshot may still read its
+retained remote keys; opening it never deletes newer objects. Neither copying a
+database nor a migration bundle alone is a complete self-hosted SQLite restore.
+A migration bundle's included bytes are for the existing migration importer;
+it does not rewrite source.sqlite3 locations into local paths.

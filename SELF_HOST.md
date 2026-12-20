@@ -1410,13 +1410,25 @@ Files are staged locally while uploading. Object bytes publish before their
 metadata commits; downloads materialize temporarily outside the Relay and check
 size/hash before responding. Only the backend ID and object key are stored in
 retained metadata. Retained legacy local files keep their original paths.
-At startup with the rollout on, Server reconciles unreachable objects in its own
-`harklight/<server-id>/uploads/` namespace. It never scans other namespaces.
-Retained object keys are preserved across backend aliases. Metadata released by
-existing retention may leave object bytes until the next enabled startup; there
-is no live remote sweep in this slice. A missing backend or object refuses the
-file request; it does not prevent text or unrelated local downloads.
+Opening an older database copy never deletes remote objects. Failed uploads and
+objects released by retention are kept until a future explicit cleanup process
+has affirmative deletion evidence. Existing local cleanup is unchanged.
+A missing backend or object refuses the file request; it does not prevent text
+or unrelated local downloads. This backend selection currently applies to the
+FORMAT32 SQLite relay; PostgreSQL upload requests retain their established
+database-backed byte storage.
 
 Use one writer and isolated fixture state for trials. Restoring an older database
 can lose later writes and make their objects unreachable; it does not undo
 external deliveries. See [file storage verification](docs/file-storage.md).
+
+
+Local mutable-root and installer archives do **not** contain remote object bytes
+or an external storage Config file. Back up the remote objects at their exact
+keys and retain the backend registry and credential configuration for each
+local database recovery point. Restore the matching local and remote data
+before claiming recovery. The stopped FORMAT32 migration exporter includes
+verified remote bytes in its bundle; the PostgreSQL importer uses those included
+bytes without contacting the source object store. A migration bundle does not
+rewrite the captured SQLite database into a standalone local restore. See
+[file storage backup boundaries](docs/file-storage.md#export-and-backup-boundaries).

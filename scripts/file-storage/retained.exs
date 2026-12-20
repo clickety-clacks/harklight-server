@@ -86,6 +86,13 @@ request = fn relay, certificate, id ->
 end
 
 legacy = save.(relay, "legacy.bin", <<1, 2, 3>>)
+# Capture an older complete stopped SQLite copy before the later remote write.
+:ok = GenServer.stop(relay)
+older = Path.join(root, "older.sqlite3")
+File.cp!(path, older)
+File.cp_r!(path <> ".uploads", older <> ".uploads")
+{:ok, relay} = Relay.start_link(store_path: path)
+
 Application.put_env(:attention_server, :message_files, true)
 remote = save.(relay, "remote.bin", :binary.copy("synthetic remote\n", 800_000))
 state = :sys.get_state(relay)
@@ -99,15 +106,20 @@ for {id, bytes} <- [legacy, remote] do
   {:error, :not_found} = Relay.fetch_file(relay, other, id)
 end
 
-# An uncommitted publish is unreachable and is removed on the next open.
-# Aliases for the same bucket must not let one registry entry delete another's retained key.
+# Unreachable objects are retained without affirmative deletion evidence.
+# Backend aliases keep retained locations stable across reopen.
 Application.put_env(:attention_server, :file_storage_backends, %{"fixture" => s3, "same-bucket" => s3})
 instance = state.store.engine.relay_instance_id
 orphan = "harklight/" <> instance <> "/uploads/" <> ConversationFiles.new_upload_id()
 :ok = FileStorage.put_file(s3, orphan, Path.join(root, "legacy.bin"))
 :ok = GenServer.stop(relay)
+# Opening/restoring the older copy must not delete newer committed objects.
+{:ok, old_relay} = Relay.start_link(store_path: older)
+{id, bytes} = legacy
+%{status: 200, resp_body: ^bytes} = request.(old_relay, cert, id)
+:ok = GenServer.stop(old_relay)
 {:ok, relay} = Relay.start_link(store_path: path)
-{:error, _} = ExAws.S3.head_object("retained-fixture", orphan) |> ExAws.request(options)
+{:ok, _} = ExAws.S3.head_object("retained-fixture", orphan) |> ExAws.request(options)
 {:ok, _} = ExAws.S3.head_object("retained-fixture", key) |> ExAws.request(options)
 
 for {id, bytes} <- [legacy, remote] do
@@ -139,8 +151,24 @@ File.write!(corrupt, :binary.copy(<<0>>, byte_size(elem(remote, 1))))
 :ok = FileStorage.put_file(s3, key, Path.join(root, "remote.bin"))
 %{status: 200} = request.(relay, cert, remote_id)
 :ok = GenServer.stop(relay)
+# Migration exports materialize every retained remote upload as verified bytes.
+bundle = Path.join(root, "export")
+opts = [supervisor: {:operator, "synthetic fixture", "Relay stopped"}]
+{:ok, _} = AttentionServer.Migration.Bundle.export(path, bundle, opts)
+{:ok, manifest, _} = AttentionServer.Migration.Bundle.verify(bundle)
+for {id, bytes} <- [legacy, remote, local] do
+  ^bytes = File.read!(Path.join(bundle, "files/uploads/" <> id))
+  true = Map.has_key?(manifest.data.files, "files/uploads/" <> id)
+end
+# Verification of a completed export needs no provider; a new incomplete
+# export cannot claim success if the required backend is missing.
+Application.put_env(:attention_server, :file_storage_backends, %{})
+{:ok, _, _} = AttentionServer.Migration.Bundle.verify(bundle)
+{:error, :export_file_mismatch} = AttentionServer.Migration.Bundle.export(path, Path.join(root, "unavailable-export"), opts)
+false = File.exists?(Path.join([root, "unavailable-export", "COMPLETE.json"]))
+IO.puts("retained export: local/object bytes included and verified offline; missing backend leaves no completion seal")
 File.rm_rf!(certs)
 
 IO.puts(
-  "retained local/S3: upload, authorized HTTP download, restart, orphan recovery, flag off, missing-object repair passed"
+  "retained local/S3: upload, authorized HTTP download, restart, older-snapshot recovery, flag off, missing-object repair passed"
 )

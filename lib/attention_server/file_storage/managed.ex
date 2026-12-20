@@ -57,50 +57,8 @@ defmodule AttentionServer.FileStorage.Managed do
 
   def with_file(metadata, use_file), do: use_file.(metadata)
 
-  # Only at store open, before accepting requests. Never reconcile concurrently
-  # with publication: new bytes precede their durable metadata commit.
-  def reconcile(store) do
-    if Application.get_env(:attention_server, :message_files, false) and
-         Application.get_env(:attention_server, :file_storage_backends, %{}) != %{} do
-      reconcile_enabled(store)
-    else
-      :ok
-    end
-  end
-
-  defp reconcile_enabled(store) do
-    prefix = prefix(store.engine.relay_instance_id)
-
-    retained =
-      store.engine.uploads
-      |> Enum.flat_map(fn
-        {_id, %{storage: location}} -> [location["key"]]
-        _ -> []
-      end)
-      |> MapSet.new()
-
-    Application.get_env(:attention_server, :file_storage_backends, %{})
-    |> Enum.reduce_while(:ok, fn {_id, {adapter, config} = backend}, :ok ->
-      with {:ok, keys} <- adapter.list_keys(config, prefix) do
-        Enum.reduce_while(keys, :ok, fn key, :ok ->
-          if MapSet.member?(retained, key) do
-            {:cont, :ok}
-          else
-            case FileStorage.delete(backend, key) do
-              :ok -> {:cont, :ok}
-              error -> {:halt, error}
-            end
-          end
-        end)
-        |> case do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-      else
-        error -> {:halt, error}
-      end
-    end)
-  end
+  # An older copy retains the same instance ID. Absence from its snapshot is
+  # not deletion authority for remote bytes, so there is no destructive sweep.
 
   defp prefix(instance), do: "harklight/" <> instance <> "/uploads/"
 

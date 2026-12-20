@@ -150,8 +150,8 @@ defmodule AttentionServer.Migration.Bundle do
     uploads =
       records(db)
       |> Stream.flat_map(fn
-        {{:row, :uploads, id}, %{id: id, size: size, sha256: hash}} ->
-          [{component!(id), size, hash}]
+        {{:row, :uploads, id}, %{id: id, size: size, sha256: hash} = metadata} ->
+          [{component!(id), size, hash, AttentionServer.FileStorage.Managed.source(source, metadata)}]
 
         {{:row, :uploads, _}, _} ->
           throw({:export_error, :invalid_upload_metadata})
@@ -167,7 +167,7 @@ defmodule AttentionServer.Migration.Bundle do
         "relay_large_data_refs",
         "SELECT DISTINCT id,size,sha256 FROM relay_large_data_refs"
       )
-      |> Stream.map(fn [id, size, hash] -> {component!(id), size, hash} end)
+      |> Stream.map(fn [id, size, hash] -> {component!(id), size, hash, Path.join(source, id)} end)
 
     staged =
       optional_rows(
@@ -177,11 +177,12 @@ defmodule AttentionServer.Migration.Bundle do
         "SELECT file_id,size,sha256 FROM client_staged_files"
       )
       |> Stream.map(fn [id, size, hash] ->
-        {"client-api-v2-staged/" <> component!(id), size, hash}
+        {"client-api-v2-staged/" <> component!(id), size, hash,
+          Path.join([source, "client-api-v2-staged", id])}
       end)
 
     Stream.concat([uploads, large, staged])
-    |> Enum.reduce_while({:ok, %{}}, fn {relative, size, hash}, {:ok, acc} ->
+    |> Enum.reduce_while({:ok, %{}}, fn {relative, size, hash, byte_source}, {:ok, acc} ->
       # IDs are single path components; the staging prefix above is fixed.
       relative =
         if String.starts_with?(relative, "client-api-v2-staged/"),
@@ -199,13 +200,29 @@ defmodule AttentionServer.Migration.Bundle do
           {:halt, {:error, :conflicting_file_reference}}
 
         :error ->
-          case copy_file(Path.join(source, relative), Path.join(destination, target), expected) do
+          case copy_reference(byte_source, Path.join(destination, target), expected) do
             {:ok, ^expected} -> {:cont, {:ok, Map.put(acc, target, expected)}}
             error -> {:halt, error}
           end
       end
     end)
   end
+
+  defp copy_reference({:remote, _} = source, target, expected) do
+    # The stopped exporter starts only storage clients, never the Server.
+    with {:ok, _} <- Application.ensure_all_started(:ex_aws),
+         {:ok, _} <- Application.ensure_all_started(:req),
+         {:ok, _} <- Application.ensure_all_started(:ex_aws_s3) do
+      AttentionServer.FileStorage.Managed.with_file(Map.put(expected, :path, source), fn file ->
+        copy_file(file.path, target, expected)
+      end)
+    end
+    |> case do
+      {:ok, ^expected} = result -> result
+      _ -> {:error, :export_file_mismatch}
+    end
+  end
+  defp copy_reference(source, target, expected), do: copy_file(source, target, expected)
 
   defp optional_rows(db, tables, table, sql),
     do: if(Map.has_key?(tables, table), do: rows(db, sql), else: [])

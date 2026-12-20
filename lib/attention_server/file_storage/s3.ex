@@ -174,15 +174,6 @@ defmodule AttentionServer.FileStorage.S3 do
   def delete(config, key),
     do: isolated(fn -> request(ExAws.S3.delete_object(config.bucket, key), config.options) end)
 
-  def list_keys(config, prefix) do
-    isolated(fn ->
-      keys = ExAws.S3.list_objects_v2(config.bucket, prefix: prefix)
-        |> ExAws.stream!(config.options)
-        |> Enum.map(& &1.key)
-      {:ok, keys}
-    end)
-  end
-
   defp isolated(fun) do
     caller = self()
     tag = make_ref()
