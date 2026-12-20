@@ -99,15 +99,3 @@ the configured spelling is also retained in the plan. Other link dependencies
 outside the captured set still refuse backup. Restore can recreate a missing
 drop-in directory and verify its hold
 before copying captured data; an unreadable directory is not treated as empty.
-
-
-### External object bytes
-
-This local archive primitive does not capture remote object storage. A
-FORMAT32 SQLite database that uses named object backends also needs matching
-object copies, their exact keys, the backend registry and SDK credentials for
-a complete restore. Preserve those external recovery points independently;
-opening an older database must not delete newer remote objects. The migration
-exporter includes verified object bytes in a migration bundle, which is distinct
-from this mutable-root archive. Details are in
-[file storage backup boundaries](file-storage.md#export-and-backup-boundaries).

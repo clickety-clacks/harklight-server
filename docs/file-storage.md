@@ -1,29 +1,12 @@
 # File storage implementation
 
-Local disk remains the default. The default-off retained upload slice
-selects a configured backend with `ATTENTION_SERVER_MESSAGE_FILES=1` and an
-operator Config file. See [self-host configuration](../SELF_HOST.md#retained-file-storage-unfinished-default-off).
-Existing attachment paths, IDs, authority, retention and upload caps are
-preserved. Task APIs and quota integration are
-still unfinished and remain separate slices.
-
-Retained upload metadata carries only a backend ID and object key. Unmarked old
-uploads always resolve at their original local path. A target change does not
-migrate old bytes. Keep previous backend IDs and mappings configured. New remote
-bytes publish from the connection process before metadata admission; a failed
-or uncertain metadata commit can leave an unreachable object for later explicit reconciliation.
-Opening a database never deletes remote objects. A database copy can be older
-than objects committed later under the same instance ID; absence from that copy
-is not deletion evidence. Failed uploads and retention-released remote objects
-can remain until an explicit future cleanup process has affirmative evidence.
-Local retained-file cleanup keeps its existing behavior.
-
-Authenticated downloads resolve authority first, materialize and verify remote
-bytes outside the serialized Relay, send the file, and remove temporary paths.
-Internal callers of `Relay.fetch_file` can receive a remote descriptor; use
-`FileStorage.Managed.with_file/2` around consumption rather than treating it as
-a permanent local path. Missing/corrupt remote objects return storage unavailable
-while ordinary reads remain available. Retained metadata is kept for repair.
+The Server still writes files to its existing local uploads directory by
+default. Existing attachment paths, metadata, download IDs, access checks,
+retention and upload caps are unchanged. This slice adds a dormant byte adapter;
+there is no startup setting selecting it yet. The subsequent integration slice
+will persist each file's storage location and preserve legacy local reads before
+allowing an operator to change the write backend. Selecting a backend must not
+imply migrating retained files.
 
 ## Byte adapter
 
@@ -91,57 +74,7 @@ Docker network and scratch state, and removes its service and client containers
 on exit. No external storage account is used. `HARKLIGHT_FILE_TEST_BEAM_IMAGE`
 can select an available Elixir 1.19.5/OTP27 build image.
 
-The retained-store leg uses an isolated SQLite store and authenticated HTTP
-file routes. It proves legacy local and S3-backed uploads, reader scope denial,
-restart, opening an older snapshot without deleting later objects, rollout-off
-new local writes with old remote reads,
-missing/corrupt object refusal and repair at the same locator. This is not a
-packaged release migration rehearsal or AWS/R2 certification. Task files and quota admission remain separate work.
-
-
-Shared send/revision/Chat file publication uses the connection's staging phase;
-the serialized commit installs metadata and references only. Successful remote
-objects are never removed by the staging cleanup block. If staging or admission
-fails, unreachable objects are retained without deletion evidence. The shared
-fixture uses real TLS HTTP uploads, revision and Chat commits/replay, departure
-history fences and restart, and asserts that retained bytes are remote.
-
-
-## Export and backup boundaries
-
-Backend selection currently applies to the FORMAT32 SQLite relay. PostgreSQL
-request storage remains its existing database-backed upload implementation.
-The stopped FORMAT32 migration exporter resolves local and object-backed upload
-locations, downloads and verifies each object, and includes the bytes at
-`files/uploads/<upload-id>` in the sealed bundle. It retains original metadata
-and IDs. A missing backend/object or byte mismatch leaves no completion seal.
-A completed bundle verifies offline and PostgreSQL import consumes its included
-bytes; import does not need the source object service. Export starts storage
-client libraries only, never a Server listener. Load the same backend registry
-and credential providers when running the exporter.
-
-Ordinary mutable-root/installer archives include local files only. They do not
-capture object service bytes, external Config files or external credential
-providers. Back up remote objects and preserve their exact keys independently,
-include the named backend configuration, and retain those copies for the same
-recovery points as the database. Restore the matching local archive, registry
-and remote object copy together. An older SQLite snapshot may still read its
-retained remote keys; opening it never deletes newer objects. Neither copying a
-database nor a migration bundle alone is a complete self-hosted SQLite restore.
-A migration bundle's included bytes are for the existing migration importer;
-it does not rewrite source.sqlite3 locations into local paths.
-
-
-Shared send, revision and Chat preparation validate their pure transitions
-before transferring bytes, then revalidate at admission. Only an explicit pre-commit refusal
-carries the refusing Relay PID and asks that exact process for its freshly generated upload IDs: cleanup is
-allowed only when its durable generation matches and those IDs were not
-committed. Partial staging failures never reach admission and can clean their
-fresh objects directly. Deletes run outside Relay and never target a reused
-locator. Commit/readback uncertainty retains objects. Delete failures are logged
-and may leave unreachable bytes; no inventory-based startup deletion is used.
-The fixture covers definite refusal, partial batch failure and uncertain
-outcomes, plus TLS initial send with files and carried revision references.
-
-A failed PID confirmation never falls back to a registered name: a replacement
-writer cannot authorize cleanup for the refused attempt.
+This is an adapter protocol test, not a retained-store migration rehearsal or
+certification against AWS/R2. Store integration, permission/scope, recovery and
+quota admission tests remain separate work. Existing Server store and file tests
+continue to cover the unchanged default local path.
