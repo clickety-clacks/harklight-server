@@ -1,3 +1,44 @@
+# Harklight Server v0.2.83
+
+- **Activity.** The self-hosted dashboard has a new **Activity** page for
+  administrators: successful and failed sign-ins, and changes to devices and
+  priority settings, with when, who and the network address. **Save a copy**
+  downloads the record as a CSV file. It needs no setting. It records from the
+  upgrade on, is never pruned, is kept when an account is deleted and holds no
+  message content.
+- **People, pending default enablement.** Inviting people, naming them, choosing
+  administrators, locking someone out and deleting their account on a running
+  self-hosted Server are implemented behind a flag that is off by default.
+  `ATTENTION_SERVER_PEOPLE=1` turns it on; see SELF_HOST.md.
+
+These notes describe packaged source changes, not deployment or field activation.
+
+**Store.** A self-hosted Server adds the tables `harklight_people`,
+`harklight_person_locks` and `harklight_person_invitations` when it starts, with
+People off too, and `harklight_activity` with the first line it records. The
+PostgreSQL export of this release includes all four.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1, all
+unchanged from 0.2.82. API versions 2026-12-09 through 2026-12-13 are accepted.
+The package bundles Harklight Web 0.2.58, which uses API version 2026-12-13.
+Harklight Agent 0.2.48 is the current Agent release.
+
+**Going back to 0.2.82** was tried on a fresh install, using the published
+0.2.82 package and a build of this release's code before the version change.
+0.2.82 started on the upgraded store and the owner signed in with a passkey.
+Two limits:
+
+- **A locked-out person is no longer fully locked out.** On 0.2.82 they could
+  sign in to the browser again with their passkey and open their inbox and
+  Connections page. Their app was still refused. Upgrading again restored the
+  lockout.
+- **0.2.82 refuses the PostgreSQL export** of the upgraded store
+  (`unknown_source_table`). Export with this release, or restore the backup
+  made before upgrading.
+
+Other cases of going back, including account deletion, open invitations and
+chosen administrators, were not tried.
+
 # Harklight Server v0.2.82
 
 - A message keeps its thread. Every read of a message, by a person or an agent,
