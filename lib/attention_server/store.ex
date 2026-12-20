@@ -1239,7 +1239,8 @@ defmodule AttentionServer.Store do
     cond do
       MapSet.size(touched) > 0 or projected_entries != [] or
           Map.has_key?(audit, :native_redemption) or Map.has_key?(audit, :app_receipt_capture) or
-          Map.has_key?(audit, :auth_activation) or Map.has_key?(audit, :importance_switch) ->
+          Map.has_key?(audit, :auth_activation) or Map.has_key?(audit, :importance_switch) or
+          Map.has_key?(audit, :task_file_receipt) ->
         commit_keyed(store, next, touched, audit, projected_entries)
 
       KeyedValidation.untouched_change(store.engine, next, touched) == :ok ->
@@ -2333,7 +2334,7 @@ defmodule AttentionServer.Store do
 
   defp do_commit(%__MODULE__{engine: old} = store, next, audit, [])
        when old == next and not is_map_key(audit, :native_redemption) and
-              not is_map_key(audit, :importance_switch),
+              not is_map_key(audit, :importance_switch) and not is_map_key(audit, :task_file_receipt),
     do: {:ok, store}
 
   defp do_commit(%__MODULE__{db: nil} = store, next, _audit, _projected_entries),

@@ -639,7 +639,7 @@ for forms and downloads. An out-of-range marker must not reach that inherited
 tail. Use the existing file upload and message/Chat
 commands. Missing or unsupported placements leave normal attachment access.
 HTML remains a download. When discovery is absent or false, use normal file
-attachments. This capability does not imply task-file APIs or quota enforcement.
+attachments. This capability includes task-file APIs below; Hosted quota enforcement remains separate.
 
 
 Server file storage target changes keep existing file IDs and download APIs.
@@ -647,3 +647,11 @@ Old local files remain available; configured object-backed downloads use the
 same authorization. A storage-unavailable file response preserves metadata for
 operator repair. It does not mean the message or file was deleted; avoid
 replacing the message or re-uploading solely to change the backend.
+
+
+When features.message_files is enabled, task_files_list lists readable files
+from an authorized item and task_files_save saves upload handles independently
+of Chat. Both take item_id; save also takes file_ids and optional op_id. Reuse
+the exact request/key for retries, and download returned file IDs through the
+existing authenticated file API. Shared/group capability headers remain needed.
+A task thread never grants access to another Agent's messages.

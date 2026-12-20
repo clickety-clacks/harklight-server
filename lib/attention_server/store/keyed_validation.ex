@@ -618,10 +618,11 @@ defmodule AttentionServer.Store.KeyedValidation do
   defp revision_upload_ids(nil), do: MapSet.new()
 
   defp revision_upload_ids(record) do
-    for {_revision, files} <- Map.get(record, :files_by_revision, %{}),
+    revision_ids = for {_revision, files} <- Map.get(record, :files_by_revision, %{}),
         %{"tier" => "upload", "upload_id" => id} <- files,
         into: MapSet.new(),
         do: id
+    revision_ids |> MapSet.union(MapSet.new(Map.get(record, :task_files, []), & &1["upload_id"]))
   end
 
   # The committed Engine satisfied the full validator. Each changed sequence

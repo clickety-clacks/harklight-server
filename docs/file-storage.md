@@ -4,8 +4,8 @@ Local disk remains the default. The default-off retained upload slice
 selects a configured backend with `ATTENTION_SERVER_MESSAGE_FILES=1` and an
 operator Config file. See [self-host configuration](../SELF_HOST.md#retained-file-storage-unfinished-default-off).
 Existing attachment paths, IDs, authority, retention and upload caps are
-preserved. Task APIs and quota integration are
-still unfinished and remain separate slices.
+preserved. Task list/save uses this rollout and the existing file transports. Hosted quota
+admission is still unfinished.
 
 Retained upload metadata carries only a backend ID and object key. Unmarked old
 uploads always resolve at their original local path. A target change does not

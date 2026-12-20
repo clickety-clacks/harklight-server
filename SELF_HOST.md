@@ -1404,7 +1404,8 @@ endpoint/bucket mapping so old object-backed files remain readable. Changing the
 write selection does not migrate files or change download IDs. Turning the
 rollout off returns new uploads to local disk while old remote reads
 remain available. Shared send, revision and Chat attachments use the same selected backend.
-Task-file and Hosted quota routes are not implemented by this slice.
+Task list/save uses `/v2/agent/messages/{item_id}/files` with the same capability.
+Hosted quota routes are not implemented by this slice.
 
 Files are staged locally while uploading. Object bytes publish before their
 metadata commits; downloads materialize temporarily outside the Relay and check

@@ -103,6 +103,7 @@ defmodule AttentionServer.ClientAPI.Router do
     AttentionServer.ClientAPI.SignIn,
     AttentionServer.ClientAPI.FirstAgent,
     AttentionServer.ClientAPI.AgentReads,
+    AttentionServer.ClientAPI.TaskFiles,
     AttentionServer.ClientAPI.AgentShow,
     AttentionServer.ClientAPI.AgentWrites,
     AttentionServer.ClientAPI.AgentFeedback,
