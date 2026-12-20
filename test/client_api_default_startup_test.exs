@@ -290,7 +290,8 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
                  "ui1_selections" => true,
                  "choice_groups" => true,
                  "handoff_captions" => true,
-                 "server_matched_push_routing" => false,
+                 "message_files" => false,
+      "server_matched_push_routing" => false,
                  "priority_level_editing" => false
                }
 

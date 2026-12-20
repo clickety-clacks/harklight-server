@@ -632,7 +632,11 @@ When Server discovery reports `features.message_files: true`, a standalone
 Markdown image `![description](attachment:1)` or document link
 `[description](attachment:1)` between body paragraphs places the first file from
 that revision or Chat entry's ordered manifest. Indices start at one; keep files
-and references on the same entry. Use the existing file upload and message/Chat
+and references on the same entry. For recipient items, resolve against the
+revision-specific files from `GET /v2/items/{item_id}/revisions/{request_revision}`;
+the combined `Item.files` list can also include earlier UI/1 files and is only
+for forms and downloads. An out-of-range marker must not reach that inherited
+tail. Use the existing file upload and message/Chat
 commands. Missing or unsupported placements leave normal attachment access.
 HTML remains a download. When discovery is absent or false, use normal file
 attachments. This capability does not imply task-file APIs or quota enforcement.

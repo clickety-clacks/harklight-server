@@ -1359,8 +1359,8 @@ that same artifact for clean-install evidence and publication.
 
 Optionally set `ATTENTION_SERVER_FEATURE_FLAGS_PATH` to a small nonsecret JSON
 object file containing names and boolean values. `GET /v2/me` reports the
-client features the Server still controls (`server_matched_push_routing` and
-`priority_level_editing`) in `features`, each `true` only when the file sets
+client features the Server still controls (`server_matched_push_routing`,
+`priority_level_editing` and `message_files`) in `features`, each `true` only when the file sets
 it to `true`, alongside the Server's persisted identity in `server.id`. The
 Server reads the file on each `GET /v2/me`, so file changes reach the next
 read without restarting. Other names and nonboolean entries are ignored. An
@@ -1368,6 +1368,9 @@ unset path turns every feature off. A missing, unreadable or malformed
 configured file also turns every feature off and logs one warning per Relay
 lifetime, at the first read that finds it so, without preventing startup or
 sync. APNs `attention.server` carries the same persisted identity.
+
+`message_files` is the temporary default-off inline image/document capability.
+See [the entry-local placement contract](docs/client-api-v2.md#inline-image-and-document-placement-default-off).
 
 The Server no longer reads a `client_api_v2` entry; one left in the file from
 an earlier release is ignored.
