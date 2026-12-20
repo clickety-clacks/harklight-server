@@ -28,7 +28,6 @@ defmodule AttentionServer.DashboardBackend do
   Whether this person is an administrator of this Server. The configured owner
   always is, also with the people flag off.
   """
-  @doc "Whether the signed-in person is an administrator of this Server."
   def administrator?(%__MODULE__{configured_owner_person: person}, %{person_id: person})
       when is_binary(person),
       do: true
