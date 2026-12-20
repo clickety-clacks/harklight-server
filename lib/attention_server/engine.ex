@@ -376,11 +376,31 @@ defmodule AttentionServer.Engine do
         }
         locator = if target.chat?, do: Map.put(locator, "target", "chat"), else: locator
         text = if is_binary(target.text), do: target.text, else: LargeData.preview(target.text, 161)
-        {preview, truncated?} = push_preview(text || "")
-        alert = %{"title" => target.title, "body" => preview, "body_truncated" => truncated?}
+        alert = shared_push_alert(target.title, text)
         Map.merge(base, %{presentation: :alert, locator: locator, alert: alert,
                           expanded: :single, preserve_alert_title: true})
     end
+  end
+
+  @doc false
+  # The title and body the phone notification shows for one of the person's
+  # items; a browser push carries the same text.
+  def notification_text(%__MODULE__{} = engine, person, "shared_" <> _ = item) do
+    {:ok, record, _recipient} = SharedMessages.recipient_message(engine, person, item)
+    {title, text} = SharedPush.request_text(record)
+
+    text = if is_binary(text), do: text, else: LargeData.preview(text, 161)
+    Map.take(shared_push_alert(title, text), ["title", "body"])
+  end
+
+  def notification_text(%__MODULE__{} = engine, person, item) do
+    {:ok, key} = Resources.person_item_key(engine, person, item)
+    Map.take(push_alert({key, engine.messages[key]}), ["title", "body"])
+  end
+
+  defp shared_push_alert(title, text) do
+    {preview, truncated?} = push_preview(text || "")
+    %{"title" => title, "body" => preview, "body_truncated" => truncated?}
   end
 
   @doc false

@@ -275,8 +275,8 @@ defmodule AttentionServer.BrowserPushTest do
     assert_receive {:push, _, second}
     refute_receive {:push, _, _}
     refute first["intent_id"] == second["intent_id"]
-    assert Map.keys(first) == ["intent_id"]
-    refute JSON.encode!(first) =~ "Private question"
+    assert Enum.sort(Map.keys(first)) == ["body", "intent_id", "title"]
+    assert first["title"] == "app:test"
     first_item = json(intent(router, "session-one", first["intent_id"]))["item_id"]
     assert is_binary(first_item)
     assert intent(router, "other-person", first["intent_id"]).status == 404
@@ -445,6 +445,7 @@ defmodule AttentionServer.BrowserPushTest do
              })
 
     assert_receive {:shared_push, payload}
+    assert %{"title" => "app:shared", "body" => "Shared question"} = payload
     assert %{status: 200} = result = intent(router, "session-one", payload["intent_id"])
     assert "shared_" <> _ = json(result)["item_id"]
     assert intent(router, "other-person", payload["intent_id"]).status == 404

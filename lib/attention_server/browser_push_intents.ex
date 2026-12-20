@@ -14,6 +14,10 @@ defmodule AttentionServer.BrowserPush.Intents do
   alias AttentionServer.ClientAPI.{Reads, Resources}
   alias AttentionServer.Store.RecordTable
 
+  # Push services accept a 4096-byte request body; aes128gcm adds 103 bytes
+  # to the payload.
+  @max_payload_bytes 3993
+
   def initialize(db) do
     Exqlite.Sqlite3.execute(db, """
     CREATE TABLE IF NOT EXISTS harklight_browser_push_intents (
@@ -244,10 +248,10 @@ defmodule AttentionServer.BrowserPush.Intents do
            session_id: claim.session
          },
          :ok <- BrowserPush.live_session(state.store, principal),
-         {:ok, _} <- resolve(state, principal, claim.intent),
+         {:ok, %{"item_id" => item}} <- resolve(state, principal, claim.intent),
          :ok <- mark_attempt(db, claim),
          {:ok, subscription} <- AttentionServer.JSON.decode_line(claim.subscription <> "\n") do
-      {:ok, subscription, %{"intent_id" => claim.intent}}
+      {:ok, subscription, payload(state.store.engine, session.person, item, claim.intent)}
     else
       {:error, :storage_unavailable} = error ->
         error
@@ -258,6 +262,19 @@ defmodule AttentionServer.BrowserPush.Intents do
           error -> error
         end
     end
+  end
+
+  # Without its text, or when the text would not fit, the push still goes,
+  # carrying only the intent.
+  defp payload(engine, person, item, intent) do
+    bare = %{"intent_id" => intent}
+    full = Map.merge(Engine.notification_text(engine, person, item), bare)
+
+    if byte_size(AttentionServer.JSON.encode!(full)) <= @max_payload_bytes,
+      do: full,
+      else: bare
+  rescue
+    _ -> %{"intent_id" => intent}
   end
 
   # An attempted delivery is deleted rather than kept, so next/1 only ever
