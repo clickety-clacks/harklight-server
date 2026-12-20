@@ -22,7 +22,9 @@ serialized Relay.
 The local adapter receives the existing directory. The S3 adapter uses ExAws S3
 with its Req HTTP adapter and SDK multipart upload/download. SDK task trees
 run in unlinked monitored workers, so part failures return a storage error to
-the connection and remove the partial destination. Failed multipart writes
+the connection and remove the partial destination. SDK range operations feed
+a writer that checks every positional write and close result, including small
+files that would otherwise fail only when delayed output is flushed. Failed multipart writes
 attempt an SDK abort using the retained upload ID. If initiation loses its
 response, or the service also refuses the abort, incomplete parts may remain;
 operators can reconcile these using their provider's multipart inventory or

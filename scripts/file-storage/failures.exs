@@ -28,6 +28,17 @@ IO.puts("download later-range refusal: caller survived, partial path removed")
 true = File.exists?("/dev/full")
 IO.puts("download full destination: caller survived, temporary path removed")
 
+# Small transfers must not report success when buffered output would fail at
+# close. The adapter now checks direct writes and close rather than SDK flush.
+:ok = FileStorage.fetch_file(adapter, "small", path)
+true = File.stat!(path).size == 20
+File.rm!(path)
+:ok = File.ln_s("/dev/full", path)
+{:error, :storage_unavailable} = FileStorage.fetch_file(adapter, "small", path)
+{:error, :enoent} = File.lstat(path)
+true = File.exists?("/dev/full")
+IO.puts("20-byte download full destination: failure propagated, path removed")
+
 source = Path.join(root, "source")
 File.write!(source, :binary.copy("synthetic bytes\n", 800_000))
 

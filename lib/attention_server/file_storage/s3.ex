@@ -125,14 +125,49 @@ defmodule AttentionServer.FileStorage.S3 do
   def fetch_file(config, key, destination) do
     result =
       isolated(fn ->
-        request(
-          ExAws.S3.download_file(config.bucket, key, destination, config.download_options),
-          config.options
-        )
+        download_checked(config, key, destination)
       end)
 
     if result != :ok, do: File.rm(destination)
     result
+  end
+
+  defp download_checked(config, key, destination) do
+    # The SDK's high-level downloader uses delayed_write and ignores close
+    # errors. Keep its range/chunk operations, but own and check the file I/O.
+    with {:ok, file} <- File.open(destination, [:write, :binary]) do
+      written =
+        try do
+          op = ExAws.S3.download_file(config.bucket, key, destination, config.download_options)
+          sdk_config = ExAws.Config.new(:s3, config.options)
+
+          op
+          |> ExAws.S3.Download.build_chunk_stream(sdk_config)
+          |> Task.async_stream(fn range -> ExAws.S3.Download.get_chunk(op, range, sdk_config) end,
+            max_concurrency: Keyword.get(config.download_options, :max_concurrency, 8),
+            timeout: Keyword.get(config.download_options, :timeout, 60_000)
+          )
+          |> Enum.reduce_while(:ok, fn
+            {:ok, {offset, bytes}}, :ok ->
+              case :file.pwrite(file, offset, bytes) do
+                :ok -> {:cont, :ok}
+                _ -> {:halt, {:error, :storage_unavailable}}
+              end
+
+            _, _ ->
+              {:halt, {:error, :storage_unavailable}}
+          end)
+        rescue
+          _ -> {:error, :storage_unavailable}
+        catch
+          :exit, _ -> {:error, :storage_unavailable}
+        end
+
+      closed = File.close(file)
+      if written == :ok and closed == :ok, do: :ok, else: {:error, :storage_unavailable}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
   end
 
   @impl true
