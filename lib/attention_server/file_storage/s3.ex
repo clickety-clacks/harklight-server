@@ -1,9 +1,10 @@
 defmodule AttentionServer.FileStorage.S3 do
   @moduledoc """
   One S3-compatible byte adapter, using ExAws for signing, credentials and HTTP.
-  `new/1` accepts bucket, optional endpoint/region/path_style, plus ExAws request
-  options (including explicit credentials or its normal credential providers).
-  No credentials or provider response bodies are returned to the file API.
+  `new/1` accepts bucket, optional endpoint/region/path_style, SDK request options
+  and upload_options/download_options for SDK task concurrency and timeouts.
+  Transfers run in monitored, unlinked workers: an SDK task failure cannot kill
+  the connection that owns the operation.
   """
   @behaviour AttentionServer.FileStorage
 
@@ -26,49 +27,142 @@ defmodule AttentionServer.FileStorage.S3 do
 
         endpoint ->
           uri = URI.parse(endpoint)
-          Keyword.merge(options, scheme: uri.scheme <> "://", host: uri.host, port: uri.port)
+
+          Keyword.merge(options,
+            scheme: uri.scheme <> "://",
+            host: uri.host,
+            port: uri.port,
+            base_path: uri.path
+          )
       end
 
-    {__MODULE__, %{bucket: Keyword.fetch!(opts, :bucket), options: options}}
+    {__MODULE__,
+     %{
+       bucket: Keyword.fetch!(opts, :bucket),
+       options: options,
+       upload_options: Keyword.get(opts, :upload_options, []),
+       download_options: Keyword.get(opts, :download_options, [])
+     }}
   end
 
   @impl true
-  def put_file(%{bucket: bucket, options: options}, key, source) do
-    with {:ok, stat} <- File.stat(source) do
-      operation =
-        if stat.size == 0 do
-          ExAws.S3.put_object(bucket, key, "")
-        else
-          source |> ExAws.S3.Upload.stream_file() |> ExAws.S3.upload(bucket, key)
-        end
-
-      request(operation, options)
+  def put_file(config, key, source) do
+    with {:ok, %{size: size}} <- File.stat(source) do
+      if size == 0 do
+        isolated(fn -> request(ExAws.S3.put_object(config.bucket, key, ""), config.options) end)
+      else
+        multipart(config, key, source)
+      end
     else
       _ -> {:error, :storage_unavailable}
     end
   end
 
-  @impl true
-  def fetch_file(%{bucket: bucket, options: options}, key, destination) do
-    case request(ExAws.S3.download_file(bucket, key, destination), options) do
-      :ok ->
-        :ok
+  defp multipart(config, key, source) do
+    # Keep the upload ID outside the task tree so every known failed transfer
+    # can be aborted even when an SDK child task exits its entire worker.
+    case isolated(fn ->
+           raw(ExAws.S3.initiate_multipart_upload(config.bucket, key), config.options)
+         end) do
+      {:ok, %{body: %{upload_id: id}}} ->
+        result = isolated(fn -> upload_parts(config, key, source, id) end)
+
+        if result != :ok do
+          isolated(fn ->
+            request(ExAws.S3.abort_multipart_upload(config.bucket, key, id), config.options)
+          end)
+        end
+
+        result
+
+      _ ->
+        {:error, :storage_unavailable}
+    end
+  end
+
+  defp upload_parts(config, key, source, id) do
+    sdk_config = ExAws.Config.new(:s3, config.options)
+
+    op = %ExAws.S3.Upload{
+      bucket: config.bucket,
+      path: key,
+      upload_id: id,
+      src: nil,
+      opts: config.upload_options
+    }
+
+    task_options = [
+      max_concurrency: Keyword.get(config.upload_options, :max_concurrency, 4),
+      timeout: Keyword.get(config.upload_options, :timeout, 30_000)
+    ]
+
+    parts =
+      source
+      |> ExAws.S3.Upload.stream_file()
+      |> Stream.with_index(1)
+      |> Task.async_stream(
+        fn part -> ExAws.S3.Upload.upload_chunk(part, op, sdk_config) end,
+        task_options
+      )
+      |> Enum.reduce_while({:ok, []}, fn
+        {:ok, {n, etag}}, {:ok, parts} when is_integer(n) -> {:cont, {:ok, [{n, etag} | parts]}}
+        _, _ -> {:halt, {:error, :storage_unavailable}}
+      end)
+
+    case parts do
+      {:ok, uploaded} ->
+        case ExAws.S3.Upload.complete(uploaded, op, sdk_config) do
+          {:ok, %{body: %{etag: etag}}} when is_binary(etag) and etag != "" -> :ok
+          _ -> {:error, :storage_unavailable}
+        end
 
       error ->
-        File.rm(destination)
         error
     end
   end
 
   @impl true
-  def delete(%{bucket: bucket, options: options}, key),
-    do: request(ExAws.S3.delete_object(bucket, key), options)
+  def fetch_file(config, key, destination) do
+    result =
+      isolated(fn ->
+        request(
+          ExAws.S3.download_file(config.bucket, key, destination, config.download_options),
+          config.options
+        )
+      end)
+
+    if result != :ok, do: File.rm(destination)
+    result
+  end
+
+  @impl true
+  def delete(config, key),
+    do: isolated(fn -> request(ExAws.S3.delete_object(config.bucket, key), config.options) end)
+
+  defp isolated(fun) do
+    caller = self()
+    tag = make_ref()
+    {pid, monitor} = spawn_monitor(fn -> send(caller, {tag, fun.()}) end)
+
+    receive do
+      {^tag, result} ->
+        Process.demonitor(monitor, [:flush])
+        result
+
+      {:DOWN, ^monitor, :process, ^pid, _} ->
+        {:error, :storage_unavailable}
+    end
+  end
 
   defp request(operation, options) do
-    case ExAws.request(operation, options) do
+    case raw(operation, options) do
       {:ok, _} -> :ok
       _ -> {:error, :storage_unavailable}
     end
+  end
+
+  defp raw(operation, options) do
+    ExAws.request(operation, options)
   rescue
     _ -> {:error, :storage_unavailable}
   catch

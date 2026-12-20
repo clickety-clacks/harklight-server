@@ -20,8 +20,19 @@ performs no metadata commit. Call it in a connection/worker process, outside the
 serialized Relay.
 
 The local adapter receives the existing directory. The S3 adapter uses ExAws S3
-with its Req HTTP adapter and SDK multipart upload/download. It accepts a bucket,
-optional endpoint, region and path-style addressing, plus SDK request options.
+with its Req HTTP adapter and SDK multipart upload/download. SDK task trees
+run in unlinked monitored workers, so part failures return a storage error to
+the connection and remove the partial destination. Failed multipart writes
+attempt an SDK abort using the retained upload ID. If initiation loses its
+response, or the service also refuses the abort, incomplete parts may remain;
+operators can reconcile these using their provider's multipart inventory or
+its incomplete-upload lifecycle policy. No lifecycle policy is created by Server. It accepts a bucket,
+optional endpoint (including a path prefix), region and path-style addressing,
+plus SDK request options. `upload_options` accepts SDK part `timeout` and
+`max_concurrency`; `download_options` accepts the SDK download options. For
+slow links, set the task timeout and HTTP receive timeout together, for example
+`upload_options: [timeout: 120_000]` and
+`options: [http_opts: [receive_timeout: 120_000]]`. No new upload size cap is added.
 Omitted credentials use ExAws's normal credential resolution; explicit access
 key, secret and session token can be supplied through SDK options. Credential
 resolution and request signing belong to the established SDK. Provider-specific
@@ -52,7 +63,11 @@ a fresh bucket, and transfers empty, binary and multipart files through both
 adapters. Write, fetch and delete each run in a fresh BEAM process, proving that
 no client process cache is needed to find the bytes. It compares every fetched
 byte, checks a pre-existing local file is untouched and verifies repeated delete
-and missing-file failure. The fixture uses generated test content, a private
+and missing-file failure. A second synthetic HTTP service injects a later-range
+refusal, full destination, multipart part/completion failures and part timeouts;
+the caller survives, partial downloads disappear, known failed multipart IDs
+are aborted, and increasing the configured timeout allows a slow upload. It
+also verifies an endpoint path prefix is preserved. The fixture uses generated test content, a private
 Docker network and scratch state, and removes its service and client containers
 on exit. No external storage account is used. `HARKLIGHT_FILE_TEST_BEAM_IMAGE`
 can select an available Elixir 1.19.5/OTP27 build image.
