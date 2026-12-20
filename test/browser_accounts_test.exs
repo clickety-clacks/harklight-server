@@ -6,6 +6,7 @@ defmodule AttentionServer.BrowserAccountsTest do
   use ExUnit.Case, async: false
 
   alias AttentionServer.{BrowserAuth, JSON, MigrationFixtures, Relay, Server, Store, TLSFixtures}
+  alias AttentionServer.ClientAPIFeedClient
   alias AttentionServer.Migration.Format32
   alias AttentionServer.Store.RecordTable
 
@@ -25,7 +26,7 @@ defmodule AttentionServer.BrowserAccountsTest do
   end
 
   setup %{tmp_dir: dir} do
-    certs = TLSFixtures.create!(server_san: "DNS:localhost")
+    certs = TLSFixtures.create!(server_san: "DNS:localhost,DNS:relay.test")
     on_exit(fn -> File.rm_rf!(certs) end)
     provider_port = available_port()
 
@@ -77,6 +78,64 @@ defmodule AttentionServer.BrowserAccountsTest do
     anna = create_account(c, "anna")
     ben = create_account(c, "ben")
     Map.merge(c, %{anna: anna, ben: ben})
+  end
+
+  test "the shared messages header counts shared items only for eligible accounts", c do
+    sender = create_account(c, "shared-sender")
+    assert :ok = Relay.replace_hosted_organization(c.relay, "test-workspace", [sender, c.anna])
+
+    assert {:ok, key} =
+             Relay.setup_device_certificate(
+               c.relay,
+               sender,
+               TLSFixtures.certificate_der!(c.certs, "a1")
+             )
+
+    assert :ok = Relay.setup_sender(c.relay, key, "app:test")
+    headers = [{"harklight-features", "shared_messages"}]
+
+    message =
+      JSON.encode!(%{
+        "sender" => "app:test",
+        "message" => %{"title" => "Shared question", "created_at" => 1},
+        "recipients" => %{"kind" => "people", "people" => [c.anna]}
+      })
+
+    conn = ClientAPIFeedClient.connect(Server.port(c.server), c.certs, "a1")
+
+    send_headers = [
+      {"content-type", "application/json"},
+      {"idempotency-key", "10000000-0000-4000-8000-000000000001"}
+      | headers
+    ]
+
+    assert {:ok, conn, ref} =
+             Mint.HTTP.request(conn, "POST", "/v2/agent/messages", send_headers, message)
+
+    {conn, response} = ClientAPIFeedClient.collect(conn, ref)
+    Mint.HTTP.close(conn)
+    assert response.status == 200
+
+    question(c, c.ben, "ben-1")
+    browser = both_signed_in(c)
+
+    assert {200, _, %{"accounts" => accounts}} =
+             browser_request(c, browser, "GET", "/v2/browser-accounts", headers, nil)
+
+    assert Enum.map(accounts, &{&1["person_id"], &1["waiting"]}) == [{c.anna, 1}, {c.ben, 1}]
+
+    assert {200, _, %{"counts" => %{"unseen" => 1}}} =
+             browser_request(
+               c,
+               browser,
+               "GET",
+               "/v2/inbox",
+               [{"harklight-account", c.anna} | headers],
+               nil
+             )
+
+    assert {200, _, %{"counts" => %{"unseen" => 0}}} =
+             get(c, browser, "/v2/inbox", account: c.anna)
   end
 
   test "two accounts stay signed in, and each request is answered for the one it names", c do
@@ -497,6 +556,7 @@ defmodule AttentionServer.BrowserAccountsTest do
         sign_in_s1: true,
         upload_cap: 1_000_000,
         progress_seen: true,
+        shared_messages: true,
         agent_fixture_mode: true,
         browser_push: c.push,
         public_base_url: @origin,

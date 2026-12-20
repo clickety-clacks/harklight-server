@@ -692,7 +692,10 @@ own session cookie beside the newest sign-in's.
   `signed_in_as` is what Hosted sent with the sign-in: the email, or a label.
   It is `null` for a sign-in made before the Server kept it. `waiting` is
   `counts.unseen` as `GET /v2/inbox` gives it for the same `Harklight-Features`
-  header, and `null` while the Server does not count Seen. The read ignores
+  header, and `null` while the Server does not count Seen. With
+  `Harklight-Features: shared_messages`, the list includes shared messages in
+  the count for accounts with shared access and uses the ordinary inbox count
+  for all other accounts. The read ignores
   `Harklight-Account` and extends no session. It can set a cookie: it keeps the
   newest sign-in signed in when another account signs in later. When the newest
   sign-in is to an account already listed, the read ends the session it
