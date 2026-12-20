@@ -271,8 +271,9 @@ that account's current mapping and does not advance the person's fence. This
 allows a destination claim generated before the source removal to arrive later.
 The fence survives removal and restart. Retained object payers do not move.
 
-For adoption, Hosted must seed its allocator above existing accepted account
-versions and enqueue fresh authority-read snapshots for all current accounts.
+For adoption, Hosted must seed its allocator above every previously issued
+account version, including unacknowledged snapshots, and enqueue fresh
+authority-read snapshots for all current accounts.
 Same-version replay is idempotent and does not repair a later membership move.
 After a Server-only restore, Hosted GET/readback must reproject current authority
 when an account is missing/behind. An ahead Server version requires a fresh
