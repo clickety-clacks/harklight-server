@@ -818,6 +818,24 @@ defmodule AttentionServer.ClientAPIListenerTest do
     )
   end
 
+  test "message file discovery is off by default and follows the operator flag over TLS", ctx do
+    flags = Path.join(ctx.dir, "file-flags.json")
+    File.write!(flags, "{}")
+    server = start_supervised!({Server, Keyword.put(server_opts(ctx), :feature_flags_path, flags)})
+    relay = Server.relay(server)
+    assert :ok = Relay.setup_person(relay, "A")
+    assert {:ok, _} = Relay.setup_device_certificate(relay, "A",
+      TLSFixtures.certificate_der!(ctx.certs, "a1"))
+    ctx = Map.put(ctx, :port, Server.port(server))
+    for enabled <- [nil, true, false] do
+      assert {:ok, conn} = device_connect(ctx, "a1", :http2)
+      File.write!(flags, JSON.encode!(if is_nil(enabled), do: %{}, else: %{"message_files" => enabled}))
+      assert {:ok, conn, %{status: 200} = me} = request(conn, "GET", "/v2/me")
+      assert json(me)["features"]["message_files"] == (enabled == true)
+      Mint.HTTP.close(conn)
+    end
+  end
+
   test "browser me identifies the person without a device or binding ID", ctx do
     ctx =
       Map.merge(
