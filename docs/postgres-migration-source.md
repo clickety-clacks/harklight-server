@@ -804,18 +804,3 @@ Exit 75 is not validation success and does not authorize grants or activation.
 Retry `validate` with the same bundle and receipt;
 it recomputes every comparison from a fresh snapshot. No report from the failed
 attempt is published or reused.
-
-
-### Object-backed FORMAT32 uploads
-
-When a FORMAT32 SQLite relay uses the optional retained-file backend, run the
-stopped exporter with the same named backend registry and SDK credential
-providers. It materializes object-only upload bytes, verifies size/hash, and
-copies them into the existing `files/uploads/<id>` bundle inventory. Missing or
-changed bytes fail export before the completion seal; a completed bundle
-verifies without the provider and the existing importer reads the included
-bytes. Original upload metadata and IDs are retained. The exporter starts only
-storage client libraries, not Server listeners. PostgreSQL request upload
-storage remains its existing database implementation. See
-[file storage backup boundaries](file-storage.md#export-and-backup-boundaries)
-for the distinct requirements of a SQLite backup/restore.
