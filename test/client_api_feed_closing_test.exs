@@ -131,7 +131,12 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       assert {:ok, _} = Relay.hosted_delivery_state(ctx.relay, person, "STOPPED")
 
       {conn, feed, closing} = until_closing(conn, feed)
-      assert closing == %{event: "closing", data: %{"reason" => "account_paused", "message" => message}}
+
+      assert closing == %{
+               event: "closing",
+               data: %{"reason" => "account_paused", "message" => message}
+             }
+
       assert {_conn, %{done: true}} = drain(conn, feed)
 
       conn = connect(ctx.port, ctx.certs, device)
@@ -402,7 +407,8 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
 
       item = sent["message"]["item_id"]
 
-      {agent, retracted} = json_request(agent, "POST", "/v2/agent/messages/#{item}/retract", %{}, 2)
+      {agent, retracted} =
+        json_request(agent, "POST", "/v2/agent/messages/#{item}/retract", %{}, 2)
 
       headers = [cookie(ctx)]
       browser = connect(ctx.web_port, ctx.certs)
@@ -431,6 +437,7 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       assert Map.drop(updated, ~w(rev availability)) == Map.drop(away, ~w(rev availability))
 
       json = connect(ctx.web_port, ctx.certs)
+
       {json, 200, %{"changes" => [%{"kind" => "item", "rev" => latest_rev, "data" => latest}]}} =
         batch(json, "?after=#{cursor}", headers)
 
@@ -479,6 +486,7 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       assert original.id == first["rev"]
       assert latest.id == last
       assert original.data["delivery"] == %{"delivered" => false, "acted" => false}
+
       assert %{"delivered" => true, "acted" => true, "outcome" => "handed"} =
                latest.data["delivery"]
 
@@ -492,6 +500,69 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       assert Enum.frequencies(turns)[first["entry_id"]] == 2
       assert length(Enum.uniq(turns)) == 104
       assert length(turns) == 105
+    end
+
+    test "replying after a revision delivers and acts on the original chat turn", ctx do
+      agent = connect(ctx.port, ctx.certs, "a2")
+      message = %{"title" => "Original title", "created_at" => 1}
+
+      {agent, sent} =
+        json_request(
+          agent,
+          "POST",
+          "/v2/agent/messages",
+          %{"sender" => "app:test", "session" => @handle, "message" => message},
+          1
+        )
+
+      item = sent["message"]["item_id"]
+      device = connect(ctx.port, ctx.certs, "b1")
+
+      {device, %{"entry" => turn}} =
+        json_request(
+          device,
+          "POST",
+          "/v2/items/#{item}/replies",
+          %{"text" => "Please rename this"},
+          2
+        )
+
+      id = turn["entry_id"]
+      assert turn["request_revision"] == 1
+
+      headers = [
+        {"content-type", "application/json"},
+        {"idempotency-key", op(3)},
+        {"if-match", "1"}
+      ]
+
+      body = JSON.encode!(%{"message" => Map.put(message, "title", "Renamed")})
+
+      {:ok, agent, ref} =
+        Mint.HTTP.request(agent, "PUT", "/v2/agent/messages/#{item}", headers, body)
+
+      {agent, revised} = collect(agent, ref)
+      assert revised.status == 200, revised.body
+
+      {agent, %{"entry" => reply}} =
+        json_request(
+          agent,
+          "POST",
+          "/v2/agent/messages/#{item}/replies",
+          %{"text" => "Renamed as requested", "in_reply_to" => id},
+          4
+        )
+
+      assert reply["request_revision"] == 2
+      {device, 200, feed} = batch(device, "?after=0")
+
+      updates =
+        for %{"kind" => "entry", "data" => %{"entry_id" => ^id} = entry} <-
+              feed["changes"],
+            do: entry
+
+      assert %{"delivery" => %{"delivered" => true, "acted" => true}} = List.last(updates)
+      Enum.each([agent, device], &Mint.HTTP.close/1)
     end
 
     test "a caught-up stream still emits both live delivery rows from one commit", ctx do
@@ -526,8 +597,10 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
                for(%{event: "entry", data: %{"entry_id" => ^id}} = event <- events, do: event)
 
       assert before < delivered.id and delivered.id < acted.id
+
       assert %{"delivered" => true, "acted" => true, "outcome" => "handed"} =
                acted.data["delivery"]
+
       Enum.each([conn, device, agent], &Mint.HTTP.close/1)
     end
   end

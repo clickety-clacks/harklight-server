@@ -4887,14 +4887,12 @@ defmodule AttentionServer.Engine do
   defp reply_target(engine, person, actor, key, frame) do
     seq = frame["in_reply_to"]
 
-    with {:ok, %{"kind" => "discussion", "request_revision" => revision} = turn} <-
+    with {:ok, %{"kind" => "discussion"} = turn} <-
            Conversation.person_entry(engine, person, actor, seq, key),
-         true <- revision == frame["request_revision"],
          {:ok, acted, first?} <-
            conversation_act_for_reply(engine, person, actor, seq, frame["op_id"]) do
       {:ok, acted, if(first?, do: turn)}
     else
-      false -> {:error, :stale_revision}
       {:error, _} = error -> error
       _ -> {:error, :not_found}
     end

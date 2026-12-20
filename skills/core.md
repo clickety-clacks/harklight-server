@@ -401,7 +401,9 @@ including No comment. Use `--not-handed REASON` when the handoff
 failed. Feed fetch, server Delivered, journal persistence and stdout are not
 this receipt. A receipt means handed, not acted. If already delivered and acted,
 do not repeat the effect. For a person chat turn, reply to its exact item and
-entry; the server derives the current request revision:
+entry; the server derives the current request revision. A reply may target a chat
+turn from an earlier revision of the same item and marks that turn acted;
+correlated revise and retract retain their existing revision checks:
 
 ```sh
 harklight-agent reply --item-id "$HARKLIGHT_ITEM" \
