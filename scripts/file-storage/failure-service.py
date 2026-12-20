@@ -39,7 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         if not uri.path.startswith(PREFIX + "/"):
             return self.respond(404)
         if self.command == "HEAD":
-            return self.respond(200, size=SIZE)
+            return self.respond(200, size=20 if "small" in uri.path else SIZE)
         if self.command == "GET":
             start, end = map(int, re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers["Range"]).groups())
             if "getfail" in uri.path and start > 0:
