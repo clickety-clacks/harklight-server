@@ -1189,11 +1189,19 @@ defmodule AttentionServer.DashboardView do
           ]
       end
 
-    lock_panel =
-      if protected? or locked?,
-        do: "",
-        else:
-          ~s(<form method="post" action="/people/#{id}/lock" class="confirm" id="lock-#{index}" role="group" aria-labelledby="lock-#{index}-q" hidden><input type="hidden" name="confirm" value="lock"><span id="lock-#{index}-q">#{lock_question(person)}</span><span class="actions"><button type="submit" class="btn btn-danger btn-sm">Lock out</button><button type="button" class="btn btn-secondary btn-sm" data-confirm-cancel>Cancel</button></span></form>)
+    delete_item =
+      if locked? and not protected?,
+        do: [
+          ~s(<a class="item" href="/people/#{id}/delete" data-confirm="delete-#{index}">Delete account…</a>)
+        ],
+        else: []
+
+    confirm_panel =
+      cond do
+        protected? -> ""
+        locked? -> confirm_panel(person, index, "delete")
+        true -> confirm_panel(person, index, "lock")
+      end
 
     panel =
       ~s(<form method="post" action="/people/#{id}/name" class="rename" id="name-#{index}" hidden><div class="field"><label for="name-#{index}-field">Name</label><input type="text" id="name-#{index}-field" name="name" value="#{escape(person.name || "")}" maxlength="200" required autocomplete="off"></div><span class="actions"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary" data-rename-cancel>Cancel</button></span></form>)
@@ -1212,28 +1220,43 @@ defmodule AttentionServer.DashboardView do
       initials(person.name),
       Enum.join(line, " · "),
       tags,
-      [name_item | role_item ++ lock_items],
-      panel <> lock_panel
+      [name_item | role_item ++ lock_items ++ delete_item],
+      panel <> confirm_panel
     )
   end
 
   defp locked_line(%{at: at, by: nil}), do: "Locked out " <> date(at)
   defp locked_line(%{at: at, by: by}), do: "Locked out #{date(at)} by #{escape(by)}"
 
-  defp lock_question(person),
+  defp confirm_panel(person, index, operation) do
+    {label, question} = confirmation(operation, person)
+    panel = "#{operation}-#{index}"
+
+    ~s(<form method="post" action="/people/#{escape(person.person_id)}/#{operation}" class="confirm" id="#{panel}" role="group" aria-labelledby="#{panel}-q" hidden><input type="hidden" name="confirm" value="#{operation}"><span id="#{panel}-q">#{question}</span><span class="actions"><button type="submit" class="btn btn-danger btn-sm">#{label}</button><button type="button" class="btn btn-secondary btn-sm" data-confirm-cancel>Cancel</button></span></form>)
+  end
+
+  defp confirmation("lock", person),
     do:
-      "Lock out #{person_label(person)}? They’re signed out everywhere right away, and their devices and agents stop working. Their messages are kept. You can let them back in later."
+      {"Lock out",
+       "Lock out #{person_label(person)}? They’re signed out everywhere right away, and their devices and agents stop working. Their messages are kept. You can let them back in, or delete their account, later."}
+
+  defp confirmation("delete", person),
+    do:
+      {"Delete account",
+       "Delete #{person_label(person)}’s account? Their messages, devices and sign-ins on this Server are deleted. This can’t be undone."}
 
   defp person_label(%{name: nil}), do: "this person"
   defp person_label(%{name: name}), do: "<b>#{escape(name)}</b>"
 
-  @doc "The page that Lock out opens without JavaScript."
-  def confirm_person(person_name, person, chrome) do
+  @doc "The page that Lock out and Delete account open without JavaScript."
+  def confirm_person(person_name, operation, person, chrome) do
+    {label, question} = confirmation(operation, person)
+
     body =
       back_link("/people", "People") <>
-        ~s(<section class="card dialog-card"><h1>Lock out</h1><p>#{lock_question(person)}</p><form action="/people/#{escape(person.person_id)}/lock" method="post" class="actions"><input type="hidden" name="confirm" value="lock"><button type="submit" class="btn btn-danger">Lock out</button><a class="btn btn-secondary" href="/people">Cancel</a></form></section>)
+        ~s(<section class="card dialog-card"><h1>#{label}</h1><p>#{question}</p><form action="/people/#{escape(person.person_id)}/#{operation}" method="post" class="actions"><input type="hidden" name="confirm" value="#{operation}"><button type="submit" class="btn btn-danger">#{label}</button><a class="btn btn-secondary" href="/people">Cancel</a></form></section>)
 
-    layout(person_name, "Lock out", body, chrome,
+    layout(person_name, label, body, chrome,
       page: "narrow devices-page",
       current: "/people"
     )
@@ -1327,6 +1350,9 @@ defmodule AttentionServer.DashboardView do
 
         :not_lockable ->
           {"This person can’t be locked out", "Nothing was changed.", :warn}
+
+        :not_locked ->
+          {"This person isn’t locked out", "Lock them out first. Nothing was changed.", :warn}
 
         _ ->
           {"The change was not saved", "Harklight couldn’t save it just now. Nothing was changed.",

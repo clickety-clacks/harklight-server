@@ -63,10 +63,20 @@ defmodule AttentionServer.DashboardBackend do
 
   @doc "Locks a person out. Nothing of theirs is deleted."
   def lock_person(%__MODULE__{} = backend, {principal, person}) do
-    if person in [principal.person_id, backend.configured_owner_person],
+    if protected?(backend, principal, person),
       do: {:error, :not_lockable},
       else: administer(backend, principal, :lock, {person, "administrator", principal.person_id})
   end
+
+  @doc "Deletes the account of a person who is locked out."
+  def delete_person(%__MODULE__{} = backend, {principal, person}) do
+    if protected?(backend, principal, person),
+      do: {:error, :not_lockable},
+      else: administer(backend, principal, :delete, {person, principal.person_id})
+  end
+
+  defp protected?(backend, principal, person),
+    do: person in [principal.person_id, backend.configured_owner_person]
 
   @doc "Takes back an administrator's lock. A lock from another source stays."
   def unlock_person(%__MODULE__{} = backend, {principal, person}),

@@ -19,6 +19,7 @@ defmodule AttentionServer.HostedPersonDeletion do
     Engine.with_touches(engine, fn current ->
       next =
         current
+        |> leave_local_organization(person)
         |> leave_organizations(person)
         |> remove_shared_history(person)
         |> remove_account_rows(person)
@@ -30,6 +31,14 @@ defmodule AttentionServer.HostedPersonDeletion do
 
       {next, :deleted}
     end)
+  end
+
+  # A person of a self-hosted Server. Their owner key never works again.
+  defp leave_local_organization(engine, person) do
+    case Engine.set_local_organization_member(engine, person, false) do
+      {:ok, next} -> Engine.put_member(next, :retired_owner_keys, engine.owners[person].key)
+      {:error, :unknown_local_person} -> engine
+    end
   end
 
   defp leave_organizations(engine, person) do

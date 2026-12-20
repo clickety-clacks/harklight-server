@@ -17,6 +17,7 @@ defmodule AttentionServer.PeopleTest do
   }
 
   alias AttentionServer.ClientAPI.Router
+  alias AttentionServer.Migration.SourceTables
   alias AttentionServer.Store.RecordTable
 
   @moduletag :tmp_dir
@@ -270,6 +271,63 @@ defmodule AttentionServer.PeopleTest do
     stop(server)
   end
 
+  test "deleting a locked-out person removes everything of theirs and nothing else",
+       %{path: path, owner: owner, second: second} do
+    certs = TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+    server = start(path, owner, relay: [shared_messages: true])
+    {person, key, passkey, _cookie} = joined(server, owner, "Jordan Lee")
+    {kept, _, kept_passkey, _} = joined(server, owner, "Sam Ortiz")
+    agent = agent(server, person, key, TLSFixtures.certificate_der!(certs, "a1"))
+    {200, phone} = phone_sign_in(server, approved_phone(server, person, key))
+
+    :ok = DashboardBackend.set_administrator(server.backend, {owner, person, true})
+    jordan = %{person_id: person, owner_key: key}
+    {:ok, %{token: unused}} = DashboardBackend.invite_person(server.backend, {jordan, "Dana"})
+
+    assert {:error, :not_locked} = DashboardBackend.delete_person(server.backend, {owner, person})
+    :ok = DashboardBackend.lock_person(server.backend, {owner, person})
+    assert {:error, :not_lockable} = DashboardBackend.delete_person(server.backend, {owner, owner.person_id})
+    assert :ok = DashboardBackend.delete_person(server.backend, {owner, person})
+    assert {:error, :not_found} = DashboardBackend.delete_person(server.backend, {owner, person})
+
+    gone = fn server ->
+      {:ok, %{people: people, invitations: []}} = DashboardBackend.list_people(server.backend, owner)
+      assert Enum.sort(Enum.map(people, & &1.person_id)) == Enum.sort([owner.person_id, second, kept])
+      assert sign_in(server, passkey).status == 401
+      assert sign_in(server, kept_passkey).status == 200
+      assert agent_status(server, agent) == 401
+      assert phone_status(server, phone) == 401
+      assert {410, _} = post(server, "/invitation/open", %{"token" => unused})
+      assert {:error, _} = GenServer.call(server.relay, {:operator_bootstrap, key})
+    end
+
+    gone.(server)
+    stop(server)
+
+    {:ok, store} = Store.open_relay(path)
+    {:ok, tables} = RecordTable.select(store.db, "SELECT name FROM sqlite_schema WHERE type = 'table'")
+
+    for [table] <- tables,
+        {:ok, columns} = RecordTable.select(store.db, "SELECT name FROM pragma_table_info('#{table}')"),
+        [column] <- columns,
+        column in ["person_id", "person", "invited_by"],
+        table != "relay_audit" do
+      assert {table, []} ==
+               {table,
+                elem(RecordTable.select(store.db, "SELECT 1 FROM #{table} WHERE #{column} = ?", [person]), 1)}
+    end
+
+    # The PostgreSQL export still knows every table.
+    for [table] <- tables,
+        do: refute(match?({:error, _}, SourceTables.disposition(table)), table)
+
+    :ok = Store.close(store)
+    server = start(path, owner, relay: [shared_messages: true])
+    gone.(server)
+    stop(server)
+  end
+
   test "an administrator uses the People page", %{path: path, owner: owner, second: second} do
     server = start(path, owner)
     {:ok, %{"code" => code}} = Relay.owner_sign_in_code(server.relay, owner.person_id, @owner_key)
@@ -319,9 +377,17 @@ defmodule AttentionServer.PeopleTest do
     page = get(server, "/people", cookie).resp_body
     assert page =~ ~r/Locked out [A-Z][a-z]{2} \d+, \d{4}</
     assert page =~ "Let back in"
+    assert page =~ "Delete <b>Dana</b>’s account?"
+    assert get(server, "/people/#{jordan}/delete", cookie).resp_body =~ "This can’t be undone."
     assert get(server, "/inbox", dana).status in [302, 303]
     assert submit(server, "/people/#{jordan}/unlock", %{"confirm" => "unlock"}, cookie).status == 303
-    refute get(server, "/people", cookie).resp_body =~ "Let back in"
+    page = get(server, "/people", cookie).resp_body
+    refute page =~ "Let back in"
+    refute page =~ "Delete account"
+    assert submit(server, "/people/#{jordan}/delete", %{"confirm" => "delete"}, cookie).status == 400
+    assert submit(server, "/people/#{jordan}/lock", %{"confirm" => "lock"}, cookie).status == 303
+    assert submit(server, "/people/#{jordan}/delete", %{"confirm" => "delete"}, cookie).status == 303
+    refute get(server, "/people", cookie).resp_body =~ jordan
     assert get(server, location, cookie).status == 404
     stop(server)
   end

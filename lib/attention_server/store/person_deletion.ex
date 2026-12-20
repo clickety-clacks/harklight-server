@@ -17,6 +17,7 @@ defmodule AttentionServer.Store.PersonDeletion do
     harklight_native_transactions harklight_migration_roster harklight_passkeys harklight_owner_codes
     harklight_browser_push_bindings harklight_browser_push_intents client_staged_files
     harklight_importance_people harklight_importance_trace
+    harklight_people harklight_person_locks
   )
 
   @dependent_deletes [
@@ -33,7 +34,8 @@ defmodule AttentionServer.Store.PersonDeletion do
     {"harklight_passkey_challenges",
      "native_reference IN (SELECT transaction_id FROM harklight_native_transactions WHERE person_id = ?)"},
     {"client_staged_file_owners",
-     "file_id IN (SELECT file_id FROM client_staged_files WHERE person_id = ?)"}
+     "file_id IN (SELECT file_id FROM client_staged_files WHERE person_id = ?)"},
+    {"harklight_person_invitations", "invited_by = ?"}
   ]
 
   @cleanup_table "hosted_person_file_deletions"

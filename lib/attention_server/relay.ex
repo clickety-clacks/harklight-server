@@ -1934,39 +1934,10 @@ defmodule AttentionServer.Relay do
          %{deployment_mode: :saas, store: %{db: db}} = state
        )
        when not is_nil(db) do
-    engine = state.store.engine
-
-    if Engine.hosted_account(engine, person) do
-      keys = for {key, %{person: ^person}} <- engine.devices, do: key
-      agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
-
-      {next_engine, :deleted, touched} =
-        AttentionServer.HostedPersonDeletion.prepare(engine, person)
-
-      files = AttentionServer.Store.PersonDeletion.files_before_commit(engine, next_engine)
-
-      audit = %{
-        person: person,
-        actor: "hosted_component",
-        action: "hosted_person_delete",
-        delete_person: %{person: person, agent_keys: Enum.uniq(keys ++ agent_keys), files: files}
-      }
-
-      next_engine =
-        if state.store.mode == :keyed,
-          do: %{next_engine | touched_keys: touched},
-          else: next_engine
-
-      case commit(state.store, next_engine, audit) do
-        {:ok, store} ->
-          ChangeLog.notify_closing([{{:person, person}, :revoked}])
-          next = %{state | store: store} |> refresh_shared_upload_index()
-          next = Enum.reduce(keys ++ agent_keys, next, &remove_focus_device(&2, &1, person))
-          next = forget_person_runtime(next, person, keys ++ agent_keys)
-          {:reply, hosted_person_cleanup(next.store, person, :deleted), next}
-
-        {:error, _, _} ->
-          {:reply, {:error, :storage_unavailable}, state}
+    if Engine.hosted_account(state.store.engine, person) do
+      case delete_person(state, person, "hosted_component", "hosted_person_delete") do
+        {:ok, next} -> {:reply, hosted_person_cleanup(next.store, person, :deleted), next}
+        {:error, reason} -> {:reply, {:error, reason}, state}
       end
     else
       {:reply, hosted_person_cleanup(state.store, person, :unknown), state}
@@ -5171,6 +5142,42 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  # Deletes a person and everything of theirs in one commit. The files it names
+  # for removal are unlinked afterwards by `hosted_person_cleanup/3`.
+  defp delete_person(state, person, actor, action) do
+    engine = state.store.engine
+    keys = for {key, %{person: ^person}} <- engine.devices, do: key
+    agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
+
+    {next_engine, :deleted, touched} =
+      AttentionServer.HostedPersonDeletion.prepare(engine, person)
+
+    files = AttentionServer.Store.PersonDeletion.files_before_commit(engine, next_engine)
+
+    audit = %{
+      person: person,
+      actor: actor,
+      action: action,
+      delete_person: %{person: person, agent_keys: Enum.uniq(keys ++ agent_keys), files: files}
+    }
+
+    next_engine =
+      if state.store.mode == :keyed,
+        do: %{next_engine | touched_keys: touched},
+        else: next_engine
+
+    case commit(state.store, next_engine, audit) do
+      {:ok, store} ->
+        ChangeLog.notify_closing([{{:person, person}, :revoked}])
+        next = %{state | store: store} |> refresh_shared_upload_index()
+        next = Enum.reduce(keys ++ agent_keys, next, &remove_focus_device(&2, &1, person))
+        {:ok, forget_person_runtime(next, person, keys ++ agent_keys)}
+
+      {:error, _, _} ->
+        {:error, :storage_unavailable}
+    end
+  end
+
   defp hosted_person_cleanup(store, person, status) do
     with :ok <- AttentionServer.Store.PersonDeletion.cleanup(store, person), do: {:ok, status}
   end
@@ -5864,6 +5871,19 @@ defmodule AttentionServer.Relay do
       end
     else
       error -> {:reply, error, state}
+    end
+  end
+
+  # Only a person who is locked out, whichever source holds the lock.
+  defp people_operation(state, :delete, {person, by}) do
+    with true <- Map.has_key?(state.store.engine.persons, person) || {:error, :not_found},
+         true <- Engine.locked_out?(state.store.engine, person) || {:error, :not_locked},
+         {:ok, next} <- delete_person(state, person, by, "person_delete") do
+      # The account is gone even when a file could not be unlinked, which is logged.
+      _ = hosted_person_cleanup(next.store, person, :deleted)
+      {:reply, :ok, next}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 

@@ -434,8 +434,13 @@ agents are refused. Their app can still see that the account is paused, and
 nothing else. Nothing is deleted. **Let back in** undoes it: their phones
 and agents work again, and they sign in again in the browser.
 
-You cannot lock yourself out, and the person named in `server.env` cannot be
-locked out.
+**Delete account**, offered once a person is locked out, deletes their messages,
+devices and sign-ins, and the invitations they sent that nobody has used. It
+cannot be undone. Messages they sent to other people here stay with those
+people. Backups made earlier still hold the account.
+
+You cannot lock out or delete yourself, and the person named in `server.env`
+cannot be locked out or deleted.
 
 `harklight operator bootstrap` still works with the Server stopped. Someone who
 joined from an invitation has no owner certificate. They sign in with their

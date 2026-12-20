@@ -2461,15 +2461,19 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp people_route(
-         %{method: "GET", path_info: ["people", person, "lock"]} = conn,
+         %{method: "GET", path_info: ["people", person, operation]} = conn,
          opts,
          principal
-       ) do
+       )
+       when operation in ["lock", "delete"] do
     with {:ok, %{people: people}} <- backend_call(opts.backend, :list_people, principal),
          %{} = found <- Enum.find(people, &(&1.person_id == person)) do
       conn
       |> put_resp_content_type("text/html", "utf-8")
-      |> send_resp(200, DashboardView.confirm_person(display_name(principal), found, chrome(opts)))
+      |> send_resp(
+        200,
+        DashboardView.confirm_person(display_name(principal), operation, found, chrome(opts))
+      )
     else
       nil -> people_refused(conn, opts, principal, :not_found)
       {:error, reason} -> people_refused(conn, opts, principal, reason)
@@ -2481,8 +2485,13 @@ defmodule AttentionServer.DashboardReadHTTP do
          opts,
          principal
        )
-       when operation in ["lock", "unlock"] do
-    change = if operation == "lock", do: :lock_person, else: :unlock_person
+       when operation in ["lock", "unlock", "delete"] do
+    change =
+      case operation do
+        "lock" -> :lock_person
+        "unlock" -> :unlock_person
+        "delete" -> :delete_person
+      end
 
     with {:ok, %{"confirm" => ^operation}, conn} <- form(conn, opts, ~w(confirm)) do
       opts.backend
@@ -2522,7 +2531,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     status =
       case reason do
         :not_found -> 404
-        reason when reason in [:invalid_name, :own_role, :configured_owner, :not_lockable] -> 400
+        reason when reason in [:invalid_name, :own_role, :configured_owner, :not_lockable, :not_locked] -> 400
         :invalid_form -> 403
         _ -> 503
       end
