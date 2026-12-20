@@ -120,6 +120,7 @@ defmodule AttentionServer.FeatureFlagsTest do
       "ui1_selections" => true,
       "choice_groups" => true,
       "handoff_captions" => true,
+      "message_files" => false,
       "server_matched_push_routing" => push_routing,
       "priority_level_editing" => level_editing
     }
