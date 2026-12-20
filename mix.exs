@@ -30,6 +30,10 @@ defmodule AttentionServer.MixProject do
   defp deps do
     [
       {:exqlite, "0.39.0"},
+      {:ex_aws, "~> 2.8"},
+      {:ex_aws_s3, "~> 2.6"},
+      {:req, "~> 0.6.1"},
+      {:sweet_xml, "~> 0.7"},
       {:ecto_sql, "~> 3.14.0"},
       {:postgrex, "~> 0.22.0"},
       {:mint, "~> 1.11.0"},

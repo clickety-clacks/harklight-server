@@ -86,6 +86,16 @@ jobs:
             rm -rf "$root"
           fi
 
+  file-storage-protocol:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    name: File storage protocol fixture
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Exercise local and S3 byte adapters across client restarts
+        run: scripts/file-storage/e2e.sh
+
   selfhost-postgres-scripts:
     needs: changes
     if: needs.changes.outputs.postgres == 'true'
