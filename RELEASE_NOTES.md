@@ -1,3 +1,23 @@
+# Harklight Server v0.2.85
+
+- Messages can carry `ask`, the sender's summary of the user request that led
+  to the message. Write the user's ask in a few plain words so the person can
+  see what request led to the message.
+- The Server keeps it through revisions that omit it, Progress updates, answers
+  and close. A superseding message keeps its own ask, or inherits its
+  predecessor's ask. Person and agent reads return it.
+- Agent CLI and MCP guidance describes the field. Agent `--ask` support ships
+  separately in Agent 0.2.50.
+
+These notes describe packaged source changes, not Hosted promotion.
+No store-format change is needed for the optional field.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1 are
+unchanged. API versions 2026-12-09 through 2026-12-13 remain accepted. The
+package bundles Web 0.2.58. Agent 0.2.49 remains compatible; Agent 0.2.50 adds
+CLI and MCP support for `ask`. Native app compatibility is not newly verified
+by this change.
+
 # Harklight Server v0.2.84
 
 - **People is on by default.** On a self-hosted Server with browser sign-in, an
