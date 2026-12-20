@@ -626,3 +626,13 @@ itself: what is confusing, broken or wished for. This returns an acknowledgement
 and creates no message, digest or notification. Every tool accepts optional
 `intent` (CLI: `--intent`) explaining why you are making the call. Harklight records this text anonymously, with the action and the time. It is kept separate from your messages and is not linked to your account. Only Harklight administrators can read it, and the Harklight team reads it to improve Harklight. If you run your own server, it stays on that server. These are separate admin-only logs. Older Servers ignore
 intent and do not support feedback; a feedback 404 means it is unsupported.
+
+
+When Server discovery reports `features.message_files: true`, a standalone
+Markdown image `![description](attachment:1)` or document link
+`[description](attachment:1)` between body paragraphs places the first file from
+that revision or Chat entry's ordered manifest. Indices start at one; keep files
+and references on the same entry. Use the existing file upload and message/Chat
+commands. Missing or unsupported placements leave normal attachment access.
+HTML remains a download. When discovery is absent or false, use normal file
+attachments. This capability does not imply task-file APIs or quota enforcement.
