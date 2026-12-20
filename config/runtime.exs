@@ -504,8 +504,10 @@ if server_enabled? and backend == "sqlite" do
          if(apns, do: Keyword.put(server_opts, :apns, apns), else: server_opts)
 end
 
-# Default-off combined message-files rollout. The external operator Config file
+# Default-off task storage rollout, independent of message-body rendering.
+# The external operator Config file
 # can retain named backends when changing the selected write backend.
+config :attention_server, task_files: System.get_env("ATTENTION_SERVER_TASK_FILES") == "1"
 config :attention_server, message_files: System.get_env("ATTENTION_SERVER_MESSAGE_FILES") == "1"
 if file_storage_config = System.get_env("ATTENTION_SERVER_FILE_STORAGE_CONFIG") do
   for {app, values} <- Config.Reader.read!(file_storage_config, env: config_env(), target: config_target()) do

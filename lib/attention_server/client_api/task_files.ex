@@ -7,6 +7,7 @@ defmodule AttentionServer.ClientAPI.TaskFiles do
   alias AttentionServer.ClientAPI.{
     AgentResources,
     Errors,
+    Projection,
     Idempotency,
     Reads,
     Resources,
@@ -96,21 +97,25 @@ defmodule AttentionServer.ClientAPI.TaskFiles do
 
   defp enabled?(state) do
     {flags, _} = FeatureFlags.read(state.feature_flags_path, true)
-
-    state.store.mode == :keyed and
-      (Application.get_env(:attention_server, :message_files, false) or
-         flags["message_files"] == true)
+    available?(state.store, flags)
   end
 
-  defp execute(state, scope, {:list, item, capability}) do
-    with {:ok, anchor} <- anchor(state, scope, item, capability) do
-      files =
-        candidates(state, scope, anchor, capability)
-        |> Enum.flat_map(&files(state, scope, &1))
-        |> Enum.uniq_by(& &1["file_id"])
+  def available?(%{mode: :keyed, change_log: true}, flags),
+    do: Application.get_env(:attention_server, :task_files, false) or flags["task_files"] == true
 
-      {:ok, %{"files" => files}}
-    end
+  def available?(_, _), do: false
+
+  defp execute(state, scope, {:list, item, capability}) do
+    Projection.capture(fn ->
+      with {:ok, anchor} <- anchor(state, scope, item, capability) do
+        files =
+          candidates(state, scope, anchor, capability)
+          |> Enum.flat_map(&files(state, scope, &1))
+          |> Enum.uniq_by(& &1["file_id"])
+
+        {:ok, %{"files" => files}}
+      end
+    end)
   end
 
   defp execute(state, {person, actor} = scope, {:prepare, {item, capability, key, digest, ids}}) do
