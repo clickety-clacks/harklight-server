@@ -36,6 +36,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       "chat" => ChatWindow.sent_chat(ChatWindow.record_closes_at(record), false, ChatWindow.now())
     }
     |> put("thread", Placement.thread(engine, key, record))
+    |> Map.merge(Map.take(record.message, ["ask"]))
     |> put("session", Map.get(record, :session_handle))
     |> put("created_at_ms", Map.get(record, :accepted_at))
     |> put("legacy_message_id", if(!Map.get(record, :agent_api_v2, false), do: id))

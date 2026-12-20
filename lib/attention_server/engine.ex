@@ -3867,6 +3867,12 @@ defmodule AttentionServer.Engine do
               {seq, Message.valid_thread(message), nil}
           end
 
+        message =
+          case origin_target do
+            {_, target} -> Map.merge(Map.take(target.message, ["ask"]), message)
+            nil -> message
+          end
+
         record = %{
           message: message,
           origin: device,
@@ -3953,6 +3959,12 @@ defmodule AttentionServer.Engine do
         {:ok, next, fields}
 
       record ->
+        message =
+          case Map.get(engine.messages, Map.get(record, :placement_origin_target)) do
+            %{message: inherited} -> Map.merge(Map.take(inherited, ["ask"]), message)
+            _ -> message
+          end
+
         if Map.get(frame, "session_handle") != Map.get(record, :session_handle) or
              Map.get(frame, "vendor_session_id") != Map.get(record, :vendor_session_id) or
              (not is_nil(support) and Map.get(record, :support) != support) or
@@ -5184,7 +5196,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp effective_revised_message(stored, revised) do
-    revised = Map.merge(Map.take(stored, ["mementos", "thread"]), revised)
+    revised = Map.merge(Map.take(stored, ["mementos", "thread", "ask"]), revised)
     revised =
       if Message.alarm?(stored), do: Map.put_new(revised, "alarm", true), else: revised
 

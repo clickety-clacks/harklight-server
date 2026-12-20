@@ -12,4 +12,5 @@
 # Checked for the importance trace operator command: agents are not told of it.
 # Documented threads: one UUID per idea, on every message that belongs to it.
 # A new self-hosted Server is claimed from the setup link bootstrap prints.
+# Documented sender-written ask on messages; CLI/MCP send and revise.
 2026-12-20

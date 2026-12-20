@@ -1417,6 +1417,37 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
                message["item_id"]
     end
 
+    test "ask survives revise, supersede and answer on person and agent reads", ctx do
+      path = "/v2/agent/messages"
+      ask = "Help me choose a release date"
+      content = %{"title" => "Choose", "created_at" => 1, "message_type" => "request", "ask" => ask,
+        "answer_ui" => %{"schema" => "attention-client.actions/1",
+          "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => content}
+      sent = request(ctx, "a1", "POST", path, body, 1)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      revised = request(ctx, "a1", "PUT", "#{path}/#{id}",
+        %{"message" => %{"title" => "Choose, revised", "created_at" => 2}}, 2, [{"if-match", "1"}])
+      assert revised.status == 200, revised.body
+      answered = request(ctx, "a2", "POST", "/v2/items/#{id}/answer",
+        %{"request_revision" => 2, "comment" => "Next week"}, 3)
+      assert answered.status == 200, answered.body
+      assert decode_response(answered)["item"]["ask"] == ask
+      assert decode_response(get(ctx, "a2", "/v2/items/#{id}"))["item"]["message"]["ask"] == ask
+      assert decode_response(get(ctx, "a1", "#{path}/#{id}"))["message"]["message"]["ask"] == ask
+
+      original = request(ctx, "a1", "POST", path, body, 4) |> decode_response()
+      original_id = original["message"]["item_id"]
+      for {value, n} <- [{nil, 5}, {"Another request", 6}] do
+        message = if value, do: Map.put(content, "ask", value), else: Map.delete(content, "ask")
+        superseding = Map.merge(body, %{"message" => message, "supersedes" => [original_id]})
+        response = request(ctx, "a1", "POST", path, superseding, n)
+        assert response.status == 200, response.body
+        assert decode_response(response)["message"]["message"]["ask"] == (value || ask)
+      end
+    end
+
     test "a message keeps its thread on every read, open or closed", ctx do
       path = "/v2/agent/messages"
       ui = %{"schema" => "attention-client.actions/1",
