@@ -748,10 +748,19 @@ the APNs variables unset.
 ## Optional browser and Mac notifications (Web Push)
 
 The web client can show notifications in the browser and on the Mac through
-the standard Web Push service. Each notification carries only an opaque
-identifier, `{"intent_id": "<opaque>"}`. The browser's service worker shows
-its own generic text and asks the Server for the item when it is clicked, so
-no message text, titles or sender names reach the push provider. A browser
+the standard Web Push service. Each notification carries an opaque identifier
+and the text the iPhone notification shows for the same message:
+`{"intent_id": "<opaque>", "title": "<sender display name>", "body":
+"<message preview>"}`. The body preview is at most 160 characters. If the Server
+cannot resolve the text, or the payload with it would be too large for push
+services to accept (over 3993 bytes), `title` and `body` are left out and the
+notification is sent with the identifier alone. Browser notifications are sent
+only for new request items, one per item, so none carries a Chat reply preview
+or the iPhone's grouped wording. The payload is
+encrypted to the browser's subscription keys, so the push provider cannot read
+it. The browser's service worker decides what to show (one that ignores `title`
+and `body` shows its own generic text) and asks the Server for the item when
+the notification is clicked. A browser
 signs up only when its signed-in user turns notifications on in the web client.
 
 It is off unless all four settings below are present. With none of them, the

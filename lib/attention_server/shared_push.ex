@@ -245,10 +245,16 @@ defmodule AttentionServer.SharedPush do
 
   defp muted?(_engine, _record, _person), do: false
 
+  @doc false
+  # The title and text a shared request's notification is made from.
+  def request_text(record),
+    do:
+      {record.message["display_name"] || record.sender_id,
+       record.message["body"] || record.message["title"]}
+
   defp current_alert(engine, %{revision: revision} = record, recipient, person, {:request, revision}) do
     if recipient.seen_revision != revision and alertable?(engine, record, recipient, person) do
-      text = record.message["body"] || record.message["title"]
-      title = record.message["display_name"] || record.sender_id
+      {title, text} = request_text(record)
       at = Map.get(record, :revision_accepted_at_ms, record["created_at_ms"] || 0)
       {:ok, %{item_id: recipient.item_id, at: at, title: title, text: text, chat?: false}}
     end

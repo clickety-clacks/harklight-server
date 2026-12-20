@@ -97,7 +97,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     }
   end
 
-  test "configured: a subscribed browser receives an encrypted {intent_id} for a new question",
+  test "configured: a subscribed browser receives the encrypted phone notification text",
        c do
     opts = with_env(settings(c), fn -> runtime_server_opts(c) end)
 
@@ -149,7 +149,7 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
            ])
 
     payload = decrypt(body, receiver)
-    assert Map.keys(payload) == ["intent_id"]
+    assert Enum.sort(Map.keys(payload)) == ["body", "intent_id", "title"]
     assert is_binary(payload["intent_id"])
     refute body =~ "Private question"
 
@@ -158,6 +158,69 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
 
     assert is_binary(item)
     refute_receive {:provider, _, _, _}, 300
+
+    assert Map.take(payload, ["title", "body"]) == %{
+             "title" => "app:test",
+             "body" => "Private question body"
+           }
+  end
+
+  test "the browser push text equals the iPhone notification for the same message", c do
+    opts = with_env(settings(c), fn -> runtime_server_opts(c) end)
+    opts = put_in(opts, [:browser_push, :cacerts], [ca_der(c.certs)])
+    relay = Server.relay(start_server(opts))
+    provision_origin(relay, c.principal.person)
+    :ok = Relay.enable_push(relay)
+    register_phone(relay, c.principal.person)
+    assert {:ok, %{"session_guard" => guard}} = Relay.browser_push(relay, c.principal, :get)
+    receiver = receiver_keys()
+    subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver)
+    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard]})
+    long = String.duplicate("word\n\t", 60)
+
+    cases = [
+      {%{"display_name" => "Build agent", "body" => "  Ship\n it?  "}, "Build agent", "Ship it?"},
+      {%{"body" => " \n "}, "app:test", "Private question title"},
+      {%{"display_name" => "Long", "body" => long}, "Long",
+       String.slice(String.duplicate("word ", 60), 0, 159) <> "…"}
+    ]
+
+    for {{fields, title, body}, index} <- Enum.with_index(cases) do
+      question(relay, "text-#{index}", fields)
+      assert_receive {:provider, "/push/opaque-endpoint", _, encrypted}, 5_000
+      browser = Map.take(decrypt(encrypted, receiver), ["title", "body"])
+      assert browser == %{"title" => title, "body" => body}
+
+      now = System.system_time(:millisecond) + 3_600_000 * (index + 1)
+      assert {:ok, claim} = Relay.claim_push(relay, now)
+      assert AttentionServer.APNS.request_payload(claim)["aps"]["alert"] == browser
+      :ok = Relay.finish_push(relay, claim, %{state: "provider_accepted"}, now)
+    end
+  end
+
+  test "text too large for a push service is left out, never shortened", c do
+    opts = with_env(settings(c), fn -> runtime_server_opts(c) end)
+    opts = put_in(opts, [:browser_push, :cacerts], [ca_der(c.certs)])
+    relay = Server.relay(start_server(opts))
+    provision_origin(relay, c.principal.person)
+    assert {:ok, %{"session_guard" => guard}} = Relay.browser_push(relay, c.principal, :get)
+    receiver = receiver_keys()
+    subscription = subscription("#{c.origin}/push/opaque-endpoint", receiver)
+    assert {:ok, _} = Relay.browser_push(relay, c.principal, {:put, subscription, [guard]})
+
+    push = fn id, name ->
+      question(relay, id, %{"display_name" => name, "body" => "b"})
+      assert_receive {:provider, "/push/opaque-endpoint", _, encrypted}, 5_000
+      {byte_size(encrypted), decrypt(encrypted, receiver)}
+    end
+
+    {size, %{"title" => "n"}} = push.("probe", "n")
+    # The longest name whose request body is exactly the 4096 bytes accepted.
+    longest = String.duplicate("n", 4096 - size + 1)
+
+    assert {4096, %{"title" => ^longest, "body" => "b"}} = push.("fits", longest)
+    {_, over} = push.("over", longest <> "n")
+    assert Map.keys(over) == ["intent_id"]
   end
 
   test "unset: no browser push settings leave the feature off and send nothing", c do
@@ -300,25 +363,46 @@ defmodule AttentionServer.BrowserPushRuntimeTest do
     assert :ok = Relay.setup_sender(relay, "origin", "app:test")
   end
 
-  defp question(relay, id) do
+  defp register_phone(relay, person) do
+    assert :ok = Relay.setup_device(relay, person, "phone")
+
+    frame = %{
+      "v" => 1,
+      "type" => "push_register",
+      "op_id" => "00000000-0000-4000-8000-000000000f01",
+      "revision" => 1,
+      "profile_id" => "harklight-sandbox",
+      "address_kind" => "apns_token",
+      "address" => String.duplicate("ab", 32)
+    }
+
+    assert {:ok, line} = Relay.request_line(relay, "phone", JSON.encode!(frame) <> "\n")
+    refute line =~ ~s("error")
+  end
+
+  defp question(relay, id, fields \\ %{}) do
     frame = %{
       "v" => 1,
       "type" => "forward",
       "op_id" =>
         "00000000-0000-4000-8000-" <>
           String.pad_leading(Integer.to_string(System.unique_integer([:positive])), 12, "0"),
-      "message" => %{
-        "sender_id" => "app:test",
-        "message_id" => id,
-        "created_at" => 1,
-        "title" => "Private question title",
-        "body" => "Private question body",
-        "message_type" => "request",
-        "answer_ui" => %{
-          "schema" => "attention-client.actions/1",
-          "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]
-        }
-      }
+      "message" =>
+        Map.merge(
+          %{
+            "sender_id" => "app:test",
+            "message_id" => id,
+            "created_at" => 1,
+            "title" => "Private question title",
+            "body" => "Private question body",
+            "message_type" => "request",
+            "answer_ui" => %{
+              "schema" => "attention-client.actions/1",
+              "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]
+            }
+          },
+          fields
+        )
     }
 
     assert {:ok, line} = Relay.request_line(relay, "origin", JSON.encode!(frame) <> "\n")
