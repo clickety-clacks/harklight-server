@@ -52,11 +52,21 @@ S1 settings into `server.env`. The dashboard listens on all IPv4 interfaces;
 arrange routing to the chosen address and use a browser-trusted certificate
 (the generated local CA can be trusted for a local preview).
 
-After starting, open that address at `/sign-in`. Choose **Create a passkey** on
-**Create your Harklight account**. This saves the owner's passkey and opens the
-signed-in inbox. Later visits use **Use a passkey** on the normal sign-in page.
-Account creation is available only while the owner is unclaimed. Recovery
-continues to use `harklight owner sign-in-code` over the owner TLS connection.
+The last line bootstrap prints is your setup link, the web address followed by
+`/sign-in?setup=` and a one-time secret. Keep it private: until you use it,
+anyone who has it can create the owner's account. After starting the Server,
+open that link and choose **Create a passkey** on **Create your Harklight
+account**. This saves the owner's passkey and opens the signed-in inbox. Later
+visits use **Use a passkey** on the normal sign-in page at `/sign-in`, and the
+setup link no longer does anything.
+
+While the owner is unclaimed, `/sign-in` without the setup link cannot create
+the account. The link is printed once: `server.env` keeps only a digest of the
+secret, so it cannot be printed again. If you lose it, or prefer not to use it,
+you still get in by running `harklight owner sign-in-code` on the Server machine
+over the owner TLS connection, then choosing **Sign in with a one-time code** at
+`/sign-in`. That needs no setup secret, and recovery continues to work the same way. A Server
+bootstrapped by an earlier release has no setup secret and behaves as before.
 
 Bootstrap refuses any existing state directory. It creates private owner and CA
 keys, a public trust root, hostname-bound server certificate, first person and

@@ -425,6 +425,7 @@ if server_enabled? and backend == "sqlite" do
               port: port,
               ip: ip,
               owner_person: owner_person,
+              setup_secret_sha256: System.get_env("ATTENTION_SERVER_SETUP_SECRET_SHA256"),
               certfile:
                 System.get_env("ATTENTION_SERVER_DASHBOARD_CERTFILE") ||
                   Keyword.fetch!(server_opts, :certfile),

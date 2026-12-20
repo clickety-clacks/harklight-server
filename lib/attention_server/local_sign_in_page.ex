@@ -134,6 +134,18 @@ defmodule AttentionServer.LocalSignInPage do
     )
   end
 
+  def setup_link_html(code_path) do
+    ConnectionsSignInPage.html(
+      """
+      <p>This Server is set up from the link the installer printed. Open that link to create your account.</p>
+      <p class="alternatives"><a href="#{Plug.HTML.html_escape(code_path)}">Sign in with a one-time code</a></p>
+      """,
+      "",
+      title: "Create your Harklight account",
+      heading: "Create your Harklight account"
+    )
+  end
+
   def setup_html do
     ConnectionsSignInPage.html(
       """
@@ -189,7 +201,9 @@ defmodule AttentionServer.LocalSignInPage do
         const claim = registration?.dataset.claim === "true";
         const path = claim ? "/sign-in/create" : registration ? "/devices/passkey" : "/sign-in/passkey";
         try {
-          const {reference, publicKey} = await post(path + "/options", transaction ? {transaction} : {});
+          // The installer's private link carries the setup secret for the first passkey.
+          const setup = claim && query.has("setup") ? {setup: query.get("setup")} : {};
+          const {reference, publicKey} = await post(path + "/options", transaction ? {transaction} : setup);
           publicKey.challenge = decode(publicKey.challenge);
 
           let credential;
@@ -202,7 +216,8 @@ defmodule AttentionServer.LocalSignInPage do
 
           const payload = {
             reference,
-            client_data: encode(credential.response.clientDataJSON)
+            client_data: encode(credential.response.clientDataJSON),
+            ...setup
           };
           if (registration) {
             payload.attestation = encode(credential.response.attestationObject);

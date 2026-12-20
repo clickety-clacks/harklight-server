@@ -61,6 +61,9 @@ to agent links.
 A self-hosted browser without a valid session gets sign-in help (HTTP 401) at
 these pages. With S1 enabled, `/sign-in` lets the unclaimed self-hosted owner
 create an account with a passkey, then sign in with that passkey on later visits.
+A newly bootstrapped Server accepts that first passkey only from the private
+one-time setup link `harklight-bootstrap` printed; `/sign-in` without it says so.
+That link is the person's to keep and open: do not repeat it or build one.
 The owner-issued one-time code remains the recovery route. Older installations
 without S1 use the owner-issued sign-in link. Follow the Server's sign-in page. The
 sign-in exchange returns to `/inbox`, not a selected message. Device credentials
