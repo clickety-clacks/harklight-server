@@ -1,3 +1,26 @@
+# Harklight Server v0.2.87
+
+- One iPhone can receive push notifications for every account signed in on
+  that installation. Registering one account no longer cancels another
+  account's registration. Signing out removes only that account's binding.
+- Push notifications for different accounts can arrive independently. A
+  separately operated push relay needs the update for account-level
+  notification coalescing.
+- This package includes an off-by-default message file discovery flag.
+  The local and S3-compatible adapters are dormant. Existing uploads still
+  use the Server's local directory.
+
+**Store.** The stored row format is unchanged. After two accounts have active
+bindings for one Apple push endpoint, older Servers that require globally
+unique endpoints refuse to open that store. Plan recovery with this release
+or a later one.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1 remain
+unchanged. API versions 2026-12-09 through 2026-12-13 remain accepted. The
+package bundles Harklight Web 0.2.58. The native push registration and
+notification payload formats are unchanged. Native app compatibility was not
+newly verified for this release. This release adds no Agent API requirements.
+
 # Harklight Server v0.2.86
 
 - Hosted browsers can hold several Harklight account sessions at once. The
