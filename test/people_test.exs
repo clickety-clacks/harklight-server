@@ -37,7 +37,8 @@ defmodule AttentionServer.PeopleTest do
     assert {200, %{"name" => "Dana Whitfield"}} = post(server, "/invitation/open", %{"token" => token})
 
     stale = options(server, token)
-    joined = finish(server, token, options(server, token))
+    passkey = new_passkey()
+    joined = finish(server, token, options(server, token), passkey)
     assert joined.status == 200
     cookie = joined.resp_cookies["__Host-harklight"].value
 
@@ -61,7 +62,49 @@ defmodule AttentionServer.PeopleTest do
     restarted = start(path, owner)
     assert {:ok, ^principal} = DashboardBackend.resolve_session(restarted.backend, cookie)
     assert {:ok, 1} = Relay.owner_revision(restarted.relay, dana, key)
+    assert %{status: 200} = again = sign_in(restarted, passkey)
+    assert {:ok, ^principal} = DashboardBackend.resolve_session(restarted.backend, cookie(again))
     stop(restarted)
+  end
+
+  test "a sign-in step that cannot be saved leaves no person and an open invitation",
+       %{path: path, owner: owner} do
+    server = start(path, owner)
+    passkey = new_passkey()
+    {:ok, %{token: first}} = DashboardBackend.invite_person(server.backend, {owner, "Dana"})
+    {:ok, %{token: token}} = DashboardBackend.invite_person(server.backend, {owner, "Sam"})
+    assert finish(server, first, options(server, first), passkey).status == 200
+
+    # The same passkey cannot belong to two people.
+    refute finish(server, token, options(server, token), passkey).status == 200
+
+    assert {:ok, %{people: people, invitations: [%{name: "Sam"}]}} =
+             DashboardBackend.list_people(server.backend, owner)
+
+    assert length(people) == 3
+    assert finish(server, token, options(server, token)).status == 200
+    stop(server)
+  end
+
+  test "saas mode has no people tables or pages", %{tmp_dir: directory, owner: owner} do
+    path = Path.join(directory, "hosted.sqlite3")
+    {:ok, created} = Relay.start_link(store_path: path, deployment_mode: :saas)
+    :ok = GenServer.stop(created)
+    server = start(path, owner, relay: [deployment_mode: :saas])
+    assert {:error, :disabled} = Relay.people(server.relay, :name, owner.person_id)
+    assert get(server, "/invitation").status == 404
+    assert get(server, "/people").status == 401
+    stop(server)
+
+    {:ok, store} = Store.open_relay(path)
+
+    assert {:ok, []} =
+             RecordTable.select(
+               store.db,
+               "SELECT name FROM sqlite_schema WHERE name LIKE 'harklight_people%' OR name LIKE 'harklight_person_%'"
+             )
+
+    :ok = Store.close(store)
   end
 
   test "a cancelled invitation no longer opens", %{path: path, owner: owner} do
@@ -125,17 +168,23 @@ defmodule AttentionServer.PeopleTest do
     assert page =~ ~s(aria-current="page">People</a>)
     assert page =~ "/people/#{second}/administrator"
     refute page =~ "/people/#{owner.person_id}/administrator"
+    assert page =~ "Add a name"
+    refute page =~ "Change name"
 
     assert submit(server, "/people/#{second}/name", %{"name" => "Priya <Shah>"}, cookie).status == 303
     assert submit(server, "/people/#{second}/administrator", %{"administrator" => "yes"}, cookie).status == 303
     page = get(server, "/people", cookie).resp_body
     assert page =~ "Priya &lt;Shah&gt;"
     assert page =~ "Remove administrator role"
+    assert page =~ "Change name"
+    assert get(server, "/people/#{second}/name", cookie).resp_body =~ ~s(value="Priya &lt;Shah&gt;")
+    assert get(server, "/people/nobody/name", cookie).status == 404
 
     invited = submit(server, "/people/invitations", %{"name" => "Dana"}, cookie)
     assert invited.status == 303
     [location] = Plug.Conn.get_resp_header(invited, "location")
     shown = get(server, location, cookie).resp_body
+    assert shown =~ "Invitation created for Dana."
     assert [_, token] = Regex.run(~r{value="#{@origin}/invitation#([^"]+)"}, shown)
 
     dana = finish(server, token, options(server, token)).resp_cookies["__Host-harklight"].value
@@ -164,10 +213,12 @@ defmodule AttentionServer.PeopleTest do
     stop(server)
   end
 
-  test "with the flag off the invitation pages and people are absent", %{path: path, owner: owner} do
+  test "with the flag off the invitation pages and people are absent",
+       %{path: path, owner: owner, second: second} do
     server = start(path, owner, people: false)
     assert {:error, :disabled} = DashboardBackend.list_people(server.backend, owner)
     assert DashboardBackend.administrator?(server.backend, owner)
+    refute DashboardBackend.administrator?(server.backend, %{person_id: second})
     assert get(server, "/invitation").status == 404
     assert get(server, "/invitation.js").status == 404
     assert post_conn(server, "/invitation/open", %{"token" => "x"}).status == 404
@@ -176,7 +227,12 @@ defmodule AttentionServer.PeopleTest do
   end
 
   defp start(path, owner, options \\ []) do
-    {:ok, relay} = Relay.start_link(store_path: path, sign_in_s1: true, dashboard_origin: @origin)
+    {:ok, relay} =
+      Relay.start_link(
+        [store_path: path, sign_in_s1: true, dashboard_origin: @origin] ++
+          Keyword.get(options, :relay, [])
+      )
+
     {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
 
     backend = %DashboardBackend{
@@ -207,29 +263,61 @@ defmodule AttentionServer.PeopleTest do
     options
   end
 
-  defp finish(server, token, %{"reference" => reference, "publicKey" => %{"challenge" => challenge}}) do
-    {<<4, x::binary-size(32), y::binary-size(32)>>, _private} =
-      :crypto.generate_key(:ecdh, :secp256r1)
+  defp new_passkey do
+    {public, private} = :crypto.generate_key(:ecdh, :secp256r1)
+    %{id: :crypto.strong_rand_bytes(32), public: public, private: private}
+  end
 
-    id = :crypto.strong_rand_bytes(32)
-    cose = CBOR.encode(%{1 => 2, 3 => -7, -1 => 1, -2 => bytes(x), -3 => bytes(y)})
-    rp = :crypto.hash(:sha256, @host)
-    auth = <<rp::binary, 0x45, 0::32, 0::128, byte_size(id)::16, id::binary, cose::binary>>
+  defp sign_in(server, passkey) do
+    {200, %{"reference" => reference, "publicKey" => %{"challenge" => challenge}}} =
+      post(server, "/sign-in/passkey/options", %{})
 
-    client =
+    data = <<:crypto.hash(:sha256, @host)::binary, 0x05, 0::32>>
+    client = client_data("webauthn.get", challenge)
+
+    signature =
+      :crypto.sign(:ecdsa, :sha256, data <> :crypto.hash(:sha256, client), [
+        passkey.private,
+        :secp256r1
+      ])
+
+    post_conn(server, "/sign-in/passkey/finish", %{
+      "reference" => reference,
+      "credential_id" => encode(passkey.id),
+      "authenticator_data" => encode(data),
+      "client_data" => encode(client),
+      "signature" => encode(signature)
+    })
+  end
+
+  defp cookie(conn), do: conn.resp_cookies["__Host-harklight"].value
+
+  defp client_data(type, challenge),
+    do:
       JSON.encode!(%{
-        "type" => "webauthn.create",
+        "type" => type,
         "challenge" => challenge,
         "origin" => @origin,
         "crossOrigin" => false
       })
+
+  defp finish(
+         server,
+         token,
+         %{"reference" => reference, "publicKey" => %{"challenge" => challenge}},
+         passkey \\ new_passkey()
+       ) do
+    %{id: id, public: <<4, x::binary-size(32), y::binary-size(32)>>} = passkey
+    cose = CBOR.encode(%{1 => 2, 3 => -7, -1 => 1, -2 => bytes(x), -3 => bytes(y)})
+    rp = :crypto.hash(:sha256, @host)
+    auth = <<rp::binary, 0x45, 0::32, 0::128, byte_size(id)::16, id::binary, cose::binary>>
 
     post_conn(server, "/invitation/passkey/finish", %{
       "token" => token,
       "reference" => reference,
       "attestation" =>
         encode(CBOR.encode(%{"fmt" => "none", "authData" => bytes(auth), "attStmt" => %{}})),
-      "client_data" => encode(client)
+      "client_data" => encode(client_data("webauthn.create", challenge))
     })
   end
 

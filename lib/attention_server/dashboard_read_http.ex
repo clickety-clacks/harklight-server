@@ -2391,7 +2391,11 @@ defmodule AttentionServer.DashboardReadHTTP do
        ) do
     case backend_call(opts.backend, :person_invitation, {principal, id}) do
       {:ok, invitation} ->
-        people_page(conn, opts, principal, 200, invitation: invitation)
+        notice =
+          if conn.query_string == "created=1",
+            do: "Invitation created for #{invitation.name}."
+
+        people_page(conn, opts, principal, 200, invitation: invitation, notice: notice)
 
       {:error, reason} ->
         people_refused(conn, opts, principal, reason)
@@ -2405,7 +2409,7 @@ defmodule AttentionServer.DashboardReadHTTP do
        ) do
     with {:ok, %{"name" => name}, conn} <- form(conn, opts, ~w(name), 4_096) do
       case backend_call(opts.backend, :invite_person, {principal, name}) do
-        {:ok, %{id: id}} -> people_changed(conn, "/people/invitations/" <> id)
+        {:ok, %{id: id}} -> people_changed(conn, "/people/invitations/" <> id <> "?created=1")
         {:error, reason} -> people_refused(conn, opts, principal, reason)
       end
     else
@@ -2428,9 +2432,18 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp people_route(%{method: "GET", path_info: ["people", person, "name"]} = conn, opts, principal) do
-    conn
-    |> put_resp_content_type("text/html", "utf-8")
-    |> send_resp(200, DashboardView.name_person(display_name(principal), person, chrome(opts)))
+    with {:ok, %{people: people}} <- backend_call(opts.backend, :list_people, principal),
+         %{name: name} <- Enum.find(people, :missing, &(&1.person_id == person)) do
+      conn
+      |> put_resp_content_type("text/html", "utf-8")
+      |> send_resp(
+        200,
+        DashboardView.name_person(display_name(principal), person, name, chrome(opts))
+      )
+    else
+      :missing -> people_refused(conn, opts, principal, :not_found)
+      {:error, reason} -> people_refused(conn, opts, principal, reason)
+    end
   end
 
   defp people_route(

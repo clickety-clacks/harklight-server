@@ -406,7 +406,9 @@ The dashboard has its own HTTPS port and defaults to loopback binding.
 An administrator can add people while the Server runs. This is off by default
 for now: set `export ATTENTION_SERVER_PEOPLE=1` in `server.env` and restart
 once. It needs the dashboard and S1 sign-in, which bootstrap with a web address
-sets up.
+sets up. On an older install without S1 sign-in, People does not appear: turn
+S1 sign-in on first, with the steps above that set
+`ATTENTION_SERVER_SIGN_IN_S1=1`.
 
 The person named by `ATTENTION_SERVER_DASHBOARD_OWNER_PERSON` is an
 administrator. Open **People** in the dashboard to:
@@ -421,7 +423,8 @@ administrator. Open **People** in the dashboard to:
   everyone's connections. You cannot remove your own role, and the person named
   in `server.env` stays an administrator.
 - **Add a name** for a person added with `harklight operator bootstrap`, who is
-  listed as **No name yet** with the names of their devices.
+  listed as **No name yet** with the names of their devices. **Change name**
+  corrects anyone's name.
 
 `harklight operator bootstrap` still works with the Server stopped. Someone who
 joined from an invitation has no owner certificate. They sign in with their

@@ -1130,8 +1130,8 @@ defmodule AttentionServer.DashboardView do
         notice(Keyword.get(page, :notice)) <>
         ~s(<div class="stack"><section class="card" aria-labelledby="people-heading"><div class="card-h"><h2 id="people-heading">People</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>) <>
         invited <>
-        ~s(<section class="card" aria-labelledby="invite-heading"><div class="card-h"><h2 id="invite-heading">Invite someone</h2></div><div class="card-b"><p class="muted">They get a new account on this Server.</p>) <>
-        ~s(<form class="inline-form" style="margin-top:14px" action="/people/invitations" method="post"><div class="field"><label for="invite-name">Their name</label><input class="inp" type="text" id="invite-name" name="name" maxlength="200" required autocomplete="off"></div><button type="submit" class="btn btn-primary">Create invitation link</button></form>) <>
+        ~s(<section class="card" aria-labelledby="invite-heading"><div class="card-h"><h2 id="invite-heading">Invite someone</h2></div><div class="card-b"><p class="muted">They get a new account on this Server. You can do this while the Server is running.</p>) <>
+        ~s(<form class="inline-form" style="margin-top:14px" action="/people/invitations" method="post"><div class="field"><label for="invite-name">Their name</label><input class="inp" type="text" id="invite-name" name="name" maxlength="200" required autocomplete="off" placeholder="For example, Dana Whitfield"></div><button type="submit" class="btn btn-primary">Create invitation link</button></form>) <>
         invitation_link(Keyword.get(page, :invitation)) <> ~s(</div></section></div>)
 
     layout(person_name, "People", content, chrome,
@@ -1146,7 +1146,7 @@ defmodule AttentionServer.DashboardView do
   defp invitation_link(%{name: name, link: link}) do
     ~s(<div class="linkbox"><div class="field"><label for="tappable-link">Send this link to #{escape(name)}</label><input id="tappable-link" type="text" readonly value="#{escape(link)}"></div>) <>
       ~s(<div class="actions"><button class="btn btn-secondary btn-sm" id="copy-link" type="button">Copy link</button></div><p class="muted small" id="share-status" role="status" aria-live="polite"></p>) <>
-      ~s(<p class="muted small">The link works once. The person who opens it sets up their own sign-in and gets a new account on this Server. Harklight doesn’t send it for you.</p></div><script src="/invitation-share.js" defer></script>)
+      ~s(<p class="muted small">The link works once. When #{escape(name)} opens it, they set up their own sign-in and get a new account on this Server. Harklight doesn’t send it for you.</p></div><script src="/invitation-share.js" defer></script>)
   end
 
   defp person_row(person, index, you) do
@@ -1159,11 +1159,7 @@ defmodule AttentionServer.DashboardView do
         if(you?, do: ~s(<span class="tag">You</span>), else: "")
 
     name_item =
-      if is_nil(person.name),
-        do: [
-          ~s(<a class="item" href="/people/#{id}/name" data-rename="name-#{index}">Add a name</a>)
-        ],
-        else: []
+      ~s(<a class="item" href="/people/#{id}/name" data-rename="name-#{index}">#{if person.name, do: "Change name", else: "Add a name"}</a>)
 
     role_item =
       cond do
@@ -1173,10 +1169,7 @@ defmodule AttentionServer.DashboardView do
       end
 
     panel =
-      if is_nil(person.name),
-        do:
-          ~s(<form method="post" action="/people/#{id}/name" class="rename" id="name-#{index}" hidden><div class="field"><label for="name-#{index}-field">Name</label><input type="text" id="name-#{index}-field" name="name" maxlength="200" required autocomplete="off"></div><span class="actions"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary" data-rename-cancel>Cancel</button></span></form>),
-        else: ""
+      ~s(<form method="post" action="/people/#{id}/name" class="rename" id="name-#{index}" hidden><div class="field"><label for="name-#{index}-field">Name</label><input type="text" id="name-#{index}-field" name="name" value="#{escape(person.name || "")}" maxlength="200" required autocomplete="off"></div><span class="actions"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary" data-rename-cancel>Cancel</button></span></form>)
 
     joined = if person.joined_at, do: ["Joined " <> date(person.joined_at)], else: []
 
@@ -1185,7 +1178,7 @@ defmodule AttentionServer.DashboardView do
       initials(person.name),
       Enum.join(joined ++ devices_line(person), " · "),
       tags,
-      name_item ++ role_item,
+      [name_item | role_item],
       panel
     )
   end
@@ -1244,14 +1237,16 @@ defmodule AttentionServer.DashboardView do
   defp date(ms),
     do: ms |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%b %-d, %Y")
 
-  @doc "The page Add a name opens without JavaScript."
-  def name_person(person_name, person_id, chrome) do
+  @doc "The page that Add a name and Change name open without JavaScript."
+  def name_person(person_name, person_id, current, chrome) do
+    title = if current, do: "Change name", else: "Add a name"
+
     body =
       back_link("/people", "People") <>
-        ~s(<section class="card dialog-card"><h1>Add a name</h1><form action="/people/#{escape(person_id)}/name" method="post"><div class="field"><label for="person-name">Name</label><input type="text" id="person-name" name="name" maxlength="200" required autocomplete="off"></div>) <>
+        ~s(<section class="card dialog-card"><h1>#{title}</h1><form action="/people/#{escape(person_id)}/name" method="post"><div class="field"><label for="person-name">Name</label><input type="text" id="person-name" name="name" value="#{escape(current || "")}" maxlength="200" required autocomplete="off"></div>) <>
         ~s(<div class="actions"><button type="submit" class="btn btn-primary">Save</button><a class="btn btn-secondary" href="/people">Cancel</a></div></form></section>)
 
-    layout(person_name, "Add a name", body, chrome,
+    layout(person_name, title, body, chrome,
       page: "narrow devices-page",
       current: "/people"
     )
