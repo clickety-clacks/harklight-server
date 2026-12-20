@@ -129,7 +129,8 @@ defmodule AttentionServer.PeopleTest do
 
   test "with the flag off the invitation pages and people are absent", %{path: path, owner: owner} do
     server = start(path, owner, people: false)
-    assert {:error, :forbidden} = DashboardBackend.list_people(server.backend, owner)
+    assert {:error, :disabled} = DashboardBackend.list_people(server.backend, owner)
+    assert DashboardBackend.administrator?(server.backend, owner)
     assert get(server, "/invitation").status == 404
     assert get(server, "/invitation.js").status == 404
     assert post_conn(server, "/invitation/open", %{"token" => "x"}).status == 404
