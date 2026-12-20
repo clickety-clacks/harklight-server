@@ -58,7 +58,7 @@ jobs:
 
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: '27.3.3'
+          otp-version: '27.3.4.21'
           elixir-version: '1.19.5'
           version-type: strict
 
@@ -153,7 +153,7 @@ jobs:
             docker exec -i "${{ job.services.postgres.id }}" psql -X -v ON_ERROR_STOP=1 -U fixture -d fixture -f -
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: '27.3.3'
+          otp-version: '27.3.4.21'
           elixir-version: '1.19.5'
           version-type: strict
       - run: mix deps.get
@@ -184,7 +184,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: '27.3.3'
+          otp-version: '27.3.4.21'
           elixir-version: '1.19.5'
           version-type: strict
       - run: mix deps.get

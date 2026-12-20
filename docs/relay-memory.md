@@ -21,7 +21,7 @@ Unique Agent Show receipts add a traffic-dependent term for their existing
 
 ## Reproduce
 
-Use a Linux development environment with Elixir 1.19.5 and OTP 27.3.3.
+Use a Linux development environment with Elixir 1.19.5 and OTP 27.3.4.21.
 The script accepts a fresh directory for the seed and reopens only a directory
 it marked as synthetic. Run each case in two separate BEAM instances with
 two schedulers. The Server application starts its Registry and the script
