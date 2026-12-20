@@ -1,6 +1,8 @@
 defmodule AttentionServer.Store.KeyedChangeLogTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   # A keyed commit derives its client and agent change-log rows from the
   # touched addresses (ChangeLog.commit_log_touched/4). This sweep drives the
   # change-log-relevant transitions through a keyed store with the log on and
@@ -156,22 +158,44 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
     :ok = Store.close(state.store)
   end
 
-  # Production does not compare untouched records, so the tests must refuse
-  # a transition that leaves a changed record out of its touched addresses.
+  # Only keyed_validation: :both compares untouched records, so a writer that
+  # leaves a changed record out of its touched addresses must fail here.
   test "a commit that changes a record it does not touch is refused", %{tmp_dir: directory} do
-    state = start(directory)
-    state = forward(state, 1, "m1", hd(@sessions), false)
-    old = state.store.engine
-    [key] = Map.keys(old.messages)
-    next = Engine.put_viewed(%{old | touched_keys: MapSet.new()}, key, 1, at(2))
-    next = %{next | touched_keys: nil, alert_choices: %{@person => "all"}}
-    touched = MapSet.new([{:row, :viewed_revisions, key}])
+    %{store: store} = start(directory)
 
-    assert {:error, :storage_unavailable, store} =
-             Store.commit(state.store, {next, touched}, audit(:untouched))
+    frame = %{
+      "v" => 1,
+      "type" => "forward",
+      "op_id" => op_id(1),
+      "message" => %{
+        "sender_id" => @sender,
+        "message_id" => "m1",
+        "created_at" => 1,
+        "title" => "t"
+      }
+    }
 
-    assert store.engine == old
-    :ok = Store.close(store)
+    {next, {:ok, _}, touched} =
+      Engine.request_line_with_touches(store.engine, @origin, JSON.encode_line(frame), at(1))
+
+    key = {@person, @sender, "m1"}
+    message = {:row, :messages, key}
+    assert MapSet.member?(touched, message)
+
+    # The message left out of the named records, then nothing named at all.
+    for incomplete <- [MapSet.delete(touched, message), MapSet.new()] do
+      log =
+        capture_log(fn ->
+          assert {:error, :storage_unavailable, ^store} =
+                   Store.commit(store, {next, incomplete}, audit(:untouched))
+        end)
+
+      assert log =~ "cause=untouched_change"
+    end
+
+    assert {:ok, committed} = Store.commit(store, {next, touched}, audit(:forward))
+    assert Map.has_key?(committed.engine.messages, key)
+    :ok = Store.close(committed)
   end
 
   # Every engine read also appends a read_position event, whose summary

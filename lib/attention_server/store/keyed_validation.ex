@@ -695,9 +695,8 @@ defmodule AttentionServer.Store.KeyedValidation do
   defp present(:error), do: 0
 
   # A record that changed without a touched address would be acknowledged in
-  # memory but never written. The whole-state modes, which the tests run,
-  # refuse such a commit before writing; production relies on that coverage
-  # because this reads every row of each changed collection. Unchanged values share their terms with the current engine, so this is
+  # memory but never written. Under `keyed_validation: :both` (the tests) a
+  # keyed commit refuses it before writing. Unchanged values share their terms with the current engine, so this is
   # an identity scan of the persisted fields. Over-reporting is allowed.
   def untouched_change(old, next, touched) do
     old

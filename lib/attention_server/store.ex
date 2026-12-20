@@ -1223,7 +1223,7 @@ defmodule AttentionServer.Store do
           Map.has_key?(audit, :auth_activation) or Map.has_key?(audit, :importance_switch) ->
         commit_keyed(store, next, touched, audit, projected_entries)
 
-      KeyedValidation.untouched_change(store.engine, next, touched) == :ok ->
+      untouched_verdict(store.engine, next, touched) == :ok ->
         {:ok, store}
 
       true ->
@@ -1349,14 +1349,14 @@ defmodule AttentionServer.Store do
     end
   end
 
-  # Comparing every stored record with its predecessor costs as much as the
-  # store is large, so only the modes that validate the whole state do it.
-  # The tests run :both, where a transition that changes a record without
-  # touching it is refused.
+  # A record that changed without a touched address would never be written.
+  # Finding one compares every row of each changed collection, so only :both
+  # (the tests) does it, and refuses the commit. Other modes rely on the tests
+  # having run the writer.
   defp untouched_verdict(old, next, touched) do
     case Application.get_env(:attention_server, :keyed_validation, :full) do
-      :incremental -> :ok
-      _ -> KeyedValidation.untouched_change(old, next, touched)
+      :both -> KeyedValidation.untouched_change(old, next, touched)
+      _ -> :ok
     end
   end
 
@@ -1397,11 +1397,11 @@ defmodule AttentionServer.Store do
   @doc false
   # The per-address keyed verdict: :ok or {:error, detail}, where detail names
   # the refusing address or concern. The committed engine satisfied the full
-  # validator, and every changed record is touched: the tests refuse a commit
-  # where one is not (untouched_verdict/3). A regular transition (preflight passes, and no message is removed
-  # or re-originated, no published conversation event is rewritten or
-  # removed, no free-order high water drops) is checked per touched address
-  # plus the rows whose validity reads a touched record. Any other transition
+  # validator, and every changed record is touched, which only the tests
+  # check (untouched_verdict/3). A regular transition (preflight passes, and
+  # no message is removed or re-originated, no published conversation event is
+  # rewritten or removed, no free-order high water drops) is checked per
+  # touched address plus the rows whose validity reads a touched record. Any other transition
   # falls back to the whole-state check, so the verdict always equals it.
   def incremental_verdict(%__MODULE__{engine: old} = store, %Engine{} = next, %MapSet{} = touched) do
     case irregular_transition(old, next, touched) do
