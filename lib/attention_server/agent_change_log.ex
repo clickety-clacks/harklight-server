@@ -317,8 +317,8 @@ defmodule AttentionServer.AgentChangeLog do
 
   # Advisory scopes in key order, as `advisory_changes/2`. An advisory is
   # created by a touched entry past the previous high and acknowledged by a
-  # touched receipt that is new; untouched_change/3 has checked that every
-  # changed entry and receipt is touched.
+  # touched receipt that is new; every changed entry and receipt is touched,
+  # which untouched_change/3 checks in the tests.
   defp touched_advisories(old, next, grouped) do
     for({{:advisory, scope}, parts} <- grouped, do: {scope, parts})
     |> Enum.sort()

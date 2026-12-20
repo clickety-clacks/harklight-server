@@ -4214,7 +4214,15 @@ defmodule AttentionServer.Relay do
 
           next_state =
             case Engine.authorized_person(next_engine, key) do
-              {:ok, person} -> notify_coverage_change(next_state, state.store.engine, person, key)
+              {:ok, person} ->
+                notify_coverage_change(
+                  next_state,
+                  state.store.engine,
+                  person,
+                  key,
+                  next_engine.touched_keys
+                )
+
               _ -> next_state
             end
 
@@ -4986,11 +4994,13 @@ defmodule AttentionServer.Relay do
   defp covered_handles(engine, person, origin) do
     handles =
       for {{^person, ^origin, handle}, session} <- engine.origin_sessions,
-          get_in(session, [:support, "origin_listener"]) == true,
+          covered?(session),
           do: handle
 
     Enum.sort(handles)
   end
+
+  defp covered?(session), do: get_in(session, [:support, "origin_listener"]) == true
 
   # No origin stream attaches to a protocol 0.1 session handle any more, so the
   # legacy status of a stored session never reports a listener. Client API v2
@@ -5484,14 +5494,27 @@ defmodule AttentionServer.Relay do
     end
   end
 
-  defp notify_coverage_change(state, old_engine, person, origin) do
-    if covered_handles(old_engine, person, origin) !=
-         covered_handles(state.store.engine, person, origin) do
+  defp notify_coverage_change(state, old_engine, person, origin, touched) do
+    if coverage_changed?(old_engine, state.store.engine, person, origin, touched) do
       requeue_covered(state, person, origin)
     else
       state
     end
   end
+
+  # A keyed commit names every session it changed, so only those are compared.
+  defp coverage_changed?(old, next, person, origin, %MapSet{} = touched) do
+    Enum.any?(touched, fn
+      {:row, :origin_sessions, {^person, ^origin, _handle} = key} ->
+        covered?(old.origin_sessions[key]) != covered?(next.origin_sessions[key])
+
+      _ ->
+        false
+    end)
+  end
+
+  defp coverage_changed?(old, next, person, origin, nil),
+    do: covered_handles(old, person, origin) != covered_handles(next, person, origin)
 
   defp initial_delivery_availability(
          state,

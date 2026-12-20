@@ -9,7 +9,7 @@ end
 defmodule AttentionServer.Placement do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Engine, ImportanceFeedback, Message}
+  alias AttentionServer.{BounceDecision, Engine, ImportanceFeedback, Message, RouteBIndex}
   alias AttentionServer.Placement.{Baseline, JevSet}
 
   @algorithms %{"baseline" => Baseline, "jev-set" => JevSet}
@@ -126,31 +126,24 @@ defmodule AttentionServer.Placement do
     do: Map.get(engine.algorithm_choices, person, "baseline")
 
   def items(%Engine{} = engine, person) do
-    engine.messages
-    |> Enum.flat_map(fn
-      {{^person, sender, id}, %{terminal: nil} = record}
-      when not is_map_key(record, "full_bounced_at_ms") ->
-        message = record.message
-        key = {person, sender, id}
-        placement_seq = inherited_placement(engine, key, record)
+    engine
+    |> RouteBIndex.open_messages(person)
+    |> Enum.map(fn {{_, sender, id} = key, record} ->
+      message = record.message
+      placement_seq = inherited_placement(engine, key, record)
 
-        [
-          %{
-            identity: {sender, id},
-            message:
-              case thread(engine, key, record) do
-                thread when is_binary(thread) -> Map.put(message, "thread", thread)
-                _ -> Map.delete(message, "thread")
-              end,
-            accepted_seq: record.accepted_seq,
-            placement_seq: placement_seq,
-            revision: record.revision,
-            origin_target: Map.get(record, :placement_origin_target)
-          }
-        ]
-
-      _ ->
-        []
+      %{
+        identity: {sender, id},
+        message:
+          case thread(engine, key, record) do
+            thread when is_binary(thread) -> Map.put(message, "thread", thread)
+            _ -> Map.delete(message, "thread")
+          end,
+        accepted_seq: record.accepted_seq,
+        placement_seq: placement_seq,
+        revision: record.revision,
+        origin_target: Map.get(record, :placement_origin_target)
+      }
     end)
   end
 
@@ -169,13 +162,13 @@ defmodule AttentionServer.Placement do
 
   defp reply_projection(engine, person) do
     {items, groups} =
-      engine.conversation_events
+      engine
+      |> RouteBIndex.origin_reply_events(person)
       |> Stream.reject(fn {_seq, event} ->
         BounceDecision.fully_bounced?(engine.messages[event.key])
       end)
       |> Enum.reduce({[], %{}}, fn
-        {{^person, seq}, %{key: key, payload: %{"kind" => "reply", "author" => "origin"} = reply}},
-        {items, groups} ->
+        {{_, seq}, %{key: key, payload: reply}}, {items, groups} ->
           {_, sender, id} = key
           unseen? = seq > Map.get(engine.chat_read_positions, key, 0)
           group_key = {sender, id}
@@ -222,9 +215,6 @@ defmodule AttentionServer.Placement do
             end
 
           {items, Map.put(groups, group_key, group)}
-
-        _, acc ->
-          acc
       end)
 
     {Enum.sort_by(items, & &1.identity), groups}
@@ -289,11 +279,9 @@ defmodule AttentionServer.Placement do
     # Resolved message chronology remains unchanged. Historical chats follow
     # it, newest reply first; read time never participates in this ordering.
     resolved =
-      engine.messages
-      |> Enum.filter(fn {{p, _, _}, record} ->
-        p == person and not is_nil(record.terminal) and
-          BounceDecision.person_visible?(record)
-      end)
+      engine
+      |> RouteBIndex.visible_messages(person)
+      |> Enum.reject(fn {_key, record} -> is_nil(record.terminal) end)
       |> Enum.sort_by(fn {{_, sender, id}, record} -> {-record.accepted_seq, sender, id} end)
       |> Enum.map(fn {{_, sender, id}, _} ->
         %{"kind" => "message", "sender_id" => sender, "message_id" => id}

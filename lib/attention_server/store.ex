@@ -1270,7 +1270,7 @@ defmodule AttentionServer.Store do
     {next, touched} = AttentionServer.SharedPush.enqueue(old, next, touched, audit)
     items = for {:row, :messages, key} <- touched, do: key
 
-    with :ok <- KeyedValidation.untouched_change(old, next, touched),
+    with :ok <- untouched_verdict(old, next, touched),
          :ok <- keyed_validation(store, next, touched, audit),
          :ok <- KeyedValidation.sequences(old, next, touched),
          {:ok, upload_links, _related} <-
@@ -1349,6 +1349,17 @@ defmodule AttentionServer.Store do
     end
   end
 
+  # Comparing every stored record with its predecessor costs as much as the
+  # store is large, so only the modes that validate the whole state do it.
+  # The tests run :both, where a transition that changes a record without
+  # touching it is refused.
+  defp untouched_verdict(old, next, touched) do
+    case Application.get_env(:attention_server, :keyed_validation, :full) do
+      :incremental -> :ok
+      _ -> KeyedValidation.untouched_change(old, next, touched)
+    end
+  end
+
   # `config :attention_server, :keyed_validation` selects the keyed commit
   # validator: :incremental (production) uses the per-address verdict,
   # :full runs the whole-state check, and :both runs both and raises when
@@ -1386,8 +1397,8 @@ defmodule AttentionServer.Store do
   @doc false
   # The per-address keyed verdict: :ok or {:error, detail}, where detail names
   # the refusing address or concern. The committed engine satisfied the full
-  # validator, and untouched_change/3 has proved every changed record is
-  # touched. A regular transition (preflight passes, and no message is removed
+  # validator, and every changed record is touched: the tests refuse a commit
+  # where one is not (untouched_verdict/3). A regular transition (preflight passes, and no message is removed
   # or re-originated, no published conversation event is rewritten or
   # removed, no free-order high water drops) is checked per touched address
   # plus the rows whose validity reads a touched record. Any other transition

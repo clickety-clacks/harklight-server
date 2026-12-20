@@ -5990,7 +5990,7 @@ defmodule AttentionServer.Engine do
 
   defp inbox_badges(engine, person) do
     engine
-    |> open_items(person)
+    |> RouteBIndex.open_messages(person)
     |> Enum.reduce({0, 0}, fn {key, record}, {open, unseen} ->
       cond do
         not badge_counted?(record) -> {open, unseen}
@@ -5998,21 +5998,6 @@ defmodule AttentionServer.Engine do
         true -> {open + 1, unseen + 1}
       end
     end)
-  end
-
-  # The person's open items, from the open-item index where the store keeps
-  # it.
-  defp open_items(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
-       when is_map(ids) do
-    for {_order, key} <- RouteBIndex.pending_messages(index, person),
-        %{} = record <- [Map.get(engine.messages, key)],
-        do: {key, record}
-  end
-
-  defp open_items(engine, person) do
-    for {{^person, _sender, _id} = key, record} <- engine.messages,
-        BounceDecision.inbox_open?(record),
-        do: {key, record}
   end
 
   defp badge_counted?(%{message: message} = record),

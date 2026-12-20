@@ -9,7 +9,7 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
   # also raises on a mismatch. The final coverage check makes sure every
   # dependency expansion actually produced rows, so dropping one fails here.
 
-  alias AttentionServer.{BounceDecision, BouncePolicy, ChangeLog, Engine, JSON, Store}
+  alias AttentionServer.{BounceDecision, BouncePolicy, ChangeLog, Engine, JSON, Placement, Store}
 
   @moduletag :tmp_dir
   @person "00000000-0000-4000-8000-0000000000aa"
@@ -154,6 +154,24 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
     assert pending == %{}
     assert agent == %{}
     :ok = Store.close(state.store)
+  end
+
+  # Production does not compare untouched records, so the tests must refuse
+  # a transition that leaves a changed record out of its touched addresses.
+  test "a commit that changes a record it does not touch is refused", %{tmp_dir: directory} do
+    state = start(directory)
+    state = forward(state, 1, "m1", hd(@sessions), false)
+    old = state.store.engine
+    [key] = Map.keys(old.messages)
+    next = Engine.put_viewed(%{old | touched_keys: MapSet.new()}, key, 1, at(2))
+    next = %{next | touched_keys: nil, alert_choices: %{@person => "all"}}
+    touched = MapSet.new([{:row, :viewed_revisions, key}])
+
+    assert {:error, :storage_unavailable, store} =
+             Store.commit(state.store, {next, touched}, audit(:untouched))
+
+    assert store.engine == old
+    :ok = Store.close(store)
   end
 
   # Every engine read also appends a read_position event, whose summary
@@ -699,6 +717,8 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
 
     case Store.commit(state.store, {next, touched}, audit(label), projected) do
       {:ok, store} ->
+        assert_person_lists(store.engine, label)
+
         if store.version > state.store.version do
           whole = ChangeLog.commit_log(old, next, projected)
           derived = ChangeLog.commit_log_touched(old, next, touched, projected)
@@ -718,6 +738,25 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
 
       {:error, :storage_unavailable, store} ->
         %{state | store: store}
+    end
+  end
+
+  # Ranking reads the person's own lists in a keyed store and scans every
+  # record elsewhere. Both must give the same items, replies and served order.
+  defp assert_person_lists(engine, label) do
+    scanned = put_in(engine.route_b_index.request_keys_by_id, nil)
+    {items, replies} = Placement.ranking_projection(engine, @person)
+    {scanned_items, scanned_replies} = Placement.ranking_projection(scanned, @person)
+    assert Enum.sort(items) == Enum.sort(scanned_items), "#{label}"
+    assert replies == scanned_replies, "#{label}"
+
+    for algorithm <- ["baseline", "jev-set"] do
+      view = %{algorithm: algorithm, basis: "selected"}
+      entries = Placement.place("baseline", items, [], nil)
+
+      assert Placement.client_view(engine, @person, view, entries, replies) ==
+               Placement.client_view(scanned, @person, view, entries, replies),
+             "#{label}"
     end
   end
 
