@@ -1126,7 +1126,7 @@ defmodule AttentionServer.DashboardView do
 
     content =
       ~s(<div class="hk-head"><div><h1>People</h1><p class="sub">Everyone with an account on this Harklight Server.</p></div></div>) <>
-        ~s(<p class="intro">Each person has their own account, messages and devices. Administrators can invite people and choose other administrators.</p>) <>
+        ~s(<p class="intro">Each person has their own account, messages and devices. Administrators can invite people, lock them out and choose other administrators.</p>) <>
         notice(Keyword.get(page, :notice)) <>
         ~s(<div class="stack"><section class="card" aria-labelledby="people-heading"><div class="card-h"><h2 id="people-heading">People</h2></div><ul class="rows" style="margin-top:12px">#{rows}</ul></section>) <>
         invited <>
@@ -1154,32 +1154,88 @@ defmodule AttentionServer.DashboardView do
     id = escape(person.person_id)
     label = escape(person.name || "No name yet")
 
+    protected? = you? or person.configured_owner
+    locked? = person.locks != []
+    administrator_lock = Enum.find(person.locks, &(&1.source == "administrator"))
+
     tags =
       if(person.administrator, do: ~s(<span class="tag">Administrator</span>), else: "") <>
-        if(you?, do: ~s(<span class="tag">You</span>), else: "")
+        if(you?, do: ~s(<span class="tag">You</span>), else: "") <>
+        if(locked?, do: ~s(<span class="pill warn">Locked out</span>), else: "")
 
     name_item =
       ~s(<a class="item" href="/people/#{id}/name" data-rename="name-#{index}">#{if person.name, do: "Change name", else: "Add a name"}</a>)
 
     role_item =
       cond do
-        you? or person.configured_owner -> []
+        protected? or locked? -> []
         person.administrator -> [role_form(id, "no", "Remove administrator role")]
         true -> [role_form(id, "yes", "Make administrator")]
       end
 
+    lock_items =
+      cond do
+        administrator_lock ->
+          [
+            ~s(<form method="post" action="/people/#{id}/unlock"><input type="hidden" name="confirm" value="unlock"><button class="item" type="submit">Let back in</button></form>)
+          ]
+
+        protected? or locked? ->
+          []
+
+        true ->
+          [
+            ~s(<a class="item" href="/people/#{id}/lock" data-confirm="lock-#{index}">Lock out…</a>)
+          ]
+      end
+
+    lock_panel =
+      if protected? or locked?,
+        do: "",
+        else:
+          ~s(<form method="post" action="/people/#{id}/lock" class="confirm" id="lock-#{index}" role="group" aria-labelledby="lock-#{index}-q" hidden><input type="hidden" name="confirm" value="lock"><span id="lock-#{index}-q">#{lock_question(person)}</span><span class="actions"><button type="submit" class="btn btn-danger btn-sm">Lock out</button><button type="button" class="btn btn-secondary btn-sm" data-confirm-cancel>Cancel</button></span></form>)
+
     panel =
       ~s(<form method="post" action="/people/#{id}/name" class="rename" id="name-#{index}" hidden><div class="field"><label for="name-#{index}-field">Name</label><input type="text" id="name-#{index}-field" name="name" value="#{escape(person.name || "")}" maxlength="200" required autocomplete="off"></div><span class="actions"><button type="submit" class="btn btn-primary">Save</button><button type="button" class="btn btn-secondary" data-rename-cancel>Cancel</button></span></form>)
 
-    joined = if person.joined_at, do: ["Joined " <> date(person.joined_at)], else: []
+    line =
+      if locked? do
+        [locked_line(administrator_lock || hd(person.locks))] ++
+          if(is_nil(person.name), do: devices_line(person), else: [])
+      else
+        if(person.joined_at, do: ["Joined " <> date(person.joined_at)], else: []) ++
+          devices_line(person)
+      end
 
     member_row(
       label,
       initials(person.name),
-      Enum.join(joined ++ devices_line(person), " · "),
+      Enum.join(line, " · "),
       tags,
-      [name_item | role_item],
-      panel
+      [name_item | role_item ++ lock_items],
+      panel <> lock_panel
+    )
+  end
+
+  defp locked_line(%{at: at, by: nil}), do: "Locked out " <> date(at)
+  defp locked_line(%{at: at, by: by}), do: "Locked out #{date(at)} by #{escape(by)}"
+
+  defp lock_question(person),
+    do:
+      "Lock out #{person_label(person)}? They’re signed out everywhere right away, and their devices and agents stop working. Their messages are kept. You can let them back in later."
+
+  defp person_label(%{name: nil}), do: "this person"
+  defp person_label(%{name: name}), do: "<b>#{escape(name)}</b>"
+
+  @doc "The page that Lock out opens without JavaScript."
+  def confirm_person(person_name, person, chrome) do
+    body =
+      back_link("/people", "People") <>
+        ~s(<section class="card dialog-card"><h1>Lock out</h1><p>#{lock_question(person)}</p><form action="/people/#{escape(person.person_id)}/lock" method="post" class="actions"><input type="hidden" name="confirm" value="lock"><button type="submit" class="btn btn-danger">Lock out</button><a class="btn btn-secondary" href="/people">Cancel</a></form></section>)
+
+    layout(person_name, "Lock out", body, chrome,
+      page: "narrow devices-page",
+      current: "/people"
     )
   end
 
@@ -1268,6 +1324,9 @@ defmodule AttentionServer.DashboardView do
 
         reason when reason in [:own_role, :configured_owner] ->
           {"This role can’t be removed", "Nothing was changed.", :warn}
+
+        :not_lockable ->
+          {"This person can’t be locked out", "Nothing was changed.", :warn}
 
         _ ->
           {"The change was not saved", "Harklight couldn’t save it just now. Nothing was changed.",

@@ -3021,7 +3021,7 @@ defmodule AttentionServer.Relay do
 
       audit =
         if state.deployment_mode == :self_hosted,
-          do: Map.put(audit, :person_created, &People.record_joined(&1, person, nil, now)),
+          do: Map.put(audit, :person_rows, &People.record_joined(&1, person, nil, now)),
           else: audit
 
       case commit(state.store, next_engine, audit) do
@@ -5837,8 +5837,60 @@ defmodule AttentionServer.Relay do
     end
   end
 
+  defp people_operation(state, :lock, {person, source, by}) do
+    db = state.store.db
+
+    with true <- Map.has_key?(state.store.engine.persons, person) || {:error, :not_found},
+         {:ok, sessions} <- BrowserAuth.person_sessions(db, person),
+         next = Engine.set_delivery_state(state.store.engine, person, "STOPPED"),
+         write = &People.lock(&1, person, source, by, sessions, state.clock.()),
+         {:ok, state} <- change_lock(state, next, person, by, "person_lock", write) do
+      {:reply, :ok, Enum.reduce(sessions, state, &close_browser_session(&2, &1))}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp people_operation(state, :unlock, {person, source, by}) do
+    with {:ok, locks} <- People.locks(state.store.db, person) do
+      next =
+        if Enum.map(locks, & &1.source) == [source],
+          do: Engine.set_delivery_state(state.store.engine, person, "RESTORED"),
+          else: state.store.engine
+
+      case change_lock(state, next, person, by, "person_unlock", &People.unlock(&1, person, source)) do
+        {:ok, state} -> {:reply, :ok, state}
+        error -> {:reply, error, state}
+      end
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
   defp people_operation(state, operation, payload),
     do: {:reply, people_result(state, operation, payload), state}
+
+  # The lock's row and the account state it decides change in one transaction.
+  # When another source still holds a lock, only the row changes.
+  defp change_lock(state, next, person, by, action, write) do
+    if next == state.store.engine do
+      result =
+        AttentionServer.Store.RecordTable.transaction(state.store.db, fn ->
+          with :ok <- write.(state.store.db), do: {:ok, :saved}
+        end)
+
+      with {:ok, :saved} <- result, do: {:ok, state}
+    else
+      audit = %{person: person, actor: by || action, action: action, person_rows: write}
+
+      case commit(state.store, next, audit) do
+        {:ok, store} -> {:ok, %{state | store: store}}
+        {:error, _, _} -> {:error, :storage_unavailable}
+      end
+    end
+  end
+
+  defp people_result(%{store: %{db: db}}, :locks, person), do: People.locks(db, person)
 
   defp people_result(%{store: %{db: db}}, :administrator?, {configured, person}),
     do: {:ok, People.administrator?(db, configured, person)}
@@ -5898,7 +5950,7 @@ defmodule AttentionServer.Relay do
              person: person,
              actor: "invitation",
              action: "invitation_join",
-             person_created: &People.join(&1, invitation, now, sign_in)
+             person_rows: &People.join(&1, invitation, now, sign_in)
            }) do
         {:ok, store} ->
           next_state = ensure_priority_view_if_missing(%{state | store: store}, person)

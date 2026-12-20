@@ -1084,12 +1084,7 @@ defmodule AttentionServer.Engine do
   def set_hosted_delivery_state(%__MODULE__{} = engine, person, target_state)
       when target_state in ["STOPPED", "RESTORED"] do
     if hosted_account(engine, person) do
-      if Map.get(engine.delivery_states, person) == target_state do
-        {:ok, engine, target_state}
-      else
-        next = put_row(engine, :delivery_states, person, target_state)
-        {:ok, next, target_state}
-      end
+      {:ok, set_delivery_state(engine, person, target_state), target_state}
     else
       {:error, :unknown_person}
     end
@@ -1099,8 +1094,24 @@ defmodule AttentionServer.Engine do
     do: {:error, :invalid_state}
 
   @doc false
+  def set_delivery_state(%__MODULE__{} = engine, person, target_state)
+      when target_state in ["STOPPED", "RESTORED"] do
+    if Map.get(engine.delivery_states, person) == target_state,
+      do: engine,
+      else: put_row(engine, :delivery_states, person, target_state)
+  end
+
+  @doc false
   def delivery_stopped?(%__MODULE__{} = engine, person),
     do: Map.get(engine.delivery_states, person) == "STOPPED"
+
+  @doc """
+  Whether a person of a self-hosted Server is locked out, so may not sign in by
+  any method. Their owner key has no authority until they are let back in. A
+  paused hosted account is not locked out: it can still sign in.
+  """
+  def locked_out?(%__MODULE__{} = engine, person),
+    do: delivery_stopped?(engine, person) and is_nil(hosted_account(engine, person))
 
   @doc "The server-held owner key a hosted account acts under; nil for any other person."
   def hosted_owner_key(%__MODULE__{} = engine, person) do
@@ -1253,8 +1264,11 @@ defmodule AttentionServer.Engine do
 
   def owner_revision(%__MODULE__{} = engine, person, key) do
     case Map.get(engine.owners, person) do
-      %{key: ^key, revision: revision} -> {:ok, revision}
-      _ -> {:error, :forbidden}
+      %{key: ^key, revision: revision} ->
+        if locked_out?(engine, person), do: {:error, :forbidden}, else: {:ok, revision}
+
+      _ ->
+        {:error, :forbidden}
     end
   end
 
@@ -1315,8 +1329,11 @@ defmodule AttentionServer.Engine do
   @doc "Resolve only a current owner public key; retired keys are never owners."
   def owner_identity(%__MODULE__{} = engine, key) do
     case Enum.find(engine.owners, fn {_person, owner} -> owner.key == key end) do
-      {person, %{revision: revision}} -> {:ok, person, revision}
-      _ -> {:error, :forbidden}
+      {person, %{revision: revision}} ->
+        if locked_out?(engine, person), do: {:error, :forbidden}, else: {:ok, person, revision}
+
+      _ ->
+        {:error, :forbidden}
     end
   end
 

@@ -426,6 +426,16 @@ administrator. Open **People** in the dashboard to:
   listed as **No name yet** with the names of their devices. **Change name**
   corrects anyone's name.
 
+#### When someone leaves
+
+Choose **Lock out** from the person's **Actions**. Every browser they are signed
+in on is signed out, they cannot sign in by any method, and their phones and
+agents are refused. Nothing is deleted. **Let back in** undoes it: their phones
+and agents work again, and they sign in again in the browser.
+
+You cannot lock yourself out, and the person named in `server.env` cannot be
+locked out.
+
 `harklight operator bootstrap` still works with the Server stopped. Someone who
 joined from an invitation has no owner certificate. They sign in with their
 passkey, and can get one-time codes for other devices from **Connections**.
