@@ -69,3 +69,5 @@ docker exec "$fixture-beam" ln -s /work/deps /tmp/predecessor-source/deps
 docker exec "$fixture-beam" sh -c 'cd /tmp/predecessor-source && MIX_ENV=test mix run /work/scripts/file-storage/predecessor-create.exs /tmp/predecessor-store'
 docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/predecessor-upgrade.exs /tmp/predecessor-store http://s3:5000'
 docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/storage-claims.exs /tmp/storage-claims'
+
+docker exec "$fixture-beam" sh -c 'MIX_ENV=test mix run scripts/file-storage/raw-cleanup.exs /tmp/raw-cleanup http://s3:5000'

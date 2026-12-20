@@ -290,3 +290,20 @@ charges the retained file once and separately reserves the independent file;
 it never guesses identity from equal contents. Old local IDs remain readable
 while new retained task bytes use S3, including after restart. The script fetches
 the pinned predecessor commit only when a shallow checkout does not contain it.
+Ordinary raw uploads bind publication/admission to the exact preparing Relay
+PID. A pre-admission refusal, quota rollback or competing duplicate carries a
+non-commit tag from that writer. The connection confirms that writer's durable
+generation and the fresh ID's absence before removing the new local/object
+location, outside Relay. A failed or mismatched confirmation retains bytes. A
+publication failure before metadata admission can clean only the fresh location
+owned by that attempt. Reused locators are excluded from cleanup.
+
+An untagged store failure or writer exit leaves publication intact for recovery.
+The caller receives storage unavailable; ending an ephemeral lease cannot mask
+that result after its writer dies. The fixture kills the persistence worker
+just after SQLite COMMIT, restarts the writer, verifies local/S3 bytes and
+replays the original upload ID. It also proves known refusal cleanup, dead or
+replaced writer retention, and preservation of the winner of a duplicate race.
+Failed remote deletes are logged; a durable deletion retry/outbox and affirmative
+retention-release lifecycle remain unfinished before activation. No startup
+inventory sweep or deletion from a restored snapshot's absence is introduced.

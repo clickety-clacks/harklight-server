@@ -145,7 +145,13 @@ defmodule AttentionServer.Relay do
   def upload_begin(server, verified_device_key, attributes, size),
     do: GenServer.call(server, {:upload_begin, verified_device_key, attributes, size}, :infinity)
 
-  def upload_end(server, lease), do: GenServer.call(server, {:upload_end, lease}, :infinity)
+  def upload_end(server, lease) do
+    GenServer.call(server, {:upload_end, lease}, :infinity)
+  catch
+    # A dead writer has no ephemeral leases. Cleanup must not replace the
+    # upload's uncertain result after a committed write loses its response.
+    :exit, _ -> :ok
+  end
 
   def upload_file(server, verified_device_key, attributes, path, size, sha256, lease \\ nil),
     do:
@@ -189,19 +195,25 @@ defmodule AttentionServer.Relay do
       {:ok, :duplicate, reply} ->
         {:ok, reply}
 
-      {:ok, upload, upload_dir} ->
+      {:ok, upload, upload_dir, writer} ->
         case Store.stage_upload(upload_dir, upload, path) do
           {:ok, staged} ->
             try do
               case Store.publish_staged_upload(upload_dir, upload, staged) do
                 {:ok, published} ->
-                  GenServer.call(
-                    server,
-                    {:upload_commit, key, upload, published, lease},
-                    :infinity
+                  result =
+                    GenServer.call(
+                      writer,
+                      {:upload_commit, key, upload, published, lease},
+                      :infinity
+                    )
+
+                  AttentionServer.FileStorage.UploadTransfer.finish(
+                    result, writer, upload, published, upload_dir
                   )
 
                 error ->
+                  AttentionServer.FileStorage.UploadTransfer.abort_before_commit(upload)
                   error
               end
             after
@@ -215,6 +227,8 @@ defmodule AttentionServer.Relay do
       error ->
         error
     end
+  catch
+    :exit, _ -> {:error, :storage_unavailable}
   end
 
   @doc "Release a bounded owner response in mutation order only while its TLS key/revision is current."
@@ -3382,7 +3396,7 @@ defmodule AttentionServer.Relay do
             |> Map.put(:id, ConversationFiles.new_upload_id())
             |> AttentionServer.FileStorage.Managed.select(state.store.engine.relay_instance_id)
 
-          {:reply, {:ok, upload, state.store.upload_dir}, state}
+          {:reply, {:ok, upload, state.store.upload_dir, self()}, state}
       end
     else
       {:error, :upload_discarded} ->
@@ -3410,7 +3424,7 @@ defmodule AttentionServer.Relay do
 
   defp put_client_content_type(base, _attrs), do: base
 
-  defp upload_commit_call(state, key, upload, published, lease) do
+  defp upload_commit_call(state, key, upload, _published, lease) do
     result =
       with {:ok, person} <- Engine.authorized_person(state.store.engine, key),
            true <- person == upload.person and key == upload.uploader,
@@ -3434,9 +3448,9 @@ defmodule AttentionServer.Relay do
           {_id, stored} ->
             if Map.drop(stored, [:id, :last_activity_ms, :uploader_kind, :staged_file_id, :storage]) ==
                  Map.drop(upload, [:id, :last_activity_ms, :uploader_kind, :staged_file_id, :storage]) do
-              {:reply, {:ok, upload_reply(stored, true)}, state}
+              {:reply, upload_not_committed({:ok, upload_reply(stored, true)}), state}
             else
-              {:reply, {:error, :upload_conflict}, state}
+              {:reply, upload_not_committed({:error, :upload_conflict}), state}
             end
 
           nil ->
@@ -3449,30 +3463,24 @@ defmodule AttentionServer.Relay do
                 {:reply, {:ok, upload_reply(upload, false)},
                  %{state | store: store, upload_index: index}}
 
+              {:error, {:storage_quota_exceeded, _} = reason} ->
+                {:reply, upload_not_committed({:error, reason}), state}
+
               {:error, reason} ->
                 {:reply, {:error, reason}, state}
             end
         end
       else
-        {:error, reason} -> {:reply, {:error, reason}, state}
-        _ -> {:reply, {:error, :invalid_upload}, state}
+        {:error, reason} -> {:reply, upload_not_committed({:error, reason}), state}
+        _ -> {:reply, upload_not_committed({:error, :invalid_upload}), state}
       end
 
-    # A canceled lease, competing duplicate, or failed metadata commit must not
-    # leave newly published bytes addressable. The large rename ran in the
-    # connection process; this unlink only removes an uncommitted target.
-    case result do
-      {:reply, {:ok, %{"duplicate" => false}}, _} ->
-        result
-
-      _ ->
-        # Remote objects remain unreachable until metadata commits. A refused
-        # or uncertain commit must be retained without affirmative deletion
-        # evidence; opening an older snapshot is never deletion authority.
-        if is_binary(published), do: File.rm(published)
-        result
-    end
+    result
   end
+
+  # Only paths before Store commit, or its explicit quota rollback, use this.
+  # The connection must confirm against this exact writer before deleting bytes.
+  defp upload_not_committed(reply), do: {:not_committed, self(), reply}
 
   @impl true
   def handle_info(message, state) do
