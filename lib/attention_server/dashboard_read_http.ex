@@ -2531,7 +2531,7 @@ defmodule AttentionServer.DashboardReadHTTP do
     status =
       case reason do
         :not_found -> 404
-        reason when reason in [:invalid_name, :own_role, :configured_owner, :not_lockable, :not_locked] -> 400
+        reason when reason in [:invalid_name, :own_role, :configured_owner, :not_lockable, :not_deletable, :not_locked] -> 400
         :invalid_form -> 403
         _ -> 503
       end

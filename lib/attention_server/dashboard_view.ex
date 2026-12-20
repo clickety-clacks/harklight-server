@@ -1351,6 +1351,9 @@ defmodule AttentionServer.DashboardView do
         :not_lockable ->
           {"This person can’t be locked out", "Nothing was changed.", :warn}
 
+        :not_deletable ->
+          {"This account can’t be deleted", "Nothing was changed.", :warn}
+
         :not_locked ->
           {"This person isn’t locked out", "Lock them out first. Nothing was changed.", :warn}
 

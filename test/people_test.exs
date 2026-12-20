@@ -287,7 +287,7 @@ defmodule AttentionServer.PeopleTest do
 
     assert {:error, :not_locked} = DashboardBackend.delete_person(server.backend, {owner, person})
     :ok = DashboardBackend.lock_person(server.backend, {owner, person})
-    assert {:error, :not_lockable} = DashboardBackend.delete_person(server.backend, {owner, owner.person_id})
+    assert {:error, :not_deletable} = DashboardBackend.delete_person(server.backend, {owner, owner.person_id})
     assert :ok = DashboardBackend.delete_person(server.backend, {owner, person})
     assert {:error, :not_found} = DashboardBackend.delete_person(server.backend, {owner, person})
 
@@ -385,6 +385,9 @@ defmodule AttentionServer.PeopleTest do
     refute page =~ "Let back in"
     refute page =~ "Delete account"
     assert submit(server, "/people/#{jordan}/delete", %{"confirm" => "delete"}, cookie).status == 400
+    own = submit(server, "/people/#{owner.person_id}/delete", %{"confirm" => "delete"}, cookie)
+    assert own.status == 400
+    assert own.resp_body =~ "This account can’t be deleted"
     assert submit(server, "/people/#{jordan}/lock", %{"confirm" => "lock"}, cookie).status == 303
     assert submit(server, "/people/#{jordan}/delete", %{"confirm" => "delete"}, cookie).status == 303
     refute get(server, "/people", cookie).resp_body =~ jordan
