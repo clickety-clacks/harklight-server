@@ -530,6 +530,11 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       id = turn["entry_id"]
       assert turn["request_revision"] == 1
 
+      {agent, %{"changes" => changes}} =
+        json_request(agent, "GET", "/v2/agent/changes?after=0")
+
+      assert Enum.any?(changes, &(&1["data"]["entry_id"] == id))
+
       headers = [
         {"content-type", "application/json"},
         {"idempotency-key", op(3)},
