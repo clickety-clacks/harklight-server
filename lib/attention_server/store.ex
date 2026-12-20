@@ -739,7 +739,9 @@ defmodule AttentionServer.Store do
     do: {:error, :storage_unavailable}
 
   def put_published_upload(%__MODULE__{mode: :keyed} = store, metadata) do
-    proposal = upload_proposal(store, &Engine.put_row(&1, :uploads, metadata.id, metadata))
+    {next, touched} = upload_proposal(store, &Engine.put_row(&1, :uploads, metadata.id, metadata))
+    # An upload is saved and audited even when its metadata is already there.
+    proposal = {next, MapSet.put(touched, {:row, :uploads, metadata.id})}
     audit = %{person: metadata.person, actor: metadata.uploader, action: "file_upload"}
 
     case commit(store, proposal, audit) do
