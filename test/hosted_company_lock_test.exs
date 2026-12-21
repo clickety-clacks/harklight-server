@@ -115,6 +115,49 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
   end
 
+  test "an enrolled phone's /v2/me reports a company hold apart from billing and administrator holds", c do
+    origin = "https://example.test"
+    {:ok, browser} = DashboardBrowserSession.start_link(relay: c.relay)
+    backend = {DashboardBackend, %DashboardBackend{relay: c.relay, sessions: browser}}
+    router = Router.init(relay: c.relay, auth: {:browser, backend, origin})
+    {alice_phone, _} = phone(c, router, c.alice, "alice-me-phone")
+    {bob_phone, _} = phone(c, router, c.bob, "bob-me-phone")
+
+    me = fn bearer ->
+      conn = get(router, "/v2/me", bearer)
+      {conn.status, json(conn)["account"]}
+    end
+
+    billing = &hosted(c.relay, "/delivery-state", %{"person_id" => c.alice, "state" => &1})
+
+    assert {200, %{"state" => "active", "company_locked" => false}} = me.(alice_phone)
+
+    assert {200, _} = billing.("STOPPED")
+    assert {200, %{"state" => "paused", "company_locked" => false}} = me.(alice_phone)
+    assert {200, _} = billing.("RESTORED")
+
+    assert {200, _} = lock(c.relay, c.alice, "administrator", true)
+    assert {200, %{"state" => "paused", "company_locked" => false}} = me.(alice_phone)
+
+    assert {200, _} = lock(c.relay, c.alice, "company", true)
+    assert {200, %{"state" => "paused", "company_locked" => true}} = me.(alice_phone)
+    assert {200, %{"state" => "active", "company_locked" => false}} = me.(bob_phone)
+
+    # Clearing the company hold leaves the administrator hold, and reports no company hold.
+    assert {200, _} = lock(c.relay, c.alice, "company", false)
+    assert {200, %{"state" => "paused", "company_locked" => false}} = me.(alice_phone)
+
+    # Billing and a company hold together, and the hold survives a restart.
+    assert {200, _} = lock(c.relay, c.alice, "administrator", false)
+    assert {200, _} = billing.("STOPPED")
+    assert {200, _} = lock(c.relay, c.alice, "company", true)
+    assert {200, %{"company_locked" => true}} = me.(alice_phone)
+    assert {200, _} = lock(c.relay, c.alice, "company", false)
+    assert {200, %{"state" => "paused", "company_locked" => false}} = me.(alice_phone)
+
+    assert get(router, "/v2/me", "not-a-bearer").status == 401
+  end
+
   test "a failure after earlier writes in the commit rolls all of them back", c do
     {:ok, browser} = DashboardBrowserSession.start_link(relay: c.relay)
     cookie = browser_session(c.relay, c.alice, "alice-rollback")

@@ -400,7 +400,10 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "account": {
           "type": "object",
           "required": ["state"],
-          "properties": { "state": { "enum": ["active", "paused"] } }
+          "properties": {
+            "state": { "enum": ["active", "paused"] },
+            "company_locked": { "type": "boolean", "description": "Device requests only. true: this account currently holds a company-source lock; false: it holds none. Left out when the Server cannot say (for example on the PostgreSQL store). Billing and administrator locks are never reported as company. Answerable while the account is paused." }
+          }
         },
         "features": {
           "type": "object",

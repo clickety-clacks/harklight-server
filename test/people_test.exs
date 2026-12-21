@@ -240,6 +240,56 @@ defmodule AttentionServer.PeopleTest do
     stop(server)
   end
 
+  test "an enrolled device's /v2/me reports only a company-source hold", %{path: path, owner: owner} do
+    certs = TLSFixtures.create!()
+    on_exit(fn -> File.rm_rf!(certs) end)
+    {:ok, join} = GuidedJoin.configuration(@host, 18444, 18443, File.read!(Path.join(certs, "ca.pem")))
+    server = start(path, owner, relay: [join_configuration: join])
+    {person, key, _passkey, _cookie} = joined(server, owner, "Jordan Lee")
+    {other, other_key, _, _} = joined(server, owner, "Sam Poe")
+    {200, phone} = phone_sign_in(server, approved_phone(server, person, key))
+    {200, other_phone} = phone_sign_in(server, approved_phone(server, other, other_key))
+    agent = agent(server, person, key, TLSFixtures.certificate_der!(certs, "a1"))
+
+    me = fn bearer -> phone_me(server, bearer) end
+    held = &get_in(&1, ["account", "company_locked"])
+
+    assert {200, %{"account" => %{"state" => "active", "company_locked" => false}}} = me.(phone)
+    assert {200, %{"account" => %{"company_locked" => false}}} = agent_me(server, agent)
+
+    # An administrator hold is not a company hold.
+    assert :ok = DashboardBackend.lock_person(server.backend, {owner, person})
+    assert {200, %{"account" => %{"state" => "paused", "company_locked" => false}}} = me.(phone)
+
+    # A company hold alongside it, then each alone.
+    assert :ok = Relay.people(server.relay, :lock, {person, "company", nil})
+    assert {200, %{"account" => %{"state" => "paused", "company_locked" => true}}} = me.(phone)
+    assert {200, %{"account" => %{"company_locked" => true}}} = agent_me(server, agent)
+    assert :ok = DashboardBackend.unlock_person(server.backend, {owner, person})
+    assert {200, %{"account" => %{"state" => "paused", "company_locked" => true}}} = me.(phone)
+
+    # The marker reports the hold itself and nobody else's.
+    assert {200, %{"account" => %{"state" => "active", "company_locked" => false}}} = me.(other_phone)
+    assert {200, body} = me.(other_phone)
+    refute inspect(body) =~ person
+
+    stop(server)
+    server = start(path, owner, relay: [join_configuration: join])
+    assert {200, %{"account" => %{"company_locked" => true}}} = phone_me(server, phone)
+
+    assert :ok = Relay.people(server.relay, :unlock, {person, "company", nil})
+    assert {200, %{"account" => %{"state" => "active", "company_locked" => false}}} = phone_me(server, phone)
+
+    # A hold under another source name, or a retired device, says nothing about a company.
+    assert :ok = Relay.people(server.relay, :lock, {person, "company_sign_in", nil})
+    assert false == held.(elem(phone_me(server, phone), 1))
+
+    # Unauthenticated requests are refused as before.
+    unauthenticated = Plug.Test.conn(:get, "/v2/me") |> Router.call(web_router(server))
+    assert unauthenticated.status == 401
+    stop(server)
+  end
+
   test "a person stays locked out while any source holds a lock", %{path: path, owner: owner} do
     server = start(path, owner)
     {person, key, _passkey, _cookie} = joined(server, owner, "Jordan Lee")
@@ -576,6 +626,24 @@ defmodule AttentionServer.PeopleTest do
     |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
     |> Router.call(web_router(server))
     |> Map.fetch!(:status)
+  end
+
+  defp phone_me(server, bearer) do
+    conn =
+      Plug.Test.conn(:get, "/v2/me")
+      |> Plug.Conn.put_req_header("authorization", "Bearer " <> bearer)
+      |> Router.call(web_router(server))
+
+    {conn.status, JSON.decode_line(conn.resp_body <> "\n") |> elem(1)}
+  end
+
+  defp agent_me(server, certificate) do
+    conn =
+      Plug.Test.conn(:get, "/v2/me")
+      |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: certificate})
+      |> Router.call(Router.init(relay: server.relay))
+
+    {conn.status, JSON.decode_line(conn.resp_body <> "\n") |> elem(1)}
   end
 
   defp web_router(server),

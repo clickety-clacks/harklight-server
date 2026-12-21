@@ -61,6 +61,16 @@ their sessions. After that:
 * Nothing is deleted. Messages, devices and grants remain and work again once
   every reason is lifted.
 
+## What an enrolled device can read
+
+An enrolled phone or agent (bearer or certificate) calling `GET /v2/me` gets
+`account.company_locked`: `true` when that person holds a company-source lock
+(Hosted `company`, or the self-hosted People `company` source), `false` when
+the store shows none, and nothing when the store cannot say. It is answerable
+while the account is paused and does not change `account.state`. Billing and
+administrator holds never count as company, and no other person's lock data is
+exposed.
+
 ## Rollback and storage
 
 The store format (FORMAT32) is unchanged, but a locked account's row carries
