@@ -1176,7 +1176,7 @@ defmodule AttentionServer.Relay do
   # app sign-ins, in the commit that records the lock. Other people's sessions in
   # the same browser stay.
   defp drop_phone_links(state, person) do
-    links = Map.reject(state.hosted_phone_links, fn {_, grant} -> grant.person == person end)
+    links = Map.reject(state.hosted_phone_links, fn {_, grant} -> Map.get(grant, :person) == person end)
     %{state | hosted_phone_links: links}
   end
 

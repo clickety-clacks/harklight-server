@@ -115,6 +115,87 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
   end
 
+  test "a failure after earlier writes in the commit rolls all of them back", c do
+    {:ok, browser} = DashboardBrowserSession.start_link(relay: c.relay)
+    cookie = browser_session(c.relay, c.alice, "alice-rollback")
+    pending = grant(c.relay, c.alice, "pending-rollback", "google")
+
+    # Ending the session is the last write; the pending approvals go before it.
+    :sys.replace_state(c.relay, fn state ->
+      :ok =
+        Sqlite3.execute(
+          state.store.db,
+          "CREATE TRIGGER reject_session_end BEFORE DELETE ON harklight_browser_sessions " <>
+            "BEGIN SELECT RAISE(ABORT, 'forced storage failure'); END;"
+        )
+
+      state
+    end)
+
+    assert {503, %{"error" => "storage_unavailable"}} = lock(c.relay, c.alice, "company", true)
+    assert {200, %{"sources" => []}} = locks(c.relay, c.alice)
+    assert {:ok, %{person_id: _}} = DashboardBrowserSession.resolve(browser, cookie)
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok = Sqlite3.execute(state.store.db, "DROP TRIGGER reject_session_end")
+      state
+    end)
+
+    # The approval withdrawn before the failure is back, as if nothing happened.
+    assert {200, _} = hosted(c.relay, "/session-grants/redeem", %{"grant" => pending, "transaction" => "pending-rollback"})
+    assert {200, %{"locked" => true}} = lock(c.relay, c.alice, "company", true)
+  end
+
+  test "locking tolerates spent phone-link markers and keeps other people's pending links", c do
+    phone = fn person ->
+      %{"person_id" => person, "display_name" => "Fixture", "email" => "fixture@example.test"}
+    end
+
+    assert {200, %{"token" => _}} = hosted(c.relay, "/session-link-tokens", phone.(c.alice))
+    assert {200, %{"token" => _}} = hosted(c.relay, "/session-link-tokens", phone.(c.bob))
+
+    far = System.system_time(:millisecond) + 600_000
+
+    :sys.replace_state(c.relay, fn state ->
+      links = Map.put(state.hosted_phone_links, "spent-marker", %{used: true, expires: far})
+      %{state | hosted_phone_links: links}
+    end)
+
+    assert {200, %{"locked" => true}} = lock(c.relay, c.alice, "company", true)
+
+    links = :sys.get_state(c.relay).hosted_phone_links
+    assert Map.has_key?(links, "spent-marker")
+    assert Enum.count(links, fn {_, grant} -> Map.get(grant, :person) == c.bob end) == 1
+    refute Enum.any?(links, fn {_, grant} -> Map.get(grant, :person) == c.alice end)
+    assert {200, %{"sources" => ["company"]}} = locks(c.relay, c.alice)
+  end
+
+  test "locking keeps a spent transaction marker so the transaction cannot be issued again", c do
+    grant = grant(c.relay, c.alice, "spent-once", "google")
+    {:ok, %{cookie: _}} = Relay.redeem_hosted_browser_grant(c.relay, grant, "spent-once")
+    _pending = grant(c.relay, c.alice, "pending-other", "google")
+
+    assert {200, %{"locked" => true}} = lock(c.relay, c.alice, "company", true)
+    assert {200, _} = lock(c.relay, c.alice, "company", false)
+
+    assert {401, _} = hosted(c.relay, "/session-grants", %{
+             "purpose" => "browser", "person_id" => c.alice, "transaction" => "spent-once", "method" => "google"})
+
+    assert {:ok, [[0]]} =
+             AttentionServer.Store.RecordTable.select(
+               :sys.get_state(c.relay).store.db,
+               "SELECT expires_ms FROM harklight_browser_grants WHERE transaction_id = ?",
+               ["spent-once"]
+             )
+
+    assert {:ok, []} =
+             AttentionServer.Store.RecordTable.select(
+               :sys.get_state(c.relay).store.db,
+               "SELECT 1 FROM harklight_browser_grants WHERE transaction_id = ?",
+               ["pending-other"]
+             )
+  end
+
   test "billing and locks are independent in both orders", c do
     stopped = &hosted(c.relay, "/delivery-state", %{"person_id" => &1, "state" => &2})
 

@@ -116,6 +116,34 @@ defmodule AttentionServer.ClientAPIFeedClosingTest do
       refute Map.has_key?(body, "message")
     end
 
+    test "a Hosted company lock ends an open feed with closing: account_paused until lifted", ctx do
+      heartbeat_fast()
+      assert {:ok, person} = Relay.hosted_account_create(ctx.relay, "acct-company-lock")
+      TLSFixtures.make_self_signed_client!(ctx.certs, "lock-device")
+      der = TLSFixtures.certificate_der!(ctx.certs, "lock-device")
+      assert {:ok, _key} = Relay.setup_device_certificate(ctx.relay, person, der)
+
+      {conn, feed} = open(ctx, "lock-device")
+      {other, other_feed} = open(ctx, "a1")
+      assert {:ok, %{sources: ["company"]}} = Relay.hosted_lock(ctx.relay, person, "company", true)
+
+      {conn, feed, closing} = until_closing(conn, feed)
+      assert closing == %{event: "closing", data: %{"reason" => "account_paused"}}
+      assert {_conn, %{done: true}} = drain(conn, feed)
+
+      # The other person's open feed keeps going.
+      {_other, _feed, beats} = events(other, other_feed, 3)
+      refute Enum.any?(beats, &(&1[:event] == "closing"))
+
+      conn = connect(ctx.port, ctx.certs, "lock-device")
+      {_conn, status, body} = batch(conn, "")
+      assert {status, body["error"]} == {403, "account_paused"}
+
+      assert {:ok, %{sources: []}} = Relay.hosted_lock(ctx.relay, person, "company", false)
+      conn = connect(ctx.port, ctx.certs, "lock-device")
+      assert {_conn, 200, _} = batch(conn, "")
+    end
+
     test "a pause message reaches both an open feed and new requests", ctx do
       message = "Manage your account at https://example.test/settings"
       Application.put_env(:attention_server, :account_paused_message, message)

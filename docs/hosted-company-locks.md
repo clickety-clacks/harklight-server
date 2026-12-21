@@ -48,14 +48,16 @@ their sessions. After that:
   `company`).
 * Reads, sends, feeds, Agent API and connector grants: delivery is stopped, so
   they answer 403 `account_paused` as for a billing stop; open feeds close,
-  browser and phone push stop. `GET /v2/me` still answers and reports the
+  and new push stops (see Push below). `GET /v2/me` still answers and reports the
   stopped delivery.
 * Approvals made before the lock do not come back when it lifts: pending
   browser grants, sign-in links, app sign-ins and phone links of that person are
-  withdrawn when the lock is set (other people's are kept), and a phone link is
+  withdrawn when the lock is set (other people's are kept; spent transaction
+  markers stay, so a used transaction cannot be issued again), and a phone link is
   also refused while locked (403 `locked` from `POST /session-link-tokens`).
-* Push: notifications queued or being prepared are not sent once the lock
-  commits. One already handed to the push service cannot be recalled.
+* Push: the lock stops new push claims for the account. Work already claimed
+  before the lock commits may still be sent: the dispatcher does not recheck,
+  and one already handed to the push service cannot be recalled.
 * Nothing is deleted. Messages, devices and grants remain and work again once
   every reason is lifted.
 
