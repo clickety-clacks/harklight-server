@@ -1109,10 +1109,7 @@ defmodule AttentionServer.DashboardView do
       "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
   end
 
-  @doc """
-  The People page, for an administrator. `page` may carry `:refusal`, `:notice`
-  and `:invitation`, an open invitation whose link is shown.
-  """
+  @doc "The setup-only company connection page for a self-hosted administrator."
   def company_setup(person_name, settings, callback, chrome, notice) do
     fields = Enum.map_join([
       {"issuer", "Provider issuer", "url"},
@@ -1136,6 +1133,10 @@ defmodule AttentionServer.DashboardView do
   defp if_notice(nil), do: ""
   defp if_notice(notice), do: ~s(<p role="status">#{escape(notice)}</p>)
 
+  @doc """
+  The People page, for an administrator. `page` may carry `:refusal`, `:notice`
+  and `:invitation`, an open invitation whose link is shown.
+  """
   def people(person_name, you, %{people: people, invitations: invitations}, chrome, page \\ []) do
     rows =
       people
