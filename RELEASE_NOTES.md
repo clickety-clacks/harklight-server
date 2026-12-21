@@ -1,3 +1,18 @@
+# Harklight Server v0.2.90
+
+- An enrolled device can read `account.company_locked` from `GET /v2/me`
+  while its account is paused. The optional field reports whether that
+  account has a company-source hold. Administrator and billing restrictions
+  continue to affect `account.state` independently. Servers that cannot
+  report the company hold omit the field.
+
+**Store.** SQLite FORMAT32 is unchanged. This release adds no migration.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 remain accepted. The package bundles
+Harklight Web 0.2.58 and adds no Agent API requirements. The native App
+lock-screen behavior requires separate qualification.
+
 # Harklight Server v0.2.89
 
 - Sending no longer scans every stored message to find what changed. A
