@@ -121,6 +121,56 @@ facts and attachments, then stream metadata, retained rows and jobs. Keep
 unfinished imports unpublished. Field-level legacy mappings and readiness
 validation remain part of importer and backend integration.
 
+## Shared inbox count summaries
+
+The optional `shared_inbox_counts_v1` compatibility fact stores one derived
+summary per recipient. Its buckets count open shared deliveries by the record's
+organization and whether the normalized SQL group reference is present. An
+imported record can retain a deleted group's identity in its attributes while
+its SQL group reference is null. Readers use the SQL classification, add only
+organizations to which the recipient currently belongs, apply the negotiated
+group capability, and add the existing ordinary inbox count.
+
+The summary includes the recipient's shared and group counts resource
+revisions. The reader uses it only when both match its database snapshot. A
+missing, invalid, or stale fact uses the authoritative history scan. A published
+empty summary is a valid zero. Group send and the winning group answer adjust
+the summary in the same transaction as the history, existing feed revisions and
+operation receipt. Seen advances the relevant summary revision while leaving the
+total alone. Progress dismissal changes no count input. These writes keep the
+existing sorted recipient stream locks and perform one indexed summary lookup
+per affected recipient, plus one conditional update when the base is ready.
+Any future PostgreSQL writer that changes eligibility, terminal or answer
+references, recipient membership, frozen or bounced state, or group
+classification must also update or invalidate the affected summaries.
+
+For a staged validated or already-active test database, run an explicit count
+backfill with the usual PostgreSQL connection environment:
+
+```sh
+bin/attention_server eval 'case AttentionServer.Migration.SharedCountsBackfill.run() do
+  {:ok, totals} -> IO.inspect(totals)
+  {:error, reason} -> IO.inspect(reason); System.halt(1)
+end'
+```
+
+The pass builds one recipient at a time from a repeatable-read history snapshot,
+then publishes it only against the observed summary and matching count
+revisions. It takes no global lock and does not lock the stream during the scan.
+A concurrent send or answer can leave a recipient pending for retry. Re-run
+the same pass; published recipients that are still current are skipped, and
+unfinished or stale recipients continue using the scan. Staged verification
+compares any published summaries with the staged rows. The new derived fact is
+excluded from the sealed source totals, so preparation does not change the
+validation digest or require new schema files, startup steps, or activation
+commands.
+
+An earlier active binary continues to read authoritative history. Its count
+feed revisions make affected summaries stale when the newer binary is
+resumed. An older staged validator will reject the new optional fact family;
+revalidating with an older binary requires discarding only that derived family
+or using an untouched staged database. It does not require rewriting history.
+
 ## FORMAT32 import ownership and readiness
 
 Use a canonical digest of the stopped source manifest and the exact schema

@@ -700,6 +700,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
     test "a PostgreSQL group send reaches member streams and one member's answer wins" do
       alias AttentionServer.{ClientAPI, ClientAPIFeedClient, JSON, TLSFixtures}
+      alias AttentionServer.Migration.SharedCountsBackfill
+      alias AttentionServer.Repository.Postgres.SharedCounts
 
       certs = TLSFixtures.create!()
       on_exit(fn -> File.rm_rf!(certs) end)
@@ -708,6 +710,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       seed_postgres_message_account(certs, sender_person, "a1", "a2")
       seed_postgres_message_account(certs, member, "b1", "unknown")
       group = seed_postgres_group(sender_person, member)
+      assert {:ok, :published} = SharedCountsBackfill.backfill_person(sender_person)
 
       listener = start_supervised!({ClientAPI.Listener,
         repository: :postgres, deployment_mode: :self_hosted, shared_messages: true, groups: true,
@@ -744,6 +747,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert first_item != second_item
       Mint.HTTP.close(second)
 
+      # Capture a backfill before a live send, then try to publish it once the
+      # send has advanced the same person's count revision.
+      assert {:ok, {_old, _revisions, _buckets} = stale} =
+        Transaction.snapshot(fn -> SharedCounts.capture(member) end)
+
       {later_ids, {sender, first, _first_feed}} =
         Enum.map_reduce(2..5, {sender, first, first_feed}, fn count, {sender, first, first_feed} ->
           key = "12345678-1234-4234-8234-12345678000#{count}"
@@ -752,6 +760,10 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
               [{"idempotency-key", key} | json_headers], body)
           assert later != shared_id
           {first, first_feed, _, _} = postgres_group_delivery(first, first_feed, count * 2, later, count)
+          if count == 2 do
+            assert {:ok, :retry} = SharedCounts.publish(member, stale)
+            assert {:ok, :published} = SharedCountsBackfill.backfill_person(member)
+          end
           {later, {sender, first, first_feed}}
         end)
       Mint.HTTP.close(first)
@@ -764,6 +776,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert [%{id: 10, data: %{"unresolved" => 5}}] = Enum.filter(events, &(&1.event == "counts"))
       assert Enum.map(events, & &1.id) == [3, 5, 7, 9, 10]
       Mint.HTTP.close(second)
+
+      assert {:ok, :ready} = Transaction.snapshot(fn -> SharedCounts.capture(sender_person) end)
+      assert {:ok, _} = Transaction.query(
+        "DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+        [SharedCounts.family(), Attributes.key(sender_person)]
+      )
+      assert {:ok, {nil, _revisions, _buckets} = before_answer} =
+        Transaction.snapshot(fn -> SharedCounts.capture(sender_person) end)
 
       results =
         for {cert, item, key} <- [
@@ -785,7 +805,18 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert [{200, %{"item" => %{"terminal" => %{"state" => "answered"}}}},
               {409, %{"error" => "already_answered"}}] = results
 
+      assert {:ok, :retry} = SharedCounts.publish(sender_person, before_answer)
+      assert {:ok, :published} = SharedCountsBackfill.backfill_person(sender_person)
+      for person <- [sender_person, member] do
+        assert {:ok, :ready} = Transaction.snapshot(fn -> SharedCounts.capture(person) end)
+        assert {:ok, 4} = Transaction.snapshot(fn ->
+          SharedCounts.scan(person, true, MapSet.new(["fixture"]))
+        end)
+      end
+
       second = ClientAPIFeedClient.connect(port, certs, "b1")
+      {second, 200, %{"counts" => %{"unresolved" => 0}}} =
+        postgres_json_request(second, "GET", "/v2/inbox", [{"harklight-features", "shared_messages"}])
       {second, 200, %{"counts" => %{"unresolved" => 4}, "rev" => 12}} =
         postgres_json_request(second, "GET", "/v2/inbox", features)
       {second, second_feed} = ClientAPIFeedClient.open_feed(second, "?after=10",
@@ -816,13 +847,22 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           JSON.encode!(%{base | "message" => fyi}))
 
       reader = ClientAPIFeedClient.connect(port, certs, "a1")
-      {reader, 200, %{"items" => inbox}} =
+      {reader, 200, %{"items" => inbox, "counts" => %{"unresolved" => 4}}} =
         postgres_json_request(reader, "GET", "/v2/inbox", features)
       assert %{"item_id" => fyi_item} = Enum.find(inbox, &(get_in(&1, ["shared", "shared_id"]) == fyi_id))
       snapshot = JSON.encode!(%{"items" => [%{"item_id" => fyi_item, "request_revision" => 1}]})
       {reader, 200, %{"results" => [%{"outcome" => "marked"}]}} =
         postgres_json_request(reader, "POST", "/v2/items/acknowledge", json_headers, snapshot)
+      {reader, 200, %{"counts" => %{"unresolved" => 4}}} =
+        postgres_json_request(reader, "GET", "/v2/inbox", features)
       Mint.HTTP.close(reader)
+
+      for person <- [sender_person, member] do
+        assert {:ok, :ready} = Transaction.snapshot(fn -> SharedCounts.capture(person) end)
+        assert {:ok, 4} = Transaction.snapshot(fn ->
+          SharedCounts.read(person, true, MapSet.new(["fixture"]))
+        end)
+      end
 
       {sender, 200, %{"changes" => changes}} =
         postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{rev}", agent_headers)
@@ -834,6 +874,23 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{rev}", negotiated)
       assert [%{"kind" => "acknowledged", "data" => %{"item_id" => ^fyi_id}}] =
         Enum.filter(changes, &(&1["kind"] == "acknowledged"))
+
+      # A binary without maintained counts still advances the existing stamp.
+      # The old summary must become ineligible until the next verified backfill.
+      scope = {member, ""}
+      assert {:ok, _} = Transaction.run([scope], fn heads ->
+        Transaction.append(heads, scope, [
+          %{kind: "counts", resource_id: "group-counts", session_handle: nil,
+            created_at_ms: 1, first_seen_at_ms: nil}
+        ])
+      end)
+      assert {:ok, {_old, _revisions, _buckets}} =
+        Transaction.snapshot(fn -> SharedCounts.capture(member) end)
+      reader = ClientAPIFeedClient.connect(port, certs, "b1")
+      {reader, 200, %{"counts" => %{"unresolved" => 4}}} =
+        postgres_json_request(reader, "GET", "/v2/inbox", features)
+      Mint.HTTP.close(reader)
+      assert {:ok, :published} = SharedCountsBackfill.backfill_person(member)
       Mint.HTTP.close(sender)
     end
 
