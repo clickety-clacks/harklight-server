@@ -152,6 +152,14 @@ defmodule AttentionServer.Server do
       relay_opts =
         maybe_add_join_configuration(relay_opts, opts, cacertfile)
 
+      relay_opts =
+        relay_opts
+        |> Keyword.put(
+          :company_recovery_owner_person,
+          Keyword.get(dashboard_opts || [], :owner_person)
+        )
+        |> Keyword.put(:clock, Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0))
+
       dashboard_opts =
         if dashboard_opts do
           dashboard_opts
@@ -163,7 +171,10 @@ defmodule AttentionServer.Server do
           )
           |> Keyword.put(:public_origin, public_origin)
           |> Keyword.put(:hosted_addresses, hosted_addresses)
-          |> Keyword.put(:invitations_configured, Keyword.has_key?(relay_opts, :join_configuration))
+          |> Keyword.put(
+            :invitations_configured,
+            Keyword.has_key?(relay_opts, :join_configuration)
+          )
           |> Keyword.put(
             :hosted_testflight_url,
             if(deployment_mode == :saas,
@@ -266,8 +277,14 @@ defmodule AttentionServer.Server do
               optional_child_spec(
                 :hosted_http,
                 HostedHTTP,
-                [relay: relay_name, port: hosted_port, ip: {127, 0, 0, 1},
-                 groups: Keyword.get(opts, :groups) == true and Keyword.get(opts, :shared_messages) == true],
+                [
+                  relay: relay_name,
+                  port: hosted_port,
+                  ip: {127, 0, 0, 1},
+                  groups:
+                    Keyword.get(opts, :groups) == true and
+                      Keyword.get(opts, :shared_messages) == true
+                ],
                 :hosted_http,
                 :listener_start,
                 :supervisor
@@ -275,6 +292,23 @@ defmodule AttentionServer.Server do
             ]
         else
           children
+        end
+
+      children =
+        case {deployment_mode, Keyword.get(opts, :company_observer), dashboard_opts} do
+          {:self_hosted, {module, _} = observer, dashboard}
+          when is_atom(module) and is_list(dashboard) ->
+            children ++
+              [
+                Supervisor.child_spec(
+                  {AttentionServer.CompanyObserver.Worker,
+                   [relay: relay_name, observer: observer]},
+                  id: :company_observer
+                )
+              ]
+
+          _ ->
+            children
         end
 
       # Last, so it stops first: open change feeds get closing: server_shutdown

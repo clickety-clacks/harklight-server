@@ -47,6 +47,7 @@ defmodule AttentionServer.Migration.SourceSchema do
     "harklight_browser_signed_in_as" => ~w(hash signed_in_as),
     "harklight_company_bindings" => ~w(issuer subject person_id),
     "harklight_company_flows" => ~w(state browser_hash person_id payload),
+    "harklight_company_observations" => ~w(issuer subject person_id next_due_ms claim_id settings_revision proof_revision last_attempt_ms outcome),
     "harklight_company_settings" => ~w(id settings),
     "harklight_company_tests" => ~w(state person browser payload),
     "harklight_device_sessions" =>
