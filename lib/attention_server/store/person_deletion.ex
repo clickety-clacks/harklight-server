@@ -21,6 +21,7 @@ defmodule AttentionServer.Store.PersonDeletion do
   )
 
   @dependent_deletes [
+    {"harklight_company_tests", "person = ?"},
     {"harklight_browser_signed_in_as",
      "hash IN (SELECT session_hash FROM harklight_browser_sessions WHERE person_id = ?1 " <>
        "UNION SELECT grant_hash FROM harklight_browser_grants WHERE person_id = ?1)"},

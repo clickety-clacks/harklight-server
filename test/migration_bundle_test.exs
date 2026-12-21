@@ -133,6 +133,17 @@ defmodule AttentionServer.Migration.BundleTest do
       {"CERTFILE", "server.pem"}, {"KEYFILE", "server.key"}, {"CACERTFILE", "ca.pem"}
     ], "\n", fn {key, file} -> "export ATTENTION_SERVER_#{key}='#{Path.join(certs, file)}'" end))
     path = Path.join(fixture.root, "relay.sqlite3")
+    # Add settings using the same side-table writer as the running setup path.
+    # Invented values stay in the private export, never in assertion output.
+    {:ok, company_db} = Exqlite.Sqlite3.open(path)
+    :ok = AttentionServer.CompanySetup.ensure_tables(company_db)
+    {:ok, _} = AttentionServer.CompanySetup.save(company_db, %{
+      "issuer" => "https://provider.example.test", "client_id" => "export-fixture",
+      "client_secret" => AttentionServer.BrowserAuth.new_secret(),
+      "contact_name" => "Morgan Example", "contact_email" => "help@example.test"
+    })
+    {:ok, _} = AttentionServer.CompanySetup.begin_test(company_db, hd(history["people"]), "invented-browser")
+    :ok = Exqlite.Sqlite3.close(company_db)
     before = File.read!(path)
     destination = Path.join(root, "export")
 
@@ -180,6 +191,17 @@ defmodule AttentionServer.Migration.BundleTest do
              end)
 
     assert {:ok, ^manifest, ^summary} = Bundle.verify(destination)
+    for {table, columns} <- [
+      {"harklight_company_settings", ~w(id settings)},
+      {"harklight_company_tests", ~w(state person browser payload)}
+    ] do
+      assert AttentionServer.Migration.SourceTables.disposition(table) == :source_only
+      source = Map.fetch!(manifest.data.tables, table)
+      assert source.columns == columns
+      assert {:ok, 1} = Frames.fold(Path.join(destination, source.file), source.summary, 0,
+        fn _row, count -> {:ok, count + 1} end)
+    end
+
     assert manifest.version == 2 and marker["version"] == 2
     for suffix <- ["-wal", "-journal"] do
       sidecar = Path.join(destination, "source.sqlite3" <> suffix)

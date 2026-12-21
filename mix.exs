@@ -40,7 +40,8 @@ defmodule AttentionServer.MixProject do
       {:web_push, "0.1.0"},
       {:plug, "~> 1.20.0"},
       {:bandit, "~> 1.14.1"},
-      {:wax_, "~> 0.7.0"}
+      {:wax_, "~> 0.7.0"},
+      {:oidcc, "~> 3.9.2"}
     ]
   end
 end

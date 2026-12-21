@@ -42,6 +42,40 @@ defmodule AttentionServer.DashboardBackend do
   def administrator?(%__MODULE__{} = backend, %{person_id: person}),
     do: people(backend, :administrator?, {backend.configured_owner_person, person}) == {:ok, true}
 
+  def company_settings(backend, principal) do
+    with {:ok, settings} <- company(backend, principal, :read, nil),
+      do: {:ok, AttentionServer.CompanySetup.public(settings)}
+  end
+
+  def company_save(backend, {principal, fields}), do: company(backend, principal, :save, fields)
+
+  def company_test(backend, {principal, browser}) do
+    with {:ok, test} <- company(backend, principal, :begin_test, browser),
+         {:ok, url} <- AttentionServer.CompanyOIDC.authorize(test["settings"], test, company_callback(backend)) do
+      {:ok, url}
+    end
+  end
+
+  def company_complete(backend, {principal, browser, query}) do
+    with {:ok, test} <- company(backend, principal, :take_test, {browser, query["state"]}),
+         code when is_binary(code) <- query["code"],
+         :ok <- AttentionServer.CompanyOIDC.complete(test["settings"], test, company_callback(backend), code) do
+      :ok
+    else
+      _ -> {:error, :provider_refused}
+    end
+  end
+
+  def company_callback(backend, _principal), do: company_callback(backend)
+
+  def company_callback(backend), do: String.trim_trailing(backend.origin, "/") <> "/company-sign-in/callback"
+
+  defp company(%__MODULE__{} = backend, principal, operation, payload) do
+    if administrator?(backend, principal),
+      do: Relay.company_setup(backend.relay, {backend.configured_owner_person, principal.person_id}, operation, payload),
+      else: {:error, :forbidden}
+  end
+
   def list_people(%__MODULE__{} = backend, principal),
     do: administer(backend, principal, :list, backend.configured_owner_person)
 

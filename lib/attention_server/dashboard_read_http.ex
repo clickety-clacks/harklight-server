@@ -286,8 +286,8 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp authenticated_request(conn, opts) do
     case session(conn, opts) do
-      {:ok, _cookie, principal} ->
-        conn |> carry_account() |> route(Map.put(opts, :principal, principal), principal)
+      {:ok, cookie, principal} ->
+        conn |> carry_account() |> route(opts |> Map.put(:principal, principal) |> Map.put(:browser_cookie, cookie), principal)
 
       {:error, :storage_unavailable} -> send_resp(conn, 503, "Session unavailable")
       _ -> no_session(conn, opts)
@@ -487,7 +487,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp self_hosted_page_request?(path) do
     path in ["/connections", "/devices", "/components", "/prioritization", "/inbox", "/settings", "/admin/activity"] or
-      path == "/people" or
+      path in ["/people", "/company-sign-in"] or
       String.starts_with?(path, "/app/")
   end
 
@@ -557,7 +557,8 @@ defmodule AttentionServer.DashboardReadHTTP do
       sign_out: local_code?,
       local_sign_in_code: local_code?,
       agent_enrollment_only: local_code?,
-      people: administrator?(opts)
+      people: administrator?(opts),
+      company_setup: company_administrator?(opts)
     ]
   end
 
@@ -1227,6 +1228,14 @@ defmodule AttentionServer.DashboardReadHTTP do
         _ -> conn
       end
     end)
+  end
+
+  defp route(%{path_info: ["company-sign-in" | _]} = conn, opts, principal) do
+    cond do
+      opts.hosted or not local_code_available?(opts) -> send_resp(conn, 404, "Not found")
+      not company_administrator?(opts) -> send_resp(conn, 403, "Forbidden")
+      true -> company_route(conn, opts, principal)
+    end
   end
 
   defp route(%{path_info: ["people" | _]} = conn, opts, principal) do
@@ -2482,6 +2491,55 @@ defmodule AttentionServer.DashboardReadHTTP do
       end
     else
       send_resp(conn, 404, "")
+    end
+  end
+
+  defp company_administrator?(%{hosted: false, principal: principal,
+         backend: {AttentionServer.DashboardBackend, _}} = opts),
+    do: local_code_available?(opts) and backend_call(opts.backend, :administrator?, principal)
+  defp company_administrator?(_), do: false
+
+  defp company_route(%{method: "GET", path_info: ["company-sign-in"]} = conn, opts, principal),
+    do: company_page(conn, opts, principal, 200, nil)
+
+  defp company_route(%{method: "POST", path_info: ["company-sign-in"]} = conn, opts, principal) do
+    with {:ok, fields, conn} <- form(conn, opts, ~w(issuer client_id client_secret contact_name contact_email), 16_384),
+         {:ok, _} <- backend_call(opts.backend, :company_save, {principal, fields}) do
+      company_page(conn, opts, principal, 200, "Connection settings saved. Company sign-in remains unavailable.")
+    else
+      {:error, _, conn} -> company_page(conn, opts, principal, 400, "The settings could not be saved.")
+      _ -> company_page(conn, opts, principal, 503, "The settings could not be saved.")
+    end
+  end
+
+  defp company_route(%{method: "POST", path_info: ["company-sign-in", "test"]} = conn, opts, principal) do
+    with {:ok, %{"test" => "own_sign_in"}, conn} <- form(conn, opts, ~w(test)),
+         {:ok, url} <- backend_call(opts.backend, :company_test, {principal, opts.browser_cookie}) do
+      conn |> put_resp_header("location", url) |> send_resp(303, "")
+    else
+      {:error, _, conn} -> company_page(conn, opts, principal, 400, "The test could not start. Check the saved connection settings.")
+      _ -> company_page(conn, opts, principal, 200, "The test could not start. Check the saved connection settings and provider availability.")
+    end
+  end
+
+  defp company_route(%{method: "GET", path_info: ["company-sign-in", "callback"]} = conn, opts, principal) do
+    conn = fetch_query_params(conn)
+    result = backend_call(opts.backend, :company_complete, {principal, opts.browser_cookie, conn.query_params})
+    notice = if result == :ok,
+      do: "Your provider sign-in test succeeded. This tested only your login; it did not connect an account or enable company sign-in.",
+      else: "Your provider sign-in test did not succeed. Check the connection settings or try again."
+    company_page(conn, opts, principal, 200, notice)
+  end
+
+  defp company_route(conn, _opts, _principal), do: send_resp(conn, 404, "Not found")
+
+  defp company_page(conn, opts, principal, status, notice) do
+    case backend_call(opts.backend, :company_settings, principal) do
+      {:ok, settings} ->
+        callback = backend_call(opts.backend, :company_callback, principal)
+        conn |> put_resp_content_type("text/html", "utf-8")
+        |> send_resp(status, DashboardView.company_setup(display_name(principal), settings, callback, chrome(opts), notice))
+      _ -> send_resp(conn, 503, "Company connection unavailable")
     end
   end
 
