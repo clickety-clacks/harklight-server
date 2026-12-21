@@ -437,7 +437,8 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   @doc false
   def post_postgres_comment_answer(conn, %Context{params: %{item_id: item}}, mode) do
-    with {:ok, principal} <- Auth.device(conn, {:postgres, mode}),
+    with :ok <- Transaction.require_active(),
+         {:ok, principal} <- Auth.device(conn, {:postgres, mode}),
          :ok <- device_only(principal),
          {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
@@ -454,6 +455,7 @@ defmodule AttentionServer.ClientAPI.Writes do
         {:error, reason} -> postgres_comment_error(conn, reason)
       end
     else
+      {:error, :postgres_not_active} -> Errors.send_error(conn, "not_found")
       {:ok, _other} -> Errors.send_error(conn, "unsupported")
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)

@@ -22,14 +22,7 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
 
   def verify_ready do
     with :ok <- verify_schema(),
-         {:ok, %{rows: [[true]]}} <-
-           query(
-             """
-             SELECT EXISTS (SELECT 1 FROM harklight.import_state WHERE phase = 'active')
-                AND EXISTS (SELECT 1 FROM harklight.server_identity)
-             """,
-             []
-           ) do
+         :ok <- require_active() do
       :ok
     else
       {:error, reason} when reason in [:schema_unavailable, :unsupported_schema] ->
@@ -37,6 +30,20 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
 
       _ ->
         {:error, :postgres_not_active}
+    end
+  end
+
+  def require_active do
+    case query(
+           """
+           SELECT EXISTS (SELECT 1 FROM harklight.import_state WHERE phase = 'active')
+              AND EXISTS (SELECT 1 FROM harklight.server_identity)
+           """,
+           []
+         ) do
+      {:ok, %{rows: [[true]]}} -> :ok
+      {:ok, %{rows: [[false]]}} -> {:error, :postgres_not_active}
+      _ -> {:error, :storage_unavailable}
     end
   end
 
