@@ -29,6 +29,45 @@ defmodule AttentionServer.HostedAgentConnectTest do
     %{dir: dir}
   end
 
+  test "company browser continuation approves the existing agent attempt", ctx do
+    server = start_server(ctx)
+    relay = Server.relay(server)
+    assert {:ok, person} = Relay.hosted_account_create(relay, "company-fixture")
+    :sys.replace_state(relay, fn state ->
+      assert {:ok, _} = AttentionServer.Store.AuthSchema.initialize(state.store.db)
+      state
+    end)
+    {request, secret} = start_request(ctx, "a1", "Company agent")
+    assert {200, started} = public(server, ctx, "POST", @public <> "start", request)
+    ref = started["approval_url"] |> URI.parse() |> Map.fetch!(:path) |> Path.basename()
+    assert {200, %{"grant" => grant}} =
+             management(server, "POST", "/session-grants", %{
+               "purpose" => "browser", "person_id" => person,
+               "transaction" => "company-agent-continuation", "method" => "company"
+             })
+    response =
+      Plug.Test.conn(:post, "/session-grants/redeem", JSON.encode!(%{
+        "grant" => grant, "transaction" => "company-agent-continuation"
+      }))
+      |> AttentionServer.HostedRequests.call(AttentionServer.HostedRequests.init(relay: relay))
+    assert response.status == 200
+    assert {:ok, %{"method" => "company"}} = JSON.decode_line(response.resp_body <> "\n")
+    [header] = Plug.Conn.get_resp_header(response, "set-cookie")
+    ["__Host-harklight=" <> cookie | _] = String.split(header, ";")
+    {:ok, sessions} = AttentionServer.DashboardBrowserSession.start_link(relay: relay)
+    assert {:ok, %{person_id: ^person}} =
+             AttentionServer.DashboardBrowserSession.resolve(sessions, cookie)
+    assert {200, %{"state" => "approved"}} =
+             management(server, "POST", @private <> "approve", %{
+               "browser_attempt_ref" => ref, "person_id" => person
+             })
+    assert {200, %{"state" => "approved", "person_id" => ^person}} =
+             public(server, ctx, "POST", @public <> "status", %{
+               "attempt_id" => started["attempt_id"], "status_secret" => secret
+             })
+    :ok = GenServer.stop(sessions)
+  end
+
   test "Hosted approval binds the stored label and key once across restart and separates revocation",
        ctx do
     server = start_server(ctx)

@@ -21,61 +21,65 @@ defmodule AttentionServer.BrowserAuthTest do
     %{opts: opts, person: person}
   end
 
-  test "hosted browser grant is transaction-bound, consumed once, and signs out after restart", c do
-    {:ok, relay} = Relay.start_link(c.opts)
+  for method <- ~w(google apple email_code passkey company) do
+    test "hosted browser #{method} grant is transaction-bound, consumed once, and signs out after restart", c do
+      method = unquote(method)
+      {:ok, relay} = Relay.start_link(c.opts)
 
-    issue = %{
-      "purpose" => "browser",
-      "person_id" => c.person,
-      "transaction" => "current-transaction",
-      "method" => "apple"
-    }
+      issue = %{
+        "purpose" => "browser",
+        "person_id" => c.person,
+        "transaction" => "current-transaction",
+        "method" => method
+      }
 
-    issued = request(relay, "/session-grants", issue)
-    assert issued.status == 200
-    assert {:ok, %{"grant" => grant}} = JSON.decode_line(issued.resp_body <> "\n")
-    redeem = %{"grant" => grant, "transaction" => "current-transaction"}
+      issued = request(relay, "/session-grants", issue)
+      assert issued.status == 200
+      assert {:ok, %{"grant" => grant}} = JSON.decode_line(issued.resp_body <> "\n")
+      redeem = %{"grant" => grant, "transaction" => "current-transaction"}
 
-    retried_issue = request(relay, "/session-grants", issue)
-    assert retried_issue.status == 200
-    assert {:ok, %{"grant" => retry_grant}} = JSON.decode_line(retried_issue.resp_body <> "\n")
+      retried_issue = request(relay, "/session-grants", issue)
+      assert retried_issue.status == 200
+      assert {:ok, %{"grant" => retry_grant}} = JSON.decode_line(retried_issue.resp_body <> "\n")
 
-    assert request(relay, "/session-grants/redeem", %{redeem | "transaction" => "other"}).status ==
-             401
+      assert request(relay, "/session-grants/redeem", %{redeem | "transaction" => "other"}).status ==
+               401
 
-    redeemed = request(relay, "/session-grants/redeem", redeem)
-    assert redeemed.status == 200
-    assert {:ok, %{"method" => "apple"}} = JSON.decode_line(redeemed.resp_body <> "\n")
-    assert [header] = Plug.Conn.get_resp_header(redeemed, "set-cookie")
-    assert header =~ "; path=/"
-    assert header =~ "; secure"
-    assert header =~ "; HttpOnly"
-    assert header =~ "; SameSite=Lax"
-    assert header =~ "; expires="
-    refute header =~ "; domain="
-    assert ["__Host-harklight=" <> cookie | _] = String.split(header, ";")
-    assert request(relay, "/session-grants/redeem", redeem).status == 401
-    assert request(relay, "/session-grants/redeem", %{redeem | "grant" => retry_grant}).status == 401
-    assert request(relay, "/session-grants", issue).status == 401
-    :ok = GenServer.stop(relay)
+      redeemed = request(relay, "/session-grants/redeem", redeem)
+      assert redeemed.status == 200
+      assert {:ok, %{"method" => ^method}} = JSON.decode_line(redeemed.resp_body <> "\n")
+      assert [header] = Plug.Conn.get_resp_header(redeemed, "set-cookie")
+      assert header =~ "; path=/"
+      assert header =~ "; secure"
+      assert header =~ "; HttpOnly"
+      assert header =~ "; SameSite=Lax"
+      assert header =~ "; expires="
+      refute header =~ "; domain="
+      assert ["__Host-harklight=" <> cookie | _] = String.split(header, ";")
+      assert request(relay, "/session-grants/redeem", redeem).status == 401
+      assert request(relay, "/session-grants/redeem", %{redeem | "grant" => retry_grant}).status == 401
+      assert request(relay, "/session-grants", issue).status == 401
+      :ok = GenServer.stop(relay)
 
-    {:ok, restarted} = Relay.start_link(c.opts)
-    reissue = request(restarted, "/session-grants", issue)
-    assert reissue.status == 401
-    assert {:ok, %{"error" => "unauthorized"}} = JSON.decode_line(reissue.resp_body <> "\n")
-    assert request(restarted, "/session-grants", %{issue | "transaction" => "fresh"}).status == 200
-    {:ok, browser} = DashboardBrowserSession.start_link(relay: restarted)
-    assert {:ok, %{person_id: person}} = DashboardBrowserSession.resolve(browser, cookie)
-    assert person == c.person
-    assert :ok = DashboardBrowserSession.end_session(browser, cookie)
-    assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
-    :ok = GenServer.stop(browser)
-    :ok = GenServer.stop(restarted)
+      {:ok, restarted} = Relay.start_link(c.opts)
+      reissue = request(restarted, "/session-grants", issue)
+      assert reissue.status == 401
+      assert {:ok, %{"error" => "unauthorized"}} = JSON.decode_line(reissue.resp_body <> "\n")
+      assert request(restarted, "/session-grants", %{issue | "transaction" => "fresh"}).status == 200
+      {:ok, browser} = DashboardBrowserSession.start_link(relay: restarted)
+      assert {:ok, %{person_id: person}} = DashboardBrowserSession.resolve(browser, cookie)
+      assert person == c.person
+      assert :ok = DashboardBrowserSession.end_session(browser, cookie)
+      assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
+      :ok = GenServer.stop(browser)
+      :ok = GenServer.stop(restarted)
 
-    {:ok, reopened} = Relay.start_link(c.opts)
-    {:ok, browser} = DashboardBrowserSession.start_link(relay: reopened)
-    assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
+      {:ok, reopened} = Relay.start_link(c.opts)
+      {:ok, browser} = DashboardBrowserSession.start_link(relay: reopened)
+      assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
+    end
   end
+
 
   test "the existing Hosted handoff becomes a durable session", c do
     {:ok, relay} = Relay.start_link(c.opts)
