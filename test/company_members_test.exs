@@ -148,6 +148,8 @@ defmodule AttentionServer.CompanyMembersTest do
 
     {path, jar} = provider_return(test_start, auth(c.owner_cookie))
     assert get(s, path, jar).resp_body =~ "test succeeded"
+    {member_path, member_jar} = provider_return(get(s, "/sign-in/company", %{}), %{})
+    assert get(s, member_path, member_jar).status == 401
     assert {:error, :not_linked} = binding(c, "fixture-subject")
 
     assert {:ok, %{person_id: person}} =
