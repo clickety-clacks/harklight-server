@@ -21,14 +21,16 @@ defmodule AttentionServer.BrowserAuthTest do
     %{opts: opts, person: person}
   end
 
-  test "hosted browser grant is transaction-bound, consumed once, and signs out after restart", c do
+  for method <- ~w(google apple email_code passkey company) do
+  test "hosted browser #{method} grant is transaction-bound, consumed once, and signs out after restart", c do
+    method = unquote(method)
     {:ok, relay} = Relay.start_link(c.opts)
 
     issue = %{
       "purpose" => "browser",
       "person_id" => c.person,
       "transaction" => "current-transaction",
-      "method" => "apple"
+      "method" => method
     }
 
     issued = request(relay, "/session-grants", issue)
@@ -45,7 +47,7 @@ defmodule AttentionServer.BrowserAuthTest do
 
     redeemed = request(relay, "/session-grants/redeem", redeem)
     assert redeemed.status == 200
-    assert {:ok, %{"method" => "apple"}} = JSON.decode_line(redeemed.resp_body <> "\n")
+    assert {:ok, %{"method" => ^method}} = JSON.decode_line(redeemed.resp_body <> "\n")
     assert [header] = Plug.Conn.get_resp_header(redeemed, "set-cookie")
     assert header =~ "; path=/"
     assert header =~ "; secure"
@@ -75,6 +77,7 @@ defmodule AttentionServer.BrowserAuthTest do
     {:ok, reopened} = Relay.start_link(c.opts)
     {:ok, browser} = DashboardBrowserSession.start_link(relay: reopened)
     assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
+  end
   end
 
   test "the existing Hosted handoff becomes a durable session", c do

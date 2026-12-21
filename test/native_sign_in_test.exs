@@ -479,8 +479,10 @@ defmodule AttentionServer.NativeSignInTest do
     end
   end
 
-  test "native redemption binds verifier and proof and resumes the same device after restart",
+  for method <- ~w(google apple email_code passkey company) do
+  test "native #{method} redemption binds verifier and proof and resumes the same device after restart",
        %{tmp_dir: dir} do
+    method = unquote(method)
     path = Path.join(dir, "relay.sqlite3")
     opts = [store_path: path, deployment_mode: :saas]
     {:ok, relay} = Relay.start_link(opts)
@@ -513,7 +515,7 @@ defmodule AttentionServer.NativeSignInTest do
         "person_id" => person,
         "purpose" => "app",
         "transaction" => transaction,
-        "method" => "google"
+        "method" => method
       })
       |> HostedRequests.call(HostedRequests.init(relay: relay))
 
@@ -543,7 +545,7 @@ defmodule AttentionServer.NativeSignInTest do
 
     signed_in = post("/v2/auth/sign-in", request) |> Router.call(router)
     assert signed_in.status == 200
-    assert %{"device_id" => device, "duplicate" => false, "person_id" => ^person, "method" => "google"} =
+    assert %{"device_id" => device, "duplicate" => false, "person_id" => ^person, "method" => ^method} =
              json(signed_in)
 
     :ok = GenServer.stop(relay)
@@ -551,7 +553,7 @@ defmodule AttentionServer.NativeSignInTest do
     router = Router.init(relay: restarted, auth: {:browser, nil, "https://example.test"})
     replay = post("/v2/auth/sign-in", request) |> Router.call(router)
     assert replay.status == 200
-    assert %{"device_id" => ^device, "duplicate" => true} = json(replay)
+    assert %{"device_id" => ^device, "duplicate" => true, "method" => ^method} = json(replay)
 
     request =
       Plug.Test.conn(:get, "/v2/me")
@@ -596,6 +598,7 @@ defmodule AttentionServer.NativeSignInTest do
 
     assert sign_out.status == 204
     assert Router.call(request, router).status == 401
+  end
   end
 
   test "pending replacement preserves its recipient and activation permanently ends certificate access",

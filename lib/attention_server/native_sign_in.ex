@@ -6,7 +6,7 @@ defmodule AttentionServer.NativeSignIn do
   alias Exqlite.Sqlite3
 
   @window_ms 10 * 60 * 1_000
-  @hosted_methods ~w(google apple email_code passkey)
+  @hosted_methods ~w(google apple email_code passkey company)
 
   @schema """
   CREATE TABLE harklight_native_transactions (
