@@ -547,7 +547,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       member = "postgres-group-member"
       seed_postgres_message_account(certs, sender_person, "a1", "a2")
       seed_postgres_message_account(certs, member, "b1", "unknown")
-      seed_postgres_group(sender_person, member)
+      group = seed_postgres_group(sender_person, member)
 
       listener = start_supervised!({ClientAPI.Listener,
         repository: :postgres, deployment_mode: :self_hosted, shared_messages: true, groups: true,
@@ -569,7 +569,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       {second, second_feed, member_token} = postgres_group_stream(port, certs, "b1", features)
       body = JSON.encode!(%{
         "sender" => "app:fixture", "session" => "12345678-1234-4234-8234-123456789abc",
-        "recipients" => %{"kind" => "group", "name" => "Postgres group fixture"},
+        "recipients" => %{"kind" => "group", "name" => group},
         "message" => %{"title" => "First group send", "created_at" => 1, "message_type" => "request",
           "answer_ui" => %{"schema" => "attention-client.actions/1",
             "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}
@@ -671,7 +671,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       member = "postgres-mixed-member"
       seed_postgres_message_account(certs, person, "a1", "a2")
       seed_postgres_message_account(certs, member, "b1", "unknown")
-      seed_postgres_group(person, member)
+      group = seed_postgres_group(person, member)
 
       listener = start_supervised!({ClientAPI.Listener,
         repository: :postgres, deployment_mode: :self_hosted, shared_messages: true, groups: true,
@@ -701,7 +701,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       body = JSON.encode!(%{
         "sender" => "app:fixture", "session" => "12345678-1234-4234-8234-123456789abc",
-        "recipients" => %{"kind" => "group", "name" => "Postgres group fixture"},
+        "recipients" => %{"kind" => "group", "name" => group},
         "message" => %{"title" => "Group after personal", "created_at" => 1, "message_type" => "request",
           "answer_ui" => %{"schema" => "attention-client.actions/1",
             "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}
@@ -749,6 +749,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     defp seed_postgres_group(sender, member) do
+      group_id = "group-#{sender}"
+      name = "Fixture group for #{sender}"
       assert {:ok, %{rows: [[org]]}} = Transaction.query("SELECT instance_id FROM harklight.server_identity", [])
       assert {:ok, _} = Transaction.query("INSERT INTO harklight.organizations (id) VALUES ($1) ON CONFLICT DO NOTHING", [org])
       for person <- [sender, member] do
@@ -757,11 +759,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
       assert {:ok, _} = Transaction.query("""
         INSERT INTO harklight.groups (id,organization_id,manager_id,name)
-        VALUES ('postgres-group-fixture',$1,$2,'Postgres group fixture')
-        """, [org, sender])
+        VALUES ($1,$2,$3,$4)
+        """, [group_id, org, sender, name])
       for person <- [sender, member] do
-        assert {:ok, _} = Transaction.query("INSERT INTO harklight.group_members (group_id,person_id) VALUES ('postgres-group-fixture',$1)", [person])
+        assert {:ok, _} = Transaction.query("INSERT INTO harklight.group_members (group_id,person_id) VALUES ($1,$2)", [group_id, person])
       end
+      name
     end
 
     defp postgres_group_stream(port, certs, name, features) do
