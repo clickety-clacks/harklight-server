@@ -2538,9 +2538,10 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp company_invitation_start(conn, opts) do
     if people?(opts) and company_available?(opts) do
-      case json_body(conn, opts, 4_096) do
+      case json_body(conn, opts, 16_384) do
         {:ok, %{"token" => token}, conn} -> company_member_start(conn, opts, %{"purpose" => "join", "token" => token, "return" => "/inbox"}, nil, true)
-        {:error, _, conn} -> send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+        {_, _, conn} -> send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+        {:error, conn} -> send_levels_json(conn, %{"error" => "invalid_request"}, 400)
       end
     else
       send_resp(conn, 404, "Not found")
@@ -2554,7 +2555,11 @@ defmodule AttentionServer.DashboardReadHTTP do
         conn = put_resp_cookie(conn, company_flow_cookie(reference), browser, secure: true, http_only: true, same_site: "Lax", path: "/")
         if json?, do: send_levels_json(conn, %{"url" => url}, 200),
           else: conn |> put_resp_header("location", url) |> send_resp(303, "")
-      _ -> company_member_refused(conn, opts)
+      {:error, :not_found} when json? ->
+        send_levels_json(conn, %{"error" => "invitation_gone"}, 410)
+      _ ->
+        if context["purpose"] == "sign_in", do: record_sign_in(conn, opts, "refused", "company", %{})
+        company_member_refused(conn, opts)
     end
   end
 
@@ -2568,12 +2573,16 @@ defmodule AttentionServer.DashboardReadHTTP do
     end
     result = backend_call(opts.backend, :company_member_finish, {reference, browser, account_session, conn.query_params})
     case result do
-      {:ok, %{cookie: cookie}, back} ->
+      {:ok, %{cookie: cookie} = result, back} ->
+        if result.company_purpose == "sign_in", do: record_sign_in(conn, opts, :ok, "company", %{cookie: cookie})
         conn |> delete_resp_cookie(company_flow_cookie(reference), secure: true, http_only: true, same_site: "Lax", path: "/") |> BrowserAuth.put_cookie(cookie, true) |> put_resp_header("location", company_return(back)) |> send_resp(303, "")
       {:ok, %{transaction: transaction}, _} ->
         conn |> delete_resp_cookie(company_flow_cookie(reference), secure: true, http_only: true, same_site: "Lax", path: "/") |> put_resp_header("location", "harklight://sign-in?" <> URI.encode_query(%{"transaction" => transaction})) |> send_resp(303, "")
       {:ok, %{linked: true}, _} ->
         conn |> delete_resp_cookie(company_flow_cookie(reference), secure: true, http_only: true, same_site: "Lax", path: "/") |> put_resp_header("location", "/connections") |> send_resp(303, "")
+      {:error, _reason, purpose} ->
+        if purpose == "sign_in", do: record_sign_in(conn, opts, "refused", "company", %{})
+        company_member_refused(conn, opts)
       _ -> company_member_refused(conn, opts)
     end
   end

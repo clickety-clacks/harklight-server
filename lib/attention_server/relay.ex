@@ -305,7 +305,7 @@ defmodule AttentionServer.Relay do
   checks that the signed-in person is an administrator before a change.
   """
   def company_member(server, operation, payload),
-    do: GenServer.call(server, {:company_member, operation, payload}, :infinity)
+    do: ActivityLog.call(server, {:company_member, operation, payload})
 
   def company_member_help(server), do: GenServer.call(server, :company_member_help)
 
@@ -6040,8 +6040,12 @@ defmodule AttentionServer.Relay do
   end
 
   defp company_member_operation(state, :flow, {reference, browser, session}) do
-    result = with {:ok, flow} <- AttentionServer.CompanyMembers.flow(state.store.db, reference, browser),
-         :ok <- company_link_session(state, flow, session), do: {:ok, flow}
+    result = with {:ok, flow} <- AttentionServer.CompanyMembers.flow(state.store.db, reference, browser) do
+      case company_link_session(state, flow, session) do
+        :ok -> {:ok, flow}
+        {:error, reason} -> {:error, reason, flow["purpose"]}
+      end
+    end
     {:reply, result, state}
   end
 

@@ -19,6 +19,7 @@ defmodule AttentionServer.CompanyMembersTest do
   alias AttentionServer.Store.RecordTable
   @moduletag :tmp_dir
   @origin "https://local.example.test"
+  @client_ip {192, 0, 2, 77}
   @owner_key String.duplicate("a", 64)
   @second_key String.duplicate("b", 64)
 
@@ -125,6 +126,80 @@ defmodule AttentionServer.CompanyMembersTest do
       provider: provider,
       issuer: issuer
     }
+  end
+
+  test "invitation parsing keeps the existing 400 and gone responses", c do
+    enable(c)
+
+    for body <- ["{broken", "{}", "[]", "null", ~s({"unexpected":"value"})] do
+      for path <- ["/invitation/open", "/invitation/company"] do
+        response = raw_json(c.server, path, body)
+        assert response.status == 400
+        assert decode(response) == %{"error" => "invalid_request"}
+      end
+    end
+
+    for value <- [nil, 12, "not-an-invitation"] do
+      for path <- ["/invitation/open", "/invitation/company"] do
+        response = json(c.server, path, %{"token" => value}, %{})
+        assert response.status == 410
+        assert decode(response) == %{"error" => "invitation_gone"}
+      end
+    end
+  end
+
+  test "company Activity keeps request addresses and ordinary sign-in outcomes", c do
+    enable(c)
+    link(c, c.second_cookie)
+    {path, jar} = provider_return(get(c.server, "/sign-in/company", %{}), %{})
+    assert get(c.server, path, jar).status == 303
+    Agent.update(c.provider, &%{&1 | refuse: true})
+    {path, jar} = provider_return(get(c.server, "/sign-in/company", %{}), %{})
+    assert get(c.server, path, jar).status == 401
+    Agent.update(c.provider, &%{&1 | refuse: false, subject: "invited-subject"})
+
+    assert {:ok, invitation} =
+             DashboardBackend.invite_person(
+               c.server.backend,
+               {%{person_id: c.owner}, "Activity Example"}
+             )
+
+    {path, jar} =
+      provider_return(
+        json(c.server, "/invitation/company", %{"token" => invitation.token}, %{}),
+        %{}
+      )
+
+    assert get(c.server, path, jar).status == 303
+    assert :ok = Relay.people(c.server.relay, :lock, {c.second, "company", c.owner})
+    Agent.update(c.provider, &%{&1 | subject: "fixture-subject"})
+    {path, jar} = provider_return(get(c.server, "/sign-in/company", %{}), %{})
+    assert get(c.server, path, jar).status == 303
+    db = :sys.get_state(c.server.relay).store.db
+
+    assert {:ok, rows} =
+             RecordTable.select(
+               db,
+               "SELECT kind, actor_person_id, target_person_id, method, address FROM harklight_activity WHERE method = 'company' OR kind = 'person_let_back_in'"
+             )
+
+    assert Enum.any?(rows, fn [kind, actor, _, method, address] ->
+             kind == "sign_in" and actor == c.second and method == "company" and
+               address == "192.0.2.77"
+           end)
+
+    assert Enum.any?(rows, fn [kind, _, _, method, address] ->
+             kind == "sign_in_failed" and method == "company" and address == "192.0.2.77"
+           end)
+
+    assert Enum.any?(rows, fn [kind, actor, _, method, address] ->
+             kind == "person_joined" and actor == invitation.person_id and method == "company" and
+               address == "192.0.2.77"
+           end)
+
+    assert Enum.any?(rows, fn [kind, _, target, _, address] ->
+             kind == "person_let_back_in" and target == c.second and address == "192.0.2.77"
+           end)
   end
 
   test "off/on preserves ordinary options and setup testing does not bind", c do
@@ -253,7 +328,7 @@ defmodule AttentionServer.CompanyMembersTest do
     Agent.update(c.provider, &%{&1 | subject: "new-subject"})
 
     assert json(c.server, "/invitation/company", %{"token" => invitation.token}, %{}).status ==
-             401
+             410
   end
 
   test "fresh company proof clears only company locks; off preserves held reasons", c do
@@ -513,6 +588,15 @@ defmodule AttentionServer.CompanyMembersTest do
     call(s, conn, jar)
   end
 
+  defp raw_json(s, path, body) do
+    conn =
+      Plug.Test.conn(:post, path, body)
+      |> Plug.Conn.put_req_header("origin", @origin)
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+
+    call(s, conn, %{})
+  end
+
   defp json(s, path, fields, jar) do
     conn =
       Plug.Test.conn(:post, path, JSON.encode!(fields))
@@ -534,7 +618,7 @@ defmodule AttentionServer.CompanyMembersTest do
         else: conn
 
     conn
-    |> Map.merge(%{scheme: :https, port: 443, host: "local.example.test"})
+    |> Map.merge(%{scheme: :https, port: 443, host: "local.example.test", remote_ip: @client_ip})
     |> DashboardReadHTTP.call(s.opts)
   end
 
@@ -542,7 +626,12 @@ defmodule AttentionServer.CompanyMembersTest do
     conn =
       Plug.Test.conn(method, path, if(fields, do: JSON.encode!(fields), else: ""))
       |> Plug.Conn.put_req_header("content-type", "application/json")
-      |> Map.merge(%{scheme: :https, port: 443, host: "local.example.test"})
+      |> Map.merge(%{
+        scheme: :https,
+        port: 443,
+        host: "local.example.test",
+        remote_ip: @client_ip
+      })
 
     Router.call(
       conn,

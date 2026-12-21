@@ -57,14 +57,18 @@ defmodule AttentionServer.DashboardBackend do
   end
 
   def company_member_finish(%__MODULE__{relay: relay} = backend, {reference, browser, session, query}) do
-    with {:ok, flow} <- Relay.company_member(relay, :flow, {reference, browser, session}),
-         code when is_binary(code) <- query["code"],
-         {:ok, identity} <- AttentionServer.CompanyOIDC.authenticate(flow["settings"], flow, company_callback(backend), code),
-         {:ok, result} <- Relay.company_member(relay, :finish, {reference, browser, session, identity}) do
-      {:ok, result, flow["return"]}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, :provider_refused}
+    case Relay.company_member(relay, :flow, {reference, browser, session}) do
+      {:ok, flow} ->
+        with code when is_binary(code) <- query["code"],
+             {:ok, identity} <- AttentionServer.CompanyOIDC.authenticate(flow["settings"], flow, company_callback(backend), code),
+             {:ok, result} <- Relay.company_member(relay, :finish, {reference, browser, session, identity}) do
+          {:ok, Map.put(result, :company_purpose, flow["purpose"]), flow["return"]}
+        else
+          {:error, reason} -> {:error, reason, flow["purpose"]}
+          _ -> {:error, :provider_refused, flow["purpose"]}
+        end
+      {:error, reason, purpose} -> {:error, reason, purpose}
+      {:error, reason} -> {:error, reason, "sign_in"}
     end
   end
 
