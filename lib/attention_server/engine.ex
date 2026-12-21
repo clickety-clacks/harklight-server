@@ -1082,12 +1082,20 @@ defmodule AttentionServer.Engine do
   end
 
   @doc false
+  # While a lock holds the account, delivery stays stopped and the billing state
+  # is only remembered, to come back to when the last lock is lifted.
   def set_hosted_delivery_state(%__MODULE__{} = engine, person, target_state)
       when target_state in ["STOPPED", "RESTORED"] do
-    if hosted_account(engine, person) do
-      {:ok, set_delivery_state(engine, person, target_state), target_state}
-    else
-      {:error, :unknown_person}
+    case hosted_account(engine, person) do
+      %{locks: [_ | _]} = account ->
+        {:ok, put_hosted_account(engine, Map.put(account, :billing_stopped, target_state == "STOPPED")),
+         target_state}
+
+      %{} ->
+        {:ok, set_delivery_state(engine, person, target_state), target_state}
+
+      nil ->
+        {:error, :unknown_person}
     end
   end
 
@@ -1111,8 +1119,85 @@ defmodule AttentionServer.Engine do
   any method. Their owner key has no authority until they are let back in. A
   paused hosted account is not locked out: it can still sign in.
   """
-  def locked_out?(%__MODULE__{} = engine, person),
-    do: delivery_stopped?(engine, person) and is_nil(hosted_account(engine, person))
+  def locked_out?(%__MODULE__{} = engine, person) do
+    case hosted_account(engine, person) do
+      nil -> delivery_stopped?(engine, person)
+      account -> Map.get(account, :locks, []) != []
+    end
+  end
+
+  @hosted_lock_sources ["administrator", "company"]
+
+  @doc """
+  Sets or lifts one source's lock on a hosted account. Each source holds and lifts
+  only its own. The account is locked out while any source holds it: it may not
+  sign in, and its delivery stops. The billing state is kept apart: lifting the
+  last lock restores delivery only when billing has not stopped it.
+  """
+  def set_hosted_lock(%__MODULE__{} = engine, person, source, locked?)
+      when source in @hosted_lock_sources and is_boolean(locked?) do
+    case hosted_account(engine, person) do
+      nil ->
+        {:error, :unknown_person}
+
+      account ->
+        held = Map.get(account, :locks, [])
+        next = if locked?, do: Enum.uniq(Enum.sort([source | held])), else: List.delete(held, source)
+
+        locked = apply_hosted_lock(engine, person, account, held, next)
+        {:ok, if(locked?, do: withdraw_browser_sign_ins(locked, person), else: locked), next}
+    end
+  end
+
+  def set_hosted_lock(%__MODULE__{}, _person, _source, _locked?), do: {:error, :invalid_request}
+
+  # Sign-in links issued before a lock do not wait to revive when it lifts.
+  defp withdraw_browser_sign_ins(engine, person) do
+    engine.browser_sign_ins
+    |> Enum.filter(fn {_, item} -> item.person == person end)
+    |> Enum.reduce(engine, fn {hash, _}, acc -> delete_row(acc, :browser_sign_ins, hash) end)
+  end
+
+  defp apply_hosted_lock(engine, _person, _account, held, held), do: engine
+
+  defp apply_hosted_lock(engine, person, account, [], [_ | _] = next) do
+    account
+    |> Map.merge(%{locks: next, billing_stopped: delivery_stopped?(engine, person)})
+    |> then(&put_hosted_account(engine, &1))
+    |> set_delivery_state(person, "STOPPED")
+  end
+
+  defp apply_hosted_lock(engine, person, account, _held, []) do
+    stopped = Map.get(account, :billing_stopped, false)
+
+    engine
+    |> put_hosted_account(Map.drop(account, [:locks, :billing_stopped]))
+    |> set_delivery_state(person, if(stopped, do: "STOPPED", else: "RESTORED"))
+  end
+
+  defp apply_hosted_lock(engine, _person, account, _held, next),
+    do: put_hosted_account(engine, %{account | locks: next})
+
+  @doc "The sources holding a hosted account, sorted, and whether billing has stopped it."
+  def hosted_lock_state(%__MODULE__{} = engine, person) do
+    case hosted_account(engine, person) do
+      nil ->
+        {:error, :unknown_person}
+
+      account ->
+        locks = Map.get(account, :locks, [])
+
+        billing_stopped =
+          if locks == [],
+            do: delivery_stopped?(engine, person),
+            else: Map.get(account, :billing_stopped, false)
+
+        {:ok, %{locks: locks, billing_stopped: billing_stopped}}
+    end
+  end
+
+  defp put_hosted_account(engine, %{account_ref: ref} = account),
+    do: put_row(engine, :hosted_accounts, ref, Map.delete(account, :account_ref))
 
   @doc "The server-held owner key a hosted account acts under; nil for any other person."
   def hosted_owner_key(%__MODULE__{} = engine, person) do

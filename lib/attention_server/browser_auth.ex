@@ -407,6 +407,26 @@ defmodule AttentionServer.BrowserAuth do
            )
   end
 
+  @doc "Withdraws a person's browser sign-ins that were approved and not yet redeemed."
+  # Spent transaction markers (`expires_ms = 0`) stay: they stop a transaction
+  # from being issued again.
+  def withdraw_grants(db, person) do
+    pending = "SELECT grant_hash FROM harklight_browser_grants WHERE person_id = ? AND expires_ms > 0"
+
+    with :ok <-
+           RecordTable.run(
+             db,
+             "DELETE FROM harklight_browser_signed_in_as WHERE hash IN (#{pending})",
+             [person]
+           ) do
+      RecordTable.run(
+        db,
+        "DELETE FROM harklight_browser_grants WHERE person_id = ? AND expires_ms > 0",
+        [person]
+      )
+    end
+  end
+
   @doc "The hashes of a person's browser sessions."
   def person_sessions(db, person) do
     with {:ok, rows} <-

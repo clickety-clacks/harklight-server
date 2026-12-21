@@ -474,6 +474,17 @@ defmodule AttentionServer.Relay do
   def hosted_delivery_state(server, person, target_state),
     do: GenServer.call(server, {:hosted_delivery_state, person, target_state}, :infinity)
 
+  @doc """
+  Sets or lifts one source's lock on a hosted account (`"company"` or
+  `"administrator"`). `{:ok, %{person_id:, source:, locked:, sources:}}`.
+  """
+  def hosted_lock(server, person, source, locked?),
+    do: GenServer.call(server, {:hosted_lock, person, source, locked?}, :infinity)
+
+  @doc "The sources locking a hosted account and whether billing has stopped it."
+  def hosted_lock_state(server, person),
+    do: GenServer.call(server, {:hosted_lock_state, person}, :infinity)
+
   @doc "Switches Not pressing, Buried and the trace on or off for one hosted person."
   def hosted_importance_feedback(server, person, enabled?),
     do: GenServer.call(server, {:hosted_importance_feedback, person, enabled?}, :infinity)
@@ -1071,7 +1082,7 @@ defmodule AttentionServer.Relay do
        when map_size(request) == 3 and is_binary(person) and byte_size(person) > 0 and
               is_binary(name) and byte_size(name) > 0 and is_binary(email) and
               byte_size(email) > 0 do
-    case hosted_record(state.store.engine, person) do
+    case hosted_unlocked_record(state.store.engine, person) do
       {:ok, _} ->
         now = state.clock.()
         token = BrowserAuth.new_secret()
@@ -1161,6 +1172,73 @@ defmodule AttentionServer.Relay do
 
       _ ->
         {:reply, {:error, :storage_unavailable}, state}
+    end
+  end
+
+  # Locking ends the person's own browser sessions and withdraws their pending
+  # app sign-ins, in the commit that records the lock. Other people's sessions in
+  # the same browser stay.
+  defp drop_phone_links(state, person) do
+    links = Map.reject(state.hosted_phone_links, fn {_, grant} -> Map.get(grant, :person) == person end)
+    %{state | hosted_phone_links: links}
+  end
+
+  defp hosted_lock_sessions(%{auth_schema: %{}, db: db}, person, true),
+    do: BrowserAuth.person_sessions(db, person)
+
+  defp hosted_lock_sessions(_store, _person, _locked?), do: {:ok, []}
+
+  defp commit_hosted_lock(state, next, person, source, locked?, sessions) do
+    audit = %{
+      person: person,
+      actor: "hosted_component",
+      action: "hosted_person_#{if locked?, do: "lock", else: "unlock"}_#{source}"
+    }
+
+    audit =
+      case state.store do
+        %{auth_schema: %{}} when locked? ->
+          Map.put(audit, :person_rows, fn db ->
+            with :ok <- NativeSignIn.withdraw_authorized(db, person),
+                 :ok <- BrowserAuth.withdraw_grants(db, person) do
+              Enum.reduce_while(sessions, :ok, fn hash, :ok ->
+                case BrowserAuth.delete_session(db, hash) do
+                  :ok -> {:cont, :ok}
+                  error -> {:halt, error}
+                end
+              end)
+            end
+          end)
+
+        _ ->
+          audit
+      end
+
+    if next == state.store.engine do
+      {:ok, state}
+    else
+      case commit(state.store, next, audit) do
+        {:ok, store} -> {:ok, %{state | store: store}}
+        {:error, _, _} -> {:error, :storage_unavailable}
+      end
+    end
+  end
+
+  # A locked account's owner key has no authority: the sign-in is refused as locked.
+  defp hosted_owner_revision(engine, person, key) do
+    case Engine.owner_revision(engine, person, key) do
+      {:error, :forbidden} -> {:error, :locked}
+      other -> other
+    end
+  end
+
+  defp hosted_unlocked_record(engine, person) do
+    with {:ok, record} <- hosted_record(engine, person),
+         false <- Engine.locked_out?(engine, person) do
+      {:ok, record}
+    else
+      true -> {:error, :locked}
+      error -> error
     end
   end
 
@@ -1958,6 +2036,7 @@ defmodule AttentionServer.Relay do
 
     with {:ok, record} <- hosted_record(engine, person),
          owner when is_binary(owner) <- Engine.hosted_owner_key(engine, person),
+         {:ok, _} <- hosted_owner_revision(engine, person, owner),
          true <- is_binary(label) || {:error, :invalid_label},
          true <- is_binary(state.dashboard_origin) || {:error, :no_public_origin},
          {:ok, labelled} <- hosted_label_for(engine, person, record.test, label),
@@ -2057,6 +2136,31 @@ defmodule AttentionServer.Relay do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp dispatch_call({:hosted_lock_state, person}, _from, state),
+    do: {:reply, Engine.hosted_lock_state(state.store.engine, person), state}
+
+  defp dispatch_call({:hosted_lock, person, source, locked?}, _from, state) do
+    engine = state.store.engine
+
+    with {:ok, next, sources} <- Engine.set_hosted_lock(engine, person, source, locked?),
+         {:ok, sessions} <- hosted_lock_sessions(state.store, person, locked?),
+         {:ok, %{billing_stopped: billing}} <- Engine.hosted_lock_state(next, person),
+         result = %{
+           person_id: person,
+           source: source,
+           locked: locked?,
+           sources: sources,
+           billing_stopped: billing,
+           restricted: sources != [] or billing
+         },
+         {:ok, state} <- commit_hosted_lock(state, next, person, source, locked?, sessions) do
+      state = if locked?, do: drop_phone_links(state, person), else: state
+      {:reply, {:ok, result}, Enum.reduce(sessions, state, &close_browser_session(&2, &1))}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -2375,7 +2479,8 @@ defmodule AttentionServer.Relay do
     result =
       with :saas <- state.deployment_mode,
            %{auth_schema: %{}, db: db, engine: engine} <- state.store,
-           {:ok, _record} <- hosted_record(engine, person) do
+           {:ok, _record} <- hosted_record(engine, person),
+           {:ok, _} <- hosted_owner_revision(engine, person, Engine.hosted_owner_key(engine, person)) do
         NativeSignIn.authorize_hosted(db, transaction, person, method, state.clock.())
       else
         :self_hosted -> {:error, :disabled}
@@ -2392,7 +2497,7 @@ defmodule AttentionServer.Relay do
            %{auth_schema: %{}, db: db, engine: engine} <- state.store,
            {:ok, _record} <- hosted_record(engine, person),
            key when is_binary(key) <- Engine.hosted_owner_key(engine, person),
-           {:ok, revision} <- Engine.owner_revision(engine, person, key) do
+           {:ok, revision} <- hosted_owner_revision(engine, person, key) do
         BrowserAuth.issue_hosted(
           db,
           transaction,
@@ -2406,6 +2511,7 @@ defmodule AttentionServer.Relay do
       else
         :self_hosted -> {:error, :disabled}
         %Store{auth_schema: nil} -> {:error, :disabled}
+        {:error, :locked} -> {:error, :locked}
         _ -> {:error, :not_hosted}
       end
 

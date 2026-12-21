@@ -3687,13 +3687,27 @@ defmodule AttentionServer.Store do
 
   defp valid_hosted_account?(engine, ref, record) do
     is_binary(ref) and byte_size(ref) >= 1 and
-      (map_size(record) == 3 or (map_size(record) == 4 and Map.has_key?(record, :agent_connected))) and
+      hosted_account_shape?(record) and
       Map.get(record, :agent_connected) in [true, false, nil] and
       Map.has_key?(engine.persons, record.person) and
       Map.has_key?(engine.owners, record.person) and
       (is_nil(record.label) or
          (is_binary(record.label) and byte_size(record.label) >= 1)) and
       is_boolean(record.test)
+  end
+
+  # A locked account also holds which sources lock it, and the billing state to
+  # return to when they are all lifted.
+  defp hosted_account_shape?(record) do
+    optional = [:agent_connected, :locks, :billing_stopped]
+    locks = Map.get(record, :locks, [])
+
+    Map.keys(record) -- [:person, :label, :test | optional] == [] and
+      Map.has_key?(record, :locks) == Map.has_key?(record, :billing_stopped) and
+      is_list(locks) and locks == Enum.sort(Enum.uniq(locks)) and
+      Enum.all?(locks, &(&1 in ["administrator", "company"])) and
+      (not Map.has_key?(record, :locks) or (locks != [] and is_boolean(record.billing_stopped))) and
+      Enum.all?([:person, :label, :test], &Map.has_key?(record, &1))
   end
 
   defp valid_delivery_states?(engine) do
