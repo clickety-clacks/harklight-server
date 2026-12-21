@@ -110,7 +110,8 @@ defmodule AttentionServer.ClientAPI.FeedStream do
     end
   end
 
-  defp echo_agent_capability(conn, ctx, AttentionServer.AgentAPI.FeedStep),
+  defp echo_agent_capability(conn, ctx, source)
+       when source in [AttentionServer.AgentAPI.FeedStep, AttentionServer.Repository.Postgres.AgentChanges],
     do: AttentionServer.AgentAPI.Feed.echo_capability(conn, Map.get(ctx.params, :ack2))
 
   defp echo_agent_capability(conn, _ctx, _source), do: conn

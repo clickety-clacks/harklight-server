@@ -240,28 +240,234 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
     end
 
-    test "PostgreSQL HTTPS streams read committed changes and resume from Last-Event-ID" do
-      alias AttentionServer.{ChangeLog, ClientAPI, ClientAPIFeedClient, DeviceIdentity, TLSFixtures}
-      alias AttentionServer.Repository.Postgres.InboxCounts
+    test "PostgreSQL Agent sends reach HTTPS streams and resume from Last-Event-ID" do
+      alias AttentionServer.{ClientAPIFeedClient, JSON, TLSFixtures}
 
       certs = TLSFixtures.create!()
       on_exit(fn -> File.rm_rf!(certs) end)
-      assert {:ok, key} = DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(certs, "a1"))
-      person = "postgres-device-stream"
-      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      seed_postgres_message_account(certs, "postgres-device-stream", "a1", "a2")
+
+      port = start_postgres_message_listener(certs)
+      {conn, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+      {conn, %{status: 200} = feed} = ClientAPIFeedClient.await_open(conn, feed)
+
+      sender = ClientAPIFeedClient.connect(port, certs, "a2")
+      op = "12345678-1234-4234-8234-123456789ab1"
+      {sender, %{"message" => %{"item_id" => first}}} = postgres_message_send(sender, op, "First")
+      {conn, _feed, events} = ClientAPIFeedClient.changes_through(conn, feed, 2)
+      assert %{event: "item", id: saved, data: %{"item_id" => ^first}} = List.last(events)
+      Mint.HTTP.close(conn)
+
+      {sender, %{"message" => %{"item_id" => ^first}}} = postgres_message_send(sender, op, "First")
+      {sender, %{"message" => %{"item_id" => second}}} =
+        postgres_message_send(sender, "12345678-1234-4234-8234-123456789ab2", "Second")
+      assert first != second
+
+      {conn, feed} =
+        port
+        |> ClientAPIFeedClient.connect(certs, "a1")
+        |> ClientAPIFeedClient.open_feed("?after=0", [{"last-event-id", Integer.to_string(saved)}])
+
+      {conn, _feed, events} = ClientAPIFeedClient.changes_through(conn, feed, saved + 2)
+      assert Enum.all?(events, &(&1.id > saved))
+      assert %{event: "item", data: %{"item_id" => ^second}} = List.last(events)
+      Mint.HTTP.close(conn)
+
+      {sender, 200, %{"rev" => 1, "more" => true, "changes" => [change]}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?limit=1")
+      assert %{"rev" => 1, "data" => %{"item_id" => ^first, "rev" => 1}} = change
+
+      {sender, 200, %{"rev" => 2, "more" => false, "changes" => [change]}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?after=0", [{"last-event-id", "1"}])
+      assert %{"rev" => 2, "data" => %{"item_id" => ^second, "rev" => 2}} = change
+
+      reader = ClientAPIFeedClient.connect(port, certs, "a1")
+      {reader, 200, %{"items" => items}} = postgres_json_request(reader, "GET", "/v2/inbox")
+      assert Enum.sort(Enum.map(items, & &1["item_id"])) == Enum.sort([first, second])
+      Mint.HTTP.close(reader)
+
+      results =
+        for {key, text} <- [
+              {"12345678-1234-4234-8234-123456789ab3", "First contender"},
+              {"12345678-1234-4234-8234-123456789ab4", "Second contender"}
+            ] do
+          Task.async(fn ->
+            reader = ClientAPIFeedClient.connect(port, certs, "a1")
+            headers = [{"idempotency-key", key}, {"content-type", "application/json"}]
+            body = JSON.encode!(%{"request_revision" => 1, "comment" => text})
+            {reader, status, reply} = postgres_json_request(reader, "POST", "/v2/items/#{second}/answer", headers, body)
+            Mint.HTTP.close(reader)
+            {status, reply}
+          end)
+        end
+        |> Task.await_many()
+
+      assert [{200, _}, {409, %{"error" => "already_answered"}}] = Enum.sort_by(results, &elem(&1, 0))
+
+      {sender, 200, %{"rev" => 3, "changes" => [change]}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?after=2")
+      assert %{"rev" => 3, "data" => %{"item_id" => ^second, "terminal" => %{"state" => "answered"}}} = change
+      Mint.HTTP.close(sender)
+    end
+
+    test "a blocked send holds only its feed and cannot be skipped by a saved cursor" do
+      alias AttentionServer.{ClientAPIFeedClient, TLSFixtures}
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      seed_postgres_message_account(certs, "postgres-send-order-blocked", "a1", "a2")
+      seed_postgres_message_account(certs, "postgres-send-order-independent", "b1", "unknown")
+      port = start_postgres_message_listener(certs)
+
+      send_request = fn device, key, title ->
+        conn = ClientAPIFeedClient.connect(port, certs, device)
+        {conn, %{"message" => %{"item_id" => item}}} = postgres_message_send(conn, key, title)
+        Mint.HTTP.close(conn)
+        item
+      end
+
+      send_request.("a2", "12345678-1234-4234-8234-123456789ac1", "Saved")
+      reader = ClientAPIFeedClient.connect(port, certs, "a1")
+      {reader, 200, %{"rev" => saved}} = postgres_json_request(reader, "GET", "/v2/inbox")
+
+      # Block the second accepted message after its lower feed revisions have
+      # been written in the transaction, before anything becomes visible.
       assert {:ok, _} =
                Transaction.query(
-                 "INSERT INTO harklight.principals (key,person_id,kind,revision) VALUES ($1,$2,'device',1)",
-                 [key, person]
+                 """
+                 CREATE FUNCTION harklight.fixture_pause_send() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN
+                   IF NEW.person_id='postgres-send-order-blocked' AND NEW.accepted_position=2 THEN
+                     PERFORM pg_advisory_xact_lock(845921, 4);
+                   END IF;
+                   RETURN NEW;
+                 END$$
+                 """,
+                 []
                )
 
-      for {family, body} <- [{"client_rank_state", true}, {InboxCounts.family(), 0}] do
+      assert {:ok, _} =
+               Transaction.query(
+                 "CREATE TRIGGER fixture_pause_send BEFORE INSERT ON harklight.messages FOR EACH ROW EXECUTE FUNCTION harklight.fixture_pause_send()",
+                 []
+               )
+
+      on_exit(fn ->
+        Transaction.query("DROP TRIGGER fixture_pause_send ON harklight.messages", [])
+        Transaction.query("DROP FUNCTION harklight.fixture_pause_send()", [])
+      end)
+
+      owner = self()
+
+      gate =
+        Task.async(fn ->
+          Transaction.run([], fn _ ->
+            assert {:ok, _} = Transaction.query("SELECT pg_advisory_xact_lock(845921, 4)", [])
+            send(owner, :gate_locked)
+
+            receive do
+              :commit -> {:ok, :released}
+            after
+              5_000 -> {:error, :test_gate_timeout}
+            end
+          end)
+        end)
+
+      assert_receive :gate_locked, 2_000
+
+      lower = Task.async(fn ->
+        send_request.("a2", "12345678-1234-4234-8234-123456789ac2", "Lower")
+      end)
+
+      assert_pg_lock_wait("advisory",
+        "AND classid=845921 AND objid=4")
+
+      higher = Task.async(fn ->
+        send_request.("a2", "12345678-1234-4234-8234-123456789ac3", "Higher")
+      end)
+
+      assert_pg_lock_wait("transactionid", "")
+
+      independent = Task.async(fn ->
+        send_request.("unknown", "12345678-1234-4234-8234-123456789ac4", "Independent")
+      end)
+
+      assert "i1" = Task.await(independent)
+      assert nil == Task.yield(lower, 0)
+      assert nil == Task.yield(higher, 0)
+
+      {reader, 200, %{"changes" => [], "rev" => ^saved}} =
+        ClientAPIFeedClient.batch(reader, "", [{"last-event-id", Integer.to_string(saved)}])
+
+      send(gate.pid, :commit)
+      assert {:ok, :released} = Task.await(gate)
+      assert "i2" = Task.await(lower)
+      assert "i3" = Task.await(higher)
+
+      {reader, 200, %{"changes" => changes}} =
+        ClientAPIFeedClient.batch(reader, "", [{"last-event-id", Integer.to_string(saved)}])
+
+      assert ["i2", "i3"] =
+        for %{"kind" => "item", "data" => %{"item_id" => item}} <- changes, item in ["i2", "i3"], do: item
+
+      positions = Enum.map(changes, & &1["rev"])
+      assert positions == Enum.sort(Enum.uniq(positions))
+      assert Enum.all?(positions, &(&1 > saved))
+      Mint.HTTP.close(reader)
+    end
+
+    defp assert_pg_lock_wait(kind, predicate, attempts \\ 100)
+
+    defp assert_pg_lock_wait(kind, _predicate, 0), do: flunk("no PostgreSQL #{kind} lock wait")
+
+    defp assert_pg_lock_wait(kind, predicate, attempts) do
+      sql = "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype = $1 AND NOT granted #{predicate})"
+
+      case Transaction.query(sql, [kind]) do
+        {:ok, %{rows: [[true]]}} -> :ok
+        {:ok, %{rows: [[false]]}} ->
+          Process.sleep(10)
+          assert_pg_lock_wait(kind, predicate, attempts - 1)
+      end
+    end
+
+    defp seed_postgres_message_account(certs, person, reader_name, agent_name) do
+      alias AttentionServer.{DeviceIdentity, TLSFixtures}
+      alias AttentionServer.Repository.Postgres.{InboxCounts, InboxRanks}
+
+      assert {:ok, key} = DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(certs, reader_name))
+      assert {:ok, agent} = DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(certs, agent_name))
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+
+      for device <- [key, agent] do
+        assert {:ok, _} =
+                 Transaction.query(
+                   "INSERT INTO harklight.principals (key,person_id,kind,revision) VALUES ($1,$2,'device',1)",
+                   [device, person]
+                 )
+      end
+
+      assert {:ok, _} = Transaction.query(
+        "INSERT INTO harklight.sender_grants (principal_key,pattern) VALUES ($1,'app:fixture')", [agent]
+      )
+
+      for {family, address, body} <- [
+            {"client_rank_state", person, true},
+            {InboxRanks.state_family(), person, true},
+            {InboxCounts.family(), person, 0},
+            {"device_subscription_heads", {person, key}, 1},
+            {"device_subscription_senders", {person, key, 1, "app:fixture"}, true}
+          ] do
         assert {:ok, _} =
                  Transaction.query(
                    "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
-                   [family, Attributes.key(person), Attributes.encode(body)]
+                   [family, Attributes.key(address), Attributes.encode(body)]
                  )
       end
+    end
+
+    defp start_postgres_message_listener(certs) do
+      alias AttentionServer.ClientAPI
 
       listener =
         start_supervised!(
@@ -273,26 +479,33 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
            cacertfile: Path.join(certs, "ca.pem")}
         )
 
-      port = ClientAPI.Listener.port(listener)
-      {conn, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
-      {conn, %{status: 200} = feed} = ClientAPIFeedClient.await_open(conn, feed)
-      scope = {person, ""}
-      change = %{kind: "counts", resource_id: "counts", session_handle: nil, created_at_ms: 0, first_seen_at_ms: nil}
+      ClientAPI.Listener.port(listener)
+    end
 
-      assert {:ok, 1} = Transaction.run([scope], &Transaction.append(&1, scope, [change]))
-      :ok = ChangeLog.notify(%{person => 1})
-      {conn, _feed, [%{event: "counts", id: 1}]} = ClientAPIFeedClient.events(conn, feed, 1)
-      Mint.HTTP.close(conn)
+    defp postgres_message_send(sender, key, title) do
+      alias AttentionServer.{ClientAPIFeedClient, JSON}
 
-      assert {:ok, 2} = Transaction.run([scope], &Transaction.append(&1, scope, [change]))
+      body = JSON.encode!(%{
+        "sender" => "app:fixture",
+        "session" => "12345678-1234-4234-8234-123456789abc",
+        "message" => %{"title" => title, "created_at" => 1, "message_type" => "request",
+          "answer_ui" => %{"schema" => "attention-client.actions/1",
+            "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}
+      })
+      assert {:ok, sender, ref} =
+               Mint.HTTP.request(sender, "POST", "/v2/agent/messages",
+                 [{"content-type", "application/json"}, {"idempotency-key", key}], body)
+      {sender, response} = ClientAPIFeedClient.collect(sender, ref)
+      assert {:ok, payload} = JSON.decode_line(response.body <> "\n")
+      assert response.status == 200, inspect(payload)
+      {sender, payload}
+    end
 
-      {conn, feed} =
-        port
-        |> ClientAPIFeedClient.connect(certs, "a1")
-        |> ClientAPIFeedClient.open_feed("?after=0", [{"last-event-id", "1"}])
-
-      {conn, _feed, [%{event: "counts", id: 2}]} = ClientAPIFeedClient.events(conn, feed, 1)
-      Mint.HTTP.close(conn)
+    defp postgres_json_request(conn, method, path, headers \\ [], body \\ nil) do
+      assert {:ok, conn, ref} = Mint.HTTP.request(conn, method, path, headers, body)
+      {conn, response} = AttentionServer.ClientAPIFeedClient.collect(conn, ref)
+      assert {:ok, payload} = AttentionServer.JSON.decode_line(response.body <> "\n")
+      {conn, response.status, payload}
     end
 
     defp postgres_device_request(socket, request) do

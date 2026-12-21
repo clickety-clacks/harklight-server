@@ -315,6 +315,17 @@ defmodule AttentionServer.ClientAPI.Router do
 
   defp authenticated(
          %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: :self_hosted} = opts,
+         _segments,
+         {:ok, AttentionServer.AgentAPI.Feed, :changes, params, _},
+         request_id
+       ) do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    run(on_device_refusal(conn), AgentReads, :postgres_changes, ctx, opts, [:self_hosted])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
          %{repository: :postgres, auth: :device, deployment_mode: mode} = opts,
          _segments,
          {:ok, Reads, :get_inbox, _, _},
@@ -346,7 +357,7 @@ defmodule AttentionServer.ClientAPI.Router do
        )
        when mode in [:self_hosted, :saas] do
     ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
-    run(on_device_refusal(conn), AgentWrites, :postgres_send_replay, ctx, opts, [mode])
+    run(on_device_refusal(conn), AgentWrites, :postgres_send, ctx, opts, [mode])
   end
 
   defp authenticated(
@@ -443,6 +454,17 @@ defmodule AttentionServer.ClientAPI.Router do
        ) when mode in [:self_hosted, :saas] do
     ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
     run(on_device_refusal(conn), Writes, :post_postgres_bulk_acknowledge, ctx, opts, [{:certificate, mode}])
+  end
+
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: :self_hosted} = opts,
+         ["items", "i" <> _, "answer"],
+         {:ok, Writes, :post_answer, params, _},
+         request_id
+       ) do
+    ctx = %Context{principal: nil, relay: nil, request_id: request_id, params: params}
+    run(on_device_refusal(conn), Writes, :post_postgres_comment_answer, ctx, opts, [:self_hosted])
   end
 
   defp authenticated(

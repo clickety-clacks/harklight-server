@@ -92,7 +92,9 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
 
   # Stage the ordinary certificate comment writer. Resolve an existing
   # person-wide receipt before locking a target for a fresh command.
-  def apply_certificate_comment(actor, mode, item, revision, comment, key, at)
+  def apply_certificate_comment(actor, mode, item, revision, comment, key, at, terminal_error \\ :unsupported)
+
+  def apply_certificate_comment(actor, mode, item, revision, comment, key, at, terminal_error)
       when is_binary(comment) and is_integer(revision) and revision > 0 and is_integer(at) do
     with true <- Idempotency.valid_key?(key) || {:error, :invalid_operation},
          {:ok, person, :recent} <- lock_certificate_account(actor, mode, item) do
@@ -107,6 +109,7 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
 
       with {:ok, nil} <- Operations.lookup_person_client(person, key, digest, at, project),
            {:ok, %{key: {^person, sender, external}} = row} <- lock_visible_target(person, item),
+           :ok <- if(is_nil(row.record.terminal), do: :ok, else: {:error, terminal_error}),
            {:ok, command} <-
              Writes.recipient_answer_frame(
                row.record, key, sender, external, revision, {:comment, comment}
@@ -133,7 +136,48 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     end
   end
 
-  def apply_certificate_comment(_, _, _, _, _, _, _), do: {:error, :unsupported}
+  def apply_certificate_comment(_, _, _, _, _, _, _, _), do: {:error, :unsupported}
+
+  def serve_certificate_comment(%{person: person} = actor, mode, item, revision, comment, key, at) do
+    result =
+      Transaction.run([], fn _ ->
+        with {:ok, outcome} <- apply_certificate_comment(actor, mode, item, revision, comment, key, at, :closed),
+             {:ok, heads} <- comment_heads(person, item, outcome) do
+          {:ok, {outcome, heads}}
+        end
+      end)
+
+    case result do
+      {:ok, {outcome, heads}} ->
+        :ok = ChangeLog.notify(heads)
+        {:ok, outcome}
+
+      error ->
+        error
+    end
+  end
+
+  defp comment_heads(_person, _item, {_status, _body, true}), do: {:ok, %{}}
+
+  defp comment_heads(person, item, _outcome) do
+    with {:ok, %{rows: rows}} <-
+           Transaction.query(
+             """
+             SELECT stream.origin_key, stream.head
+             FROM harklight.message_recipients AS recipient
+             JOIN harklight.messages AS message ON message.id=recipient.message_id
+             JOIN harklight.stream_heads AS stream ON stream.person_id=recipient.person_id
+               AND stream.origin_key IN ('', message.origin_key)
+             WHERE recipient.person_id=$1 AND recipient.item_id=$2
+             """,
+             [person, item]
+           ) do
+      {:ok, Map.new(rows, fn
+        ["", head] -> {person, head}
+        [origin, head] -> {{:agent, person, origin}, head}
+      end)}
+    end
+  end
 
   # Stage the recent certificate lane for a single raw, visible no-comment
   # target. Resolve retries before the planner's revision fence or a sweep.

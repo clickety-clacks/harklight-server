@@ -436,6 +436,42 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   @doc false
+  def post_postgres_comment_answer(conn, %Context{params: %{item_id: item}}, mode) do
+    with {:ok, principal} <- Auth.device(conn, {:postgres, mode}),
+         :ok <- device_only(principal),
+         {:ok, key} <- required_key(conn),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision", "comment"]),
+         {:ok, revision} <- request_revision(body),
+         {:ok, {:comment, comment}} <- answer_value(body) do
+      case SeenAnswer.serve_certificate_comment(
+             principal, mode, item, revision, comment, key, AttentionServer.Clock.now_ms()
+           ) do
+        {:ok, {status, reply, replayed?}} -> respond(conn, {:ok, status, reply, replayed?})
+        {:ok, {:closed, terminal}} ->
+          Errors.send_error(conn, "already_answered", details: %{"terminal" => terminal})
+
+        {:error, reason} -> postgres_comment_error(conn, reason)
+      end
+    else
+      {:ok, _other} -> Errors.send_error(conn, "unsupported")
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      {:error, reason} -> postgres_comment_error(conn, reason)
+    end
+  end
+
+  defp postgres_comment_error(conn, reason) when reason in [:unavailable, :retry_later],
+    do: Errors.send_error(conn, "retry_later")
+
+  defp postgres_comment_error(conn, reason) do
+    case Errors.token_for_reason(reason) do
+      {:ok, token} -> Errors.send_error(conn, token)
+      :error -> Errors.send_error(conn, "storage_unavailable")
+    end
+  end
+
+  @doc false
   # Staged certificate replay owns its transaction. A nested call or a miss
   # leaves the response unsent.
   def replay_postgres_certificate_no_comment(

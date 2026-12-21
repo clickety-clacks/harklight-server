@@ -10,12 +10,13 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   alias AttentionServer.AgentAPI.{Advisories, RecipientReach}
   alias AttentionServer.Repository.AgentItems
-  alias AttentionServer.Repository.Postgres.{AgentMessage, Operations, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{AgentMessage, AgentSend, Operations, Settings, Transaction}
 
   alias AttentionServer.ClientAPI.{
     AgentResources,
     AgentShow,
     Auth,
+    Context,
     Errors,
     GroupRoutes,
     Idempotency,
@@ -81,6 +82,52 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   @doc false
   def postgres_send_replay(conn, _ctx, mode), do: postgres_replay(conn, :send, %{}, mode)
+
+  @doc false
+  def postgres_send(conn, %Context{}, :self_hosted = mode) do
+    with {:ok, %{person: person, key: origin} = principal} <- postgres_replay_principal(conn, mode),
+         :ok <- Settings.check_active(person),
+         {:ok, key} <- request_key(conn),
+         {:ok, body, conn} <- json_body(conn, []),
+         :ok <- Writes.only_members(body, Map.fetch!(@members, :send)) do
+      digest = conn |> write_digest(get_req_header(conn, "if-match"), body) |> Base.decode16!(case: :lower)
+      at = AttentionServer.Clock.now_ms()
+      prepare = fn -> postgres_send_frame({person, origin}, body, key) end
+      project = &postgres_replay_response(:send, {person, origin}, %{}, &1, mode)
+
+      case AgentSend.execute(principal, mode, key, digest, prepare, project, at) do
+        {:ok, {status, response, replayed?}} -> Writes.respond(conn, {:ok, status, response, replayed?})
+        {:error, {:engine, reason, field, terminal}} ->
+          {:error, token, field} = command_result({:error, reason, field, terminal}, :send)
+          Writes.respond(conn, {:error, token, field, false})
+
+        {:error, token, field} -> Errors.send_error(conn, token, field: field)
+        error -> postgres_replay_error(conn, error)
+      end
+    else
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      error -> postgres_replay_error(conn, error)
+    end
+  end
+
+  def postgres_send(conn, ctx, mode), do: postgres_send_replay(conn, ctx, mode)
+
+  defp postgres_send_frame({person, origin}, body, op) do
+    sender = body["sender"]
+
+    with true <- Message.sender_id?(sender) || {:error, "invalid_field", "sender"},
+         {:ok, message} <- content(body),
+         {:ok, message} <- ProgressPlan.apply(message, %{}, body),
+         :ok <- session(body),
+         :ok <- files(body),
+         true <-
+           (Map.get(body, "file_ids", []) == [] and Map.get(body, "supersedes", []) == [] and
+              not ChoiceGroups.grouped?(message)) || {:error, :unsupported} do
+      {key, frame} = personal_send_frame(person, origin, op, sender, message, body["session"])
+      {:ok, key, Map.merge(frame, %{"op_id" => op, :agent_api_v2 => true})}
+    end
+  end
 
   @doc false
   def postgres_handoff_replay(conn, ctx, mode), do: postgres_replay(conn, :chat_receipt, ctx.params, mode)
@@ -163,7 +210,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     do: {:error, :receipt_unavailable}
 
   defp postgres_replay_error(conn, {:error, reason})
-       when reason in [:unauthorized, :account_paused, :forbidden, :not_found, :idempotency_conflict, :retry_later],
+       when reason in [:unauthorized, :account_paused, :forbidden, :not_found, :idempotency_conflict, :retry_later, :unsupported],
        do: Errors.send_error(conn, Atom.to_string(reason))
 
   defp postgres_replay_error(conn, _), do: Errors.send_error(conn, "storage_unavailable")
@@ -1126,22 +1173,23 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
          {:ok, due} <- progress_due(state, body),
          :ok <- grouped_choices_shown(state, [person], message, :person),
          {:ok, targets, warnings} <- supersedes(state, scope, sender, body) do
-      id =
-        :crypto.hash(:sha256, :erlang.term_to_binary({agent, op_id}))
-        |> Base.url_encode64(padding: false)
-
-      message = message |> Map.merge(%{"sender_id" => sender, "message_id" => id})
       message = if targets == [], do: message, else: Map.put(message, "supersedes", targets)
-      frame = %{"type" => "forward", "message" => message}
-
-      frame =
-        if body["session"], do: Map.put(frame, "session_handle", body["session"]), else: frame
-
-      {:ok, {person, sender, id}, put_progress_due(frame, due), warnings}
+      {key, frame} = personal_send_frame(person, agent, op_id, sender, message, body["session"])
+      {:ok, key, put_progress_due(frame, due), warnings}
     else
       false -> {:error, "invalid_field", "sender"}
       error -> error
     end
+  end
+
+  defp personal_send_frame(person, origin, op, sender, message, session) do
+    id =
+      :crypto.hash(:sha256, :erlang.term_to_binary({origin, op}))
+      |> Base.url_encode64(padding: false)
+
+    frame = %{"type" => "forward", "message" => Map.merge(message, %{"sender_id" => sender, "message_id" => id})}
+    frame = if session, do: Map.put(frame, "session_handle", session), else: frame
+    {{person, sender, id}, frame}
   end
 
   defp frame(state, scope, operation, %{item_id: item_id} = params, _op_id, match, body) do

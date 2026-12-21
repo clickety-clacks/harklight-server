@@ -7,7 +7,10 @@ defmodule AttentionServer.Repository.Postgres.InboxCounts do
 
   def family, do: @family
 
-  def decrement(person) do
+  def increment(person), do: adjust(person, 1)
+  def decrement(person), do: adjust(person, -1)
+
+  defp adjust(person, delta) do
     address = Attributes.key(person)
 
     with {:ok, %{rows: [[body]]}} <-
@@ -15,11 +18,12 @@ defmodule AttentionServer.Repository.Postgres.InboxCounts do
              "SELECT body FROM harklight.compatibility_facts WHERE family = $1 AND address = $2 FOR UPDATE",
              [@family, address]
            ),
-         {:ok, count} when is_integer(count) and count > 0 <- Attributes.decode(body),
+         {:ok, count} when is_integer(count) and count >= 0 and count + delta >= 0 <-
+           Attributes.decode(body),
          {:ok, %{num_rows: 1}} <-
            Transaction.query(
              "UPDATE harklight.compatibility_facts SET body = $3 WHERE family = $1 AND address = $2",
-             [@family, address, Attributes.encode(count - 1)]
+             [@family, address, Attributes.encode(count + delta)]
            ) do
       :ok
     else

@@ -49,3 +49,49 @@ whole-node values. Compare runs with the same fixture and runner configuration.
 Set `PERF_PROFILE=1` to run an additional burst with OTP call-count profiling
 for the Relay and SQLite store. The profile is in `raw/call-profile.tsv` and its
 requests do not enter the baseline samples.
+
+## PostgreSQL Step 2 personal workload
+
+Use a disposable local PostgreSQL database inside the test network namespace.
+Build the candidate with `scripts/build-package.sh` and keep the package's
+`BUILD_INFO` and archive SHA-256 with the measurement. Apply
+`priv/postgres/001_initial.sql` through `007_serve_publication.sql` in order
+as the database setup role. Give a separate `harklight` login the existing
+runtime grants in `scripts/migration/package-rehearsal.py`. That login needs
+read access to lifecycle tables and normal read/write access to serving
+tables.
+
+Provision a synthetic CA and client certificates in `CAL_STATE/server/tls`.
+Write `CAL_STATE/seats.json` in the load driver's existing format. Each
+active seat has an organization number (`org`), a synthetic account ID
+(`person`), an Agent certificate basename (`sender`), and three device
+certificate basenames (`devices`). The seed script also creates five inactive
+seats per organization. With the setup connection in
+`ATTENTION_SERVER_POSTGRES_URL` and `ATTENTION_SERVER_POSTGRES_PASSWORD_FILE`,
+run the script with the Server disabled:
+
+```sh
+ATTENTION_SERVER_ENABLE=0 MIX_ENV=prod mix run perf/postgres-seed.exs
+```
+
+Set `CAL_BUILD_INFO` to the extracted candidate's `BUILD_INFO` and
+`CAL_ARCHIVE_SHA256` to the candidate archive digest. The script prints the
+path to the synthetic publication identity. Start the packaged Server with
+`ATTENTION_SERVER_ENABLE=1`, `ATTENTION_SERVER_STORE_BACKEND=postgres`,
+`ATTENTION_SERVER_POSTGRES_SERVE_MODE=isolated`, and
+`ATTENTION_SERVER_POSTGRES_IDENTITY_FILE` set to that path. Use the runtime
+login and set the existing TLS and port variables for the device and web
+listeners. The fixture requires no Hosted services or installer run.
+
+The effective write scope is one PostgreSQL transaction per personal send.
+It locks the recipient and Agent feed heads until their changes and the
+idempotency receipt commit. Clients continue to read the committed feed by
+its existing revision, and an Agent page uses one snapshot for its bounds
+and projections. Comment answers use the existing conditional terminal write.
+
+The personal performance workload uses fresh request messages, device inbox
+reads, device SSE and `Last-Event-ID` reconnect. This slice also serves the
+ordinary Agent message feed and the comment answer over device mTLS. The
+fixture covers no new chat or attachment writes, answer handoff receipts,
+shared messages, or imported Agent feeds containing older chat or advisory
+rows. The released default remains SQLite.
