@@ -2907,6 +2907,48 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert {:error, :unauthorized} = Auth.web(conn, Identities, :postgres)
     end
 
+    test "PostgreSQL owner lookup honors a self-hosted lock and a hosted billing pause" do
+      alias AttentionServer.Repository.CommittedRead
+
+      person = "postgres-owner-lock-fixture"
+      key = "postgres-owner-lock-key"
+
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.people (id, delivery_state) VALUES ($1, 'STOPPED')",
+                 [person]
+               )
+
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'owner', 1)",
+                 [key, person]
+               )
+
+      assert {:error, :forbidden} = CommittedRead.execute(:postgres, {:owner_identity, key})
+      assert {:error, :forbidden} = CommittedRead.execute(:postgres, {:owner_revision, person, key})
+
+      assert {:ok, _} =
+               Transaction.query("UPDATE harklight.people SET delivery_state = 'RESTORED' WHERE id = $1", [
+                 person
+               ])
+
+      assert {:ok, ^person, 1} = CommittedRead.execute(:postgres, {:owner_identity, key})
+
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.hosted_accounts (external_ref, person_id) VALUES ('postgres-owner-lock-hosted', $1)",
+                 [person]
+               )
+
+      assert {:ok, _} =
+               Transaction.query("UPDATE harklight.people SET delivery_state = 'STOPPED' WHERE id = $1", [
+                 person
+               ])
+
+      assert {:ok, ^person, 1} = CommittedRead.execute(:postgres, {:owner_identity, key})
+    end
+
     @tag :tmp_dir
     test "the isolated PostgreSQL router serves the same browser settings and ETag", %{tmp_dir: dir} do
       alias AttentionServer.{JSON, Relay}

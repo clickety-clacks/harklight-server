@@ -39,8 +39,12 @@ defmodule AttentionServer.Repository.Postgres.Identities do
   def owner_identity(key) do
     case Transaction.query(
            """
-           SELECT person_id, revision FROM harklight.principals
-           WHERE key = $1 AND kind = 'owner' AND NOT revoked
+           SELECT owner.person_id, owner.revision
+           FROM harklight.principals AS owner
+           JOIN harklight.people AS person ON person.id = owner.person_id
+           LEFT JOIN harklight.hosted_accounts AS hosted ON hosted.person_id = person.id
+           WHERE owner.key = $1 AND owner.kind = 'owner' AND NOT owner.revoked
+             AND (person.delivery_state IS DISTINCT FROM 'STOPPED' OR hosted.person_id IS NOT NULL)
            """,
            [key]
          ) do
