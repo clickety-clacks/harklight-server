@@ -96,8 +96,13 @@ defmodule AttentionServer.ClientAPI.Reads do
   defp postgres_ordinary_inbox(conn, principal, %{shared?: true} = capability) do
     params = conn |> fetch_query_params() |> query(~w(limit page))
 
-    with {:ok, limit} <- limit(params),
-         do: SharedFeed.inbox(principal, capability, limit, params["page"])
+    with :ok <- Transaction.require_active(),
+         {:ok, limit} <- limit(params) do
+      SharedFeed.inbox(principal, capability, limit, params["page"])
+    else
+      {:error, :postgres_not_active} -> {:error, :unsupported}
+      error -> error
+    end
   end
 
   defp postgres_ordinary_inbox(conn, principal, %{shared?: false}) do
