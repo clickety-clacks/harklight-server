@@ -322,8 +322,31 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       seed_postgres_message_account(certs, person, "a1", "a2")
       port = start_postgres_message_listener(certs)
 
+      trace = make_ref()
+      test = self()
+      :ok = :telemetry.attach(trace, Repo.config()[:telemetry_prefix] ++ [:query],
+        fn _event, _measurements, %{query: query} = metadata, {test, trace} ->
+          sql = query |> String.trim() |> String.upcase()
+          send(test, {trace, self(), sql})
+
+          if String.contains?(sql, "CERTIFICATE.*") do
+            {:ok, %{rows: [[at_head? | _]]}} = metadata.result
+            send(test, {trace, self(), {:heartbeat_probe, at_head?}})
+          end
+        end, {test, trace})
+      on_exit(fn -> :telemetry.detach(trace) end)
+
       {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
       {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+
+      {stream, full_page} = feed_transaction(trace)
+      assert length(full_page) == 9
+
+      {reader, feed, [%{event: "heartbeat"}]} = ClientAPIFeedClient.events(reader, feed, 1)
+      assert_receive {^trace, ^stream, idle_statement}, 1_000
+      assert idle_statement =~ "CERTIFICATE.*"
+      assert_receive {^trace, ^stream, {:heartbeat_probe, true}}, 1_000
+      refute_received {^trace, ^stream, "BEGIN"}
 
       # The request can disappear after committing but before waking its subscribers.
       scope = {person, ""}
@@ -336,7 +359,89 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       {reader, _feed, [%{event: "counts", id: 1}]} =
         ClientAPIFeedClient.changes_through(reader, feed, 1)
+      assert_receive {^trace, ^stream, {:heartbeat_probe, false}}, 1_000
+      {^stream, pending_page} = feed_transaction(trace, stream)
+      assert length(pending_page) == 10
+      assert Enum.any?(pending_page, &String.contains?(&1, "WITH BOUNDS AS"))
+      :ok = :telemetry.detach(trace)
       Mint.HTTP.close(reader)
+    end
+
+    test "an idle PostgreSQL device heartbeat rechecks account, readiness, authority and retention" do
+      alias AttentionServer.{ClientAPIFeedClient, DeviceIdentity, TLSFixtures}
+      alias AttentionServer.Store.AuthSchema
+
+      Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 100)
+      on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      person = "postgres-feed-idle-checks"
+      seed_postgres_message_account(certs, person, "a1", "a2")
+      port = start_postgres_message_listener(certs)
+
+      for {reason, invalidate, params, restore} <- [
+            {"account_paused", "UPDATE harklight.people SET delivery_state = 'STOPPED' WHERE id=$1",
+             [person], "UPDATE harklight.people SET delivery_state = NULL WHERE id=$1"},
+            {"storage_unavailable", "DELETE FROM harklight.compatibility_facts WHERE family='client_rank_state' AND address=$1",
+             [Attributes.key(person)], "INSERT INTO harklight.compatibility_facts VALUES ('client_rank_state', $1, $2)"},
+            {"revoked", "UPDATE harklight.principals SET revoked = true WHERE person_id=$1",
+             [person], "UPDATE harklight.principals SET revoked = false WHERE person_id=$1"},
+            {"cursor_expired", "INSERT INTO harklight.stream_heads (person_id, origin_key, head, floor) VALUES ($1, '', 1, 1)",
+             [person], "DELETE FROM harklight.stream_heads WHERE person_id=$1 AND origin_key=''"}
+          ] do
+        {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+        {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+
+        assert {:ok, _} = Transaction.query(invalidate, params)
+        {reader, _feed, closing} = ClientAPIFeedClient.until_closing(reader, feed)
+        assert %{event: "closing", data: %{"reason" => ^reason}} = closing
+        refute Map.has_key?(closing, :id)
+        Mint.HTTP.close(reader)
+
+        restore_params = if reason == "storage_unavailable", do: params ++ [Attributes.encode(true)], else: params
+        assert {:ok, _} = Transaction.query(restore, restore_params)
+      end
+
+      {:ok, key} = DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(certs, "a1"))
+      with_pg_auth_generation(AuthSchema.supported_generation(), fn ->
+        put_certificate_fact("harklight_migration_roster", key, [key, person, "legacy"])
+
+        try do
+          {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+          {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+          {reader, feed, [%{event: "heartbeat"}, %{event: "heartbeat"}]} =
+            ClientAPIFeedClient.events(reader, feed, 2)
+
+          put_certificate_fact("harklight_migration_roster", key, [key, person, "activated"])
+          {reader, _feed, closing} = ClientAPIFeedClient.until_closing(reader, feed)
+          assert %{event: "closing", data: %{"reason" => "revoked"}} = closing
+          refute Map.has_key?(closing, :id)
+          Mint.HTTP.close(reader)
+        after
+          assert {:ok, _} = Transaction.query(
+            "DELETE FROM harklight.compatibility_facts WHERE family='harklight_migration_roster' AND address=$1",
+            [Attributes.key(key)]
+          )
+        end
+      end)
+    end
+
+    defp feed_transaction(trace, expected_stream \\ nil) do
+      assert_receive {^trace, stream, statement} when is_nil(expected_stream) or expected_stream == stream, 1_000
+
+      case statement do
+        "BEGIN" -> {stream, feed_statements(trace, stream, [statement])}
+        _ -> feed_transaction(trace, expected_stream)
+      end
+    end
+
+    defp feed_statements(trace, stream, acc) do
+      assert_receive {^trace, ^stream, statement}, 1_000
+
+      case statement do
+        "COMMIT" -> Enum.reverse([statement | acc])
+        _ -> feed_statements(trace, stream, [statement | acc])
+      end
     end
 
     test "an exhausted PostgreSQL pool closes an open stream without advancing its saved position" do

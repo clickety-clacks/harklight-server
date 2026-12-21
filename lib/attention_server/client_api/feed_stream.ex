@@ -126,8 +126,8 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   end
 
   # Reads and sends pages until the feed has caught up with the log.
-  defp pump(conn, state) do
-    case relay_step(fn -> read_page(state) end) do
+  defp pump(conn, state, read \\ &read_page/1) do
+    case relay_step(fn -> read.(state) end) do
       {:ok, changes, more, position} ->
         send_page(conn, state, changes, more, position)
 
@@ -225,9 +225,11 @@ defmodule AttentionServer.ClientAPI.FeedStream do
 
   # PostgreSQL can commit before the request process sends its local wake-up.
   # Recheck the durable cursor on the existing heartbeat if no wake arrived.
-  defp after_idle_heartbeat(conn, %{source: source} = state)
-       when source in [AgentChanges, DeviceChanges],
-       do: pump(conn, state)
+  defp after_idle_heartbeat(conn, %{source: DeviceChanges} = state) do
+    pump(conn, state, fn state -> DeviceChanges.read_heartbeat(state.ctx, state.cursor, @page) end)
+  end
+
+  defp after_idle_heartbeat(conn, %{source: AgentChanges} = state), do: pump(conn, state)
 
   defp after_idle_heartbeat(conn, state), do: wait(conn, state)
 
