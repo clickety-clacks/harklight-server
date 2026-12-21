@@ -23,6 +23,7 @@ defmodule AttentionServer.CompanyObservationsTest do
     CompanyObservations,
     DashboardBackend,
     DeviceProof,
+    JSON,
     Relay,
     Server,
     TLSFixtures
@@ -31,7 +32,7 @@ defmodule AttentionServer.CompanyObservationsTest do
   alias AttentionServer.CompanyObserver.Worker
 
   import AttentionServer.ClientAPIFeedClient,
-    only: [open_feed: 3, await_open: 2, until_closing: 2, events: 3, batch: 3]
+    only: [open_feed: 3, await_open: 2, until_closing: 2, events: 3]
 
   alias AttentionServer.Store.RecordTable
   @moduletag :tmp_dir
@@ -545,7 +546,9 @@ defmodule AttentionServer.CompanyObservationsTest do
         do: [{"authorization", "Bearer " <> bearer}],
         else: [{"cookie", "__Host-harklight=" <> cookie}]
 
-    {conn, 200, %{"rev" => revision}} = batch(conn, "", headers)
+    snapshot = inbox(c, cookie, bearer)
+    assert snapshot.status == 200
+    {:ok, %{"rev" => revision}} = JSON.decode_line(snapshot.body <> "\n")
     {conn, feed} = open_feed(conn, "?after=#{revision}", headers)
     {conn, feed} = await_open(conn, feed)
     assert feed.status == 200
