@@ -483,7 +483,9 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           {item, sender}
         end)
 
-      {sender, 200, %{"rev" => 2}} = postgres_json_request(sender, "GET", "/v2/agent/changes")
+      {sender, 200, %{"rev" => saved}} = postgres_json_request(sender, "GET", "/v2/agent/changes")
+      assert saved == 2
+      Mint.HTTP.close(sender)
 
       # Advance only product time. Both ordinary FYIs can now bounce when a
       # released client acknowledges them, through the existing bulk route.
@@ -504,13 +506,20 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert Enum.map(results, & &1["outcome"]) == ["marked", "marked"]
       Mint.HTTP.close(reader)
 
-      {sender, first_rev, first} = postgres_next_advisory(sender, 2)
+      sender = ClientAPIFeedClient.connect(port, certs, "a2")
+      {sender, first_rev, first} = postgres_next_advisory(sender, saved)
       {sender, second_rev, second} = postgres_next_advisory(sender, first_rev)
       assert [first, second] == items
-      assert second_rev > first_rev
 
-      {sender, 200, %{"changes" => [], "rev" => ^second_rev}} =
-        postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{second_rev}")
+      {sender, %{"message" => %{"item_id" => later}}} =
+        postgres_message_send(sender, "12345678-1234-4234-8234-123456789ad3", "After advisories")
+
+      {sender, 200, %{"rev" => later_rev, "changes" => [change]}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes",
+          [{"last-event-id", Integer.to_string(second_rev)}])
+      assert later_rev == second_rev + 1
+      assert %{"rev" => ^later_rev, "kind" => "message", "data" => %{"item_id" => ^later,
+        "rev" => ^later_rev}} = change
       Mint.HTTP.close(sender)
     end
 
