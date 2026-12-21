@@ -683,7 +683,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       json_headers = [{"content-type", "application/json"} | features]
       sender = ClientAPIFeedClient.connect(port, certs, "a2")
       {sender, %{"message" => %{"item_id" => personal}}} =
-        postgres_message_send(sender, "12345678-1234-4234-8234-123456789af1", "Personal")
+        postgres_message_send(sender, "12345678-1234-4234-8234-123456789af1", "Personal", nil)
 
       reader = ClientAPIFeedClient.connect(port, certs, "a1")
       comment = JSON.encode!(%{"request_revision" => 1, "comment" => "Personal answer"})
@@ -741,6 +741,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline?page=#{second}&limit=1", features)
       assert %{"kind" => "answer", "data" => %{"item_id" => ^shared}} = answer
       refute Map.has_key?(last, "next_page")
+
+      session = "session=12345678-1234-4234-8234-123456789abc"
+      {sender, 200, %{"rev" => ^head, "next_page" => page}} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline?#{session}", features)
+      {sender, 200, %{"rev" => ^head, "changes" => [^answer]}} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline?#{session}&page=#{page}", features)
 
       # Imported chat remains outside this baseline, even with a supported answer.
       assert {:ok, _} = Transaction.query("""
@@ -859,16 +865,16 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       ClientAPI.Listener.port(listener)
     end
 
-    defp postgres_message_send(sender, key, title) do
+    defp postgres_message_send(sender, key, title, session \\ "12345678-1234-4234-8234-123456789abc") do
       alias AttentionServer.{ClientAPIFeedClient, JSON}
 
-      body = JSON.encode!(%{
+      payload = %{
         "sender" => "app:fixture",
-        "session" => "12345678-1234-4234-8234-123456789abc",
         "message" => %{"title" => title, "created_at" => 1, "message_type" => "request",
           "answer_ui" => %{"schema" => "attention-client.actions/1",
             "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}
-      })
+      }
+      body = JSON.encode!(if session, do: Map.put(payload, "session", session), else: payload)
       assert {:ok, sender, ref} =
                Mint.HTTP.request(sender, "POST", "/v2/agent/messages",
                  [{"content-type", "application/json"}, {"idempotency-key", key}], body)

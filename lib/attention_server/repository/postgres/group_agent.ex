@@ -203,7 +203,7 @@ defmodule AttentionServer.Repository.Postgres.GroupAgent do
 
   defp ordinary_items(person, rows) do
     Enum.reduce_while(rows, {:ok, %{}}, fn [sender, external, session, item, terminal], {:ok, items} ->
-      with true <- is_binary(item) and is_binary(session),
+      with true <- is_binary(item),
            {:ok, %{state: "answered", actor_kind: :device, answer_path: "comment", answer_present: true}} <-
              Attributes.decode(terminal) do
         resource = ChangeLog.item_resource({person, sender, external})
