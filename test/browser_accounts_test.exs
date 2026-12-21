@@ -217,7 +217,7 @@ defmodule AttentionServer.BrowserAccountsTest do
              get(c, browser, path, account: c.anna)
 
     assert {"harklight-account-search", "1"} in headers
-    assert Enum.map(matches, & &1["message"]["title"]) == Enum.map(21..2, &"Anna orchard #{&1}")
+    assert Enum.map(matches, & &1["message"]["title"]) == Enum.map(21..2//-1, &"Anna orchard #{&1}")
     assert Enum.all?(matches, &(&1["as"] == "knock"))
     refute Enum.any?(matches, &Map.has_key?(&1["message"], "mementos"))
 
