@@ -30,3 +30,6 @@ Regression evidence lives in `test/browser_auth_test.exs` and
 Hosted grant and redemption handlers, including transaction/proof refusal,
 restart, replay and session use. Existing discovery/configuration tests in
 `test/native_sign_in_test.exs` retain the visible method contract.
+
+The hosted agent connect test also exercises a stand-in Hosted company browser
+grant, session resolution, and the existing agent approval continuation.
