@@ -3364,7 +3364,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       stage_browser_principal(%{person: person, key: key, owner_revision: 1, session_id: BrowserAuth.hash(cookie)})
       opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, nil},
         deployment_mode: :self_hosted)
-      request = browser_request(:get, "/v2/me", cookie)
+      request = browser_request(:get, "/v2/settings", cookie)
 
       assert {:ok, _} =
                Transaction.query(
@@ -3374,7 +3374,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert {:error, :forbidden} = CommittedRead.execute(:postgres, {:owner_identity, key})
       assert {:error, :forbidden} = CommittedRead.execute(:postgres, {:owner_revision, person, key})
-      assert %{status: 401} = Router.call(request, opts)
+      assert %{status: 403, assigns: %{client_api_error: "account_paused"}} = Router.call(request, opts)
 
       assert {:ok, _} =
                Transaction.query("UPDATE harklight.people SET delivery_state = 'RESTORED' WHERE id = $1", [
