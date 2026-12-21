@@ -1134,7 +1134,9 @@ defmodule AttentionServer.Engine do
   sign in, and its delivery stops. The billing state is kept apart: lifting the
   last lock restores delivery only when billing has not stopped it.
   """
-  def set_hosted_lock(%__MODULE__{} = engine, person, source, locked?)
+  def set_hosted_lock(engine, person, source, locked?, contact \\ :unchanged)
+
+  def set_hosted_lock(%__MODULE__{} = engine, person, source, locked?, contact)
       when source in @hosted_lock_sources and is_boolean(locked?) do
     case hosted_account(engine, person) do
       nil ->
@@ -1142,14 +1144,34 @@ defmodule AttentionServer.Engine do
 
       account ->
         held = Map.get(account, :locks, [])
-        next = if locked?, do: Enum.uniq(Enum.sort([source | held])), else: List.delete(held, source)
+
+        next =
+          if locked?, do: Enum.uniq(Enum.sort([source | held])), else: List.delete(held, source)
 
         locked = apply_hosted_lock(engine, person, account, held, next)
+
+        locked =
+          if source == "company", do: put_company_contact(locked, person, contact), else: locked
+
         {:ok, if(locked?, do: withdraw_browser_sign_ins(locked, person), else: locked), next}
     end
   end
 
-  def set_hosted_lock(%__MODULE__{}, _person, _source, _locked?), do: {:error, :invalid_request}
+  def set_hosted_lock(%__MODULE__{}, _person, _source, _locked?, _contact),
+    do: {:error, :invalid_request}
+
+  defp put_company_contact(engine, _person, :unchanged), do: engine
+
+  defp put_company_contact(engine, person, {:replace, contact}) do
+    account = hosted_account(engine, person)
+
+    account =
+      if contact,
+        do: Map.put(account, "company_sign_in_contact", contact),
+        else: Map.delete(account, "company_sign_in_contact")
+
+    put_hosted_account(engine, account)
+  end
 
   # Sign-in links issued before a lock do not wait to revive when it lifts.
   defp withdraw_browser_sign_ins(engine, person) do

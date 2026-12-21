@@ -158,6 +158,176 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert get(router, "/v2/me", "not-a-bearer").status == 401
   end
 
+  test "Hosted company contact projection replaces display metadata only for the held enrolled person",
+       c do
+    {:ok, browser} = DashboardBrowserSession.start_link(relay: c.relay)
+    backend = {DashboardBackend, %DashboardBackend{relay: c.relay, sessions: browser}}
+    router = Router.init(relay: c.relay, auth: {:browser, backend, @origin})
+    {alice_phone, _} = phone(c, router, c.alice, "alice-contact-phone")
+    {bob_phone, _} = phone(c, router, c.bob, "bob-contact-phone")
+    me = fn bearer -> json(get(router, "/v2/me", bearer))["account"] end
+
+    project = fn fields ->
+      hosted(c.relay, "/person-locks", %{
+        "person_id" => c.alice,
+        "source" => "company",
+        "locked" => true,
+        "company_sign_in_contact" => fields
+      })
+    end
+
+    refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
+
+    for malformed <- ["helper", %{"name" => 1}, %{"email" => false}] do
+      assert {400, %{"error" => "invalid_request"}} = project.(malformed)
+    end
+
+    assert {200, %{"sources" => []}} = locks(c.relay, c.alice)
+    assert {200, %{"company_sign_in_contact" => nil}} = lock(c.relay, c.alice, "company", true)
+    refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
+
+    assert {200, %{"company_sign_in_contact" => contact}} =
+             project.(%{
+               "name" => " Morgan Example ",
+               "email" => " help@example.test ",
+               "issuer" => "not-display-data"
+             })
+
+    assert contact == %{"name" => "Morgan Example", "email" => "help@example.test"}
+    assert me.(alice_phone)["company_sign_in_contact"] == contact
+    refute Map.has_key?(me.(bob_phone), "company_sign_in_contact")
+    refute JSON.encode!(me.(alice_phone)) =~ "not-display-data"
+    # Old-call omission retains metadata; an administrator operation cannot edit it.
+    assert {200, %{"company_sign_in_contact" => ^contact}} = lock(c.relay, c.alice, "company", true)
+
+    assert {200, _} =
+             hosted(c.relay, "/person-locks", %{
+               "person_id" => c.alice,
+               "source" => "administrator",
+               "locked" => true,
+               "company_sign_in_contact" => %{}
+             })
+
+    assert me.(alice_phone)["company_sign_in_contact"] == contact
+
+    assert {200, %{"company_sign_in_contact" => %{"name" => "New Helper"}}} =
+             project.(%{"name" => "New Helper"})
+
+    assert me.(alice_phone)["company_sign_in_contact"] == %{"name" => "New Helper"}
+
+    assert {200, %{"company_sign_in_contact" => %{"email" => "new@example.test"}}} =
+             project.(%{"email" => "new@example.test"})
+
+    assert me.(alice_phone)["company_sign_in_contact"] == %{"email" => "new@example.test"}
+    assert {200, %{"company_sign_in_contact" => nil}} = project.(%{})
+    refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
+    assert {200, _} = project.(%{"name" => "Temporary Helper"})
+    assert {200, %{"company_sign_in_contact" => nil}} = project.(nil)
+    refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
+    assert me.(alice_phone)["company_locked"] == true
+    assert me.(alice_phone)["state"] == "paused"
+    assert {200, %{"company_sign_in_contact" => nil}} = project.(%{"name" => " ", "email" => " "})
+    assert {200, _} = project.(%{"name" => "Final Helper"})
+    assert {200, _} = lock(c.relay, c.alice, "company", false)
+    assert me.(alice_phone)["state"] == "paused" and me.(alice_phone)["company_locked"] == false
+    refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
+    assert get(router, "/v2/me", "not-enrolled").status == 401
+  end
+
+  test "a failed contact edit keeps the held contact and retries through the same transaction", c do
+    old = %{"name" => "Original Helper"}
+    new = %{"email" => "new-helper@example.test"}
+
+    project = fn contact ->
+      hosted(c.relay, "/person-locks", %{
+        "person_id" => c.alice,
+        "source" => "company",
+        "locked" => true,
+        "company_sign_in_contact" => contact
+      })
+    end
+
+    assert {200, %{"company_sign_in_contact" => ^old}} = project.(old)
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok =
+        Sqlite3.execute(
+          state.store.db,
+          "CREATE TRIGGER reject_contact BEFORE UPDATE ON relay_record_generation BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;"
+        )
+
+      state
+    end)
+
+    assert {503, %{"error" => "storage_unavailable"}} = project.(new)
+    assert {200, %{"sources" => ["company"]}} = locks(c.relay, c.alice)
+
+    assert AttentionServer.Engine.hosted_account(:sys.get_state(c.relay).store.engine, c.alice)[
+             "company_sign_in_contact"
+           ] == old
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok = Sqlite3.execute(state.store.db, "DROP TRIGGER reject_contact")
+      state
+    end)
+
+    assert {200, %{"company_sign_in_contact" => ^new, "sources" => ["company"]}} = project.(new)
+  end
+
+  test "contact metadata reopens and exports on its existing account row and deletion removes it",
+       c do
+    alias AttentionServer.{Engine, Store}
+    alias AttentionServer.Migration.{Bundle, Frames}
+    fields = %{"name" => "Export Helper", "email" => "export@example.test"}
+
+    for person <- [c.alice, c.bob] do
+      assert {200, %{"company_sign_in_contact" => ^fields}} =
+               hosted(c.relay, "/person-locks", %{
+                 "person_id" => person,
+                 "source" => "company",
+                 "locked" => true,
+                 "company_sign_in_contact" => fields
+               })
+    end
+
+    assert Engine.hosted_account(:sys.get_state(c.relay).store.engine, c.alice)[
+             "company_sign_in_contact"
+           ] == fields
+
+    :ok = GenServer.stop(c.relay)
+    path = Keyword.fetch!(c.opts, :store_path)
+    destination = path <> "-contact-export"
+
+    assert {:ok, _} =
+             Bundle.export(path, destination,
+               supervisor: {:operator, "synthetic fixture", "GenServer.stop returned"},
+               material: %{}
+             )
+
+    assert {:ok, manifest, _} = Bundle.verify(destination)
+
+    assert {:ok, exported} =
+             Frames.fold(Path.join(destination, "records.frames"), manifest.data.records, [], fn
+               {{:row, :hosted_accounts, _}, value}, acc -> {:ok, [value | acc]}
+               _, acc -> {:ok, acc}
+             end)
+
+    assert Enum.count(exported, &(&1["company_sign_in_contact"] == fields)) == 2
+    {:ok, reopened} = Store.open_relay(path)
+    assert Engine.hosted_account(reopened.engine, c.alice)["company_sign_in_contact"] == fields
+    :ok = Store.close(reopened)
+    {:ok, relay} = Relay.start_link(c.opts)
+    assert {:ok, :deleted} = Relay.delete_hosted_person(relay, c.alice)
+    engine = :sys.get_state(relay).store.engine
+    assert Engine.hosted_account(engine, c.alice) == nil
+    assert Engine.hosted_account(engine, c.bob)["company_sign_in_contact"] == fields
+    :ok = GenServer.stop(relay)
+    {:ok, reopened} = Store.open_relay(path)
+    assert Engine.hosted_account(reopened.engine, c.alice) == nil
+    assert Engine.hosted_account(reopened.engine, c.bob)["company_sign_in_contact"] == fields
+    :ok = Store.close(reopened)
+  end
+
   test "a failure after earlier writes in the commit rolls all of them back", c do
     {:ok, browser} = DashboardBrowserSession.start_link(relay: c.relay)
     cookie = browser_session(c.relay, c.alice, "alice-rollback")

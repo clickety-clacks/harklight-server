@@ -418,18 +418,35 @@ defmodule AttentionServer.HostedRequests do
     source = Map.get(request, "source")
     locked? = Map.get(request, "locked")
 
-    with true <- is_binary(person) and source in ["company", "administrator"] and is_boolean(locked?),
-         {:ok, result} <- Relay.hosted_lock(opts.relay, person, source, locked?) do
-      json(conn, 200, %{
+    with true <-
+           is_binary(person) and source in ["company", "administrator"] and is_boolean(locked?),
+         {:ok, contact} <-
+           if(source == "company",
+             do: AttentionServer.CompanySignInContact.projection(request),
+             else: {:ok, :unchanged}
+           ),
+         {:ok, result} <- Relay.hosted_lock(opts.relay, person, source, locked?, contact) do
+      body = %{
         "person_id" => result.person_id,
         "source" => result.source,
         "locked" => result.locked,
         "sources" => result.sources,
         "billing_stopped" => result.billing_stopped,
         "restricted" => result.restricted
-      })
+      }
+
+      body =
+        if source == "company" do
+          # The response describes only the exact person's accepted display projection.
+          Map.put(body, "company_sign_in_contact", result.company_sign_in_contact)
+        else
+          body
+        end
+
+      json(conn, 200, body)
     else
       false -> json(conn, 400, %{"error" => "invalid_request"})
+      {:error, :invalid_request} -> json(conn, 400, %{"error" => "invalid_request"})
       {:error, :unknown_person} -> json(conn, 404, %{"error" => "unknown_person"})
       {:error, _} -> json(conn, 503, %{"error" => "storage_unavailable"})
     end
