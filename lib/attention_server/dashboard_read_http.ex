@@ -558,7 +558,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       local_sign_in_code: local_code?,
       agent_enrollment_only: local_code?,
       people: administrator?(opts),
-      company_setup: administrator?(opts)
+      company_setup: company_administrator?(opts)
     ]
   end
 
@@ -1232,8 +1232,8 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp route(%{path_info: ["company-sign-in" | _]} = conn, opts, principal) do
     cond do
-      opts.hosted or not people?(opts) -> send_resp(conn, 404, "Not found")
-      not administrator?(opts) -> send_resp(conn, 403, "Forbidden")
+      opts.hosted or not local_code_available?(opts) -> send_resp(conn, 404, "Not found")
+      not company_administrator?(opts) -> send_resp(conn, 403, "Forbidden")
       true -> company_route(conn, opts, principal)
     end
   end
@@ -2493,6 +2493,11 @@ defmodule AttentionServer.DashboardReadHTTP do
       send_resp(conn, 404, "")
     end
   end
+
+  defp company_administrator?(%{hosted: false, principal: principal,
+         backend: {AttentionServer.DashboardBackend, _}} = opts),
+    do: local_code_available?(opts) and backend_call(opts.backend, :administrator?, principal)
+  defp company_administrator?(_), do: false
 
   defp company_route(%{method: "GET", path_info: ["company-sign-in"]} = conn, opts, principal),
     do: company_page(conn, opts, principal, 200, nil)

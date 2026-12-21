@@ -70,12 +70,11 @@ defmodule AttentionServer.DashboardBackend do
 
   def company_callback(backend), do: String.trim_trailing(backend.origin, "/") <> "/company-sign-in/callback"
 
-  defp company(%__MODULE__{people: true} = backend, principal, operation, payload) do
+  defp company(%__MODULE__{} = backend, principal, operation, payload) do
     if administrator?(backend, principal),
       do: Relay.company_setup(backend.relay, {backend.configured_owner_person, principal.person_id}, operation, payload),
       else: {:error, :forbidden}
   end
-  defp company(_, _, _, _), do: {:error, :disabled}
 
   def list_people(%__MODULE__{} = backend, principal),
     do: administer(backend, principal, :list, backend.configured_owner_person)

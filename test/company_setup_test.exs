@@ -14,6 +14,7 @@ defmodule AttentionServer.CompanySetupTest.Provider do
           "authorization_endpoint" => provider.issuer <> "/authorize",
           "token_endpoint" => provider.issuer <> "/token",
           "jwks_uri" => provider.issuer <> "/keys",
+          "scopes_supported" => ["openid"],
           "response_types_supported" => ["code"],
           "subject_types_supported" => ["public"],
           "id_token_signing_alg_values_supported" => ["RS256"],
@@ -122,6 +123,22 @@ defmodule AttentionServer.CompanySetupTest do
     refute page =~ "invented-secret"
     assert submit(server, "/company-sign-in", other_cookie, fields).status == 403
 
+    assert :ok =
+             DashboardBackend.set_administrator(
+               server.backend,
+               {%{person_id: person}, other, true}
+             )
+
+    assert call(server, :get, "/company-sign-in", other_cookie).status == 200
+
+    assert :ok =
+             DashboardBackend.set_administrator(
+               server.backend,
+               {%{person_id: person}, other, false}
+             )
+
+    assert call(server, :get, "/company-sign-in", other_cookie).status == 403
+
     assert {:ok, _} =
              DashboardBackend.company_save(
                server.backend,
@@ -169,6 +186,7 @@ defmodule AttentionServer.CompanySetupTest do
     {:ok, {_, port}} = ThousandIsland.listener_info(listener)
     issuer = "https://localhost:#{port}"
     Agent.update(provider, &%{&1 | issuer: issuer})
+    assert {:ok, _} = Oidcc.ProviderConfiguration.load_configuration(issuer)
     cookie = sign_in(c.server, c.person, @key)
     assert submit(c.server, "/company-sign-in", cookie, fields(issuer)).status == 200
     before = account_state(c.server)
@@ -196,7 +214,7 @@ defmodule AttentionServer.CompanySetupTest do
     assert account_state(c.server) == before
   end
 
-  test "ordinary setup and Hosted mode gain no company route or login option", c do
+  test "configured owner has optional setup with People off, Hosted gains no route", c do
     cookie = sign_in(c.server, c.person, @key)
     backend = %{c.server.backend | people: false}
 
@@ -210,8 +228,8 @@ defmodule AttentionServer.CompanySetupTest do
           )
     }
 
-    assert call(off, :get, "/company-sign-in", cookie).status == 404
-    refute call(off, :get, "/connections", cookie).resp_body =~ "/company-sign-in"
+    assert call(off, :get, "/company-sign-in", cookie).status == 200
+    assert call(off, :get, "/connections", cookie).resp_body =~ "/company-sign-in"
 
     hosted = %{
       c.server

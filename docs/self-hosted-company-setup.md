@@ -1,7 +1,8 @@
 # Company connection setup on a self-hosted Server
 
 Administrators can open **Company sign-in** in the current navigation when
-People and modern sign-in are available. A personal installation needs no
+modern sign-in is available. The configured owner can use it with People off;
+People-enabled designated administrators use the same authority check. A personal installation needs no
 company configuration and keeps its current setup and sign-in choices.
 
 Save the provider issuer, client ID and client secret if required. Register
