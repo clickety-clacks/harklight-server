@@ -4,7 +4,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
   defmodule AttentionServer.Migration.ServeTest do
     use ExUnit.Case, async: false
 
-    alias AttentionServer.{CompatibilityScenarios, JSON}
+    alias AttentionServer.{CompatibilityScenarios, Engine, JSON, SharedMessages, SharedReminders, Store}
     alias AttentionServer.ClientAPI.Router
     alias AttentionServer.Migration.{CLI, Connection, PrepareBulkSeen, Serve, SharedCountsBackfill}
 
@@ -30,8 +30,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       history =
         try do
           history = CompatibilityScenarios.run(relay, fixture)
-          seed_open_shared_counts(relay, fixture, history)
-          history
+          Map.put(history, "count_fixtures", seed_open_shared_counts(relay, fixture, history))
         after
           GenServer.stop(relay)
         end
@@ -40,6 +39,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       destinations = fixture_material(root, fixture, owner_person)
       material_map = private_file(root, "material-map.json", JSON.encode!(destinations))
       source = Path.join(fixture.root, "relay.sqlite3")
+      seed_retained_count_outcomes(source, history)
       sealed = File.read!(source)
       bundle = Path.join(root, "bundle")
       receipt = Path.join(root, "receipt.json")
@@ -71,6 +71,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, validated} = CLI.run(["validate" | args])
         validation_sha = validated["validation_sha256"]
         verify_staged_shared_counts(env, history)
+        verify_tampered_summary_rejected(env, history, args, receipt, validation_sha)
         assert {:ok, %{"validation_sha256" => ^validation_sha}} = CLI.run(["validate" | args])
         status_args = ["serve-status", "--receipt", receipt]
 
@@ -213,10 +214,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     defp seed_open_shared_counts(relay, fixture, history) do
       [_owner, member] = history["people"]
 
-      for {selector, key} <- [
-            {%{"kind" => "group", "group_id" => history["group_id"]}, "10000000-0000-4000-8000-000000000001"},
-            {%{"kind" => "people", "people" => [member]}, "10000000-0000-4000-8000-000000000002"}
-          ] do
+      direct = %{"kind" => "people", "people" => [member]}
+
+      for {{kind, selector}, ordinal} <- Enum.with_index([
+            {:group, %{"kind" => "group", "group_id" => history["group_id"]}},
+            {:direct, direct},
+            {:frozen, direct},
+            {:bounced, direct}
+          ], 1), into: %{} do
         payload = %{
           "sender" => "app:compatibility",
           "recipients" => selector,
@@ -230,11 +235,41 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.agent})
           |> Plug.Conn.put_req_header("harklight-features", "shared_messages,groups")
           |> Plug.Conn.put_req_header("content-type", "application/json")
-          |> Plug.Conn.put_req_header("idempotency-key", key)
+          |> Plug.Conn.put_req_header("idempotency-key", "10000000-0000-4000-8000-00000000000#{ordinal}")
 
         response = Router.call(conn, Router.init(relay: relay))
         assert response.status == 200, response.resp_body
+        assert {:ok, %{"message" => %{"item_id" => id}}} = JSON.decode_line(response.resp_body <> "\n")
+        {kind, id}
       end
+    end
+
+    defp seed_retained_count_outcomes(source, history) do
+      [owner, member] = history["people"]
+      %{frozen: frozen, bounced: bounced} = history["count_fixtures"]
+      assert {:ok, store} = Store.open_relay(source)
+
+      {engine, :ok, touched} = Engine.with_touches(store.engine, fn engine ->
+        frozen_key = {frozen, member}
+        bounced_key = {bounced, member}
+        frozen_engine = SharedMessages.freeze_departures(engine, history["organization_id"], MapSet.new([member]))
+        assert %{frozen: %{revision: 1}} = frozen_recipient = Map.fetch!(frozen_engine.shared_recipients, frozen_key)
+
+        reminder = %{revision: 1, accepted_at_ms: 10, selection: %{"due_at_ms" => 20},
+          outcome: :unseen_interval_elapsed}
+        bounced_recipient = engine.shared_recipients |> Map.fetch!(bounced_key) |> Map.put(:reminder, reminder)
+
+        next =
+          engine
+          |> Engine.put_row(:shared_recipients, frozen_key, frozen_recipient)
+          |> Engine.put_row(:shared_recipients, bounced_key, bounced_recipient)
+
+        {next, :ok}
+      end)
+
+      assert {:ok, store} =
+        Store.commit(store, {engine, touched}, %{person: owner, actor: "fixture", action: "shared_counts_history"})
+      assert :ok = Store.close(store)
     end
 
     defp verify_staged_shared_counts(env, history) do
@@ -242,6 +277,19 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       organizations = MapSet.new([history["organization_id"]])
 
       with_migrator(env, fn ->
+        for kind <- [:frozen, :bounced] do
+          id = Map.fetch!(history["count_fixtures"], kind)
+          assert {:ok, %{rows: [[body]]}} = Transaction.query(
+            "SELECT attributes FROM harklight.message_recipients WHERE message_id=$1 AND person_id=$2",
+            [id, member]
+          )
+          assert {:ok, recipient} = Attributes.decode(body)
+          case kind do
+            :frozen -> assert %{frozen: %{revision: 1}} = recipient
+            :bounced -> assert SharedReminders.bounced?(recipient)
+          end
+        end
+
         assert {:ok, {nil, _revisions, _buckets} = build} =
           Transaction.snapshot(fn -> SharedCounts.capture(member) end)
         assert {:error, :fixture_interruption} = Transaction.run([], fn _ ->
@@ -280,6 +328,34 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           {:error, :fixture_rollback}
         end)
       end)
+    end
+
+    defp verify_tampered_summary_rejected(env, history, args, receipt, validation_sha) do
+      [_owner, member] = history["people"]
+      key = [SharedCounts.family(), Attributes.key(member)]
+      statement = "UPDATE harklight.compatibility_facts SET body=$3 WHERE family=$1 AND address=$2"
+
+      original = with_migrator(env, fn ->
+        assert {:ok, %{rows: [[body]]}} = Transaction.query(
+          "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2", key
+        )
+        assert {:ok, {revisions, buckets}} = Attributes.decode(body)
+        tampered = Map.update!(buckets, {history["organization_id"], false}, &(&1 + 1))
+        assert {:ok, %{num_rows: 1}} =
+          Transaction.query(statement, key ++ [Attributes.encode({revisions, tampered})])
+        body
+      end)
+
+      try do
+        assert {:error, {:validation_comparison_failed, "catalog", :shared_count_coverage_mismatch}} =
+          CLI.run(["validate" | args])
+        assert {:ok, %{"phase" => "validated", "validation_sha256" => ^validation_sha}} =
+          CLI.run(["status", "--receipt", receipt])
+      after
+        with_migrator(env, fn ->
+          assert {:ok, %{num_rows: 1}} = Transaction.query(statement, key ++ [original])
+        end)
+      end
     end
 
     defp fixture_material(root, fixture, person) do

@@ -847,13 +847,22 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
           JSON.encode!(%{base | "message" => fyi}))
 
       reader = ClientAPIFeedClient.connect(port, certs, "a1")
-      {reader, 200, %{"items" => inbox}} =
+      {reader, 200, %{"items" => inbox, "counts" => %{"unresolved" => 4}}} =
         postgres_json_request(reader, "GET", "/v2/inbox", features)
       assert %{"item_id" => fyi_item} = Enum.find(inbox, &(get_in(&1, ["shared", "shared_id"]) == fyi_id))
       snapshot = JSON.encode!(%{"items" => [%{"item_id" => fyi_item, "request_revision" => 1}]})
       {reader, 200, %{"results" => [%{"outcome" => "marked"}]}} =
         postgres_json_request(reader, "POST", "/v2/items/acknowledge", json_headers, snapshot)
+      {reader, 200, %{"counts" => %{"unresolved" => 4}}} =
+        postgres_json_request(reader, "GET", "/v2/inbox", features)
       Mint.HTTP.close(reader)
+
+      for person <- [sender_person, member] do
+        assert {:ok, :ready} = Transaction.snapshot(fn -> SharedCounts.capture(person) end)
+        assert {:ok, 4} = Transaction.snapshot(fn ->
+          SharedCounts.read(person, true, MapSet.new(["fixture"]))
+        end)
+      end
 
       {sender, 200, %{"changes" => changes}} =
         postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{rev}", agent_headers)
