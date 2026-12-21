@@ -106,12 +106,22 @@ exposed.
 
 ## Rollback and storage
 
-The store format (FORMAT32) is unchanged, but a locked account's row carries
-extra fields. A Server from before this change refuses to open a store while
-any account holds a lock (it reports the store as unavailable). Lift every lock
-first and the older Server opens it again; this was checked with a synthetic
-store. The PostgreSQL import carries the row but does not yet enforce locks;
-that is follow-on work.
+The store format (FORMAT32) is unchanged, but account rows can carry lock fields
+and the optional saved contact. A pre-lock Server rejects rows holding locks;
+a pre-contact Server also rejects the new contact key even after locks are
+lifted. Before using either older reader, lift every lock and explicitly clear
+every projected contact using `company_sign_in_contact: null` (or `{}`) on the
+current Server. Omitting the contact preserves it and is not enough. Clearing
+metadata and lifting authority are separate operations/inputs; neither is a
+claim that rolling back code alone downgrades a store. Follow the existing
+stopped-backup/rollback limits in SELF_HOST.md.
+
+Compatibility with older Hosted API callers or a missing contact echo is a
+wire contract, distinct from older Server store readers. The earlier synthetic
+lock-only rollback check did not cover contact-bearing stores, and this
+increment does not claim an older-reader rollback rehearsal. Private FORMAT32
+export and generic import retain the complete existing account row; that is
+separate from PostgreSQL live lock/contact serving support.
 
 ## Not covered here
 
