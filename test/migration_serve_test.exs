@@ -5,7 +5,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
     use ExUnit.Case, async: false
 
     alias AttentionServer.{CompatibilityScenarios, JSON}
-    alias AttentionServer.Migration.{CLI, Connection, PrepareBulkSeen, Serve}
+    alias AttentionServer.ClientAPI.Router
+    alias AttentionServer.Migration.{CLI, Connection, PrepareBulkSeen, Serve, SharedCountsBackfill}
 
     alias AttentionServer.Repository.Postgres.{
       Attributes,
@@ -13,6 +14,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       InstanceSettings,
       SelectedRankView,
       Settings,
+      SharedCounts,
       Transaction
     }
 
@@ -27,7 +29,9 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       history =
         try do
-          CompatibilityScenarios.run(relay, fixture)
+          history = CompatibilityScenarios.run(relay, fixture)
+          seed_open_shared_counts(relay, fixture, history)
+          history
         after
           GenServer.stop(relay)
         end
@@ -66,6 +70,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, %{"phase" => "loading"}} = CLI.run(["import" | args])
         assert {:ok, validated} = CLI.run(["validate" | args])
         validation_sha = validated["validation_sha256"]
+        verify_staged_shared_counts(env, history)
+        assert {:ok, %{"validation_sha256" => ^validation_sha}} = CLI.run(["validate" | args])
         status_args = ["serve-status", "--receipt", receipt]
 
         files =
@@ -202,6 +208,59 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           {key, value} -> System.put_env(key, value)
         end)
       end
+    end
+
+    defp seed_open_shared_counts(relay, fixture, history) do
+      [_owner, member] = history["people"]
+
+      for {selector, key} <- [
+            {%{"kind" => "group", "group_id" => history["group_id"]}, "10000000-0000-4000-8000-000000000001"},
+            {%{"kind" => "people", "people" => [member]}, "10000000-0000-4000-8000-000000000002"}
+          ] do
+        payload = %{
+          "sender" => "app:compatibility",
+          "recipients" => selector,
+          "message" => %{"title" => "Imported open request", "created_at" => 10, "message_type" => "request",
+            "answer_ui" => %{"schema" => "attention-client.actions/1",
+              "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}
+        }
+
+        conn =
+          Plug.Test.conn(:post, "/v2/agent/messages", JSON.encode!(payload))
+          |> Plug.Test.put_peer_data(%{address: {127, 0, 0, 1}, port: 1, ssl_cert: fixture.ders.agent})
+          |> Plug.Conn.put_req_header("harklight-features", "shared_messages,groups")
+          |> Plug.Conn.put_req_header("content-type", "application/json")
+          |> Plug.Conn.put_req_header("idempotency-key", key)
+
+        response = Router.call(conn, Router.init(relay: relay))
+        assert response.status == 200, response.resp_body
+      end
+    end
+
+    defp verify_staged_shared_counts(env, history) do
+      [_owner, member] = history["people"]
+      organizations = MapSet.new([history["organization_id"]])
+
+      with_migrator(env, fn ->
+        assert {:ok, {nil, _revisions, _buckets} = build} =
+          Transaction.snapshot(fn -> SharedCounts.capture(member) end)
+        assert {:error, :fixture_interruption} = Transaction.run([], fn _ ->
+          assert {:ok, :published} = SharedCounts.publish(member, build)
+          {:error, :fixture_interruption}
+        end)
+
+        assert {:ok, {nil, _revisions, _buckets}} =
+          Transaction.snapshot(fn -> SharedCounts.capture(member) end)
+        assert {:ok, :published} = SharedCountsBackfill.backfill_person(member)
+        assert {:ok, :ready} = SharedCountsBackfill.backfill_person(member)
+
+        for {groups?, expected} <- [{false, 1}, {true, 2}] do
+          assert {:ok, ^expected} =
+            Transaction.snapshot(fn -> SharedCounts.scan(member, groups?, organizations) end)
+          assert {:ok, ^expected} =
+            Transaction.snapshot(fn -> SharedCounts.read(member, groups?, organizations) end)
+        end
+      end)
     end
 
     defp fixture_material(root, fixture, person) do
