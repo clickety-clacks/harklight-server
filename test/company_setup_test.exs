@@ -245,6 +245,24 @@ defmodule AttentionServer.CompanySetupTest do
         assert replay.resp_body =~ "did not succeed"
       end
 
+      # A designated administrator uses the actual action and completes only
+      # their own test; the configured owner's session cannot take it over.
+      Agent.update(provider, &%{&1 | refuse: false})
+
+      started =
+        submit(c.server, "/company-sign-in/test", other_admin_browser, %{"test" => "own_sign_in"})
+
+      assert started.status == 303
+      [url] = Plug.Conn.get_resp_header(started, "location")
+      authorize = Req.get!(url, redirect: false)
+      callback = authorize.headers["location"] |> hd() |> URI.parse()
+      callback_path = callback.path <> "?" <> callback.query
+      assert call(c.server, :get, callback_path, cookie).resp_body =~ "did not succeed"
+      completed = call(c.server, :get, callback_path, other_admin_browser)
+      assert completed.status == 200
+      assert completed.resp_body =~ "test succeeded"
+      assert account_state(c.server) == before
+
       assert call(c.server, :get, "/sign-in", nil).resp_body =~ "passkey"
       assert {:ok, methods} = Relay.native_sign_in_methods(c.server.relay)
       refute "company" in methods
