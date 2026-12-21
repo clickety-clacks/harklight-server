@@ -36,7 +36,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   alias AttentionServer.ClientAPI.{Context, Errors, PeopleProfiles, Projection, Resources, Search, SharedAttachments, SharedCapability, SharedContinuation, SharedReads}
   alias AttentionServer.ClientAPI.Auth
   alias AttentionServer.Repository.RecipientItems
-  alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, EntryViews, Identities, Settings, SharedAccess, Transaction, Uploads}
+  alias AttentionServer.Repository.Postgres.{DeviceInbox, DeviceMe, EntryViews, Identities, Settings, SharedAccess, SharedFeed, SharedItems, SharedSummary, Transaction, Uploads}
   alias AttentionServer.Migration.PrepareBulkSeen
 
   # The client features still behind an operator flag at 0.2 (contract §4).
@@ -83,17 +83,27 @@ defmodule AttentionServer.ClientAPI.Reads do
   end
 
   @doc false
-  def get_postgres_inbox(conn, %Context{}, mode) do
+  def get_postgres_inbox(conn, %Context{} = ctx, mode) do
     result =
       postgres_recipient_read(conn, {:certificate, mode}, fn principal, capability ->
-        postgres_ordinary_inbox(conn, principal, capability)
+        with :ok <- SharedAccess.check(principal.person, capability, ctx.shared_features),
+             do: postgres_ordinary_inbox(conn, principal, capability)
       end)
 
     respond_streamed(conn, result)
   end
 
-  defp postgres_ordinary_inbox(_conn, _principal, %{shared?: true}),
-    do: {:error, :unsupported}
+  defp postgres_ordinary_inbox(conn, principal, %{shared?: true} = capability) do
+    params = conn |> fetch_query_params() |> query(~w(limit page))
+
+    with :ok <- Transaction.require_active(),
+         {:ok, limit} <- limit(params) do
+      SharedFeed.inbox(principal, capability, limit, params["page"])
+    else
+      {:error, :postgres_not_active} -> {:error, :unsupported}
+      error -> error
+    end
+  end
 
   defp postgres_ordinary_inbox(conn, principal, %{shared?: false}) do
     params = conn |> fetch_query_params() |> query(~w(limit page))
@@ -159,6 +169,21 @@ defmodule AttentionServer.ClientAPI.Reads do
       postgres_item_read(conn, ctx, auth, fn principal ->
         RecipientItems.item(:postgres, postgres_render_principal(principal), item)
       end)
+
+    respond_streamed(conn, result)
+  end
+
+  @doc false
+  def get_postgres_shared_item(conn, %Context{params: %{item_id: item}} = ctx, mode) do
+    result = postgres_recipient_read(conn, {:certificate, mode}, fn
+      %{person: person}, %{shared?: true, groups?: groups?} = capability ->
+        with :ok <- SharedAccess.check(person, capability, ctx.shared_features),
+             {:ok, _} <- SharedItems.revision_scope(person, item, groups?),
+             do: SharedSummary.read(person, item)
+
+      _principal, _capability ->
+        {:error, :not_found}
+    end)
 
     respond_streamed(conn, result)
   end

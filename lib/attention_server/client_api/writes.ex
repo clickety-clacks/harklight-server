@@ -436,6 +436,36 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   @doc false
+  def post_postgres_group_answer(conn, %Context{params: %{item_id: item}} = ctx) do
+    alias AttentionServer.Repository.Postgres.GroupDelivery
+
+    with {:ok, principal} <- Auth.device(conn, {:postgres, :self_hosted}),
+         :ok <- device_only(principal),
+         {:ok, key} <- required_key(conn),
+         {:ok, body, conn} <- json_body(conn),
+         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections", "groups"]),
+         {:ok, revision} <- request_revision(body),
+         {:ok, value} <- answer_value(body),
+         {:ok, %{groups?: true} = capability} <- SharedCapability.parse(conn) do
+      digest = Idempotency.digest(conn.method, conn.path_info, body) |> Base.decode16!(case: :lower)
+      at = AttentionServer.Clock.now_ms()
+
+      case GroupDelivery.answer(principal, capability, ctx.shared_features, key, digest, item, revision, value, at) do
+        {:ok, _, _, _} = result -> respond(conn, result)
+        {:error, {:already_answered, terminal}} ->
+          Errors.send_error(conn, "already_answered", details: %{"terminal" => terminal})
+        {:error, token, field} -> Errors.send_error(conn, to_string(token), field: field)
+        {:error, reason} -> postgres_comment_error(conn, reason)
+      end
+    else
+      {:ok, _other} -> Errors.send_error(conn, "not_found")
+      {:error, token, field, response} -> Errors.send_error(response, token, field: field)
+      {:error, token, field} -> Errors.send_error(conn, token, field: field)
+      {:error, reason} -> postgres_comment_error(conn, reason)
+    end
+  end
+
+  @doc false
   def post_postgres_comment_answer(conn, %Context{params: %{item_id: item}}, mode) do
     with :ok <- Transaction.require_active(),
          {:ok, principal} <- Auth.device(conn, {:postgres, mode}),

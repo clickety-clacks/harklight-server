@@ -7,8 +7,10 @@ defmodule AttentionServer.Repository.Postgres.AgentChanges do
   alias AttentionServer.Repository.Postgres.{
     AgentMessage,
     Certificates,
+    GroupAgent,
     LegacyAdvisoryIndex,
     Settings,
+    SharedFeed,
     Streams,
     Transaction
   }
@@ -22,16 +24,19 @@ defmodule AttentionServer.Repository.Postgres.AgentChanges do
 
   def read(_ctx, cursor, _limit) when cursor > @max_cursor, do: {:error, :cursor_expired}
 
-  def read(%Context{principal: %{person: person, key: origin}, params: params}, cursor, limit) do
+  def read(%Context{principal: %{person: person, key: origin} = principal,
+                    params: params, shared_features: flags}, cursor, limit) do
     scope = {person, origin}
     mode = params.deployment_mode
 
     Transaction.snapshot(fn ->
       with {:ok, ^person, :device} <- Certificates.resolve(origin, mode),
            :ok <- Settings.check_active(person),
+           :ok <- SharedFeed.validate(principal, params.capability, flags, :agent_changes,
+             %{session: params.session}, cursor),
            {:ok, rows, more, position} <-
-             Streams.agent_page(scope, cursor, limit, params.session, false),
-           {:ok, changes} <- render(scope, rows, mode) do
+             Streams.agent_page(scope, cursor, limit, params.session, params.capability.shared?),
+           {:ok, changes} <- render(scope, rows, mode, params.capability.groups?) do
         {:ok, {changes, more, position}}
       else
         {:ok, _, _} -> {:error, :unauthorized}
@@ -44,12 +49,15 @@ defmodule AttentionServer.Repository.Postgres.AgentChanges do
     end
   end
 
-  defp render(scope, rows, mode) do
+  defp render(scope, rows, mode, groups?) do
     Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, changes} ->
-      case project(scope, row, mode) do
-        {:ok, data} ->
-          change = %{"rev" => row.rev, "kind" => row.kind, "data" => data}
+      case render_row(scope, row, mode, groups?) do
+        {:ok, kind, data} ->
+          change = %{"rev" => row.rev, "kind" => kind, "data" => data}
           {:cont, {:ok, [change | changes]}}
+
+        :skip ->
+          {:cont, {:ok, changes}}
 
         error ->
           {:halt, error}
@@ -59,6 +67,34 @@ defmodule AttentionServer.Repository.Postgres.AgentChanges do
       {:ok, changes} -> {:ok, Enum.reverse(changes)}
       error -> error
     end
+  end
+
+  defp render_row(scope, %{kind: "shared_message", resource_id: "shared-message:" <> id, rev: rev}, _mode, groups?) do
+    case GroupAgent.message(scope, id, groups?) do
+      {:ok, %{"message" => %{"rev" => ^rev} = message}} -> {:ok, "message", message}
+      :skip -> :skip
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp render_row(scope, %{kind: "shared_answer", resource_id: "shared-answer:" <> id}, _mode, groups?) do
+    case GroupAgent.answer(scope, id, groups?) do
+      {:ok, answer} -> {:ok, "answer", answer}
+      :skip -> :skip
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp render_row(scope, %{kind: "shared_seen", resource_id: "shared-seen:" <> id}, _mode, groups?) do
+    case GroupAgent.seen(scope, id, groups?) do
+      {:ok, seen} -> {:ok, "acknowledged", seen}
+      :skip -> :skip
+      error -> error
+    end
+  end
+
+  defp render_row(scope, row, mode, _groups?) do
+    with {:ok, data} <- project(scope, row, mode), do: {:ok, row.kind, data}
   end
 
   defp project(
