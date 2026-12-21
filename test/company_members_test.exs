@@ -167,6 +167,7 @@ defmodule AttentionServer.CompanyMembersTest do
   test "explicit account link and bound return never select by shared email", c do
     enable(c)
     link(c, c.second_cookie)
+    c = %{c | server: restart(c)}
     assert {:ok, person} = binding(c, "fixture-subject")
     assert person == c.second
     start = get(c.server, "/sign-in/company?return=connections", %{})
@@ -403,6 +404,46 @@ defmodule AttentionServer.CompanyMembersTest do
     assert {:error, :not_linked} = binding(c, "fixture-subject")
     refute Relay.company_member(c.server.relay, :pending?, flow["state"])
     assert Relay.company_enabled?(c.server.relay)
+  end
+
+  defp restart(c) do
+    :ok = GenServer.stop(c.server.sessions)
+    :ok = GenServer.stop(c.server.relay)
+
+    {:ok, join} =
+      GuidedJoin.configuration(
+        "relay.test",
+        18444,
+        18443,
+        File.read!(Path.join(c.certs, "ca.pem"))
+      )
+
+    {:ok, relay} =
+      Relay.start_link(
+        store_path: Path.join(c.tmp_dir, "state.sqlite3"),
+        sign_in_s1: true,
+        dashboard_origin: @origin,
+        join_configuration: join
+      )
+
+    {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+
+    backend = %DashboardBackend{
+      relay: relay,
+      sessions: sessions,
+      configured_owner_person: c.owner,
+      origin: @origin,
+      people: true
+    }
+
+    opts =
+      DashboardReadHTTP.init(
+        backend: {DashboardBackend, backend},
+        skill_path: __ENV__.file,
+        expected_origin: @origin
+      )
+
+    %{relay: relay, sessions: sessions, backend: backend, opts: opts}
   end
 
   defp enable(c),
