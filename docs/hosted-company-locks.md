@@ -107,14 +107,24 @@ exposed.
 ## Rollback and storage
 
 The store format (FORMAT32) is unchanged, but account rows can carry lock fields
-and the optional saved contact. A pre-lock Server rejects rows holding locks;
-a pre-contact Server also rejects the new contact key even after locks are
-lifted. Before using either older reader, lift every lock and explicitly clear
-every projected contact using `company_sign_in_contact: null` (or `{}`) on the
-current Server. Omitting the contact preserves it and is not enough. Clearing
-metadata and lifting authority are separate operations/inputs; neither is a
-claim that rolling back code alone downgrades a store. Follow the existing
-stopped-backup/rollback limits in SELF_HOST.md.
+and the optional saved contact. Distinguish the intended older reader:
+
+* The immediately preceding, lock-aware Server (for example `7543c8e2`) supports
+  the existing locks and billing state but rejects the added contact key.
+  Explicitly clear every projected contact on the current Server using
+  `company_sign_in_contact: null` (or `{}`), while preserving the current lock
+  sources and billing state. Keep the request's `locked` value equal to the
+  current company hold; contact removal does not require lifting that hold or
+  any other supported hold. Omitting contact preserves it and is not enough.
+* A substantially older, lock-unaware reader also cannot read the lock fields.
+  That target additionally needs all holds it cannot represent lifted, as well
+  as saved contact cleared, subject to the existing compatibility and stopped
+  backup/rollback limits in SELF_HOST.md. This is not a general instruction to
+  unlock accounts or a promise that arbitrary older code can read this store.
+
+Contact cleanup and lock authority are independent inputs. Rolling back code
+alone does not downgrade a store, and these documented prerequisites do not
+execute or authorize a live rollback.
 
 Compatibility with older Hosted API callers or a missing contact echo is a
 wire contract, distinct from older Server store readers. The earlier synthetic
