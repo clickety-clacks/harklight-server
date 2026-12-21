@@ -304,6 +304,9 @@ defmodule AttentionServer.Relay do
   Names, administrators and invitations on a self-hosted Server. The dashboard
   checks that the signed-in person is an administrator before a change.
   """
+  def company_setup(server, authority, operation, payload),
+    do: GenServer.call(server, {:company_setup, authority, operation, payload})
+
   def people(server, operation, payload),
     do: ActivityLog.call(server, {:people, operation, payload})
 
@@ -1629,6 +1632,27 @@ defmodule AttentionServer.Relay do
 
     {:reply, result, state}
   end
+
+  defp dispatch_call({:company_setup, {configured, person}, operation, payload}, _from,
+         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) do
+    result =
+      if People.administrator?(db, configured, person) do
+        with :ok <- AttentionServer.CompanySetup.ensure_tables(db) do
+          case {operation, payload} do
+            {:read, _} -> AttentionServer.CompanySetup.read(db)
+            {:save, fields} -> AttentionServer.CompanySetup.save(db, fields)
+            {:begin_test, browser} -> AttentionServer.CompanySetup.begin_test(db, person, browser)
+            {:take_test, {browser, reference}} -> AttentionServer.CompanySetup.take_test(db, person, browser, reference)
+          end
+        end
+      else
+        {:error, :forbidden}
+      end
+    {:reply, result, state}
+  end
+
+  defp dispatch_call({:company_setup, _, _, _}, _from, state),
+    do: {:reply, {:error, :disabled}, state}
 
   defp dispatch_call(
          {:people, operation, payload},

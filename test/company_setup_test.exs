@@ -1,0 +1,315 @@
+defmodule AttentionServer.CompanySetupTest.Provider do
+  import Plug.Conn
+  alias AttentionServer.JSON
+  def init(opts), do: opts
+
+  def call(conn, store) do
+    conn = fetch_query_params(conn)
+    provider = Agent.get(store, & &1)
+
+    case conn.request_path do
+      "/.well-known/openid-configuration" ->
+        json(conn, %{
+          "issuer" => provider.issuer,
+          "authorization_endpoint" => provider.issuer <> "/authorize",
+          "token_endpoint" => provider.issuer <> "/token",
+          "jwks_uri" => provider.issuer <> "/keys",
+          "response_types_supported" => ["code"],
+          "subject_types_supported" => ["public"],
+          "id_token_signing_alg_values_supported" => ["RS256"],
+          "token_endpoint_auth_methods_supported" => ["client_secret_basic"],
+          "code_challenge_methods_supported" => ["S256"]
+        })
+
+      "/keys" ->
+        {_, key} = JOSE.JWK.to_public_map(provider.key)
+        json(conn, %{"keys" => [key]})
+
+      "/authorize" ->
+        code = AttentionServer.BrowserAuth.new_secret()
+        Agent.update(store, &put_in(&1, [:codes, code], conn.query_params))
+
+        location =
+          conn.query_params["redirect_uri"] <>
+            "?" <> URI.encode_query(%{"code" => code, "state" => conn.query_params["state"]})
+
+        conn |> put_resp_header("location", location) |> send_resp(303, "")
+
+      "/token" ->
+        {:ok, body, conn} = read_body(conn)
+        fields = URI.decode_query(body)
+        query = provider.codes[fields["code"]]
+
+        if get_req_header(conn, "authorization") == [
+             "Basic " <> Base.encode64("fixture-client:invented-secret")
+           ] and query do
+          claims = %{
+            "iss" => provider.issuer,
+            "sub" => "invented-admin",
+            "aud" => "fixture-client",
+            "iat" => System.os_time(:second),
+            "exp" => System.os_time(:second) + 300,
+            "nonce" => if(provider.refuse, do: "different-fixture-nonce", else: query["nonce"])
+          }
+
+          {_, token} =
+            provider.key |> JOSE.JWT.sign(%{"alg" => "RS256"}, claims) |> JOSE.JWS.compact()
+
+          json(conn, %{
+            "access_token" => "invented-access",
+            "token_type" => "Bearer",
+            "id_token" => token
+          })
+        else
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(400, JSON.encode!(%{"error" => "invalid_client"}))
+        end
+
+      _ ->
+        send_resp(conn, 404, "")
+    end
+  end
+
+  defp json(conn, value),
+    do: conn |> put_resp_content_type("application/json") |> send_resp(200, JSON.encode!(value))
+end
+
+defmodule AttentionServer.CompanySetupTest do
+  use ExUnit.Case, async: false
+
+  alias AttentionServer.{
+    BrowserAuth,
+    DashboardBackend,
+    DashboardBrowserSession,
+    DashboardReadHTTP,
+    JSON,
+    Relay,
+    TLSFixtures
+  }
+
+  alias AttentionServer.Store.RecordTable
+  @moduletag :tmp_dir
+  @origin "https://local.example.test"
+  @key String.duplicate("a", 64)
+  @other_key String.duplicate("b", 64)
+
+  setup %{tmp_dir: dir} do
+    path = Path.join(dir, "state.sqlite3")
+    {:ok, seed} = Relay.start_link(store_path: path)
+    {:ok, person} = GenServer.call(seed, {:operator_bootstrap, @key})
+    {:ok, other} = GenServer.call(seed, {:operator_bootstrap, @other_key})
+    :ok = GenServer.stop(seed)
+    server = start(path, person)
+    on_exit(fn -> stop(server) end)
+    %{server: server, path: path, person: person, other: other}
+  end
+
+  test "settings reuse People administration, hide secrets and survive restart", c do
+    %{server: server, person: person, other: other} = c
+    cookie = sign_in(server, person, @key)
+    other_cookie = sign_in(server, other, @other_key)
+    assert call(server, :get, "/company-sign-in", cookie).status == 200
+    assert call(server, :get, "/company-sign-in", other_cookie).status == 403
+    assert call(server, :get, "/company-sign-in", nil).status == 303
+    fields = fields("https://provider.example.test")
+    assert submit(server, "/company-sign-in", cookie, fields).status == 200
+    page = call(server, :get, "/company-sign-in", cookie).resp_body
+    assert page =~ @origin <> "/company-sign-in/callback"
+    assert page =~ "Morgan Example"
+    assert page =~ "help@example.test"
+    assert page =~ "A client secret is saved"
+    refute page =~ "invented-secret"
+    assert submit(server, "/company-sign-in", other_cookie, fields).status == 403
+
+    assert {:ok, _} =
+             DashboardBackend.company_save(
+               server.backend,
+               {%{person_id: person}, %{fields | "client_secret" => ""}}
+             )
+
+    assert {:ok, true} = Relay.people(server.relay, :administrator?, {person, person})
+    stop(server)
+    restarted = start(c.path, person)
+
+    assert {:ok, saved} =
+             DashboardBackend.company_settings(restarted.backend, %{person_id: person})
+
+    assert saved["issuer"] == fields["issuer"] and saved["secret_saved"]
+    refute Map.has_key?(saved, "client_secret")
+    stop(restarted)
+  end
+
+  test "own provider test while off changes no person, binding, session or lock", c do
+    certs = TLSFixtures.create!(server_san: "DNS:localhost")
+
+    on_exit(fn ->
+      File.rm_rf!(certs)
+      :public_key.cacerts_clear()
+    end)
+
+    :ok = :public_key.cacerts_load(Path.join(certs, "ca.pem"))
+
+    {:ok, provider} =
+      Agent.start_link(fn ->
+        %{issuer: nil, key: JOSE.JWK.generate_key({:rsa, 2048}), codes: %{}, refuse: false}
+      end)
+
+    listener =
+      start_supervised!(
+        {Bandit,
+         plug: {AttentionServer.CompanySetupTest.Provider, provider},
+         scheme: :https,
+         port: 0,
+         ip: {127, 0, 0, 1},
+         certfile: Path.join(certs, "server.pem"),
+         keyfile: Path.join(certs, "server.key")}
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(listener)
+    issuer = "https://localhost:#{port}"
+    Agent.update(provider, &%{&1 | issuer: issuer})
+    cookie = sign_in(c.server, c.person, @key)
+    assert submit(c.server, "/company-sign-in", cookie, fields(issuer)).status == 200
+    before = account_state(c.server)
+
+    for refused <- [false, true] do
+      Agent.update(provider, &%{&1 | refuse: refused})
+      response = submit(c.server, "/company-sign-in/test", cookie, %{"test" => "own_sign_in"})
+      assert response.status == 303
+      [url] = Plug.Conn.get_resp_header(response, "location")
+      assert URI.parse(url).host == "localhost"
+      authorize = Req.get!(url, redirect: false)
+      callback = authorize.headers["location"] |> hd() |> URI.parse()
+      result = call(c.server, :get, callback.path <> "?" <> callback.query, cookie)
+      assert result.status == 200
+      assert result.resp_body =~ if(refused, do: "did not succeed", else: "test succeeded")
+      refute result.resp_body =~ "invented-secret"
+      assert account_state(c.server) == before
+      replay = call(c.server, :get, callback.path <> "?" <> callback.query, cookie)
+      assert replay.resp_body =~ "did not succeed"
+    end
+
+    assert call(c.server, :get, "/sign-in", nil).resp_body =~ "passkey"
+    assert {:ok, methods} = Relay.native_sign_in_methods(c.server.relay)
+    refute "company" in methods
+    assert account_state(c.server) == before
+  end
+
+  test "ordinary setup and Hosted mode gain no company route or login option", c do
+    cookie = sign_in(c.server, c.person, @key)
+    backend = %{c.server.backend | people: false}
+
+    off = %{
+      c.server
+      | dashboard:
+          DashboardReadHTTP.init(
+            backend: {DashboardBackend, backend},
+            skill_path: __ENV__.file,
+            expected_origin: @origin
+          )
+    }
+
+    assert call(off, :get, "/company-sign-in", cookie).status == 404
+    refute call(off, :get, "/connections", cookie).resp_body =~ "/company-sign-in"
+
+    hosted = %{
+      c.server
+      | dashboard:
+          DashboardReadHTTP.init(
+            backend: {DashboardBackend, c.server.backend},
+            skill_path: __ENV__.file,
+            expected_origin: @origin,
+            hosted: true
+          )
+    }
+
+    assert call(hosted, :get, "/company-sign-in", cookie).status == 404
+    assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(c.server.relay, c.person, @key)
+    assert is_binary(code)
+  end
+
+  defp account_state(server) do
+    state = :sys.get_state(server.relay)
+
+    {state.store.engine,
+     Enum.map(~w(harklight_people harklight_person_locks harklight_browser_sessions), fn table ->
+       {:ok, rows} = RecordTable.select(state.store.db, "SELECT * FROM " <> table)
+       rows
+     end)}
+  end
+
+  defp fields(issuer),
+    do: %{
+      "issuer" => issuer,
+      "client_id" => "fixture-client",
+      "client_secret" => "invented-secret",
+      "contact_name" => "Morgan Example",
+      "contact_email" => "help@example.test"
+    }
+
+  defp start(path, person) do
+    {:ok, relay} = Relay.start_link(store_path: path, sign_in_s1: true, dashboard_origin: @origin)
+    {:ok, sessions} = DashboardBrowserSession.start_link(relay: relay)
+
+    backend = %DashboardBackend{
+      relay: relay,
+      sessions: sessions,
+      configured_owner_person: person,
+      origin: @origin,
+      people: true
+    }
+
+    dashboard =
+      DashboardReadHTTP.init(
+        backend: {DashboardBackend, backend},
+        skill_path: __ENV__.file,
+        expected_origin: @origin
+      )
+
+    %{relay: relay, sessions: sessions, backend: backend, dashboard: dashboard}
+  end
+
+  defp stop(server) do
+    if Process.alive?(server.sessions), do: GenServer.stop(server.sessions)
+    if Process.alive?(server.relay), do: GenServer.stop(server.relay)
+  end
+
+  defp sign_in(server, person, key) do
+    {:ok, %{"code" => code}} = Relay.owner_sign_in_code(server.relay, person, key)
+
+    conn =
+      Plug.Test.conn(:post, "/sign-in/code", JSON.encode!(%{"code" => code}))
+      |> Plug.Conn.put_req_header("origin", @origin)
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+
+    response = serve(server, conn)
+    assert response.status == 200
+    response.resp_cookies["__Host-harklight"].value
+  end
+
+  defp submit(server, path, cookie, fields) do
+    conn =
+      Plug.Test.conn(:post, path, URI.encode_query(fields))
+      |> Plug.Conn.put_req_header("origin", @origin)
+      |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=" <> cookie)
+
+    serve(server, conn)
+  end
+
+  defp call(server, method, path, cookie) do
+    conn = Plug.Test.conn(method, path)
+
+    conn =
+      if cookie,
+        do: Plug.Conn.put_req_header(conn, "cookie", "__Host-harklight=" <> cookie),
+        else: conn
+
+    serve(server, conn)
+  end
+
+  defp serve(server, conn),
+    do:
+      conn |> Map.merge(%{scheme: :https, port: 443}) |> DashboardReadHTTP.call(server.dashboard)
+end

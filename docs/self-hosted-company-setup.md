@@ -1,0 +1,48 @@
+# Company connection setup on a self-hosted Server
+
+Administrators can open **Company sign-in** in the current navigation when
+People and modern sign-in are available. A personal installation needs no
+company configuration and keeps its current setup and sign-in choices.
+
+Save the provider issuer, client ID and client secret if required. Register
+the callback shown on the page with the provider: the configured public
+Server dashboard origin followed by `/company-sign-in/callback`. Contact
+name and email are optional. An empty secret field keeps the saved secret;
+the page never displays it.
+
+**Test my sign-in** uses the saved settings for the current administrator's
+own provider login while the connection is off. Oidcc handles discovery,
+authorization-code exchange and ID-token validation. The result returns to
+the settings page and tokens are discarded. Success confirms only that login,
+not staff assignment, offline access or offboarding timing.
+
+This increment has no member sign-in or activation control. The test creates
+no person, binding, regular session, membership or lock change. Passkeys,
+codes, remembered methods, legacy owner links where configured, native
+sign-in and agent returns keep their current conditions. Company Workspace
+configuration never changes personal Google options.
+
+## Contract for the member increment
+
+`CompanySetup` stores a singleton settings document and separate single-use
+test continuations in SQLite side tables. `Relay.company_setup/4` serializes
+access and checks People administrator authority, including configured owner.
+The page adapter returns public settings with a saved-secret boolean.
+Test snapshots are bound to the initiating administrator and browser session
+and consumed on callback.
+
+`CompanyOIDC.authorize/3` and `complete/4` are setup-test operations. They
+return neither tokens nor identity claims for binding. A later member flow
+needs its own binding/lifecycle contract and cannot use test success to grant
+access. Issuer/client/contact configuration can be reused. Member enablement,
+membership, grant renewal, lock decisions, app compatibility and activation
+remain separate work.
+
+## Verification
+
+`test/company_setup_test.exs` exercises administrator authorization, secret
+omission, saved settings/contact after restart, unchanged personal and Hosted
+visibility, and successful/refused login against a local TLS provider. It
+checks unchanged people, regular sessions and locks. Existing People and
+sign-in suites regress independent methods and returns. All accounts and
+provider fixtures are invented.
