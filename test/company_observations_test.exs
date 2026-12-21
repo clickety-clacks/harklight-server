@@ -30,6 +30,10 @@ defmodule AttentionServer.CompanyObservationsTest do
   }
 
   alias AttentionServer.CompanyObserver.Worker
+
+  import AttentionServer.ClientAPIFeedClient,
+    only: [open_feed: 3, await_open: 2, until_closing: 2, events: 3]
+
   alias AttentionServer.Store.RecordTable
   @moduletag :tmp_dir
   @owner_key String.duplicate("a", 64)
@@ -177,6 +181,22 @@ defmodule AttentionServer.CompanyObservationsTest do
         Map.merge(session, %{kind: :browser, session_id: session.browser_session_id})
       )
 
+    previous = Application.fetch_env(:attention_server, :client_api_feed_heartbeat_ms)
+    Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 100)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} ->
+          Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, value)
+
+        :error ->
+          Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms)
+      end
+    end)
+
+    {browser_conn, browser_feed} = live_feed(c, c.member_cookie)
+    {phone_conn, phone_feed} = live_feed(c, nil, phone)
+    {other_conn, other_feed} = live_feed(c, nil, sibling_phone)
     prepare(c)
     assert observations(c) |> Enum.map(&hd/1) == ["member-subject"]
     set_result(c, &denial/1)
@@ -190,6 +210,14 @@ defmodule AttentionServer.CompanyObservationsTest do
     assert_receive {:client_closing, {:person, person}, :account_paused}
     assert person == c.member
     assert_receive {:client_closing, {:browser_session, _}, :revoked}
+    {browser_conn, _, browser_closing} = until_closing(browser_conn, browser_feed)
+    assert browser_closing.event == "closing"
+    assert browser_closing.data["reason"] in ["account_paused", "revoked"]
+    {phone_conn, _, phone_closing} = until_closing(phone_conn, phone_feed)
+    assert phone_closing == %{event: "closing", data: %{"reason" => "account_paused"}}
+    {other_conn, _, other_events} = events(other_conn, other_feed, 2)
+    refute Enum.any?(other_events, &(&1[:event] == "closing"))
+    Enum.each([browser_conn, phone_conn, other_conn], &Mint.HTTP.close/1)
     assert inbox(c, c.member_cookie).status == 401
     assert inbox(c, nil, phone).status == 403
     assert redeem_native(c, pending).status == 401
@@ -204,8 +232,8 @@ defmodule AttentionServer.CompanyObservationsTest do
     assert {:ok, [%{source: "company"}]} = Relay.people(c.relay, :locks, c.member)
     assert company_sign_in(c).status == 303
     assert {:ok, []} = Relay.people(c.relay, :locks, c.member)
-    # The withdrawn bearer stays withdrawn even after a new login.
-    assert inbox(c, nil, phone).status == 403
+    # Recovery preserves the existing native-session effective lock semantics.
+    assert inbox(c, nil, phone).status == 200
     assert :ok = Relay.people(c.relay, :lock, {c.member, "administrator", c.owner})
     set_result(c, &denial/1)
     due(c)
@@ -321,9 +349,21 @@ defmodule AttentionServer.CompanyObservationsTest do
     Agent.update(c.observer, &%{&1 | issuers: [c.issuer]})
 
     :sys.replace_state(c.relay, fn state ->
-      put_in(state.store.engine.local_organizations, %{})
+      next = AttentionServer.Engine.delete_row(state.store.engine, :local_organizations, :default)
+
+      {:ok, store} =
+        AttentionServer.Store.commit(state.store, next, %{
+          person: c.owner,
+          actor: "fixture",
+          action: "legacy_affiliation_fixture"
+        })
+
+      %{state | store: store}
     end)
 
+    Supervisor.stop(c.supervisor)
+    c = Map.merge(c, start_server(c))
+    refute Map.has_key?(:sys.get_state(c.relay).store.engine.local_organizations, :default)
     assert Worker.run_once(c.worker) == :idle
     refute observation_table?(c)
     assert :ok = Relay.operator_organization_member(c.relay, c.member, false)
@@ -423,6 +463,25 @@ defmodule AttentionServer.CompanyObservationsTest do
       origin: origin,
       relay_name: relay_name
     }
+  end
+
+  defp live_feed(c, cookie, bearer \\ nil) do
+    {:ok, conn} =
+      Mint.HTTP.connect(:https, "localhost", URI.parse(c.origin).port,
+        protocols: [:http2],
+        mode: :passive,
+        transport_opts: [cacertfile: Path.join(c.certs, "ca.pem"), versions: [:"tlsv1.3"]]
+      )
+
+    headers =
+      if bearer,
+        do: [{"authorization", "Bearer " <> bearer}],
+        else: [{"cookie", "__Host-harklight=" <> cookie}]
+
+    {conn, feed} = open_feed(conn, "?after=0", headers)
+    {conn, feed} = await_open(conn, feed)
+    assert feed.status == 200
+    {conn, feed}
   end
 
   defp backend(c),
