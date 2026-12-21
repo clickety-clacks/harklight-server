@@ -102,6 +102,10 @@ defmodule AttentionServer.DashboardView do
         ""
       end
 
+    company_card = if Keyword.get(chrome, :company_members, false),
+      do: ~s(<section class="card"><h2>Company sign-in</h2><p>Link your company login to this signed-in Harklight account. Your existing sign-in methods stay available.</p><form action="/connections/company" method="post"><input type="hidden" name="confirm" value="link"><button class="btn" type="submit">Link company sign-in to this account</button></form></section>),
+      else: ""
+
     back =
       case Keyword.get(chrome, :account_url) do
         url when is_binary(url) -> back_link(url, "Your account")
@@ -113,7 +117,7 @@ defmodule AttentionServer.DashboardView do
         ~s(<div class="hk-head"><div><h1>Connections</h1><p class="sub">The devices and agent connections approved for your Harklight account.</p></div>#{sign_in_action}</div>) <>
         ~s(<p class="intro">#{connections_intro(hosted?)}</p>) <>
         notice(Keyword.get(page, :notice)) <>
-        ~s(<div class="stack">#{waiting_card}#{list_card}#{adding}</div>)
+        ~s(<div class="stack">#{waiting_card}#{list_card}#{adding}#{company_card}</div>)
 
     layout(person_name, "Connections", content, chrome,
       page: "devices-page",

@@ -143,6 +143,9 @@ defmodule AttentionServer.Migration.BundleTest do
       "contact_name" => "Morgan Example", "contact_email" => "help@example.test"
     })
     {:ok, _} = AttentionServer.CompanySetup.begin_test(company_db, hd(history["people"]), "invented-browser")
+    :ok = AttentionServer.CompanyMembers.ensure_tables(company_db)
+    :ok = AttentionServer.CompanyMembers.bind(company_db, %{issuer: "https://provider.example.test", subject: "export-subject"}, hd(history["people"]))
+    {:ok, _} = AttentionServer.CompanyMembers.begin(company_db, %{"purpose" => "link", "person_id" => hd(history["people"])}, "invented-member-browser")
     :ok = Exqlite.Sqlite3.close(company_db)
     before = File.read!(path)
     destination = Path.join(root, "export")
@@ -192,6 +195,8 @@ defmodule AttentionServer.Migration.BundleTest do
 
     assert {:ok, ^manifest, ^summary} = Bundle.verify(destination)
     for {table, columns} <- [
+      {"harklight_company_bindings", ~w(issuer subject person_id)},
+      {"harklight_company_flows", ~w(state browser_hash person_id payload)},
       {"harklight_company_settings", ~w(id settings)},
       {"harklight_company_tests", ~w(state person browser payload)}
     ] do

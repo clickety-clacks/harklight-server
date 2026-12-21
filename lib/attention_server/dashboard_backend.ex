@@ -47,6 +47,29 @@ defmodule AttentionServer.DashboardBackend do
   def company_enable(backend, {principal, enabled}),
     do: company(backend, principal, :set_enabled, enabled)
 
+  def company_member_pending(%__MODULE__{relay: relay}, reference),
+    do: Relay.company_member(relay, :pending?, reference)
+
+  def company_member_start(%__MODULE__{relay: relay} = backend, {context, browser, session}) do
+    with {:ok, flow} <- Relay.company_member(relay, :begin, {context, browser, session}),
+         {:ok, url} <- AttentionServer.CompanyOIDC.authorize(flow["settings"], flow, company_callback(backend)),
+      do: {:ok, %{url: url, state: flow["state"]}}
+  end
+
+  def company_member_finish(%__MODULE__{relay: relay} = backend, {reference, browser, session, query}) do
+    with {:ok, flow} <- Relay.company_member(relay, :flow, {reference, browser, session}),
+         code when is_binary(code) <- query["code"],
+         {:ok, identity} <- AttentionServer.CompanyOIDC.authenticate(flow["settings"], flow, company_callback(backend), code),
+         {:ok, result} <- Relay.company_member(relay, :finish, {reference, browser, session, identity}) do
+      {:ok, result, flow["return"]}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :provider_refused}
+    end
+  end
+
+  def company_help(%__MODULE__{relay: relay}, _context), do: Relay.company_member_help(relay)
+
   def company_settings(backend, principal) do
     with {:ok, settings} <- company(backend, principal, :read, nil),
       do: {:ok, AttentionServer.CompanySetup.public(settings)}

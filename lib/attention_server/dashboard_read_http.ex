@@ -161,6 +161,15 @@ defmodule AttentionServer.DashboardReadHTTP do
           conn -> send_resp(conn, 404, "")
         end
 
+      conn.method == "GET" and conn.request_path == "/sign-in/company" ->
+        company_member_entry(conn, opts)
+
+      conn.method == "GET" and conn.request_path == "/company-sign-in/callback" and company_member_callback?(conn, opts) ->
+        company_member_callback(conn, opts)
+
+      conn.method == "POST" and conn.request_path == "/invitation/company" ->
+        company_invitation_start(conn, opts)
+
       conn.method == "GET" and conn.request_path == "/sign-in" ->
         sign_in_get(conn, opts)
 
@@ -205,7 +214,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           conn
           |> connections_sign_in_csp()
           |> put_resp_content_type("text/html", "utf-8")
-          |> send_resp(200, InvitationPage.html())
+          |> send_resp(200, InvitationPage.html(company_available?(opts)))
         else
           send_resp(conn, 404, "")
         end
@@ -558,7 +567,8 @@ defmodule AttentionServer.DashboardReadHTTP do
       local_sign_in_code: local_code?,
       agent_enrollment_only: local_code?,
       people: administrator?(opts),
-      company_setup: company_administrator?(opts)
+      company_setup: company_administrator?(opts),
+      company_members: company_available?(opts)
     ]
   end
 
@@ -1228,6 +1238,16 @@ defmodule AttentionServer.DashboardReadHTTP do
         _ -> conn
       end
     end)
+  end
+
+  defp route(%{method: "POST", request_path: "/connections/company"} = conn, opts, _principal) do
+    with true <- company_available?(opts),
+         {:ok, %{"confirm" => "link"}, conn} <- form(conn, opts, ~w(confirm)) do
+      company_member_start(conn, opts, %{"purpose" => "link", "return" => "/connections"}, opts.browser_cookie, false)
+    else
+      {:error, _, conn} -> send_resp(conn, 400, "Link request refused")
+      _ -> send_resp(conn, 404, "Not found")
+    end
   end
 
   defp route(%{path_info: ["company-sign-in" | _]} = conn, opts, principal) do
@@ -1910,7 +1930,7 @@ defmodule AttentionServer.DashboardReadHTTP do
         case unclaimed do
           {:ok, true} -> LocalSignInPage.create_html(connections?, code_path)
           {:ok, :setup_link_required} -> LocalSignInPage.setup_link_html(code_path)
-          _ -> LocalSignInPage.html("passkey" in methods, signed_out?, connections?)
+          _ -> LocalSignInPage.html("passkey" in methods, signed_out?, connections?, company_available?(opts))
         end
 
       conn
@@ -2492,6 +2512,90 @@ defmodule AttentionServer.DashboardReadHTTP do
     else
       send_resp(conn, 404, "")
     end
+  end
+
+  defp company_available?(%{hosted: false, backend: {AttentionServer.DashboardBackend, _}} = opts),
+    do: local_code_available?(opts) and backend_call(opts.backend, :company_available, nil)
+  defp company_available?(_), do: false
+
+  defp company_member_callback?(conn, %{hosted: false, backend: {AttentionServer.DashboardBackend, _}} = opts) do
+    conn = fetch_query_params(conn)
+    backend_call(opts.backend, :company_member_pending, conn.query_params["state"])
+  end
+  defp company_member_callback?(_, _), do: false
+
+  defp company_member_entry(conn, opts) do
+    if company_available?(opts) do
+      conn = fetch_query_params(conn)
+      context = %{"purpose" => "sign_in", "return" => company_return(conn.query_params["return"])}
+      context = if conn.query_params["return"] == "app",
+        do: Map.put(context, "transaction", conn.query_params["transaction"] || ""), else: context
+      company_member_start(conn, opts, context, nil, false)
+    else
+      send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp company_invitation_start(conn, opts) do
+    if people?(opts) and company_available?(opts) do
+      case json_body(conn, opts, 4_096) do
+        {:ok, %{"token" => token}, conn} -> company_member_start(conn, opts, %{"purpose" => "join", "token" => token, "return" => "/inbox"}, nil, true)
+        {:error, _, conn} -> send_levels_json(conn, %{"error" => "invalid_request"}, 400)
+      end
+    else
+      send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp company_member_start(conn, opts, context, session, json?) do
+    browser = BrowserAuth.new_secret()
+    case backend_call(opts.backend, :company_member_start, {context, browser, session}) do
+      {:ok, %{url: url, state: reference}} ->
+        conn = put_resp_cookie(conn, company_flow_cookie(reference), browser, secure: true, http_only: true, same_site: "Lax", path: "/")
+        if json?, do: send_levels_json(conn, %{"url" => url}, 200),
+          else: conn |> put_resp_header("location", url) |> send_resp(303, "")
+      _ -> company_member_refused(conn, opts)
+    end
+  end
+
+  defp company_member_callback(conn, opts) do
+    conn = conn |> fetch_query_params() |> fetch_cookies()
+    reference = conn.query_params["state"]
+    browser = conn.req_cookies[company_flow_cookie(reference)]
+    account_session = case session(conn, opts) do
+      {:ok, cookie, _principal} -> cookie
+      _ -> nil
+    end
+    result = backend_call(opts.backend, :company_member_finish, {reference, browser, account_session, conn.query_params})
+    case result do
+      {:ok, %{cookie: cookie}, back} ->
+        conn |> delete_resp_cookie(company_flow_cookie(reference), secure: true, http_only: true, same_site: "Lax", path: "/") |> BrowserAuth.put_cookie(cookie, true) |> put_resp_header("location", company_return(back)) |> send_resp(303, "")
+      {:ok, %{transaction: transaction}, _} ->
+        conn |> delete_resp_cookie(company_flow_cookie(reference), secure: true, http_only: true, same_site: "Lax", path: "/") |> put_resp_header("location", "harklight://sign-in?" <> URI.encode_query(%{"transaction" => transaction})) |> send_resp(303, "")
+      {:ok, %{linked: true}, _} ->
+        conn |> delete_resp_cookie(company_flow_cookie(reference), secure: true, http_only: true, same_site: "Lax", path: "/") |> put_resp_header("location", "/connections") |> send_resp(303, "")
+      _ -> company_member_refused(conn, opts)
+    end
+  end
+
+  defp company_flow_cookie(reference), do: "__Host-harklight-company-" <> Base.url_encode64(BrowserAuth.hash(to_string(reference)), padding: false)
+
+  defp company_return("connections"), do: "/connections"
+  defp company_return("/connections"), do: "/connections"
+  defp company_return("/account/agents/connect/" <> ref = back) do
+    if Regex.match?(~r/\A[A-Za-z0-9_-]{1,64}\z/, ref), do: back, else: "/inbox"
+  end
+  defp company_return(_), do: "/inbox"
+
+  defp company_member_refused(conn, opts) do
+    settings = case backend_call(opts.backend, :company_help, nil) do
+      {:ok, settings} -> settings
+      _ -> %{}
+    end
+    contact = [settings["contact_name"], settings["contact_email"]] |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.join(" · ")
+    help = if contact == "", do: "Ask your company’s sign-in administrator for help.", else: "Contact " <> contact <> " for help."
+    body = AttentionServer.ConnectionsSignInPage.html("<p>Company sign-in could not be completed. Use an existing sign-in method or an invitation to join.</p><p>" <> Plug.HTML.html_escape(help) <> "</p><p><a href=\"/sign-in\">Return to sign-in</a></p>", "", heading: "Company sign-in")
+    conn |> put_resp_content_type("text/html", "utf-8") |> send_resp(401, body)
   end
 
   defp company_administrator?(%{hosted: false, principal: principal,

@@ -80,6 +80,8 @@ defmodule AttentionServer.NativeSignIn do
 
   def authorize_hosted(_, _, _, _, _), do: {:error, :invalid_request}
 
+  def authorize_local_company(db, ref, person, now), do: authorize(db, ref, person, "company", now)
+
   def authorize_local_code(db, ref, person, now), do: authorize(db, ref, person, "owner_code", now)
 
   def authorize_local_passkey(db, ref, person, now), do: authorize(db, ref, person, "passkey", now)

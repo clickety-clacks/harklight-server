@@ -6,11 +6,12 @@ defmodule AttentionServer.InvitationPage do
 
   alias AttentionServer.ConnectionsSignInPage
 
-  def html do
+  def html(company? \\ false) do
     ConnectionsSignInPage.html(
       """
       <p id="invitation" role="status">Checking your invitation…</p>
       <button class="primary" id="join-passkey" type="button" hidden>Create a passkey</button>
+      #{if company?, do: ~s(<button class="primary" id="join-company" type="button" hidden>Join with company sign-in</button>), else: ""}
       <p id="join-status" role="status"></p>
       <noscript>Enable JavaScript to create your account.</noscript>
       """,
@@ -25,6 +26,7 @@ defmodule AttentionServer.InvitationPage do
     (() => {
       const invitation = document.getElementById("invitation");
       const passkey = document.getElementById("join-passkey");
+      const company = document.getElementById("join-company");
       const status = document.getElementById("join-status");
       const token = location.hash.slice(1);
       const gone = "This invitation was already used or cancelled. Ask your administrator for a new one.";
@@ -53,13 +55,24 @@ defmodule AttentionServer.InvitationPage do
 
       post("/invitation/open", {}).then(({name}) => {
         invitation.textContent = "You are joining as " + name + ".";
+        if (company) company.hidden = false;
         if (window.PublicKeyCredential) {
           passkey.hidden = false;
         } else {
-          status.textContent = "This browser can’t create a passkey. Open the link in another browser.";
+          status.textContent = company ? "Use company sign-in, or open the link in a browser that supports passkeys." : "This browser can’t create a passkey. Open the link in another browser.";
         }
       }).catch(error => {
         invitation.textContent = error.message || "The invitation could not be checked. Open the link again.";
+      });
+
+      company?.addEventListener("click", async () => {
+        status.textContent = "";
+        try {
+          const {url} = await post("/invitation/company", {});
+          location.assign(url);
+        } catch (error) {
+          status.textContent = error.message || "Company sign-in could not start. Try again.";
+        }
       });
 
       passkey.addEventListener("click", async () => {
