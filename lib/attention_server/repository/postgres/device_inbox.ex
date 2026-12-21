@@ -16,7 +16,7 @@ defmodule AttentionServer.Repository.Postgres.DeviceInbox do
     end
   end
 
-  defp head(person) do
+  def head(person) do
     # Import materializes implicit epoch heads for accounts with retained data.
     # With neither explicit nor implicit metadata, FORMAT32 starts at zero.
     case Transaction.query(
@@ -29,7 +29,7 @@ defmodule AttentionServer.Repository.Postgres.DeviceInbox do
     end
   end
 
-  defp items(principal, head, ranked) do
+  def items(principal, head, ranked) do
     Enum.reduce_while(ranked, {:ok, []}, fn {id, key}, {:ok, acc} ->
       case RecipientItems.item(:postgres, principal, id) do
         {:ok, %{"rev" => ^head, "item" => %{"rank" => %{"key" => ^key}} = item}} ->

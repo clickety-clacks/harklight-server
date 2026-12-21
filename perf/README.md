@@ -117,3 +117,31 @@ receipts. It accepts fresh personal sends without files, grouped choices or
 supersedes, and comment answers from the recent certificate lane. Retained
 certificate-lane answers and other answer kinds are outside this fixture.
 The released default remains SQLite.
+
+## PostgreSQL Step 2 busy group
+
+Use a separate fixture with one synthetic organization and provision its
+active seats with the same manifest. Set `CAL_GROUP_NAME` when seeding. The
+seed gives every active seat group membership and creates group ID
+`step2-fixture-group` in the Server's self-hosted organization. Start the
+same Server with its existing `ATTENTION_SERVER_SHARED_MESSAGES=1` and
+`ATTENTION_SERVER_GROUPS=1` options.
+
+Send with the released `Harklight-Features: shared_messages,groups` header
+and `"recipients":{"kind":"group","name":"<CAL_GROUP_NAME>"}`. Use the same
+header on each device's inbox and feed. Pass the inbox's continuation back
+with `Harklight-Continuation` on the feed and resume with `Last-Event-ID`.
+Match the Agent response's shared ID to `shared.shared_id` on each device
+event. Each recipient has its own item ID. The group case exercises the
+first-answer policy. A second answer to the same request gets the released
+`409 already_answered` response.
+
+A shared Agent obtains its feed continuation from its delivery baseline.
+The group baseline replays shared answers. It refuses a baseline containing
+unsupported chat entries or ordinary terminal responses, preserving the
+client's saved position. Group send and answer update the affected device feeds and the originating
+Agent feed transactionally. The writer holds locks for those feeds and the
+answered message. It allocates no group-wide sequence. This portion of
+the fixture supports group messages and the first winning answer. Chat
+writes, other answer policies and delivery handoff acknowledgments remain
+outside the benchmark.

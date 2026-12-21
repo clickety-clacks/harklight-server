@@ -4,7 +4,7 @@ defmodule AttentionServer.Repository.Postgres.DeviceChanges do
   alias AttentionServer.ChangeLog
   alias AttentionServer.ClientAPI.{Context, Resources}
   alias AttentionServer.Repository.RecipientItems
-  alias AttentionServer.Repository.Postgres.{Certificates, EntryViews, InboxCounts, InboxRanks, Settings, Streams, Transaction}
+  alias AttentionServer.Repository.Postgres.{Certificates, EntryViews, InboxCounts, InboxRanks, Settings, SharedFeed, Streams, Transaction}
 
   @max_cursor 9_223_372_036_854_775_807
 
@@ -15,10 +15,12 @@ defmodule AttentionServer.Repository.Postgres.DeviceChanges do
 
   # The stream releases its database connection before it encodes, sends or
   # waits. Recheck the device and account in the same snapshot as each page.
-  def read(%Context{principal: %{key: key, person: person} = viewer, params: params}, cursor, limit) do
+  def read(%Context{principal: %{key: key, person: person} = viewer, params: params,
+                    shared_features: flags}, cursor, limit) do
     Transaction.snapshot(fn ->
       with {:ok, ^person, :device} <- Certificates.resolve(key, params.deployment_mode),
-           :ok <- Settings.check_active(person) do
+           :ok <- Settings.check_active(person),
+           :ok <- SharedFeed.validate(viewer, viewer.shared_capability, flags, :person_changes, %{}, cursor) do
         read(viewer, cursor, limit)
       else
         {:ok, _, _} -> {:error, :unauthorized}
@@ -83,6 +85,19 @@ defmodule AttentionServer.Repository.Postgres.DeviceChanges do
   defp project(viewer, %{kind: "entry", rev: rev}, {:entry, position}),
     do: EntryViews.feed_change(viewer.person, position, rev)
 
+  defp project(%{shared_capability: %{shared?: true, groups?: groups?}} = viewer,
+         %{kind: "item", rev: rev}, {:shared_item, id}) do
+    case SharedFeed.item(viewer.person, id, groups?) do
+      {:ok, %{"item" => item}} -> {:ok, Resources.stamp(item, rev)}
+      error -> error
+    end
+  end
+
+  defp project(%{shared_capability: %{shared?: true, groups?: groups?}} = viewer,
+         %{kind: "counts"}, kind)
+       when kind in [:counts, :shared_counts] or (groups? and kind == :group_counts),
+       do: SharedFeed.counts(viewer.person, groups?)
+
   defp project(viewer, %{kind: "counts"}, :counts), do: InboxCounts.read(viewer.person)
 
   defp project(viewer, %{kind: "settings", rev: rev}, :settings) do
@@ -94,6 +109,9 @@ defmodule AttentionServer.Repository.Postgres.DeviceChanges do
 
   # An ordinary feed still consumes the underlying shared rows.
   defp project(_viewer, %{kind: "item"}, {:shared_item, _}), do: :skip
+  defp project(%{shared_capability: %{shared?: true}}, %{kind: "entry"}, {:shared_entry, _}),
+    do: {:error, :storage_unavailable}
+
   defp project(_viewer, %{kind: "entry"}, {:shared_entry, _}), do: :skip
   defp project(_viewer, %{kind: "counts"}, kind) when kind in [:shared_counts, :group_counts], do: :skip
   defp project(_viewer, _row, _resource), do: {:error, :storage_unavailable}

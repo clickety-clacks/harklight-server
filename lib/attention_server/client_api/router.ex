@@ -309,7 +309,8 @@ defmodule AttentionServer.ClientAPI.Router do
          request_id
        )
        when mode in [:self_hosted, :saas] do
-    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id,
+      shared_features: opts.shared_features}
     run(on_device_refusal(conn), Feed, :postgres_device_changes, ctx, opts, [mode])
   end
 
@@ -320,8 +321,20 @@ defmodule AttentionServer.ClientAPI.Router do
          {:ok, AttentionServer.AgentAPI.Feed, :changes, params, _},
          request_id
        ) do
-    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id,
+      shared_features: opts.shared_features}
     run(on_device_refusal(conn), AgentReads, :postgres_changes, ctx, opts, [:self_hosted])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: :self_hosted} = opts,
+         _segments,
+         {:ok, AttentionServer.AgentAPI.DeliveryBaseline, :baseline, _, _},
+         request_id
+       ) do
+    ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
+    run(on_device_refusal(conn), AgentReads, :postgres_shared_baseline, ctx, opts)
   end
 
   defp authenticated(
@@ -332,7 +345,7 @@ defmodule AttentionServer.ClientAPI.Router do
          request_id
        )
        when mode in [:self_hosted, :saas] do
-    ctx = %Context{principal: nil, relay: nil, request_id: request_id}
+    ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
     run(on_device_refusal(conn), Reads, :get_postgres_inbox, ctx, opts, [mode])
   end
 
@@ -356,7 +369,8 @@ defmodule AttentionServer.ClientAPI.Router do
          request_id
        )
        when mode in [:self_hosted, :saas] do
-    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id}
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id,
+      shared_features: opts.shared_features}
     run(on_device_refusal(conn), AgentWrites, :postgres_send, ctx, opts, [mode])
   end
 
@@ -389,6 +403,18 @@ defmodule AttentionServer.ClientAPI.Router do
     }
 
     run(on_device_refusal(conn), AgentReads, :postgres_message, ctx, opts, [mode])
+  end
+
+  defp authenticated(
+         %{method: "GET"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: :self_hosted} = opts,
+         ["items", "shared_" <> _],
+         {:ok, Reads, :get_item, params, _},
+         request_id
+       ) do
+    ctx = %Context{principal: nil, relay: nil, params: params, request_id: request_id,
+      shared_features: opts.shared_features}
+    run(on_device_refusal(conn), Reads, :get_postgres_shared_item, ctx, opts, [:self_hosted])
   end
 
   defp authenticated(
@@ -454,6 +480,18 @@ defmodule AttentionServer.ClientAPI.Router do
        ) when mode in [:self_hosted, :saas] do
     ctx = %Context{principal: nil, relay: nil, request_id: request_id, shared_features: opts.shared_features}
     run(on_device_refusal(conn), Writes, :post_postgres_bulk_acknowledge, ctx, opts, [{:certificate, mode}])
+  end
+
+  defp authenticated(
+         %{method: "POST"} = conn,
+         %{repository: :postgres, auth: :device, deployment_mode: :self_hosted} = opts,
+         ["items", "shared_" <> _, "answer"],
+         {:ok, Writes, :post_answer, params, _},
+         request_id
+       ) do
+    ctx = %Context{principal: nil, relay: nil, request_id: request_id, params: params,
+      shared_features: opts.shared_features}
+    run(on_device_refusal(conn), Writes, :post_postgres_group_answer, ctx, opts)
   end
 
   defp authenticated(

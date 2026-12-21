@@ -10,7 +10,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   alias AttentionServer.AgentAPI.{Advisories, RecipientReach}
   alias AttentionServer.Repository.AgentItems
-  alias AttentionServer.Repository.Postgres.{AgentMessage, AgentSend, Operations, Settings, Transaction}
+  alias AttentionServer.Repository.Postgres.{AgentMessage, AgentSend, GroupDelivery, Operations, Settings, Transaction}
 
   alias AttentionServer.ClientAPI.{
     AgentResources,
@@ -84,26 +84,13 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   def postgres_send_replay(conn, _ctx, mode), do: postgres_replay(conn, :send, %{}, mode)
 
   @doc false
-  def postgres_send(conn, %Context{}, :self_hosted = mode) do
-    with {:ok, %{person: person, key: origin} = principal} <- postgres_replay_principal(conn, mode),
-         :ok <- Settings.check_active(person),
+  def postgres_send(conn, %Context{} = ctx, :self_hosted = mode) do
+    with {:ok, principal} <- postgres_replay_principal(conn, mode),
+         :ok <- Settings.check_active(principal.person),
          {:ok, key} <- request_key(conn),
-         {:ok, body, conn} <- json_body(conn, []),
-         :ok <- Writes.only_members(body, Map.fetch!(@members, :send)) do
+         {:ok, body, conn} <- json_body(conn, []) do
       digest = conn |> write_digest(get_req_header(conn, "if-match"), body) |> Base.decode16!(case: :lower)
-      at = AttentionServer.Clock.now_ms()
-      prepare = fn -> postgres_send_frame({person, origin}, body, key) end
-      project = &postgres_replay_response(:send, {person, origin}, %{}, &1, mode)
-
-      case AgentSend.execute(principal, mode, key, digest, prepare, project, at) do
-        {:ok, {status, response, replayed?}} -> Writes.respond(conn, {:ok, status, response, replayed?})
-        {:error, {:engine, reason, field, terminal}} ->
-          {:error, token, field} = command_result({:error, reason, field, terminal}, :send)
-          Writes.respond(conn, {:error, token, field, false})
-
-        {:error, token, field} -> Errors.send_error(conn, token, field: field)
-        error -> postgres_replay_error(conn, error)
-      end
+      postgres_send_request(conn, ctx, principal, key, digest, body)
     else
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
@@ -112,6 +99,68 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   end
 
   def postgres_send(conn, ctx, mode), do: postgres_send_replay(conn, ctx, mode)
+
+  defp postgres_send_request(conn, ctx, %{person: person, key: origin} = principal, key, digest,
+         %{"recipients" => %{"kind" => "group"} = selector} = body) do
+    at = AttentionServer.Clock.now_ms()
+
+    with {:ok, %{groups?: true} = capability} <- SharedCapability.parse(conn),
+         :ok <- shared_send_fields(body),
+         {:ok, message} <- content(body),
+         {:ok, message} <- ProgressPlan.apply(message, %{}, body),
+         :ok <- session(body),
+         {:ok, policy} <- shared_answer_policy(message, body),
+         true <- policy in [:first, nil] and Map.get(body, "file_ids", []) == [] and
+           not ChoiceGroups.grouped?(message) and not Map.has_key?(message, "alarm") || {:error, :unsupported},
+         id = shared_id({person, origin}, key),
+         message = Map.merge(message, %{"sender_id" => body["sender"], "message_id" => id}),
+         :ok <- shared_content_valid(message),
+         :ok <- Message.answer_ui_refusal(message, []) do
+      {message, _warnings} = Message.admit_answer_ui(message, [])
+      attrs = %{:id => id, :sender_person => person, :sender_key => origin,
+        :sender_id => body["sender"], :message => message, :files => [],
+        :answer_policy => policy, "created_at_ms" => at}
+      attrs = Map.merge(attrs, Map.take(body, ["session"]))
+
+      case GroupDelivery.send(principal, capability, ctx.shared_features, key, digest, attrs, selector, at) do
+        {:ok, _, _, _} = reply -> Writes.respond(conn, reply)
+        error -> postgres_send_error(conn, error)
+      end
+    else
+      {:ok, %{groups?: false}} -> Errors.send_error(conn, "not_found")
+      error -> postgres_send_error(conn, error)
+    end
+  end
+
+  defp postgres_send_request(conn, _ctx, %{person: person, key: origin} = principal, key, digest, body) do
+    with :ok <- Writes.only_members(body, Map.fetch!(@members, :send)) do
+      at = AttentionServer.Clock.now_ms()
+      prepare = fn -> postgres_send_frame({person, origin}, body, key) end
+      project = &postgres_replay_response(:send, {person, origin}, %{}, &1, :self_hosted)
+
+      case AgentSend.execute(principal, :self_hosted, key, digest, prepare, project, at) do
+        {:ok, {status, response, replayed?}} -> Writes.respond(conn, {:ok, status, response, replayed?})
+        {:error, {:engine, reason, field, terminal}} ->
+          {:error, token, field} = command_result({:error, reason, field, terminal}, :send)
+          Writes.respond(conn, {:error, token, field, false})
+
+        error -> postgres_send_error(conn, error)
+      end
+    else
+      error -> postgres_send_error(conn, error)
+    end
+  end
+
+  defp postgres_send_error(conn, {:error, {:answer_ui_invalid, detail}, field}),
+    do: Writes.respond(conn, refusal(answer_ui_invalid(detail, field)))
+
+  defp postgres_send_error(conn, {:error, reason, field}) when is_atom(reason) or is_binary(reason),
+    do: Errors.send_error(conn, to_string(reason), field: field)
+
+  defp postgres_send_error(conn, {:error, reason}) when reason in [:no_recipients, :recipient_refused, :decider_unreachable],
+    do: Errors.send_error(conn, to_string(reason))
+
+  defp postgres_send_error(conn, error), do: postgres_replay_error(conn, error)
 
   defp postgres_send_frame({person, origin}, body, op) do
     sender = body["sender"]

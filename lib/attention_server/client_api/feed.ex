@@ -25,7 +25,7 @@ defmodule AttentionServer.ClientAPI.Feed do
 
   alias AttentionServer.JSON
   alias AttentionServer.ClientAPI.{Auth, Context, Errors, FeedStep, FeedStream, Projection, SharedCapability}
-  alias AttentionServer.Repository.Postgres.{DeviceChanges, Identities, Settings, SettingsFeed, Transaction}
+  alias AttentionServer.Repository.Postgres.{DeviceChanges, Identities, Settings, SettingsFeed, SharedFeed, Transaction}
 
   @max_limit 500
 
@@ -63,7 +63,7 @@ defmodule AttentionServer.ClientAPI.Feed do
 
   @doc false
   def postgres_changes(conn, %Context{}) do
-    postgres_batch(conn, &Auth.web(&1, Identities, :postgres), :browser, fn principal, cursor, limit ->
+    postgres_batch(conn, &Auth.web(&1, Identities, :postgres), :browser, %{}, fn principal, cursor, limit ->
       SettingsFeed.read(principal.person, cursor, limit)
     end)
   end
@@ -73,7 +73,7 @@ defmodule AttentionServer.ClientAPI.Feed do
     if event_stream?(conn) do
       postgres_device_stream(conn, ctx, mode)
     else
-      postgres_batch(conn, &Auth.device(&1, {:postgres, mode}), :device, &DeviceChanges.read/3)
+      postgres_batch(conn, &Auth.device(&1, {:postgres, mode}), :device, ctx.shared_features, &DeviceChanges.read/3)
     end
   end
 
@@ -82,9 +82,9 @@ defmodule AttentionServer.ClientAPI.Feed do
 
     with {:ok, %{kind: :device} = principal} <- Auth.device(conn, {:postgres, mode}),
          {:ok, capability} <- SharedCapability.parse(conn, :person_sse),
-         :ok <- postgres_capability(capability),
          {:ok, cursor} <- cursor(conn),
          {:ok, _} <- limit(conn.query_params["limit"]) do
+      principal = Map.put(principal, :shared_capability, capability)
       stream = %{ctx | principal: principal, params: Map.put(ctx.params, :deployment_mode, mode)}
       FeedStream.serve(conn, stream, cursor, AttentionServer.Repository.Postgres.DeviceChanges)
     else
@@ -96,7 +96,7 @@ defmodule AttentionServer.ClientAPI.Feed do
     end
   end
 
-  defp postgres_batch(conn, authenticate, kind, read) do
+  defp postgres_batch(conn, authenticate, kind, flags, read) do
     conn = fetch_query_params(conn)
 
     result = Transaction.snapshot(fn ->
@@ -106,8 +106,8 @@ defmodule AttentionServer.ClientAPI.Feed do
            {:ok, capability} <- SharedCapability.parse(conn),
            {:ok, cursor} <- cursor(conn),
            {:ok, limit} <- limit(conn.query_params["limit"]),
-           :ok <- postgres_capability(capability) do
-        read.(principal, cursor, limit)
+           :ok <- postgres_capability(principal, capability, flags, cursor) do
+        read.(Map.put(principal, :shared_capability, capability), cursor, limit)
       else
         {:ok, _other} -> {:error, :disabled}
         true -> {:error, :disabled}
@@ -130,9 +130,11 @@ defmodule AttentionServer.ClientAPI.Feed do
     end
   end
 
-  defp postgres_capability(%{shared?: true}), do: {:error, :unsupported}
-  defp postgres_capability(%{continuation: continuation}) when is_binary(continuation), do: {:error, :cursor_expired}
-  defp postgres_capability(_capability), do: :ok
+  defp postgres_capability(%{kind: :browser}, %{shared?: true}, _flags, _cursor),
+    do: {:error, :unsupported}
+
+  defp postgres_capability(principal, capability, flags, cursor),
+    do: SharedFeed.validate(principal, capability, flags, :person_changes, %{}, cursor)
 
   def send_batch(conn, changes, more, position) do
     changes = AttentionServer.ApiVersions.reply(conn, changes)

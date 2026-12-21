@@ -9,7 +9,7 @@ defmodule AttentionServer.ClientAPI.AgentReads do
   alias AttentionServer.AgentAPI.{Feed, RecipientReach}
   alias AttentionServer.ClientAPI.Feed, as: ClientFeed
   alias AttentionServer.ClientAPI.{AgentResources, Auth, Context, Errors, FeedStream, Projection, Reads, SharedCapability, SharedReads}
-  alias AttentionServer.Repository.Postgres.{AgentChanges, AgentMessage, Settings, SharedAccess, Transaction}
+  alias AttentionServer.Repository.Postgres.{AgentChanges, AgentMessage, GroupAgent, Settings, SharedAccess, Transaction}
 
   @page_size 50
   @filters ~w(session sender legacy_message_id)
@@ -78,12 +78,12 @@ defmodule AttentionServer.ClientAPI.AgentReads do
     conn = fetch_query_params(conn)
 
     with {:ok, %{kind: :device} = principal} <- Auth.device(conn, {:postgres, mode}),
-         {:ok, %{shared?: false, continuation: nil}} <- SharedCapability.parse(conn),
+         {:ok, capability} <- SharedCapability.parse(conn),
          {:ok, cursor} <- ClientFeed.cursor(conn),
          {:ok, limit} <- ClientFeed.limit(conn.query_params["limit"]),
          {:ok, session} <- Feed.session(conn.query_params["session"]),
          {:ok, ack2} <- Feed.capability(conn, true) do
-      ctx = %{ctx | principal: principal, params: %{deployment_mode: mode, session: session, ack2: ack2}}
+      ctx = %{ctx | principal: principal, params: %{deployment_mode: mode, session: session, ack2: ack2, capability: capability}}
 
       if ClientFeed.event_stream?(conn) do
         FeedStream.serve(conn, ctx, cursor, AgentChanges)
@@ -98,6 +98,38 @@ defmodule AttentionServer.ClientAPI.AgentReads do
       end
     else
       {:ok, _other} -> ClientFeed.send_read_error(conn, :unsupported)
+      {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
+      {:error, "invalid_field", field} -> Errors.send_error(conn, "invalid_field", field: field)
+      {:error, field} when is_binary(field) -> Errors.send_error(conn, "invalid_field", field: field)
+      {:error, reason} -> ClientFeed.send_read_error(conn, reason)
+    end
+  end
+
+  @doc false
+  def postgres_shared_baseline(conn, ctx) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, %{kind: :device} = principal} <- Auth.device(conn, {:postgres, :self_hosted}),
+         {:ok, %{shared?: true} = capability} <- SharedCapability.parse(conn),
+         {:ok, session} <- Feed.session(conn.query_params["session"]),
+         {:ok, ack2} <- Feed.capability(conn, true),
+         {:ok, limit} <- ClientFeed.limit(conn.query_params["limit"]) do
+      result = Transaction.snapshot(fn ->
+        with :ok <- Settings.check_active(principal.person),
+             :ok <- SharedAccess.check(principal.person, capability, ctx.shared_features) do
+          GroupAgent.baseline(principal, capability, session, ack2, conn.query_params["page"],
+            limit, ctx.shared_features)
+        end
+      end)
+
+      case result do
+        {:ok, body} ->
+          conn |> Feed.echo_capability(ack2) |> Plug.Conn.put_resp_header("cache-control", "no-store")
+          |> Errors.send_json(200, body)
+        {:error, reason} -> ClientFeed.send_read_error(conn, reason)
+      end
+    else
+      {:ok, _} -> ClientFeed.send_read_error(conn, :unsupported)
       {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
       {:error, "invalid_field", field} -> Errors.send_error(conn, "invalid_field", field: field)
       {:error, field} when is_binary(field) -> Errors.send_error(conn, "invalid_field", field: field)
