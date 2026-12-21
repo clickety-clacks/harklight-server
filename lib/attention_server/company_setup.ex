@@ -32,10 +32,32 @@ defmodule AttentionServer.CompanySetup do
     end
   end
 
+  # Reading sign-in capabilities does not create optional setup tables.
+  def enabled?(db) do
+    with {:ok, [[1]]} <-
+           RecordTable.select(
+             db,
+             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'harklight_company_settings'"
+           ),
+         {:ok, settings} <- read(db) do
+      settings["enabled"] == true
+    else
+      _ -> false
+    end
+  end
+
+  def set_enabled(db, enabled) when is_boolean(enabled) do
+    with {:ok, settings} <- read(db),
+         settings = Map.put(settings, "enabled", enabled),
+         :ok <- write(db, settings),
+         do: {:ok, public(settings)}
+  end
+
   def public(settings),
     do:
       settings
       |> Map.delete("client_secret")
+      |> Map.put("enabled", settings["enabled"] == true)
       |> Map.put("secret_saved", settings["client_secret"] != "")
 
   def save(db, fields) do
@@ -50,16 +72,18 @@ defmodule AttentionServer.CompanySetup do
           do: Map.put(fields, "client_secret", old["client_secret"]),
           else: fields
 
-      with :ok <-
-             RecordTable.run(
-               db,
-               "INSERT INTO harklight_company_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings",
-               [JSON.encode!(fields)]
-             ) do
-        {:ok, public(fields)}
-      end
+      fields = Map.put(fields, "enabled", old["enabled"] == true)
+      with :ok <- write(db, fields), do: {:ok, public(fields)}
     end
   end
+
+  defp write(db, settings),
+    do:
+      RecordTable.run(
+        db,
+        "INSERT INTO harklight_company_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings",
+        [JSON.encode!(settings)]
+      )
 
   def begin_test(db, person, browser) do
     with {:ok, settings} <- read(db),

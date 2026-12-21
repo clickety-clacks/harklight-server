@@ -42,6 +42,11 @@ defmodule AttentionServer.DashboardBackend do
   def administrator?(%__MODULE__{} = backend, %{person_id: person}),
     do: people(backend, :administrator?, {backend.configured_owner_person, person}) == {:ok, true}
 
+  def company_available(%__MODULE__{relay: relay}, _context), do: Relay.company_enabled?(relay)
+
+  def company_enable(backend, {principal, enabled}),
+    do: company(backend, principal, :set_enabled, enabled)
+
   def company_settings(backend, principal) do
     with {:ok, settings} <- company(backend, principal, :read, nil),
       do: {:ok, AttentionServer.CompanySetup.public(settings)}

@@ -2505,10 +2505,20 @@ defmodule AttentionServer.DashboardReadHTTP do
   defp company_route(%{method: "POST", path_info: ["company-sign-in"]} = conn, opts, principal) do
     with {:ok, fields, conn} <- form(conn, opts, ~w(issuer client_id client_secret contact_name contact_email), 16_384),
          {:ok, _} <- backend_call(opts.backend, :company_save, {principal, fields}) do
-      company_page(conn, opts, principal, 200, "Connection settings saved. Company sign-in remains unavailable.")
+      company_page(conn, opts, principal, 200, "Connection settings saved.")
     else
       {:error, _, conn} -> company_page(conn, opts, principal, 400, "The settings could not be saved.")
       _ -> company_page(conn, opts, principal, 503, "The settings could not be saved.")
+    end
+  end
+
+  defp company_route(%{method: "POST", path_info: ["company-sign-in", "enabled"]} = conn, opts, principal) do
+    with {:ok, %{"enabled" => value}, conn} when value in ["yes", "no"] <- form(conn, opts, ~w(enabled)),
+         {:ok, _} <- backend_call(opts.backend, :company_enable, {principal, value == "yes"}) do
+      company_page(conn, opts, principal, 200, "Company sign-in setting saved.")
+    else
+      {:error, _, conn} -> company_page(conn, opts, principal, 400, "The setting could not be saved.")
+      _ -> company_page(conn, opts, principal, 503, "The setting could not be saved.")
     end
   end
 

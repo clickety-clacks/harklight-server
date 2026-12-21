@@ -116,6 +116,42 @@ defmodule AttentionServer.CompanySetupTest do
     %{server: server, path: path, person: person, other: other}
   end
 
+  test "administrator enablement defaults off and ordinary saves preserve it", c do
+    cookie = sign_in(c.server, c.person, @key)
+    other_cookie = sign_in(c.server, c.other, @other_key)
+    refute Relay.company_enabled?(c.server.relay)
+
+    assert submit(c.server, "/company-sign-in", cookie, fields("https://provider.example.test")).status ==
+             200
+
+    refute Relay.company_enabled?(c.server.relay)
+
+    assert submit(c.server, "/company-sign-in/enabled", other_cookie, %{"enabled" => "yes"}).status ==
+             403
+
+    assert submit(c.server, "/company-sign-in/enabled", cookie, %{"enabled" => "yes"}).status ==
+             200
+
+    assert Relay.company_enabled?(c.server.relay)
+
+    assert submit(c.server, "/company-sign-in", cookie, %{
+             fields("https://provider.example.test")
+             | "client_secret" => ""
+           }).status == 200
+
+    assert Relay.company_enabled?(c.server.relay)
+    stop(c.server)
+    restarted = start(c.path, c.person)
+    on_exit(fn -> stop(restarted) end)
+    assert Relay.company_enabled?(restarted.relay)
+    cookie = sign_in(restarted, c.person, @key)
+
+    assert submit(restarted, "/company-sign-in/enabled", cookie, %{"enabled" => "no"}).status ==
+             200
+
+    refute Relay.company_enabled?(restarted.relay)
+  end
+
   test "settings reuse People administration, hide secrets and survive restart", c do
     %{server: server, person: person, other: other} = c
     cookie = sign_in(server, person, @key)
