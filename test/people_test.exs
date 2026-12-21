@@ -494,6 +494,106 @@ defmodule AttentionServer.PeopleTest do
     stop(server)
   end
 
+  test "held enrolled Me reads only the configured company help contact, including Off and edits",
+       %{path: path, owner: owner} do
+    server = start(path, owner)
+    {person, key, _, _} = joined(server, owner, "Jordan Example")
+    {other, other_key, _, _} = joined(server, owner, "Sam Example")
+    {200, phone} = phone_sign_in(server, approved_phone(server, person, key))
+    {200, other_phone} = phone_sign_in(server, approved_phone(server, other, other_key))
+
+    contact = fn phone ->
+      {200, body} = phone_me(server, phone)
+      refute JSON.encode!(body) =~ "invented-client-secret"
+      get_in(body, ["account", "company_sign_in_contact"])
+    end
+
+    db = :sys.get_state(server.relay).store.db
+    absent = {:ok, []}
+
+    assert RecordTable.select(
+             db,
+             "SELECT name FROM sqlite_schema WHERE name = 'harklight_company_settings'"
+           ) == absent
+
+    assert is_nil(contact.(phone))
+    assert :ok = Relay.people(server.relay, :lock, {person, "company", nil})
+    assert is_nil(contact.(phone))
+    # A held read does not initialize optional settings.
+    assert RecordTable.select(
+             db,
+             "SELECT name FROM sqlite_schema WHERE name = 'harklight_company_settings'"
+           ) == absent
+
+    assert :ok = Relay.people(server.relay, :lock, {person, "administrator", owner.person_id})
+
+    fields = %{
+      "issuer" => "https://provider.example.test",
+      "client_id" => "fixture-client",
+      "client_secret" => "invented-client-secret",
+      "contact_name" => "Morgan Example",
+      "contact_email" => "help@example.test"
+    }
+
+    save = fn name, email ->
+      assert {:ok, _} =
+               Relay.company_setup(
+                 server.relay,
+                 {owner.person_id, owner.person_id},
+                 :save,
+                 Map.merge(fields, %{"contact_name" => name, "contact_email" => email})
+               )
+    end
+
+    save.(" Morgan Example ", " help@example.test ")
+    assert contact.(phone) == %{"name" => "Morgan Example", "email" => "help@example.test"}
+    assert is_nil(contact.(other_phone))
+
+    assert {:ok, _} =
+             Relay.company_setup(
+               server.relay,
+               {owner.person_id, owner.person_id},
+               :set_enabled,
+               true
+             )
+
+    assert {:ok, _} =
+             Relay.company_setup(
+               server.relay,
+               {owner.person_id, owner.person_id},
+               :set_enabled,
+               false
+             )
+
+    assert contact.(phone) == %{"name" => "Morgan Example", "email" => "help@example.test"}
+    save.("New Helper", "")
+    assert contact.(phone) == %{"name" => "New Helper"}
+    save.("", "new-help@example.test")
+    assert contact.(phone) == %{"email" => "new-help@example.test"}
+    save.(" ", " ")
+    assert is_nil(contact.(phone))
+    save.("Restart Helper", "")
+    stop(server)
+    server = start(path, owner)
+
+    assert {200,
+            %{
+              "account" => %{
+                "company_sign_in_contact" => %{"name" => "Restart Helper"},
+                "state" => "paused",
+                "company_locked" => true
+              }
+            }} = phone_me(server, phone)
+
+    assert :ok = Relay.people(server.relay, :unlock, {person, "company", nil})
+    assert {200, %{"account" => account}} = phone_me(server, phone)
+    assert account["state"] == "paused" and account["company_locked"] == false
+    refute Map.has_key?(account, "company_sign_in_contact")
+    assert {200, %{"account" => unrelated}} = phone_me(server, other_phone)
+    refute Map.has_key?(unrelated, "company_sign_in_contact")
+    stop(server)
+  end
+
   test "people an earlier Server added keep the date they joined", %{path: path, owner: owner} do
     {:ok, store} = Store.open_relay(path)
     :ok = RecordTable.run(store.db, "DROP TABLE harklight_people", [])

@@ -1008,8 +1008,16 @@ defmodule AttentionServer.ClientAPI.Reads do
   # store cannot say.
   defp me_company_locked(response, %{kind: :device, person: person}, state) do
     case company_hold(state, person) do
-      held when is_boolean(held) -> put_in(response, ["account", "company_locked"], held)
-      :unknown -> response
+      held when is_boolean(held) ->
+        response = put_in(response, ["account", "company_locked"], held)
+        contact = if held, do: company_sign_in_contact(state, person)
+
+        if contact,
+          do: put_in(response, ["account", "company_sign_in_contact"], contact),
+          else: response
+
+      :unknown ->
+        response
     end
   end
 
@@ -1028,6 +1036,17 @@ defmodule AttentionServer.ClientAPI.Reads do
         else
           _ -> :unknown
         end
+    end
+  end
+
+  defp company_sign_in_contact(%{store: %{engine: engine}} = state, person) do
+    case Engine.hosted_account(engine, person) do
+      %{} = account ->
+        AttentionServer.CompanySignInContact.display(Map.get(account, :company_sign_in_contact))
+
+      nil ->
+        if state.deployment_mode == :self_hosted and not is_nil(state.store.db),
+          do: AttentionServer.CompanySignInContact.self_hosted(state.store.db)
     end
   end
 
