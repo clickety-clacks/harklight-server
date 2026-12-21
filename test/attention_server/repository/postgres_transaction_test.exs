@@ -310,6 +310,35 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       Mint.HTTP.close(sender)
     end
 
+    test "a PostgreSQL stream reads a committed change after a missed wake-up" do
+      alias AttentionServer.{ClientAPIFeedClient, TLSFixtures}
+
+      Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 100)
+      on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      person = "postgres-feed-missed-wake"
+      seed_postgres_message_account(certs, person, "a1", "a2")
+      port = start_postgres_message_listener(certs)
+
+      {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+      {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+
+      # The request can disappear after committing but before waking its subscribers.
+      scope = {person, ""}
+      assert {:ok, 1} = Transaction.run([scope], fn heads ->
+        Transaction.append(heads, scope, [
+          %{kind: "counts", resource_id: "counts", session_handle: nil,
+            created_at_ms: 1, first_seen_at_ms: nil}
+        ])
+      end)
+
+      {reader, _feed, [%{event: "counts", id: 1}]} =
+        ClientAPIFeedClient.changes_through(reader, feed, 1)
+      Mint.HTTP.close(reader)
+    end
+
     test "a blocked send holds only its feed and cannot be skipped by a saved cursor" do
       alias AttentionServer.{ClientAPIFeedClient, TLSFixtures}
 

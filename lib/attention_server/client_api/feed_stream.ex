@@ -45,6 +45,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
 
   alias AttentionServer.{ChangeLog, JSON}
   alias AttentionServer.ClientAPI.{Context, Errors, Feed, FeedShutdown, FeedStep, Focus, Projection}
+  alias AttentionServer.Repository.Postgres.{AgentChanges, DeviceChanges}
 
   # Rows per Relay step. Smaller than a batch's 500, so a long backlog
   # interleaves with other work in the Relay.
@@ -111,7 +112,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
   end
 
   defp echo_agent_capability(conn, ctx, source)
-       when source in [AttentionServer.AgentAPI.FeedStep, AttentionServer.Repository.Postgres.AgentChanges],
+       when source in [AttentionServer.AgentAPI.FeedStep, AgentChanges],
     do: AttentionServer.AgentAPI.Feed.echo_capability(conn, Map.get(ctx.params, :ack2))
 
   defp echo_agent_capability(conn, _ctx, _source), do: conn
@@ -215,12 +216,20 @@ defmodule AttentionServer.ClientAPI.FeedStream do
         write_pending_show(conn, state, show_id, reply_ref)
 
       {:feed_heartbeat, ref} when ref == state.timer ->
-        heartbeat(conn, state, &wait/2)
+        heartbeat(conn, state, &after_idle_heartbeat/2)
 
       {:feed_focus, watcher} when watcher == state.watcher ->
         write_focus(conn, state, &wait/2)
     end
   end
+
+  # PostgreSQL can commit before the request process sends its local wake-up.
+  # Recheck the durable cursor on the existing heartbeat if no wake arrived.
+  defp after_idle_heartbeat(conn, %{source: source} = state)
+       when source in [AgentChanges, DeviceChanges],
+       do: pump(conn, state)
+
+  defp after_idle_heartbeat(conn, state), do: wait(conn, state)
 
   defp heartbeat(conn, state, next) do
     case chunk_safely(conn, "event: heartbeat\ndata: {}\n\n") do
