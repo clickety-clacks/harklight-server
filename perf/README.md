@@ -74,6 +74,14 @@ run the script with the Server disabled:
 ATTENTION_SERVER_ENABLE=0 MIX_ENV=prod mix run perf/postgres-seed.exs
 ```
 
+To seed with the candidate package instead, point `SEED_SCRIPT` at the
+absolute path to `perf/postgres-seed.exs` in the checkout and run:
+
+```sh
+ATTENTION_SERVER_ENABLE=0 /path/to/package/bin/attention_server eval \
+  '{:ok, _} = Application.ensure_all_started(:attention_server); Code.require_file(System.fetch_env!("SEED_SCRIPT"))'
+```
+
 Set `CAL_BUILD_INFO` to the extracted candidate's `BUILD_INFO` and
 `CAL_ARCHIVE_SHA256` to the candidate archive digest. The script prints the
 path to the synthetic publication identity. Start the packaged Server with

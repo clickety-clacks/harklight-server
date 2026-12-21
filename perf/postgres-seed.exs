@@ -31,7 +31,7 @@ defmodule HarklightPerf.PostgresSeed do
     {:ok, opts} = Config.postgres_options(env, :local)
     {:ok, _} = Repo.start_link(Keyword.put(opts, :name, Repo))
     :ok = Transaction.verify_schema()
-    {:ok, seats} = JSON.decode_line(File.read!(Path.join(root, "seats.json")))
+    seats = root |> Path.join("seats.json") |> File.read!() |> Jason.decode!()
     tls = Path.join(root, "server/tls")
 
     {:ok, publication} =
