@@ -830,6 +830,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> me_seen(principal, state)
         |> me_progress_seen(state)
         |> me_importance_feedback(principal, state)
+        |> me_company_locked(principal, state)
         |> update_in(["features"], &migration_feature(&1, state, key))
         |> me_organization_features(organizations, state.groups and state.store.mode == :keyed)
         |> with_sender_names(engine, principal)
@@ -996,6 +997,35 @@ defmodule AttentionServer.ClientAPI.Reads do
         "retention_days" => @retention_days
       }
     }
+  end
+
+  # Whether this person holds a company-source lock, for an enrolled device. A
+  # hosted account keeps its holds on its row, a self-hosted person in People.
+  # Billing and administrator holds are never read as company. Left out when the
+  # store cannot say.
+  defp me_company_locked(response, %{kind: :device, person: person}, state) do
+    case company_hold(state, person) do
+      held when is_boolean(held) -> put_in(response, ["account", "company_locked"], held)
+      :unknown -> response
+    end
+  end
+
+  defp me_company_locked(response, _principal, _state), do: response
+
+  defp company_hold(%{store: %{engine: engine}} = state, person) do
+    case Engine.hosted_lock_state(engine, person) do
+      {:ok, %{locks: locks}} ->
+        "company" in locks
+
+      {:error, :unknown_person} ->
+        with :self_hosted <- state.deployment_mode,
+             %{db: db} when not is_nil(db) <- state.store,
+             {:ok, locks} <- AttentionServer.People.locks(db, person) do
+          Enum.any?(locks, &(&1.source == "company"))
+        else
+          _ -> :unknown
+        end
+    end
   end
 
   defp me_bulk_acknowledge(response, %{kind: :device}),
