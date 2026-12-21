@@ -4360,6 +4360,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       alias AttentionServer.Store.{AuthSchema, RecordTable}
       alias Exqlite.Sqlite3
 
+      on_exit(restore_pg_auth_generation())
+
       certs = TLSFixtures.create!()
       on_exit(fn -> File.rm_rf!(certs) end)
       person = "synthetic-cert-account"
@@ -5265,24 +5267,40 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     defp with_pg_auth_generation(generation, test) do
-      address = Attributes.key(1)
-      selector = "SELECT body FROM harklight.compatibility_facts WHERE family = 'harklight_auth_schema' AND address = $1"
-      upsert = """
-      INSERT INTO harklight.compatibility_facts VALUES ('harklight_auth_schema', $1, $2)
-      ON CONFLICT (family, address) DO UPDATE SET body = excluded.body
-      """
-      assert {:ok, %{rows: original}} = Transaction.query(selector, [address])
+      restore = restore_pg_auth_generation()
 
       try do
-        assert {:ok, _} = Transaction.query(upsert, [address, Attributes.encode([1, generation, 0])])
+        put_certificate_fact("harklight_auth_schema", 1, [1, generation, 0])
         test.()
       after
-        case original do
+        restore.()
+      end
+    end
+
+    defp restore_pg_auth_generation do
+      address = Attributes.key(1)
+
+      assert {:ok, %{rows: rows}} =
+               Transaction.query(
+                 "SELECT body FROM harklight.compatibility_facts WHERE family = 'harklight_auth_schema' AND address = $1",
+                 [address]
+               )
+
+      fn ->
+        case rows do
           [] ->
-            Transaction.query("DELETE FROM harklight.compatibility_facts WHERE family = 'harklight_auth_schema' AND address = $1", [address])
+            assert {:ok, _} =
+                     Transaction.query(
+                       "DELETE FROM harklight.compatibility_facts WHERE family = 'harklight_auth_schema' AND address = $1",
+                       [address]
+                     )
 
           [[body]] ->
-            Transaction.query(upsert, [address, body])
+            assert {:ok, _} =
+                     Transaction.query(
+                       "UPDATE harklight.compatibility_facts SET body = $2 WHERE family = 'harklight_auth_schema' AND address = $1",
+                       [address, body]
+                     )
         end
       end
     end
