@@ -3,7 +3,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSeen do
 
   alias AttentionServer.{ChangeLog, SharedMessages, SharedReminders}
   alias AttentionServer.ClientAPI.{BulkSeen, PeopleProfiles, SharedCapability}
-  alias AttentionServer.Repository.Postgres.{Attributes, Profiles, Repo, SharedAccess, Transaction}
+  alias AttentionServer.Repository.Postgres.{Attributes, Profiles, Repo, SharedAccess, SharedCounts, Transaction}
 
   # The batch caller owns device and account authorization and gives each row
   # its own transaction. Refusals carry a row outcome; storage errors roll back.
@@ -156,11 +156,17 @@ defmodule AttentionServer.Repository.Postgres.SharedSeen do
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.reduce_while(:ok, fn {scope, seed, rows}, :ok ->
       with {:ok, head} <- Transaction.lock_stream(scope, seed),
-           {:ok, _} <- Transaction.append(%{scope => head}, scope, rows) do
+           {:ok, _} <- append_changes(%{scope => head}, scope, rows) do
         {:cont, :ok}
       else
         {:error, _} = error -> {:halt, error}
       end
     end)
   end
+
+  # Seen leaves eligibility alone but refreshes the retained count resource.
+  defp append_changes(heads, {_, ""} = scope, [_, %{resource_id: resource}] = rows),
+    do: SharedCounts.append(heads, scope, rows, resource, nil)
+
+  defp append_changes(heads, scope, rows), do: Transaction.append(heads, scope, rows)
 end

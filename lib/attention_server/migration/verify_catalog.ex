@@ -1,7 +1,7 @@
 defmodule AttentionServer.Migration.VerifyCatalog do
   @moduledoc false
   alias AttentionServer.Migration.{AdvisoryPositions, Bundle, ImportEntryViews, ImportInboxCounts, ImportInboxRanks, ImportSession, ImportStatus, SourceSchema, SourceTables}
-  alias AttentionServer.Repository.Postgres.{EntryViews, InboxCounts, Schema}
+  alias AttentionServer.Repository.Postgres.{EntryViews, InboxCounts, Schema, SharedCounts}
 
   # Coverage boundary for the final report, not a replacement for field/byte
   # comparisons. Unknown relations/families require an explicit disposition.
@@ -25,6 +25,7 @@ defmodule AttentionServer.Migration.VerifyCatalog do
          :ok <- relations(db),
          :ok <- versions(db),
          :ok <- families(db),
+         :ok <- SharedCounts.verify_staged(&ImportSession.query(db, &1, &2)),
          :ok <- empty_serve_publication(db),
          {:ok, counts} <- table_counts(db),
          true <- Enum.all?(@empty, &(Map.fetch!(counts, &1) == 0)),
@@ -112,5 +113,6 @@ defmodule AttentionServer.Migration.VerifyCatalog do
   defp table_count(db, table), do: ImportSession.query(db, "SELECT count(*) FROM harklight." <> table, [])
 
   defp extension_fact_families,
-    do: AdvisoryPositions.fact_families() ++ EntryViews.families() ++ [EntryViews.feed_family(), InboxCounts.family() | ImportInboxRanks.fact_families()]
+    do: AdvisoryPositions.fact_families() ++ EntryViews.families() ++
+      [EntryViews.feed_family(), InboxCounts.family(), SharedCounts.family() | ImportInboxRanks.fact_families()]
 end

@@ -1,7 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.SharedFeed do
   @moduledoc false
 
-  alias AttentionServer.{Clock, SharedAnswers, SharedReminders}
+  alias AttentionServer.Clock
   alias AttentionServer.ClientAPI.{SharedCapability, SharedContinuation}
 
   alias AttentionServer.Repository.Postgres.{
@@ -10,6 +10,7 @@ defmodule AttentionServer.Repository.Postgres.SharedFeed do
     InboxCounts,
     InboxRanks,
     SharedAccess,
+    SharedCounts,
     SharedSummary,
     Transaction
   }
@@ -193,41 +194,8 @@ defmodule AttentionServer.Repository.Postgres.SharedFeed do
              "SELECT organization_id FROM harklight.organization_members WHERE person_id=$1",
              [person]
            ),
-         {:ok, %{rows: rows}} <-
-           Transaction.query(
-             """
-             SELECT message.attributes, recipient.attributes
-             FROM harklight.message_recipients AS recipient
-             JOIN harklight.messages AS message ON message.id=recipient.message_id AND message.kind='shared'
-             WHERE recipient.person_id=$1 AND ($2 OR message.group_id IS NULL)
-             """,
-             [person, groups?]
-           ),
-         {:ok, count} <- unresolved(person, rows, MapSet.new(memberships, &hd/1)) do
+         {:ok, count} <- SharedCounts.read(person, groups?, MapSet.new(memberships, &hd/1)) do
       {:ok, Map.new(ordinary, fn {name, value} -> {name, value + count} end)}
     end
-  end
-
-  defp unresolved(_person, [], _organizations), do: {:ok, 0}
-
-  defp unresolved(person, rows, organizations) do
-    decode = Attributes.batch_decoder()
-
-    Enum.reduce_while(rows, {:ok, 0}, fn [body, attrs], {:ok, count} ->
-      with {:ok, record} <- decode.(body),
-           {:ok, recipient} <- decode.(attrs) do
-        ids = [record[:answer_id], recipient[:answer_id]] |> Enum.reject(&is_nil/1)
-        scope = %{shared_answers: Map.new(ids, &{&1, true})}
-
-        visible =
-          MapSet.member?(organizations, record.organization_id) and
-            not Map.has_key?(recipient, :frozen) and not SharedReminders.bounced?(recipient)
-
-        open = visible and SharedAnswers.available?(scope, record, recipient, person)
-        {:cont, {:ok, count + if(open, do: 1, else: 0)}}
-      else
-        _ -> {:halt, {:error, :storage_unavailable}}
-      end
-    end)
   end
 end

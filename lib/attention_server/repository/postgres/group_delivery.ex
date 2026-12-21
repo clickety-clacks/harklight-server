@@ -10,6 +10,7 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
     Profiles,
     Settings,
     SharedAccess,
+    SharedCounts,
     SharedSummary,
     Transaction,
     Via
@@ -23,7 +24,7 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
              SharedMessages.create(engine, attrs, people, group.organization_id),
            :ok <- persist_message(record, next.shared_recipients),
            {:ok, heads} <-
-             append(record, SharedMessages.live_recipients(next, record.id), nil, at),
+             append(record, next, nil, nil, at),
            {:ok, via} <- Via.origin(record.sender_key) do
         rev = Map.fetch!(heads, {record.sender_person, record.sender_key})
         message = SharedMessages.sender_message(next, record, rev) |> AttentionServer.Via.put(via)
@@ -52,7 +53,7 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
            {:ok, next, id} <-
              SharedAnswers.answer(old, record, recipient, actor.person, revision, value, at),
            :ok <- persist_answer(record, next.shared_messages[record.id], next.shared_answers[id]),
-           {:ok, heads} <- append(record, SharedMessages.live_recipients(next, record.id), id, at),
+           {:ok, heads} <- append(next.shared_messages[record.id], next, record, id, at),
            {:ok, body} <- SharedSummary.read(actor.person, item) do
         {:ok, 200, receipt(body, heads)}
       else
@@ -271,8 +272,9 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
     end
   end
 
-  defp append(record, people, answer, at) do
+  defp append(record, engine, prior, answer, at) do
     agent = {record.sender_person, record.sender_key}
+    people = SharedMessages.live_recipients(engine, record.id)
 
     agent_rows = [
       change(
@@ -307,13 +309,22 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
     with {:ok, seeds} <- seeds(people, agent),
          {:ok, heads} <- Transaction.lock_streams(seeds) do
       Enum.reduce_while(changes, {:ok, %{}}, fn {scope, rows}, {:ok, result} ->
-        case Transaction.append(heads, scope, rows) do
+        case append_changes(heads, scope, rows, record, prior, engine.shared_recipients) do
           {:ok, head} -> {:cont, {:ok, Map.put(result, scope, head)}}
           error -> {:halt, error}
         end
       end)
     end
   end
+
+  defp append_changes(heads, {person, ""} = scope, rows, record, prior, recipients) do
+    recipient = Map.fetch!(recipients, {record.id, person})
+    delta = SharedCounts.contribution(record, recipient, person) - SharedCounts.contribution(prior, recipient, person)
+    SharedCounts.append(heads, scope, rows, "group-counts", {{record.organization_id, true}, delta})
+  end
+
+  defp append_changes(heads, scope, rows, _record, _prior, _recipients),
+    do: Transaction.append(heads, scope, rows)
 
   defp seeds(people, agent) do
     Enum.reduce_while(people, {:ok, %{agent => 0}}, fn person, {:ok, seeds} ->
