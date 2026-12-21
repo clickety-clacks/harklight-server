@@ -738,12 +738,13 @@ defmodule AttentionServer.Store do
   def put_published_upload(%__MODULE__{db: nil}, _metadata),
     do: {:error, :storage_unavailable}
 
-  def put_published_upload(%__MODULE__{mode: :keyed, engine: engine} = store, metadata) do
-    next = %{engine | uploads: Map.put(engine.uploads, metadata.id, metadata)}
-    touched = MapSet.new([{:row, :uploads, metadata.id}])
+  def put_published_upload(%__MODULE__{mode: :keyed} = store, metadata) do
+    {next, touched} = upload_proposal(store, &Engine.put_row(&1, :uploads, metadata.id, metadata))
+    # An upload is saved and audited even when its metadata is already there.
+    proposal = {next, MapSet.put(touched, {:row, :uploads, metadata.id})}
     audit = %{person: metadata.person, actor: metadata.uploader, action: "file_upload"}
 
-    case commit(store, {next, touched}, audit) do
+    case commit(store, proposal, audit) do
       {:ok, committed} -> {:ok, committed}
       _ -> {:error, :storage_unavailable}
     end
@@ -877,6 +878,15 @@ defmodule AttentionServer.Store do
     end)
   end
 
+  # Upload writes also serve stores whose engine does not collect marks, so
+  # they collect their own.
+  defp upload_proposal(%__MODULE__{engine: engine, mode: mode}, change) do
+    {next, :ok, touched} = Engine.with_touches(engine, &{change.(&1), :ok})
+    next = %{next | touched_keys: engine.touched_keys}
+
+    if mode == :keyed, do: {next, touched}, else: next
+  end
+
   # Name the retained uploads that halt orphan cleanup so an operator can
   # find and repair them. Only well-formed upload ids are logged.
   defp log_unavailable_retained_uploads(%__MODULE__{engine: engine, upload_dir: directory}) do
@@ -914,20 +924,10 @@ defmodule AttentionServer.Store do
   def delete_uploads(%__MODULE__{} = store, [], _audit), do: {:ok, store}
 
   def delete_uploads(%__MODULE__{} = store, ids, audit) when is_list(ids) do
-    next = %{store.engine | uploads: Map.drop(store.engine.uploads, ids)}
-
     proposal =
-      if store.mode == :keyed do
-        touched =
-          for id <- ids,
-              Map.has_key?(store.engine.uploads, id),
-              into: MapSet.new(),
-              do: {:row, :uploads, id}
-
-        {next, touched}
-      else
-        next
-      end
+      upload_proposal(store, fn engine ->
+        Enum.reduce(ids, engine, &Engine.delete_row(&2, :uploads, &1))
+      end)
 
     case commit(store, proposal, audit) do
       {:ok, updated} ->
@@ -1223,11 +1223,11 @@ defmodule AttentionServer.Store do
           Map.has_key?(audit, :auth_activation) or Map.has_key?(audit, :importance_switch) ->
         commit_keyed(store, next, touched, audit, projected_entries)
 
-      KeyedValidation.untouched_change(store.engine, next, touched) == :ok ->
-        {:ok, store}
-
       true ->
-        keyed_commit_failure(store, {:error, {:untouched_change, :empty}}, :unavailable, audit)
+        case untouched_verdict(store.engine, next, touched) do
+          :ok -> {:ok, store}
+          error -> keyed_commit_failure(store, error, :unavailable, audit)
+        end
     end
   end
 
@@ -1270,7 +1270,7 @@ defmodule AttentionServer.Store do
     {next, touched} = AttentionServer.SharedPush.enqueue(old, next, touched, audit)
     items = for {:row, :messages, key} <- touched, do: key
 
-    with :ok <- KeyedValidation.untouched_change(old, next, touched),
+    with :ok <- untouched_verdict(old, next, touched),
          :ok <- keyed_validation(store, next, touched, audit),
          :ok <- KeyedValidation.sequences(old, next, touched),
          {:ok, upload_links, _related} <-
@@ -1303,7 +1303,12 @@ defmodule AttentionServer.Store do
         |> group_roster_log(old, next, touched)
         |> shared_chat_log(next, audit)
         |> shared_reminder_log(next, audit)
-      derived = DerivedIndex.changes(old, next, touched)
+      derived =
+        case audit do
+          %{store_repair: true} -> DerivedIndex.repairs(old, next, touched)
+          _ -> DerivedIndex.changes(old, next, touched)
+        end
+
       transaction = KeyedTransaction.prepare(store, next, prepared, derived, log, audit,
         AttentionServer.BrowserPush.Intents.prepare(store, next, touched))
       result = KeyedTransaction.commit(transaction)
@@ -1349,6 +1354,19 @@ defmodule AttentionServer.Store do
     end
   end
 
+  # A record that changed without a touched address would never be written, so
+  # the commit is refused before anything is. Every commit checks the
+  # collections that nothing names. Finding a record left out of a named
+  # collection compares all its rows, which only :both (the tests) does.
+  defp untouched_verdict(old, next, touched) do
+    with :ok <- KeyedValidation.unmarked_collection(old, next, touched) do
+      case Application.get_env(:attention_server, :keyed_validation, :full) do
+        :both -> KeyedValidation.untouched_change(old, next, touched)
+        _ -> :ok
+      end
+    end
+  end
+
   # `config :attention_server, :keyed_validation` selects the keyed commit
   # validator: :incremental (production) uses the per-address verdict,
   # :full runs the whole-state check, and :both runs both and raises when
@@ -1386,11 +1404,11 @@ defmodule AttentionServer.Store do
   @doc false
   # The per-address keyed verdict: :ok or {:error, detail}, where detail names
   # the refusing address or concern. The committed engine satisfied the full
-  # validator, and untouched_change/3 has proved every changed record is
-  # touched. A regular transition (preflight passes, and no message is removed
-  # or re-originated, no published conversation event is rewritten or
-  # removed, no free-order high water drops) is checked per touched address
-  # plus the rows whose validity reads a touched record. Any other transition
+  # validator, and every changed record is touched, which only the tests
+  # check (untouched_verdict/3). A regular transition (preflight passes, and
+  # no message is removed or re-originated, no published conversation event is
+  # rewritten or removed, no free-order high water drops) is checked per
+  # touched address plus the rows whose validity reads a touched record. Any other transition
   # falls back to the whole-state check, so the verdict always equals it.
   def incremental_verdict(%__MODULE__{engine: old} = store, %Engine{} = next, %MapSet{} = touched) do
     case irregular_transition(old, next, touched) do
@@ -2049,7 +2067,10 @@ defmodule AttentionServer.Store do
   defp keyed_commit_failure(store, error, outcome, audit) do
     reason =
       case error do
-        {:error, {:untouched_change, _address}} -> :untouched_change
+        {:error, {:untouched_change, collection}} ->
+          Logger.error("event=harklight_unmarked_change records=#{collection} outcome=refused")
+          :untouched_change
+
         {:error, reason} -> reason
         reason -> reason
       end

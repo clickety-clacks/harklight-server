@@ -605,12 +605,14 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert %{"message_id" => "legacy-advisory-target"} = engine.origin_feeds[origin_scope].entries[position]
 
           engine =
-            put_in(engine.origin_feeds[origin_scope].entries[position]["message"], message)
-            |> Engine.touch_fact({:origin_feed, origin_scope, {:entry, position}})
+            Engine.put_feed_fact(
+              engine,
+              {:origin_feed, origin_scope, {:entry, position}},
+              Map.put(engine.origin_feeds[origin_scope].entries[position], "message", message)
+            )
 
           engine =
-            put_in(engine.advisory_feeds[target_scope], %{high: 0, entries: %{}, receipts: MapSet.new()})
-            |> Engine.touch_fact({:advisory, target_scope, :high})
+            Engine.put_feed_fact(engine, {:advisory, target_scope, :high}, 0)
 
           {engine, :ok}
         end)

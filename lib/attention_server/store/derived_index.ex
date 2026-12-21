@@ -196,6 +196,25 @@ defmodule AttentionServer.Store.DerivedIndex do
     end)
   end
 
+  # Index rows follow the marks, so a record that was never saved may already
+  # have some, and a later change may have left others behind. A repair writes
+  # them all again from memory instead of trusting the difference.
+  def repairs(old, next, touched) do
+    addresses = Enum.map(touched, &derived_address/1) |> MapSet.new()
+
+    Enum.reduce(addresses, %{remove: [], add: [], items: MapSet.new(), folds: MapSet.new()}, fn address, acc ->
+      before = row_changes(old, address)
+      after_rows = row_changes(next, address)
+
+      %{
+        remove: before.rows ++ after_rows.rows ++ [{:links, RecordCodec.encode_key(address)} | acc.remove],
+        add: after_rows.rows ++ acc.add,
+        items: acc.items |> MapSet.union(before.items) |> MapSet.union(after_rows.items),
+        folds: acc.folds |> MapSet.union(before.folds) |> MapSet.union(after_rows.folds)
+      }
+    end)
+  end
+
   def write(db, changes) do
     with {:ok, seeds} <- old_ancestors(db, changes.items),
          :ok <- each(changes.remove, &delete(db, &1)),
@@ -434,6 +453,11 @@ defmodule AttentionServer.Store.DerivedIndex do
     names = Enum.join(columns, ", ")
     params = Enum.map_join(columns, ", ", fn _ -> "?" end)
     RecordTable.run(db, "INSERT INTO #{table} (#{names}) VALUES (#{params})", key ++ values)
+  end
+
+  defp delete(db, {:links, key}) do
+    with :ok <- RecordTable.run(db, "DELETE FROM relay_authority WHERE key = ?", [{:blob, key}]),
+         do: RecordTable.run(db, "DELETE FROM relay_upload_refs WHERE key = ?", [{:blob, key}])
   end
 
   defp delete(db, {table, key, _values}) do

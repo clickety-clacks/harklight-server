@@ -2178,8 +2178,7 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
 
       [{_, _}, {other_scope, _}] = targets
       engine =
-        put_in(engine.advisory_feeds[other_scope], %{high: 0, entries: %{}, receipts: MapSet.new()})
-        |> AttentionServer.Engine.touch_fact({:advisory, other_scope, :high})
+        AttentionServer.Engine.put_feed_fact(engine, {:advisory, other_scope, :high}, 0)
 
       {engine, targets}
     end

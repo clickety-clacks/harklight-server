@@ -321,7 +321,7 @@ defmodule AttentionServer.ChangeLog do
 
   # -- the same diff from a keyed commit's touched addresses ------------------
   #
-  # A keyed commit names every changed record by address, and
+  # A keyed commit names every changed record by address; in the tests
   # `KeyedValidation.untouched_change/3` refuses a commit that changes a record
   # it does not name. The functions below read only those addresses (plus the
   # derived indexes their resources depend on), so their cost follows the

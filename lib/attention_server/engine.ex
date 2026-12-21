@@ -2399,9 +2399,76 @@ defmodule AttentionServer.Engine do
   end
 
   @doc false
-  def touch_fact(%__MODULE__{touched_keys: nil} = engine, _address), do: engine
+  # Feeds are saved as separate facts: the high position, each entry, and each
+  # delivery acknowledgement or advisory receipt. A missing feed starts empty.
+  def put_feed_fact(%__MODULE__{} = engine, {family, scope, fact} = address, value) do
+    {field, empty} = feed_field(family)
+    feeds = Map.fetch!(engine, field)
+    feed = Map.get(feeds, scope, empty)
+    next = Map.replace!(engine, field, Map.put(feeds, scope, write_fact(feed, family, fact, value)))
 
-  def touch_fact(%__MODULE__{} = engine, address) do
+    touch_fact(next, address)
+  end
+
+  @doc false
+  # Removes a whole feed. Facts are only ever removed with their feed.
+  def delete_feed(%__MODULE__{} = engine, family, scope) do
+    {field, _empty} = feed_field(family)
+
+    case Map.pop(Map.fetch!(engine, field), scope) do
+      {nil, _feeds} ->
+        engine
+
+      {feed, feeds} ->
+        facts =
+          [:high] ++
+            Enum.map(Map.keys(feed.entries), &{:entry, &1}) ++
+            Enum.map(Map.keys(Map.get(feed, :delivery_acks, %{})), &{:delivery_ack, &1}) ++
+            Enum.map(Map.get(feed, :receipts, []), &{:receipt, &1})
+
+        Enum.reduce(
+          facts,
+          Map.replace!(engine, field, feeds),
+          &touch_fact(&2, {family, scope, &1})
+        )
+    end
+  end
+
+  defp feed_field(:origin_feed), do: {:origin_feeds, %{high: 0, entries: %{}}}
+
+  defp feed_field(:advisory),
+    do: {:advisory_feeds, %{high: 0, entries: %{}, receipts: MapSet.new()}}
+
+  defp write_fact(feed, _family, :high, high), do: %{feed | high: high}
+
+  defp write_fact(feed, :origin_feed, {:entry, seq}, entry) do
+    feed = if Map.has_key?(feed.entries, seq), do: feed, else: index_entry(feed, seq, entry)
+    %{feed | entries: Map.put(feed.entries, seq, entry)}
+  end
+
+  defp write_fact(feed, :advisory, {:entry, seq}, entry),
+    do: %{feed | entries: Map.put(feed.entries, seq, entry)}
+
+  defp write_fact(feed, :origin_feed, {:delivery_ack, seq}, stages),
+    do: Map.put(feed, :delivery_acks, Map.put(Map.get(feed, :delivery_acks, %{}), seq, stages))
+
+  defp write_fact(feed, :advisory, {:receipt, id}, true),
+    do: %{feed | receipts: MapSet.put(feed.receipts, id)}
+
+  # The per-handle lookup is derived (Conversation.index_origin_feeds/1).
+  defp index_entry(feed, seq, entry) do
+    by_handle =
+      feed
+      |> Map.get(:entry_seqs_by_handle, %{})
+      |> Map.update(entry["session_handle"], MapSet.new([seq]), &MapSet.put(&1, seq))
+
+    Map.put(feed, :entry_seqs_by_handle, by_handle)
+  end
+
+  # Private so that a record can only be marked by the helper that writes it.
+  defp touch_fact(%__MODULE__{touched_keys: nil} = engine, _address), do: engine
+
+  defp touch_fact(%__MODULE__{} = engine, address) do
     %{engine | touched_keys: MapSet.put(engine.touched_keys, address)}
   end
 
@@ -2855,10 +2922,8 @@ defmodule AttentionServer.Engine do
     feed = Map.fetch!(next.origin_feeds, feed_key)
     acks = Map.get(feed, :delivery_acks, %{})
     stages = Map.put(Map.get(acks, entry["feed_seq"], %{}), stage, seq)
-    feed = Map.put(feed, :delivery_acks, Map.put(acks, entry["feed_seq"], stages))
 
-    %{next | origin_feeds: Map.put(next.origin_feeds, feed_key, feed)}
-    |> touch_fact({:origin_feed, feed_key, {:delivery_ack, entry["feed_seq"]}})
+    put_feed_fact(next, {:origin_feed, feed_key, {:delivery_ack, entry["feed_seq"]}}, stages)
   end
 
   defp delivery_ack_payload(engine, origin, entry, stage, agent) do
@@ -6076,7 +6141,7 @@ defmodule AttentionServer.Engine do
 
   defp inbox_badges(engine, person) do
     engine
-    |> open_items(person)
+    |> RouteBIndex.open_messages(person)
     |> Enum.reduce({0, 0}, fn {key, record}, {open, unseen} ->
       cond do
         not badge_counted?(record) -> {open, unseen}
@@ -6084,21 +6149,6 @@ defmodule AttentionServer.Engine do
         true -> {open + 1, unseen + 1}
       end
     end)
-  end
-
-  # The person's open items, from the open-item index where the store keeps
-  # it.
-  defp open_items(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
-       when is_map(ids) do
-    for {_order, key} <- RouteBIndex.pending_messages(index, person),
-        %{} = record <- [Map.get(engine.messages, key)],
-        do: {key, record}
-  end
-
-  defp open_items(engine, person) do
-    for {{^person, _sender, _id} = key, record} <- engine.messages,
-        BounceDecision.inbox_open?(record),
-        do: {key, record}
   end
 
   defp badge_counted?(%{message: message} = record),

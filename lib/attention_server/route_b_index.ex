@@ -203,6 +203,27 @@ defmodule AttentionServer.RouteBIndex do
 
   defp index_advisories(index, _feeds), do: index
 
+  # The two parts of the index the change log compares, as they were before the
+  # records at `addresses` went from `old` to `next`. A repair uses it, because
+  # the index already follows the change that was never saved.
+  def rewind(index, old, next, addresses) do
+    Enum.reduce(addresses, index, fn
+      {:row, :messages, {person, _, _} = key}, index ->
+        case unresolved_delta(Map.get(old.messages, key), Map.get(next.messages, key)) do
+          0 -> index
+          delta -> update_in(index, [:unresolved_count_by_person, person], &((&1 || 0) - delta))
+        end
+
+      # Every event moves its item's summary.
+      {:row, :conversation_events, key}, index ->
+        event = Map.get(next.conversation_events, key) || Map.get(old.conversation_events, key)
+        update_in(index.conversation_summary_by_item, &Map.delete(&1, event.key))
+
+      _, index ->
+        index
+    end)
+  end
+
   def put_message(index, {person, sender, id} = key, previous, record) do
     index = put_request_key(index, key, previous)
     index = put_session_message(index, key, previous, record)
@@ -259,6 +280,51 @@ defmodule AttentionServer.RouteBIndex do
       |> :gb_trees.values()
 
     Stream.concat(pending, resolved)
+  end
+
+  # A person's own records, read through the per-person lists once keyed
+  # lookups are on (a keyed store enables them at open), so the work follows
+  # that person's records and not everyone's. Without them, a scan.
+  @doc "The person's open items, as `{key, record}`."
+  def open_messages(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
+      when is_map(ids) do
+    for {_order, key} <- pending_messages(index, person),
+        %{} = record <- [Map.get(engine.messages, key)],
+        do: {key, record}
+  end
+
+  def open_messages(engine, person) do
+    for {{^person, _sender, _id} = key, record} <- engine.messages,
+        BounceDecision.inbox_open?(record),
+        do: {key, record}
+  end
+
+  @doc "The person's open and resolved items that they can see, as `{key, record}`."
+  def visible_messages(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
+      when is_map(ids) do
+    for key <- message_keys(index, person),
+        %{} = record <- [Map.get(engine.messages, key)],
+        do: {key, record}
+  end
+
+  def visible_messages(engine, person) do
+    for {{^person, _sender, _id} = key, record} <- engine.messages,
+        BounceDecision.person_visible?(record),
+        do: {key, record}
+  end
+
+  @doc "The agents' replies in the person's conversations, as `{{person, seq}, event}`."
+  def origin_reply_events(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
+      when is_map(ids) do
+    for {seq, _key} <- origin_replies(index, person),
+        %{} = event <- [Map.get(engine.conversation_events, {person, seq})],
+        do: {{person, seq}, event}
+  end
+
+  def origin_reply_events(engine, person) do
+    for {{^person, _seq}, %{payload: %{"kind" => "reply", "author" => "origin"}}} = row <-
+          engine.conversation_events,
+        do: row
   end
 
   def origin_replies(index, person, high \\ nil),

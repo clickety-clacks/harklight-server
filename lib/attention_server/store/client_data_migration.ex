@@ -86,8 +86,7 @@ defmodule AttentionServer.Store.ClientDataMigration do
             acc
 
           typed ->
-            put_in(acc.origin_feeds[scope].entries[seq], typed)
-            |> Engine.touch_fact({:origin_feed, scope, {:entry, seq}})
+            Engine.put_feed_fact(acc, {:origin_feed, scope, {:entry, seq}}, typed)
         end
     end
   end

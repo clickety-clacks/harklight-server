@@ -265,6 +265,18 @@ defmodule AttentionServer.LargeData do
   end
 
   @doc false
+  # attach_paths/3 for one record, whose term sits at `path` in the state. Only
+  # text that looks like a marker asks `rows` for the reference at its path.
+  def attach_at(term, path, directory, rows) do
+    lookup = fn key ->
+      {:ok, references} = references_by_path(rows.(key), directory)
+      Map.get(references, key)
+    end
+
+    attach_reference_markers(term, Enum.reverse(path), {lookup, directory})
+  end
+
+  @doc false
   def refs(term) do
     collect_refs(term, %{})
   end
@@ -1241,7 +1253,9 @@ defmodule AttentionServer.LargeData do
     do: %{ref | path: Path.join(directory, ref.id)}
 
   defp attach_reference_markers(<<@persisted_ref_prefix, _::binary>> = value, path, {references, _}) do
-    case Map.get(references, path_key(path)) do
+    key = path_key(path)
+
+    case if(is_function(references), do: references.(key), else: Map.get(references, key)) do
       {^value, ref} -> ref
       _ -> value
     end

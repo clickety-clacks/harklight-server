@@ -44,7 +44,13 @@ defmodule AttentionServer.AgentAPI.Advisories do
           {:ok, head} ->
             stamped =
               Enum.reduce((previous + 1)..high, current, fn sequence, engine ->
-                put_in(engine.advisory_feeds[scope].entries[sequence]["decided_at_rev"], head)
+                entry = engine.advisory_feeds[scope].entries[sequence]
+
+                Engine.put_feed_fact(
+                  engine,
+                  {:advisory, scope, {:entry, sequence}},
+                  Map.put(entry, "decided_at_rev", head)
+                )
               end)
 
             {:cont, {:ok, stamped}}

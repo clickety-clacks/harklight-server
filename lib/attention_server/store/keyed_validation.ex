@@ -694,9 +694,28 @@ defmodule AttentionServer.Store.KeyedValidation do
   defp present({:ok, _}), do: 1
   defp present(:error), do: 0
 
+  # A collection that no address names has to be the one the last commit left.
+  # Every commit checks this. Comparing a map with itself, or with a copy that
+  # shares its rows, does not read the rows, so the cost does not follow the
+  # size of the store. It cannot see a record left out of a collection where
+  # another record is named; untouched_change/3 and Store.Scrub can.
+  def unmarked_collection(old, next, touched) do
+    named = MapSet.new(touched, &RecordCodec.collection/1)
+    feeds = [:origin_feeds, :advisory_feeds]
+
+    (feeds ++ Enum.map(RecordCodec.collections(), &elem(&1, 1)))
+    |> Enum.find(fn field ->
+      not MapSet.member?(named, field) and Map.fetch!(old, field) !== Map.fetch!(next, field)
+    end)
+    |> case do
+      nil -> :ok
+      field -> {:error, {:untouched_change, field}}
+    end
+  end
+
   # A record that changed without a touched address would be acknowledged in
-  # memory but never written, so a keyed commit refuses it before writing.
-  # Unchanged values share their terms with the current engine, so this is
+  # memory but never written. Under `keyed_validation: :both` (the tests) a
+  # keyed commit refuses it before writing. Unchanged values share their terms with the current engine, so this is
   # an identity scan of the persisted fields. Over-reporting is allowed.
   def untouched_change(old, next, touched) do
     old
@@ -810,7 +829,7 @@ defmodule AttentionServer.Store.KeyedValidation do
   defp first_untouched(keys, address, touched) do
     case Enum.find(keys, &(not MapSet.member?(touched, address.(&1)))) do
       nil -> :ok
-      key -> {:error, {:untouched_change, address.(key)}}
+      key -> {:error, {:untouched_change, RecordCodec.collection(address.(key))}}
     end
   end
 end

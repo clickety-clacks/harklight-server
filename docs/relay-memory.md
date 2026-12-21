@@ -19,6 +19,58 @@ SQLite, active connections, and temporary request data add to process RSS.
 Unique Agent Show receipts add a traffic-dependent term for their existing
 30-day retention window.
 
+## Memory and the saved store
+
+The Relay answers from memory and saves only the records a change names. Once a
+second, between requests, it compares one range of 200 records with the saved
+store: first every saved row with memory, then every record in memory with the
+saved keys. After the last range it starts again. The place it has reached is
+not saved, so a restart starts over.
+
+The records of a range that differ are saved again from memory through one
+normal commit, together with their index rows, and each is logged:
+
+```
+event=harklight_store_mismatch record=messages resource=item:i12 key=<sha256> difference=not_saved outcome=repaired
+```
+
+`resource` gives the item or entry number, for messages and conversation events.
+Server logs do not name people or their keys, so `key` is the SHA-256 of the
+row's `relay_records` key. To see which record it is, give the hash and a copy
+of the store to:
+
+```sh
+python3 - relay.sqlite3 <sha256> <<'PY'
+import hashlib, re, sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+for (key,) in db.execute("SELECT key FROM relay_records"):
+    if hashlib.sha256(key).hexdigest() == sys.argv[2]:
+        print(*(part.decode() for part in re.findall(rb"[ -~]{2,}", key)))
+PY
+```
+
+It prints the readable parts of the key: the kind of record, then the person and
+the ids. A record logged as `not_saved` and `not_repaired` has no row to find.
+`difference` is `not_saved`, `only_saved`, `changed` or
+`unreadable`. `outcome` is `repaired`, `not_repaired` when the commit refused
+the record in memory, or `saved_is_newer` when the saved generation is ahead of
+memory. The last two change nothing. When a commit of several records is
+refused, the next steps try each half of them, so that only the refused record
+is left out. Any of these lines means that a change was
+saved without its mark, or that the saved row was damaged, and is worth a report.
+
+A restart before the comparison reaches a record loads the saved side. If that
+side is incomplete, for example a feed entry without its feed's high, the store
+does not open.
+
+Each commit first checks the collections in which no record is named. If one of
+them changed, nothing is written, the request fails with the retryable
+`storage_unavailable`, and the Server logs
+`event=harklight_unmarked_change records=messages outcome=refused`. The check
+does not read the rows, so it cannot see a record left out of a collection in
+which another record is named. All feeds of a kind count as one collection.
+Only the comparison above finds such a record.
+
 ## Reproduce
 
 Use a Linux development environment with Elixir 1.19.5 and OTP 27.3.4.21.

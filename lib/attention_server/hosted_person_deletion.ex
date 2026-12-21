@@ -150,28 +150,11 @@ defmodule AttentionServer.HostedPersonDeletion do
   end
 
   defp remove_feed_rows(engine, field, family, person) do
-    feeds = Map.fetch!(engine, field)
-
-    Enum.reduce(feeds, engine, fn {scope, feed}, current ->
-      if person_scope?(scope, person) do
-        facts =
-          [{family, scope, :high}] ++
-            Enum.map(Map.keys(feed.entries), &{family, scope, {:entry, &1}}) ++
-            Enum.map(
-              Map.keys(Map.get(feed, :delivery_acks, %{})),
-              &{family, scope, {:delivery_ack, &1}}
-            ) ++
-            Enum.map(Map.get(feed, :receipts, []), &{family, scope, {:receipt, &1}})
-
-        Enum.reduce(
-          facts,
-          Map.update!(current, field, &Map.delete(&1, scope)),
-          &Engine.touch_fact(&2, &1)
-        )
-      else
-        current
-      end
-    end)
+    engine
+    |> Map.fetch!(field)
+    |> Map.keys()
+    |> Enum.filter(&person_scope?(&1, person))
+    |> Enum.reduce(engine, &Engine.delete_feed(&2, family, &1))
   end
 
   defp remove_uploads(engine, person) do

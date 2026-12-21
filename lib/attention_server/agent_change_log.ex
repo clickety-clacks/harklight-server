@@ -317,19 +317,21 @@ defmodule AttentionServer.AgentChangeLog do
 
   # Advisory scopes in key order, as `advisory_changes/2`. An advisory is
   # created by a touched entry past the previous high and acknowledged by a
-  # touched receipt that is new; untouched_change/3 has checked that every
-  # changed entry and receipt is touched.
+  # touched receipt that is new; every changed entry and receipt is touched,
+  # which untouched_change/3 checks in the tests.
   defp touched_advisories(old, next, grouped) do
     for({{:advisory, scope}, parts} <- grouped, do: {scope, parts})
     |> Enum.sort()
     |> Enum.flat_map(fn {key, parts} ->
       case Map.get(next.advisory_feeds, key) do
         %{high: high, entries: entries, receipts: receipts} ->
-          previous = Map.get(old.advisory_feeds, key, %{high: 0, receipts: MapSet.new()})
+          previous = Map.get(old.advisory_feeds, key, %{receipts: MapSet.new()})
+          # A repair's old state can hold a feed without its high.
+          previous_high = Map.get(previous, :high, 0)
 
           created =
             for {:entry, seq} <- Enum.sort(parts),
-                is_integer(seq) and seq > previous.high and seq <= high,
+                is_integer(seq) and seq > previous_high and seq <= high,
                 %{"advisory_id" => id} <- [Map.get(entries, seq)],
                 do: id
 

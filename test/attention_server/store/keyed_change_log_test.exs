@@ -1,6 +1,8 @@
 defmodule AttentionServer.Store.KeyedChangeLogTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   # A keyed commit derives its client and agent change-log rows from the
   # touched addresses (ChangeLog.commit_log_touched/4). This sweep drives the
   # change-log-relevant transitions through a keyed store with the log on and
@@ -9,7 +11,7 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
   # also raises on a mismatch. The final coverage check makes sure every
   # dependency expansion actually produced rows, so dropping one fails here.
 
-  alias AttentionServer.{BounceDecision, BouncePolicy, ChangeLog, Engine, JSON, Store}
+  alias AttentionServer.{BounceDecision, BouncePolicy, ChangeLog, Engine, JSON, Placement, Store}
 
   @moduletag :tmp_dir
   @person "00000000-0000-4000-8000-0000000000aa"
@@ -154,6 +156,46 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
     assert pending == %{}
     assert agent == %{}
     :ok = Store.close(state.store)
+  end
+
+  # Only keyed_validation: :both compares untouched records, so a writer that
+  # leaves a changed record out of its touched addresses must fail here.
+  test "a commit that changes a record it does not touch is refused", %{tmp_dir: directory} do
+    %{store: store} = start(directory)
+
+    frame = %{
+      "v" => 1,
+      "type" => "forward",
+      "op_id" => op_id(1),
+      "message" => %{
+        "sender_id" => @sender,
+        "message_id" => "m1",
+        "created_at" => 1,
+        "title" => "t"
+      }
+    }
+
+    {next, {:ok, _}, touched} =
+      Engine.request_line_with_touches(store.engine, @origin, JSON.encode_line(frame), at(1))
+
+    key = {@person, @sender, "m1"}
+    message = {:row, :messages, key}
+    assert MapSet.member?(touched, message)
+
+    # The message left out of the named records, then nothing named at all.
+    for incomplete <- [MapSet.delete(touched, message), MapSet.new()] do
+      log =
+        capture_log(fn ->
+          assert {:error, :storage_unavailable, ^store} =
+                   Store.commit(store, {next, incomplete}, audit(:untouched))
+        end)
+
+      assert log =~ "cause=untouched_change"
+    end
+
+    assert {:ok, committed} = Store.commit(store, {next, touched}, audit(:forward))
+    assert Map.has_key?(committed.engine.messages, key)
+    :ok = Store.close(committed)
   end
 
   # Every engine read also appends a read_position event, whose summary
@@ -699,6 +741,8 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
 
     case Store.commit(state.store, {next, touched}, audit(label), projected) do
       {:ok, store} ->
+        assert_person_lists(store.engine, label)
+
         if store.version > state.store.version do
           whole = ChangeLog.commit_log(old, next, projected)
           derived = ChangeLog.commit_log_touched(old, next, touched, projected)
@@ -718,6 +762,25 @@ defmodule AttentionServer.Store.KeyedChangeLogTest do
 
       {:error, :storage_unavailable, store} ->
         %{state | store: store}
+    end
+  end
+
+  # Ranking reads the person's own lists in a keyed store and scans every
+  # record elsewhere. Both must give the same items, replies and served order.
+  defp assert_person_lists(engine, label) do
+    scanned = put_in(engine.route_b_index.request_keys_by_id, nil)
+    {items, replies} = Placement.ranking_projection(engine, @person)
+    {scanned_items, scanned_replies} = Placement.ranking_projection(scanned, @person)
+    assert Enum.sort(items) == Enum.sort(scanned_items), "#{label}"
+    assert replies == scanned_replies, "#{label}"
+
+    for algorithm <- ["baseline", "jev-set"] do
+      view = %{algorithm: algorithm, basis: "selected"}
+      entries = Placement.place("baseline", items, [], nil)
+
+      assert Placement.client_view(engine, @person, view, entries, replies) ==
+               Placement.client_view(scanned, @person, view, entries, replies),
+             "#{label}"
     end
   end
 
