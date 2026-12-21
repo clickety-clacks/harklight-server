@@ -327,9 +327,14 @@ defmodule AttentionServer.ClientAPI.Reads do
             |> me_organization_features(organizations, ctx.shared_features.groups)
 
           response =
-            if kind == :device,
-              do: response |> Map.put("sender_names", view.sender_names) |> with_connection_name(view.connection_name),
-              else: response
+            if kind == :device do
+              response
+              |> Map.put("sender_names", view.sender_names)
+              |> with_connection_name(view.connection_name)
+              |> with_postgres_company_lock(view.company_locked?)
+            else
+              response
+            end
           response =
             if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),
@@ -349,6 +354,11 @@ defmodule AttentionServer.ClientAPI.Reads do
       other -> respond(conn, other)
     end
   end
+
+  defp with_postgres_company_lock(response, nil), do: response
+
+  defp with_postgres_company_lock(response, held),
+    do: put_in(response, ["account", "company_locked"], held)
 
   @doc false
   def get_file(conn, %Context{} = ctx) do

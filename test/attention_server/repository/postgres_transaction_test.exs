@@ -4464,6 +4464,24 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       admitted = [{"a1", :device}, {"a2", :device}, {"b1", :device}, {"unknown", :denied}]
       check.(relay, :self_hosted, admitted)
+
+      put_certificate_fact("harklight_person_locks", {person, "company"}, [person, "company", nil, 1])
+
+      assert {:ok, _} =
+               Transaction.query("UPDATE harklight.people SET delivery_state = 'STOPPED' WHERE id = $1", [person])
+
+      {_, enrolled} = credentials["a1"]
+      postgres = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
+      assert %{status: 200, resp_body: body} = Router.call(enrolled, postgres)
+      assert {:ok, %{"account" => %{"state" => "paused", "company_locked" => true}}} =
+               JSON.decode_line(body <> "\n")
+
+      assert {:ok, _} =
+               Transaction.query("DELETE FROM harklight.compatibility_facts WHERE family = 'harklight_person_locks' AND address = $1",
+                 [Attributes.key({person, "company"})])
+      assert {:ok, _} =
+               Transaction.query("UPDATE harklight.people SET delivery_state = NULL WHERE id = $1", [person])
+
       File.write!(flags_path, ~s({"server_matched_push_routing":true}))
       check.(relay, :self_hosted, admitted)
       stop_supervised!(Relay)
