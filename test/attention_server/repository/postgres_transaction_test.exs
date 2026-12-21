@@ -4116,6 +4116,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert observed["features"]["feedback"] == false
             assert observed["features"]["intent"] == false
             expected = expected |> put_in(["features", "feedback"], false) |> put_in(["features", "intent"], false)
+            # The PostgreSQL store reports no company-lock marker; the SQLite stores do.
+            expected = update_in(expected, ["account"], &Map.delete(&1, "company_locked"))
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
             assert observed["server"] == %{"id" => "fixture"}
