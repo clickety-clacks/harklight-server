@@ -709,6 +709,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       {sender, 200, %{"message" => %{"item_id" => shared}}} =
         postgres_json_request(sender, "POST", "/v2/agent/messages",
           [{"idempotency-key", "12345678-1234-4234-8234-123456789af3"} | json_headers], body)
+      headers = [{"harklight-continuation", token} | features]
+      {sender, 200, %{"rev" => group_position, "changes" => [group_message]}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{saved}", headers)
+      assert %{"kind" => "message", "rev" => ^group_position, "data" => %{"item_id" => ^shared}} =
+        group_message
+      assert group_position > saved
       Mint.HTTP.close(sender)
 
       reader = ClientAPIFeedClient.connect(port, certs, "b1")
@@ -720,12 +726,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       Mint.HTTP.close(reader)
 
       sender = ClientAPIFeedClient.connect(port, certs, "a2")
-      headers = [{"harklight-continuation", token}, {"last-event-id", Integer.to_string(saved)} | features]
+      headers = [{"last-event-id", Integer.to_string(group_position)} | headers]
       {sender, 200, %{"rev" => head, "changes" => changes}} =
         postgres_json_request(sender, "GET", "/v2/agent/changes", headers)
       assert [%{"kind" => "answer", "data" => %{"item_id" => ^shared}}] =
         Enum.filter(changes, &(&1["kind"] == "answer"))
-      assert Enum.all?(changes, &(&1["rev"] > saved and &1["rev"] <= head))
+      assert Enum.all?(changes, &(&1["rev"] > group_position and &1["rev"] <= head))
 
       {sender, 200, %{"rev" => ^head, "next_page" => first}} =
         postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline", features)
