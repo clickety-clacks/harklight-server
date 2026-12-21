@@ -2882,6 +2882,11 @@ reports the person's change-log position. A replay is marked by
 
 ### Search
 
+`GET /v2/search` also accepts the signed-in browser session. It searches
+the selected account, using the same account selection as the Inbox.
+Browser search uses `q` and `page` and returns person-visible Items,
+with the default limit of 20 and the same page size budget described below.
+
 Optional `memento` is an exact, case-sensitive match against any current memento.
 It combines with every other filter and is bound into page tokens.
 
@@ -2923,10 +2928,12 @@ that response. A later page can reflect intervening edits. Apply each Item's
 }
 ```
 
-Repeat the search filters with the opaque `next_page` token. The token binds
-the filter values, enrolled key, agent and person. The client can change `limit` between pages. Grant changes leave
-the token valid. Search page tokens are ASCII and have their own 4,096-byte
-limit.
+Repeat the search filters and send the opaque `next_page` token as `page`.
+For a browser, continue with the same account and browser session. For
+device and agent search, the token binds the filter values, enrolled key,
+agent and person. Device and agent clients can change `limit` between
+pages. Grant changes leave the token valid. Search page tokens are ASCII
+and have their own 4,096-byte limit.
 Invalid filters and invalid tokens answer `400 invalid_field`, naming the
 query parameter, such as `page`. An absent `next_page` marks the end.
 
