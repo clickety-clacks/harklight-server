@@ -48,7 +48,7 @@ defmodule AttentionServer.CompanySetup do
 
   def set_enabled(db, enabled) when is_boolean(enabled) do
     with {:ok, settings} <- read(db),
-         settings = Map.put(settings, "enabled", enabled),
+         settings = revise(settings, Map.put(settings, "enabled", enabled)),
          :ok <- write(db, settings),
          do: {:ok, public(settings)}
   end
@@ -57,6 +57,7 @@ defmodule AttentionServer.CompanySetup do
     do:
       settings
       |> Map.delete("client_secret")
+      |> Map.delete("_observation_revision")
       |> Map.put("enabled", settings["enabled"] == true)
       |> Map.put("secret_saved", settings["client_secret"] != "")
 
@@ -72,9 +73,22 @@ defmodule AttentionServer.CompanySetup do
           do: Map.put(fields, "client_secret", old["client_secret"]),
           else: fields
 
-      fields = Map.put(fields, "enabled", old["enabled"] == true)
+      fields = revise(old, Map.put(fields, "enabled", old["enabled"] == true))
       with :ok <- write(db, fields), do: {:ok, public(fields)}
     end
+  end
+
+  def observation_revision(settings), do: Map.get(settings, "_observation_revision", 0)
+
+  defp revise(old, next) do
+    relevant = fn settings ->
+      settings
+      |> Map.take(~w(issuer client_id client_secret))
+      |> Map.put("enabled", settings["enabled"] == true)
+    end
+
+    revision = observation_revision(old) + if(relevant.(old) == relevant.(next), do: 0, else: 1)
+    Map.put(next, "_observation_revision", revision)
   end
 
   defp write(db, settings),

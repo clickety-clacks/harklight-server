@@ -20,10 +20,12 @@ defmodule AttentionServer.CompanyMembers do
     """)
   end
 
+  def configured?(settings), do: settings["issuer"] != "" and settings["client_id"] != ""
+
   def begin(db, context, browser) do
     with {:ok, settings} <- CompanySetup.read(db),
          true <-
-           (settings["issuer"] != "" and settings["client_id"] != "") || {:error, :not_configured},
+           configured?(settings) || {:error, :not_configured},
          flow =
            Map.merge(context, %{
              "state" => BrowserAuth.new_secret(),
@@ -87,23 +89,26 @@ defmodule AttentionServer.CompanyMembers do
     end
   end
 
-  def bind(db, identity, person) do
-    case person(db, identity) do
-      {:ok, ^person} ->
-        :ok
+  def bind(db, identity, person, now \\ AttentionServer.Clock.now_ms()) do
+    result =
+      case person(db, identity) do
+        {:ok, ^person} ->
+          :ok
 
-      {:ok, _} ->
-        {:error, :identity_already_linked}
+        {:ok, _} ->
+          {:error, :identity_already_linked}
 
-      {:error, :not_linked} ->
-        RecordTable.run(db, "INSERT INTO harklight_company_bindings VALUES (?, ?, ?)", [
-          identity.issuer,
-          identity.subject,
-          person
-        ])
+        {:error, :not_linked} ->
+          RecordTable.run(db, "INSERT INTO harklight_company_bindings VALUES (?, ?, ?)", [
+            identity.issuer,
+            identity.subject,
+            person
+          ])
 
-      error ->
-        error
-    end
+        error ->
+          error
+      end
+
+    with :ok <- result, do: AttentionServer.CompanyObservations.proved(db, identity, person, now)
   end
 end
