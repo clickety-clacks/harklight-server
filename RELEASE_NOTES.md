@@ -1,3 +1,30 @@
+# Harklight Server v0.2.89
+
+- Sending no longer scans every stored message to find what changed. A
+  background check compares saved records with the running Server and repairs
+  missed writes in batches.
+- The client search API accepts signed-in browser sessions. Results and
+  continuation pages are scoped to the browser's selected account. The Web
+  search interface ships separately.
+- On a self-hosted Server, administrators can configure and test a company
+  sign-in connection. Member sign-in is off by default. When enabled, a
+  member can join through a People invitation or link their existing account.
+  The packaged Server starts no background provider checks.
+- Hosted can apply company access holds independently of administrator and
+  billing holds. Hosted company sign-in and offboarding have their own rollout.
+
+**Store and rollback.** SQLite FORMAT32 is unchanged. If the Server restarts
+before the background check repairs a missed write to a feed row or superseded
+message, the store can refuse to open. An older Server also refuses to open a
+store while a Hosted account holds a lock. See
+[Hosted company access locks](docs/hosted-company-locks.md#rollback-and-storage)
+for the rollback boundary.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 remain accepted. The package bundles
+Harklight Web 0.2.58. Isolated self-hosted tests exercised Harklight Agent
+0.2.50. Native app compatibility is unverified for this release.
+
 # Harklight Server v0.2.88
 
 - Existing trusted Hosted browser and native session grants can carry the
