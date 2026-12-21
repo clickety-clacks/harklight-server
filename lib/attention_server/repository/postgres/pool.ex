@@ -84,7 +84,7 @@ defmodule AttentionServer.Repository.Postgres.Pool do
   defp admit_connection(connection, expected, owner) do
     result =
       Postgrex.transaction(connection, fn checked_out ->
-        query = &Postgrex.query(checked_out, &1, &2, log: false)
+        query = &Postgrex.query(checked_out, &1, &2)
 
         with {:ok, _} <- query.("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", []) do
           ServePublication.verify_active(query, expected)
