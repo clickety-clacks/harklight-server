@@ -662,6 +662,92 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       Mint.HTTP.close(sender)
     end
 
+    test "a PostgreSQL Agent replays personal and group answers through one shared baseline" do
+      alias AttentionServer.{ClientAPI, ClientAPIFeedClient, JSON, TLSFixtures}
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      person = "postgres-mixed-sender"
+      member = "postgres-mixed-member"
+      seed_postgres_message_account(certs, person, "a1", "a2")
+      seed_postgres_message_account(certs, member, "b1", "unknown")
+      seed_postgres_group(person, member)
+
+      listener = start_supervised!({ClientAPI.Listener,
+        repository: :postgres, deployment_mode: :self_hosted, shared_messages: true, groups: true,
+        certfile: Path.join(certs, "server.pem"), keyfile: Path.join(certs, "server.key"),
+        cacertfile: Path.join(certs, "ca.pem")})
+      port = ClientAPI.Listener.port(listener)
+
+      features = [{"harklight-features", "shared_messages,groups"}]
+      json_headers = [{"content-type", "application/json"} | features]
+      sender = ClientAPIFeedClient.connect(port, certs, "a2")
+      {sender, %{"message" => %{"item_id" => personal}}} =
+        postgres_message_send(sender, "12345678-1234-4234-8234-123456789af1", "Personal")
+
+      reader = ClientAPIFeedClient.connect(port, certs, "a1")
+      comment = JSON.encode!(%{"request_revision" => 1, "comment" => "Personal answer"})
+      {reader, 200, _} = postgres_json_request(reader, "POST", "/v2/items/#{personal}/answer",
+        [{"idempotency-key", "12345678-1234-4234-8234-123456789af2"} | json_headers], comment)
+      Mint.HTTP.close(reader)
+
+      {sender, 200, %{"continuation" => token, "next_page" => page, "rev" => saved}} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline", features)
+      {sender, 200, %{"rev" => ^saved, "changes" => [personal_answer]} = baseline} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline?page=#{page}", features)
+      assert %{"kind" => "message", "rev" => ^saved, "data" => %{"item_id" => ^personal,
+        "terminal" => %{"state" => "answered", "answer" => "Personal answer"}}} = personal_answer
+      refute Map.has_key?(baseline, "next_page")
+
+      body = JSON.encode!(%{
+        "sender" => "app:fixture", "session" => "12345678-1234-4234-8234-123456789abc",
+        "recipients" => %{"kind" => "group", "name" => "Postgres group fixture"},
+        "message" => %{"title" => "Group after personal", "created_at" => 1, "message_type" => "request",
+          "answer_ui" => %{"schema" => "attention-client.actions/1",
+            "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]}}
+      })
+      {sender, 200, %{"message" => %{"item_id" => shared}}} =
+        postgres_json_request(sender, "POST", "/v2/agent/messages",
+          [{"idempotency-key", "12345678-1234-4234-8234-123456789af3"} | json_headers], body)
+      Mint.HTTP.close(sender)
+
+      reader = ClientAPIFeedClient.connect(port, certs, "b1")
+      {reader, 200, %{"items" => [%{"item_id" => item, "shared" => %{"shared_id" => ^shared}}]}} =
+        postgres_json_request(reader, "GET", "/v2/inbox", features)
+      {reader, 200, _} = postgres_json_request(reader, "POST", "/v2/items/#{item}/answer",
+        [{"idempotency-key", "12345678-1234-4234-8234-123456789af4"} | json_headers],
+        JSON.encode!(%{"request_revision" => 1, "comment" => "Group answer"}))
+      Mint.HTTP.close(reader)
+
+      sender = ClientAPIFeedClient.connect(port, certs, "a2")
+      headers = [{"harklight-continuation", token}, {"last-event-id", Integer.to_string(saved)} | features]
+      {sender, 200, %{"rev" => head, "changes" => changes}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes", headers)
+      assert [%{"kind" => "answer", "data" => %{"item_id" => ^shared}}] =
+        Enum.filter(changes, &(&1["kind"] == "answer"))
+      assert Enum.all?(changes, &(&1["rev"] > saved and &1["rev"] <= head))
+
+      {sender, 200, %{"rev" => ^head, "next_page" => first}} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline", features)
+      {sender, 200, %{"rev" => ^head, "changes" => [^personal_answer], "next_page" => second}} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline?page=#{first}&limit=1", features)
+      {sender, 200, %{"rev" => ^head, "changes" => [answer]} = last} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline?page=#{second}&limit=1", features)
+      assert %{"kind" => "answer", "data" => %{"item_id" => ^shared}} = answer
+      refute Map.has_key?(last, "next_page")
+
+      # Imported chat remains outside this baseline, even with a supported answer.
+      assert {:ok, _} = Transaction.query("""
+        INSERT INTO harklight.stream_resource_revisions (person_id, origin_key, resource_kind, resource_id, revision)
+        SELECT person_id, origin_key, 'entry', 'entry:1', head
+        FROM harklight.stream_heads WHERE person_id=$1 AND origin_key<>''
+        """, [person])
+      {sender, 503, %{"error" => "storage_unavailable"} = failure} =
+        postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline", features)
+      refute Map.has_key?(failure, "continuation")
+      Mint.HTTP.close(sender)
+    end
+
     defp seed_postgres_group(sender, member) do
       assert {:ok, %{rows: [[org]]}} = Transaction.query("SELECT instance_id FROM harklight.server_identity", [])
       assert {:ok, _} = Transaction.query("INSERT INTO harklight.organizations (id) VALUES ($1) ON CONFLICT DO NOTHING", [org])

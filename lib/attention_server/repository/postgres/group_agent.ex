@@ -1,9 +1,10 @@
 defmodule AttentionServer.Repository.Postgres.GroupAgent do
   @moduledoc false
 
-  alias AttentionServer.{Engine, SharedAnswers, SharedMessages}
+  alias AttentionServer.{ChangeLog, Engine, SharedAnswers, SharedMessages}
 
   alias AttentionServer.Repository.Postgres.{
+    AgentMessage,
     Attributes,
     SharedFeed,
     SharedSummary,
@@ -90,7 +91,7 @@ defmodule AttentionServer.Repository.Postgres.GroupAgent do
   end
 
   def baseline(principal, capability, session, ack2, nil, _limit, _flags) do
-    with :ok <- baseline_ready(principal),
+    with {:ok, _ordinary} <- baseline_answers(principal),
          {:ok, %{rows: [[head]]}} <-
            Transaction.query(
              """
@@ -115,7 +116,7 @@ defmodule AttentionServer.Repository.Postgres.GroupAgent do
   end
 
   def baseline(principal, capability, session, ack2, page, limit, flags) do
-    with :ok <- baseline_ready(principal),
+    with {:ok, ordinary} <- baseline_answers(principal),
          [head, after_rev, continuation] <- String.split(page, ".", parts: 3),
          {head, ""} when head in 0..9_223_372_036_854_775_807 <- Integer.parse(head),
          {after_rev, ""} when after_rev in 0..head <- Integer.parse(after_rev),
@@ -142,7 +143,9 @@ defmodule AttentionServer.Repository.Postgres.GroupAgent do
              """,
              [principal.person, principal.key, after_rev, head, capability.groups?, limit + 1]
            ),
-         {selected, extra} = Enum.split(rows, limit),
+         shared = Enum.map(rows, fn [id, rev] -> {rev, :shared, id} end),
+         ordinary = Enum.filter(ordinary, fn {rev, _, _} -> rev > after_rev and rev <= head end),
+         {selected, extra} = Enum.split(Enum.sort(ordinary ++ shared), limit),
          {:ok, changes} <- answer_changes(principal, capability.groups?, session, selected) do
       body = %{"rev" => head, "changes" => changes}
 
@@ -151,7 +154,7 @@ defmodule AttentionServer.Repository.Postgres.GroupAgent do
           {:ok, body}
 
         _ ->
-          [_, last] = List.last(selected)
+          {last, _, _} = List.last(selected)
 
           with {:ok, next} <- token(principal, capability, session, ack2, head, last) do
             {:ok, Map.put(body, "next_page", next)}
@@ -163,22 +166,68 @@ defmodule AttentionServer.Repository.Postgres.GroupAgent do
     end
   end
 
-  # This baseline only replays shared answers. Refuse a mixed baseline
-  # instead of returning a position that silently leaves older turns behind.
-  defp baseline_ready(principal) do
-    case Transaction.query(
-           """
-           SELECT EXISTS (
-             SELECT 1 FROM harklight.stream_resource_revisions
-             WHERE person_id=$1 AND origin_key=$2 AND resource_kind IN ('entry','shared_entry')
-             UNION ALL
-             SELECT 1 FROM harklight.messages
-             WHERE person_id=$1 AND origin_key=$2 AND kind='ordinary' AND terminal IS NOT NULL
-           )
-           """,
-           [principal.person, principal.key]
-         ) do
-      {:ok, %{rows: [[false]]}} -> :ok
+  # Keep refusing chat and unsupported terminal rows before issuing a cursor.
+  # A supported personal comment uses the ordinary message's feed revision.
+  defp baseline_answers(principal) do
+    person = principal.person
+    scope = [person, principal.key]
+
+    with {:ok, %{rows: [[false]]}} <-
+           Transaction.query(
+             """
+             SELECT EXISTS (SELECT 1 FROM harklight.stream_resource_revisions
+             WHERE person_id=$1 AND origin_key=$2 AND resource_kind IN ('entry','shared_entry'))
+             """,
+             scope
+           ),
+         {:ok, %{rows: rows}} <-
+           Transaction.query(
+             """
+             SELECT message.sender_id, message.message_id, message.session_handle,
+                    recipient.item_id, message.terminal
+             FROM harklight.messages AS message
+             LEFT JOIN harklight.message_recipients AS recipient
+               ON recipient.message_id=message.id AND recipient.person_id=message.person_id
+             WHERE message.person_id=$1 AND message.origin_key=$2
+               AND message.kind='ordinary' AND message.terminal IS NOT NULL
+             """,
+             scope
+           ),
+         {:ok, items} <- ordinary_items(person, rows),
+         {:ok, stamps} <- ordinary_stamps(scope, items) do
+      {:ok, Enum.map(stamps, fn [resource, rev] -> {rev, :ordinary, Map.fetch!(items, resource)} end)}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp ordinary_items(person, rows) do
+    Enum.reduce_while(rows, {:ok, %{}}, fn [sender, external, session, item, terminal], {:ok, items} ->
+      with true <- is_binary(item) and is_binary(session),
+           {:ok, %{state: "answered", actor_kind: :device, answer_path: "comment", answer_present: true}} <-
+             Attributes.decode(terminal) do
+        resource = ChangeLog.item_resource({person, sender, external})
+        {:cont, {:ok, Map.put(items, resource, {item, session})}}
+      else
+        _ -> {:halt, {:error, :storage_unavailable}}
+      end
+    end)
+  end
+
+  defp ordinary_stamps(_scope, items) when map_size(items) == 0, do: {:ok, []}
+
+  defp ordinary_stamps(scope, items) do
+    with {:ok, %{rows: stamps}} <-
+           Transaction.query(
+             """
+             SELECT resource_id, revision FROM harklight.stream_resource_revisions
+             WHERE person_id=$1 AND origin_key=$2 AND resource_kind='message' AND resource_id=ANY($3)
+             """,
+             scope ++ [Map.keys(items)]
+           ),
+         true <- length(stamps) == map_size(items) do
+      {:ok, stamps}
+    else
       _ -> {:error, :storage_unavailable}
     end
   end
@@ -197,24 +246,40 @@ defmodule AttentionServer.Repository.Postgres.GroupAgent do
   end
 
   defp answer_changes(principal, groups?, session, rows) do
-    Enum.reduce_while(rows, {:ok, []}, fn [id, rev], {:ok, changes} ->
-      case answer_facts({principal.person, principal.key}, id, groups?) do
-        {:ok, record, answer} ->
-          if (is_nil(session) or session == record["session"]) and
-               not Map.has_key?(answer, :handoff) do
-            data = SharedAnswers.event(answer, record)
-            {:cont, {:ok, [%{"rev" => rev, "kind" => "answer", "data" => data} | changes]}}
-          else
-            {:cont, {:ok, changes}}
-          end
+    scope = {principal.person, principal.key}
 
-        error ->
-          {:halt, error}
+    Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, changes} ->
+      case answer_change(scope, groups?, session, row) do
+        {:ok, change} -> {:cont, {:ok, [change | changes]}}
+        :skip -> {:cont, {:ok, changes}}
+        error -> {:halt, error}
       end
     end)
     |> case do
       {:ok, changes} -> {:ok, Enum.reverse(changes)}
       error -> error
+    end
+  end
+
+  defp answer_change(scope, _groups?, session, {rev, :ordinary, {item, handle}})
+       when is_nil(session) or session == handle do
+    with {:ok, %{"message" => %{"rev" => ^rev, "terminal" => %{"state" => "answered"}} = message}} <-
+           AgentMessage.read(scope, item, :self_hosted) do
+      {:ok, %{"rev" => rev, "kind" => "message", "data" => message}}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp answer_change(_scope, _groups?, _session, {_rev, :ordinary, _item}), do: :skip
+
+  defp answer_change(scope, groups?, session, {rev, :shared, id}) do
+    with {:ok, record, answer} <- answer_facts(scope, id, groups?) do
+      if (is_nil(session) or session == record["session"]) and not Map.has_key?(answer, :handoff) do
+        {:ok, %{"rev" => rev, "kind" => "answer", "data" => SharedAnswers.event(answer, record)}}
+      else
+        :skip
+      end
     end
   end
 end

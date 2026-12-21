@@ -137,9 +137,12 @@ first-answer policy. A second answer to the same request gets the released
 `409 already_answered` response.
 
 A shared Agent obtains its feed continuation from its delivery baseline.
-The group baseline replays shared answers. It refuses a baseline containing
-unsupported chat entries or ordinary terminal responses, preserving the
-client's saved position. Group send and answer update the affected device feeds and the originating
+The baseline replays supported personal comment answers and shared answers
+in feed revision order. Unsupported chat entries and other ordinary terminal
+responses still cause the baseline to fail before it issues a position.
+Baseline setup and pagination are outside the timed group workload.
+
+Group send and answer update the affected device feeds and the originating
 Agent feed transactionally. The writer holds locks for those feeds and the
 answered message. It allocates no group-wide sequence. This portion of
 the fixture supports group messages and the first winning answer. Chat
