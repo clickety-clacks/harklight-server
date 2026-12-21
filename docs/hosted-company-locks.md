@@ -26,6 +26,37 @@ A request is idempotent and atomic: a 503 or a lost reply means repeat the same 
 holds it. The Server never lifts a lock itself, and turning company sign-in off
 in Hosted does not touch locks.
 
+## Optional company sign-in help contact
+
+A `source: "company"` request may add `company_sign_in_contact`, an object with
+independently optional string `name` and `email` display fields. Omission keeps
+the previous projection for compatible existing callers. An object replaces it:
+nonblank values are trimmed; `{}` or no usable display values explicitly removes
+the saved contact. Administrator-source requests do not change this metadata.
+The source-company response echoes the accepted `company_sign_in_contact`
+object, using `{}` for no saved contact. An older Server may omit the echo;
+Hosted must still accept the applied lock and use App fallback rather than
+retrying the lock endlessly or fabricating contact.
+
+Hosted selects only the existing contact for that exact person's team. Contact
+edits/removal use the same ordinary projection retry for existing company holds,
+including when the team sign-in option is Off. The Server does not infer a team
+from a login method, issuer or email, and stores only the optional display values
+on the existing account row. Binary keys preserve the existing safe ETF encoding
+convention; there is no new table or catalog family. The existing private FORMAT32
+export retains the row and Hosted person deletion removes it. Generic import
+retaining the record does not promise PostgreSQL live contact serving.
+
+Only authenticated enrolled `GET /v2/me` for that exact person, while a current
+company-source hold exists, may expose nonempty
+`account.company_sign_in_contact`. It is omitted without usable contact or a
+current company hold, including administrator/billing-only pauses. Self-hosted
+SQLite reads its existing saved company contact without writing or initializing
+settings, and retains this help for a hold when company sign-in is Off.
+Contact is help display metadata only: it does not change lock sources,
+`account.state`, methods, authorization or recovery. No provider, client secret,
+team settings or another person's contact is projected to the App.
+
 ## Billing is separate
 
 `POST /delivery-state` keeps its request and response. While the account is

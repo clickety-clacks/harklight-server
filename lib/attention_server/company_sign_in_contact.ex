@@ -18,6 +18,24 @@ defmodule AttentionServer.CompanySignInContact do
 
   def display(_), do: nil
 
+  def projection(request) do
+    case Map.fetch(request, "company_sign_in_contact") do
+      :error ->
+        {:ok, :unchanged}
+
+      {:ok, fields} when is_map(fields) ->
+        if Enum.all?(~w(name email), fn key ->
+             not Map.has_key?(fields, key) or is_binary(fields[key])
+           end), do: {:ok, {:replace, display(fields)}}, else: {:error, :invalid_request}
+
+      _ ->
+        {:error, :invalid_request}
+    end
+  end
+
+  def valid_stored?(fields),
+    do: is_map(fields) and map_size(fields) > 0 and display(fields) == fields
+
   def self_hosted(db) do
     case AttentionServer.CompanySetup.read(db) do
       {:ok, settings} ->

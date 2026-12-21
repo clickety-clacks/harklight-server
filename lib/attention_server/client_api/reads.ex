@@ -1042,7 +1042,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   defp company_sign_in_contact(%{store: %{engine: engine}} = state, person) do
     case Engine.hosted_account(engine, person) do
       %{} = account ->
-        AttentionServer.CompanySignInContact.display(Map.get(account, :company_sign_in_contact))
+        AttentionServer.CompanySignInContact.display(Map.get(account, "company_sign_in_contact"))
 
       nil ->
         if state.deployment_mode == :self_hosted and not is_nil(state.store.db),

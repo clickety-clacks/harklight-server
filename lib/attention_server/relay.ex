@@ -489,8 +489,8 @@ defmodule AttentionServer.Relay do
   Sets or lifts one source's lock on a hosted account (`"company"` or
   `"administrator"`). `{:ok, %{person_id:, source:, locked:, sources:}}`.
   """
-  def hosted_lock(server, person, source, locked?),
-    do: GenServer.call(server, {:hosted_lock, person, source, locked?}, :infinity)
+  def hosted_lock(server, person, source, locked?, contact \\ :unchanged),
+    do: GenServer.call(server, {:hosted_lock, person, source, locked?, contact}, :infinity)
 
   @doc "The sources locking a hosted account and whether billing has stopped it."
   def hosted_lock_state(server, person),
@@ -2257,10 +2257,10 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:hosted_lock_state, person}, _from, state),
     do: {:reply, Engine.hosted_lock_state(state.store.engine, person), state}
 
-  defp dispatch_call({:hosted_lock, person, source, locked?}, _from, state) do
+  defp dispatch_call({:hosted_lock, person, source, locked?, contact}, _from, state) do
     engine = state.store.engine
 
-    with {:ok, next, sources} <- Engine.set_hosted_lock(engine, person, source, locked?),
+    with {:ok, next, sources} <- Engine.set_hosted_lock(engine, person, source, locked?, contact),
          {:ok, sessions} <- hosted_lock_sessions(state.store, person, locked?),
          {:ok, %{billing_stopped: billing}} <- Engine.hosted_lock_state(next, person),
          result = %{
@@ -2269,7 +2269,8 @@ defmodule AttentionServer.Relay do
            locked: locked?,
            sources: sources,
            billing_stopped: billing,
-           restricted: sources != [] or billing
+           restricted: sources != [] or billing,
+           company_sign_in_contact: Map.get(Engine.hosted_account(next, person), "company_sign_in_contact")
          },
          {:ok, state} <- commit_hosted_lock(state, next, person, source, locked?, sessions) do
       state = if locked?, do: drop_phone_links(state, person), else: state
