@@ -38,6 +38,11 @@ defmodule AttentionServer.CompanySetupTest.Provider do
         conn |> put_resp_header("location", location) |> send_resp(303, "")
 
       "/token" ->
+        if gate = Map.get(provider, :token_gate) do
+          send(gate, {:provider_token, self()})
+          receive do: (:continue_token -> :ok)
+        end
+
         {:ok, body, conn} = read_body(conn)
         fields = URI.decode_query(body)
         query = provider.codes[fields["code"]]

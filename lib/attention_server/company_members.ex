@@ -20,10 +20,12 @@ defmodule AttentionServer.CompanyMembers do
     """)
   end
 
+  def configured?(settings), do: settings["issuer"] != "" and settings["client_id"] != ""
+
   def begin(db, context, browser) do
     with {:ok, settings} <- CompanySetup.read(db),
          true <-
-           (settings["issuer"] != "" and settings["client_id"] != "") || {:error, :not_configured},
+           configured?(settings) || {:error, :not_configured},
          flow =
            Map.merge(context, %{
              "state" => BrowserAuth.new_secret(),

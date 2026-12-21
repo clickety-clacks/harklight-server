@@ -26,7 +26,9 @@ interval is 30 minutes with identity spread, not a customer setting or timing
 guarantee. Claims carry settings and interactive-proof revisions. Settings
 changes, Off/on, newer validated member proof, deletion, changed binding and
 loss of affiliation supersede old results. The administrator's non-binding
-setup test does not count as member proof.
+setup test does not count as member proof. An interactive return must still
+match the current connection revision before it updates proof metadata or
+clears the company hold, including when settings change during provider I/O.
 
 A current conclusive denial uses the existing People company-source lock
 transaction and its session/connected-access withdrawal. Background allowed
@@ -34,7 +36,9 @@ results never clear a hold. Turning the company connection Off retains existing
 holds. A fresh validated interactive company proof can clear only the company
 hold; independent administrator restrictions remain in force. Existing owner
 recovery, invitation, code, passkey, legacy link, native and Agent paths are
-unchanged.
+unchanged. Recovery keeps their existing semantics: enrolled devices resume
+once the effective hold clears; withdrawn browser sessions and unfinished
+native approvals remain withdrawn.
 
 ## Persistence and verification scope
 

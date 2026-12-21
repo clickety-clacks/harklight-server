@@ -6110,6 +6110,7 @@ defmodule AttentionServer.Relay do
        when is_binary(owner) and not is_nil(db) do
     with true <- AttentionServer.CompanySetup.enabled?(db),
          {:ok, settings} <- AttentionServer.CompanySetup.read(db),
+         true <- AttentionServer.CompanyMembers.configured?(settings),
          true <- settings["issuer"] in issuers,
          %MapSet{} = members <- Map.get(engine.local_organizations, :default),
          {:ok, [[1]]} <-
@@ -6148,8 +6149,10 @@ defmodule AttentionServer.Relay do
 
   defp company_member_operation(state, :flow, {reference, browser, session}) do
     result = with {:ok, flow} <- AttentionServer.CompanyMembers.flow(state.store.db, reference, browser) do
-      case company_link_session(state, flow, session) do
-        :ok -> {:ok, flow}
+      with :ok <- company_member_current_connection(state, flow),
+           :ok <- company_link_session(state, flow, session) do
+        {:ok, flow}
+      else
         {:error, reason} -> {:error, reason, flow["purpose"]}
       end
     end
@@ -6157,10 +6160,22 @@ defmodule AttentionServer.Relay do
   end
 
   defp company_member_operation(state, :finish, {reference, browser, session, identity}) do
-    with {:ok, flow} <- AttentionServer.CompanyMembers.flow(state.store.db, reference, browser) do
+    with {:ok, flow} <- AttentionServer.CompanyMembers.flow(state.store.db, reference, browser),
+         :ok <- company_member_current_connection(state, flow) do
       company_member_finish(state, flow, session, identity)
     else
       error -> {:reply, error, state}
+    end
+  end
+
+  defp company_member_current_connection(state, flow) do
+    with {:ok, settings} <- AttentionServer.CompanySetup.read(state.store.db),
+         true <- AttentionServer.CompanyMembers.configured?(settings),
+         true <- AttentionServer.CompanySetup.observation_revision(settings) ==
+           AttentionServer.CompanySetup.observation_revision(flow["settings"]) do
+      :ok
+    else
+      _ -> {:error, :invalid_sign_in}
     end
   end
 

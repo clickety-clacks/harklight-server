@@ -23,7 +23,6 @@ defmodule AttentionServer.CompanyObservationsTest do
     CompanyObservations,
     DashboardBackend,
     DeviceProof,
-    JSON,
     Relay,
     Server,
     TLSFixtures
@@ -32,7 +31,7 @@ defmodule AttentionServer.CompanyObservationsTest do
   alias AttentionServer.CompanyObserver.Worker
 
   import AttentionServer.ClientAPIFeedClient,
-    only: [open_feed: 3, await_open: 2, until_closing: 2, events: 3]
+    only: [open_feed: 3, await_open: 2, until_closing: 2, events: 3, batch: 3]
 
   alias AttentionServer.Store.RecordTable
   @moduletag :tmp_dir
@@ -137,6 +136,20 @@ defmodule AttentionServer.CompanyObservationsTest do
     assert request(
              c,
              :post,
+             "/company-sign-in",
+             Map.put(fields(c), "client_id", ""),
+             c.owner_cookie,
+             :form
+           ).status == 200
+
+    assert Worker.run_once(c.worker) == :idle
+    refute observation_table?(c)
+    assert request(c, :get, "/sign-in/company").status == 401
+    assert request(c, :post, "/company-sign-in", fields(c), c.owner_cookie, :form).status == 200
+
+    assert request(
+             c,
+             :post,
              "/company-sign-in/enabled",
              %{"enabled" => "no"},
              c.owner_cookie,
@@ -165,6 +178,8 @@ defmodule AttentionServer.CompanyObservationsTest do
     Agent.update(c.provider, &%{&1 | subject: "owner-subject"})
     link(c, c.owner_cookie)
     Agent.update(c.provider, &%{&1 | subject: "member-subject"})
+    enrolled = enrolled_device(c, c.member, @member_key, "a1")
+    assert device_status(c, enrolled) == 200
     phone = native_sign_in(c, c.member, @member_key)
     sibling_phone = native_sign_in(c, c.sibling, @sibling_key)
     pending = native_approval(c, c.member, @member_key)
@@ -220,6 +235,7 @@ defmodule AttentionServer.CompanyObservationsTest do
     Enum.each([browser_conn, phone_conn, other_conn], &Mint.HTTP.close/1)
     assert inbox(c, c.member_cookie).status == 401
     assert inbox(c, nil, phone).status == 403
+    assert device_status(c, enrolled) == 403
     assert redeem_native(c, pending).status == 401
     assert inbox(c, c.sibling_cookie).status == 200
     assert inbox(c, nil, sibling_phone).status == 200
@@ -234,6 +250,9 @@ defmodule AttentionServer.CompanyObservationsTest do
     assert {:ok, []} = Relay.people(c.relay, :locks, c.member)
     # Recovery preserves the existing native-session effective lock semantics.
     assert inbox(c, nil, phone).status == 200
+    assert device_status(c, enrolled) == 200
+    assert inbox(c, c.member_cookie).status == 401
+    assert redeem_native(c, pending).status == 401
     assert :ok = Relay.people(c.relay, :lock, {c.member, "administrator", c.owner})
     set_result(c, &denial/1)
     due(c)
@@ -341,6 +360,54 @@ defmodule AttentionServer.CompanyObservationsTest do
       assert :ok = Relay.operator_organization_member(c.relay, c.member, true)
       prepare(c)
     end
+  end
+
+  test "provider proof from superseded settings cannot update observation state or release the company hold",
+       c do
+    enable(c)
+    link(c, c.member_cookie)
+    prepare(c)
+    assert :ok = Relay.people(c.relay, :lock, {c.member, "company", c.owner})
+    {path, jar} = provider_return(request(c, :get, "/sign-in/company"), nil)
+    parent = self()
+    Agent.update(c.provider, &Map.put(&1, :token_gate, parent))
+    proof = Task.async(fn -> request(c, :get, path, nil, jar) end)
+    assert_receive {:provider_token, token_worker}, 5_000
+    before = observations(c)
+
+    assert request(
+             c,
+             :post,
+             "/company-sign-in",
+             Map.put(fields(c), "client_id", "changed-client"),
+             c.owner_cookie,
+             :form
+           ).status == 200
+
+    send(token_worker, :continue_token)
+    assert Task.await(proof, 10_000).status == 401
+    assert observations(c) == before
+    assert {:ok, [%{source: "company"}]} = Relay.people(c.relay, :locks, c.member)
+    Agent.update(c.provider, &Map.delete(&1, :token_gate))
+    assert request(c, :post, "/company-sign-in", fields(c), c.owner_cookie, :form).status == 200
+    # Off/on also invalidates a previously authorized provider return.
+    {old_path, old_jar} = provider_return(request(c, :get, "/sign-in/company"), nil)
+
+    assert request(
+             c,
+             :post,
+             "/company-sign-in/enabled",
+             %{"enabled" => "no"},
+             c.owner_cookie,
+             :form
+           ).status == 200
+
+    enable(c)
+    assert request(c, :get, old_path, nil, old_jar).status == 401
+    assert observations(c) == before
+    assert {:ok, [%{source: "company"}]} = Relay.people(c.relay, :locks, c.member)
+    assert company_sign_in(c).status == 303
+    assert {:ok, []} = Relay.people(c.relay, :locks, c.member)
   end
 
   test "missing affiliation and explicit affiliation removal are independently unscheduled", c do
@@ -478,7 +545,8 @@ defmodule AttentionServer.CompanyObservationsTest do
         do: [{"authorization", "Bearer " <> bearer}],
         else: [{"cookie", "__Host-harklight=" <> cookie}]
 
-    {conn, feed} = open_feed(conn, "?after=0", headers)
+    {conn, 200, %{"rev" => revision}} = batch(conn, "", headers)
+    {conn, feed} = open_feed(conn, "?after=#{revision}", headers)
     {conn, feed} = await_open(conn, feed)
     assert feed.status == 200
     {conn, feed}
@@ -629,6 +697,41 @@ defmodule AttentionServer.CompanyObservationsTest do
     do: request(c, :get, "/v2/inbox", nil, cookie, :json, bearer)
 
   defp encode(value), do: Base.url_encode64(value, padding: false)
+
+  defp enrolled_device(c, person, key, name) do
+    certificate = TLSFixtures.certificate_der!(c.certs, name)
+
+    {:ok, %{approval_code: code, expires_at: deadline}} =
+      Relay.pending_enroll(c.relay, certificate, "Invented agent", "agent")
+
+    {:ok, device} = AttentionServer.DeviceIdentity.from_certificate(certificate)
+
+    assert {:ok, _} =
+             Relay.owner_pending_approve(
+               c.relay,
+               person,
+               key,
+               code,
+               device,
+               deadline,
+               [],
+               "Invented agent"
+             )
+
+    {Path.join(c.certs, name <> ".pem"), Path.join(c.certs, name <> ".key")}
+  end
+
+  defp device_status(c, identity) do
+    endpoint = %{
+      address: {127, 0, 0, 1},
+      name: "localhost",
+      ca_file: Path.join(c.certs, "ca.pem"),
+      port: Server.port(c.supervisor)
+    }
+
+    {:ok, status, _} = AttentionServer.HeadlessTLS.v2_get(endpoint, identity, "/v2/inbox")
+    status
+  end
 
   defp native_approval(c, person, key) do
     verifier = BrowserAuth.new_secret()
