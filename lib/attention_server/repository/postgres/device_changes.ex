@@ -2,11 +2,34 @@ defmodule AttentionServer.Repository.Postgres.DeviceChanges do
   @moduledoc false
 
   alias AttentionServer.ChangeLog
-  alias AttentionServer.ClientAPI.Resources
+  alias AttentionServer.ClientAPI.{Context, Resources}
   alias AttentionServer.Repository.RecipientItems
-  alias AttentionServer.Repository.Postgres.{EntryViews, InboxCounts, InboxRanks, Settings, Streams, Transaction}
+  alias AttentionServer.Repository.Postgres.{Certificates, EntryViews, InboxCounts, InboxRanks, Settings, Streams, Transaction}
 
   @max_cursor 9_223_372_036_854_775_807
+
+  def scope(%Context{principal: %{person: person}}), do: person
+  def opened(_ctx), do: :ok
+  def closed(_ctx), do: :ok
+  def focus(_ctx), do: :skip
+
+  # The stream releases its database connection before it encodes, sends or
+  # waits. Recheck the device and account in the same snapshot as each page.
+  def read(%Context{principal: %{key: key, person: person} = viewer, params: params}, cursor, limit) do
+    Transaction.snapshot(fn ->
+      with {:ok, ^person, :device} <- Certificates.resolve(key, params.deployment_mode),
+           :ok <- Settings.check_active(person) do
+        read(viewer, cursor, limit)
+      else
+        {:ok, _, _} -> {:error, :unauthorized}
+        error -> error
+      end
+    end)
+    |> case do
+      {:ok, {changes, more, position}} -> {:ok, changes, more, position}
+      error -> error
+    end
+  end
 
   def read(%{person: person} = viewer, cursor, limit) do
     with :ok <- InboxRanks.source_ready(person),

@@ -240,6 +240,61 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       end
     end
 
+    test "PostgreSQL HTTPS streams read committed changes and resume from Last-Event-ID" do
+      alias AttentionServer.{ChangeLog, ClientAPI, ClientAPIFeedClient, DeviceIdentity, TLSFixtures}
+      alias AttentionServer.Repository.Postgres.InboxCounts
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      assert {:ok, key} = DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(certs, "a1"))
+      person = "postgres-device-stream"
+      assert {:ok, _} = Transaction.query("INSERT INTO harklight.people (id) VALUES ($1)", [person])
+      assert {:ok, _} =
+               Transaction.query(
+                 "INSERT INTO harklight.principals (key,person_id,kind,revision) VALUES ($1,$2,'device',1)",
+                 [key, person]
+               )
+
+      for {family, body} <- [{"client_rank_state", true}, {InboxCounts.family(), 0}] do
+        assert {:ok, _} =
+                 Transaction.query(
+                   "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
+                   [family, Attributes.key(person), Attributes.encode(body)]
+                 )
+      end
+
+      listener =
+        start_supervised!(
+          {ClientAPI.Listener,
+           repository: :postgres,
+           deployment_mode: :self_hosted,
+           certfile: Path.join(certs, "server.pem"),
+           keyfile: Path.join(certs, "server.key"),
+           cacertfile: Path.join(certs, "ca.pem")}
+        )
+
+      port = ClientAPI.Listener.port(listener)
+      {conn, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+      {conn, %{status: 200} = feed} = ClientAPIFeedClient.await_open(conn, feed)
+      scope = {person, ""}
+      change = %{kind: "counts", resource_id: "counts", session_handle: nil, created_at_ms: 0, first_seen_at_ms: nil}
+
+      assert {:ok, 1} = Transaction.run([scope], &Transaction.append(&1, scope, [change]))
+      :ok = ChangeLog.notify(%{person => 1})
+      {conn, _feed, [%{event: "counts", id: 1}]} = ClientAPIFeedClient.events(conn, feed, 1)
+      Mint.HTTP.close(conn)
+
+      assert {:ok, 2} = Transaction.run([scope], &Transaction.append(&1, scope, [change]))
+
+      {conn, feed} =
+        port
+        |> ClientAPIFeedClient.connect(certs, "a1")
+        |> ClientAPIFeedClient.open_feed("?after=0", [{"last-event-id", "1"}])
+
+      {conn, _feed, [%{event: "counts", id: 2}]} = ClientAPIFeedClient.events(conn, feed, 1)
+      Mint.HTTP.close(conn)
+    end
+
     defp postgres_device_request(socket, request) do
       assert :ok = :ssl.setopts(socket, packet: :http_bin)
       assert :ok = :ssl.send(socket, request)

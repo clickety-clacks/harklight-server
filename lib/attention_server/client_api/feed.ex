@@ -69,8 +69,31 @@ defmodule AttentionServer.ClientAPI.Feed do
   end
 
   @doc false
-  def postgres_device_changes(conn, %Context{}, mode) do
-    postgres_batch(conn, &Auth.device(&1, {:postgres, mode}), :device, &DeviceChanges.read/3)
+  def postgres_device_changes(conn, %Context{} = ctx, mode) do
+    if event_stream?(conn) do
+      postgres_device_stream(conn, ctx, mode)
+    else
+      postgres_batch(conn, &Auth.device(&1, {:postgres, mode}), :device, &DeviceChanges.read/3)
+    end
+  end
+
+  defp postgres_device_stream(conn, ctx, mode) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, %{kind: :device} = principal} <- Auth.device(conn, {:postgres, mode}),
+         {:ok, capability} <- SharedCapability.parse(conn, :person_sse),
+         :ok <- postgres_capability(capability),
+         {:ok, cursor} <- cursor(conn),
+         {:ok, _} <- limit(conn.query_params["limit"]) do
+      stream = %{ctx | principal: principal, params: Map.put(ctx.params, :deployment_mode, mode)}
+      FeedStream.serve(conn, stream, cursor, AttentionServer.Repository.Postgres.DeviceChanges)
+    else
+      {:ok, _other} -> send_read_error(conn, :disabled)
+      {:error, "invalid_field", field} -> Errors.send_error(conn, "invalid_field", field: field)
+      {:error, field} when is_binary(field) -> Errors.send_error(conn, "invalid_field", field: field)
+      {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
+      {:error, reason} -> send_read_error(conn, reason)
+    end
   end
 
   defp postgres_batch(conn, authenticate, kind, read) do

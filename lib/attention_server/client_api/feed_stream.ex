@@ -496,7 +496,7 @@ defmodule AttentionServer.ClientAPI.FeedStream do
     receive do
       {:change_log, person, head} ->
         if w.sent do
-          watching(%{w | head: head})
+          watching(%{w | head: max(w.head || head, head)})
         else
           send(feed, {:change_log, person, head})
           watching(%{w | sent: true, head: nil})
