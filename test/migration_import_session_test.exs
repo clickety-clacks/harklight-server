@@ -2458,14 +2458,16 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
         assert {:ok, ^empty} = read.(other_scope, other_target)
         assert {:error, :advisory_positions_unavailable} =
           AdvisoryPositions.read_staged(db, identity, scope, sender, target)
+        assert {:ok, {^sender, ^target}} = LegacyAdvisoryIndex.message_for_id(scope, appended["advisory_id"])
         verify_seal.()
       after
         assert {:ok, :ok} = Postgrex.transaction(db, fn tx ->
-          assert {:ok, %{num_rows: 2}} = ImportSession.query(tx, """
+          assert {:ok, %{num_rows: 3}} = ImportSession.query(tx, """
             DELETE FROM harklight.compatibility_facts
             WHERE (family='runtime_legacy_advisory_positions' AND address=$1)
                OR (family='runtime_legacy_advisory_coverage' AND address=$2)
-            """, [address, Attributes.key(scope)])
+               OR (family='runtime_legacy_advisory_ids' AND address=$3)
+            """, [address, Attributes.key(scope), Attributes.key({scope, appended["advisory_id"]})])
           restore_fixture_advisory(tx, scope, high, position, body)
         end)
       end

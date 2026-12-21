@@ -22,18 +22,9 @@ defmodule AttentionServer.Repository.Postgres.AgentSend do
     result =
       Transaction.run([], fn _ ->
         with :ok <- Certificates.lock_device(actor, mode),
-             :ok <- Settings.lock_active(person),
+             {:ok, serving?} <- Settings.lock_agent_account(person),
              {:ok, {status, body, replayed?}} <-
-               Operations.execute_client(
-                 {person, origin, op},
-                 digest,
-                 at,
-                 fn ->
-                   with {:ok, key, frame} <- prepare.(),
-                        do: insert(scope, key, frame, at)
-                 end,
-                 project
-               ),
+               execute_operation(serving?, {person, origin, op}, digest, prepare, project, at),
              {:ok, heads} <- if(replayed?, do: {:ok, %{}}, else: feed_heads(scope)) do
           {:ok, {{status, body, replayed?}, heads}}
         end
@@ -46,6 +37,25 @@ defmodule AttentionServer.Repository.Postgres.AgentSend do
 
       error ->
         error
+    end
+  end
+
+  defp execute_operation(true, {person, origin, _} = address, digest, prepare, project, at) do
+    Operations.execute_client(
+      address,
+      digest,
+      at,
+      fn ->
+        with {:ok, key, frame} <- prepare.(), do: insert({person, origin}, key, frame, at)
+      end,
+      project
+    )
+  end
+
+  defp execute_operation(false, address, digest, _prepare, project, at) do
+    with {:ok, {status, receipt}} <- Operations.lookup_agent(address, digest, at),
+         {:ok, body} <- project.(receipt) do
+      {:ok, {status, body, true}}
     end
   end
 

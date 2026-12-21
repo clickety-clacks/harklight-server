@@ -57,6 +57,22 @@ defmodule AttentionServer.Repository.Postgres.Settings do
 
   def lock_active(person), do: check_active(person, @account_state_sql <> " FOR SHARE")
 
+  # A stopped migration can replay an existing Agent receipt without admitting a new send.
+  def lock_agent_account(person) do
+    case Transaction.query(
+           """
+           SELECT delivery_state, EXISTS (SELECT 1 FROM harklight.import_state WHERE phase='active')
+           FROM harklight.people WHERE id=$1 FOR SHARE
+           """,
+           [person]
+         ) do
+      {:ok, %{rows: [["STOPPED", _]]}} -> {:error, :account_paused}
+      {:ok, %{rows: [[_state, serving?]]}} -> {:ok, serving?}
+      {:ok, %{rows: []}} -> {:error, :unauthorized}
+      {:error, _} -> {:error, :retry_later}
+    end
+  end
+
   # Serialize person-wide client receipt lookup with writers such as settings
   # and dismissal that also take a write lock on this account.
   def lock_client_write(person), do: check_active(person, @account_state_sql <> " FOR NO KEY UPDATE")
