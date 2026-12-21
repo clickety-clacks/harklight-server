@@ -1182,16 +1182,6 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     end
   end
 
-  defp personal_send_frame(person, origin, op, sender, message, session) do
-    id =
-      :crypto.hash(:sha256, :erlang.term_to_binary({origin, op}))
-      |> Base.url_encode64(padding: false)
-
-    frame = %{"type" => "forward", "message" => Map.merge(message, %{"sender_id" => sender, "message_id" => id})}
-    frame = if session, do: Map.put(frame, "session_handle", session), else: frame
-    {{person, sender, id}, frame}
-  end
-
   defp frame(state, scope, operation, %{item_id: item_id} = params, _op_id, match, body) do
     with {:ok, {_, sender, id} = key} <- AgentItems.item_key(state.store.engine, scope, operation, item_id),
          record = Map.fetch!(state.store.engine.messages, key),
@@ -1212,6 +1202,16 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
       {:ok, key, frame, extras}
     end
+  end
+
+  defp personal_send_frame(person, origin, op, sender, message, session) do
+    id =
+      :crypto.hash(:sha256, :erlang.term_to_binary({origin, op}))
+      |> Base.url_encode64(padding: false)
+
+    frame = %{"type" => "forward", "message" => Map.merge(message, %{"sender_id" => sender, "message_id" => id})}
+    frame = if session, do: Map.put(frame, "session_handle", session), else: frame
+    {{person, sender, id}, frame}
   end
 
   defp authorize_correlation({_, actor}, %{origin: origin}, :retract, %{"in_reply_to" => _})
