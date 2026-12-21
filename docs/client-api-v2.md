@@ -402,7 +402,12 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
           "required": ["state"],
           "properties": {
             "state": { "enum": ["active", "paused"] },
-            "company_locked": { "type": "boolean", "description": "Device requests only. true: this account currently holds a company-source lock; false: it holds none. Left out when the Server cannot say (for example on the PostgreSQL store). Billing and administrator locks are never reported as company. Answerable while the account is paused." }
+            "company_locked": { "type": "boolean", "description": "Device requests only. true: this account currently holds a company-source lock; false: it holds none. Left out when the Server cannot say (for example on the PostgreSQL store). Billing and administrator locks are never reported as company. Answerable while the account is paused." },
+            "company_sign_in_contact": {
+              "type": "object", "minProperties": 1, "additionalProperties": false,
+              "properties": { "name": { "type": "string", "minLength": 1 }, "email": { "type": "string", "minLength": 1 } },
+              "description": "Optional help display metadata on enrolled-device requests only, while this exact person has a company-source hold. Name and email are independently optional; no usable saved value means omission. Self-hosted SQLite reads existing saved contact even when company sign-in is off. Hosted uses its trusted exact-person company contact projection. Not lock or recovery authority; absence uses the client's company sign-in administrator fallback. No provider, client credential, team settings or another person's contact is included."
+            }
           }
         },
         "features": {

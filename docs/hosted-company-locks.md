@@ -26,6 +26,39 @@ A request is idempotent and atomic: a 503 or a lost reply means repeat the same 
 holds it. The Server never lifts a lock itself, and turning company sign-in off
 in Hosted does not touch locks.
 
+## Optional company sign-in help contact
+
+A `source: "company"` request may add `company_sign_in_contact`, an object with
+independently optional string `name` and `email` display fields. Omission keeps
+the previous projection for compatible existing callers. An object replaces it:
+nonblank values are trimmed; `null` explicitly removes the saved contact.
+An empty object `{}` or no usable display values also removes it. Administrator-source requests do not change this metadata.
+The source-company response echoes the accepted `company_sign_in_contact`
+object, using `null` for no saved contact. An older Server may omit the echo;
+that acknowledges lock authority, not contact delivery. Hosted may keep separate
+contact-only pending work for an ordinary delayed retry, but must still accept
+the applied lock and use App fallback. Missing/mismatched optional help metadata
+does not fail or block accepted lock authority and never fabricates contact.
+
+Hosted selects only the existing contact for that exact person's team. Contact
+edits/removal use the same ordinary projection retry for existing company holds,
+including when the team sign-in option is Off. The Server does not infer a team
+from a login method, issuer or email, and stores only the optional display values
+on the existing account row. Binary keys preserve the existing safe ETF encoding
+convention; there is no new table or catalog family. The existing private FORMAT32
+export retains the row and Hosted person deletion removes it. Generic import
+retaining the record does not promise PostgreSQL live contact serving.
+
+Only authenticated enrolled `GET /v2/me` for that exact person, while a current
+company-source hold exists, may expose nonempty
+`account.company_sign_in_contact`. It is omitted without usable contact or a
+current company hold, including administrator/billing-only pauses. Self-hosted
+SQLite reads its existing saved company contact without writing or initializing
+settings, and retains this help for a hold when company sign-in is Off.
+Contact is help display metadata only: it does not change lock sources,
+`account.state`, methods, authorization or recovery. No provider, client secret,
+team settings or another person's contact is projected to the App.
+
 ## Billing is separate
 
 `POST /delivery-state` keeps its request and response. While the account is
@@ -73,12 +106,32 @@ exposed.
 
 ## Rollback and storage
 
-The store format (FORMAT32) is unchanged, but a locked account's row carries
-extra fields. A Server from before this change refuses to open a store while
-any account holds a lock (it reports the store as unavailable). Lift every lock
-first and the older Server opens it again; this was checked with a synthetic
-store. The PostgreSQL import carries the row but does not yet enforce locks;
-that is follow-on work.
+The store format (FORMAT32) is unchanged, but account rows can carry lock fields
+and the optional saved contact. Distinguish the intended older reader:
+
+* The immediately preceding, lock-aware Server (for example `7543c8e2`) supports
+  the existing locks and billing state but rejects the added contact key.
+  Explicitly clear every projected contact on the current Server using
+  `company_sign_in_contact: null` (or `{}`), while preserving the current lock
+  sources and billing state. Keep the request's `locked` value equal to the
+  current company hold; contact removal does not require lifting that hold or
+  any other supported hold. Omitting contact preserves it and is not enough.
+* A substantially older, lock-unaware reader also cannot read the lock fields.
+  That target additionally needs all holds it cannot represent lifted, as well
+  as saved contact cleared, subject to the existing compatibility and stopped
+  backup/rollback limits in SELF_HOST.md. This is not a general instruction to
+  unlock accounts or a promise that arbitrary older code can read this store.
+
+Contact cleanup and lock authority are independent inputs. Rolling back code
+alone does not downgrade a store, and these documented prerequisites do not
+execute or authorize a live rollback.
+
+Compatibility with older Hosted API callers or a missing contact echo is a
+wire contract, distinct from older Server store readers. The earlier synthetic
+lock-only rollback check did not cover contact-bearing stores, and this
+increment does not claim an older-reader rollback rehearsal. Private FORMAT32
+export and generic import retain the complete existing account row; that is
+separate from PostgreSQL live lock/contact serving support.
 
 ## Not covered here
 

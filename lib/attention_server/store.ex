@@ -3720,10 +3720,12 @@ defmodule AttentionServer.Store do
   # A locked account also holds which sources lock it, and the billing state to
   # return to when they are all lifted.
   defp hosted_account_shape?(record) do
-    optional = [:agent_connected, :locks, :billing_stopped]
+    optional = [:agent_connected, :locks, :billing_stopped, "company_sign_in_contact"]
     locks = Map.get(record, :locks, [])
 
     Map.keys(record) -- [:person, :label, :test | optional] == [] and
+      (not Map.has_key?(record, "company_sign_in_contact") or
+        AttentionServer.CompanySignInContact.valid_stored?(record["company_sign_in_contact"])) and
       Map.has_key?(record, :locks) == Map.has_key?(record, :billing_stopped) and
       is_list(locks) and locks == Enum.sort(Enum.uniq(locks)) and
       Enum.all?(locks, &(&1 in ["administrator", "company"])) and
