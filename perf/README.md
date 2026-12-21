@@ -98,8 +98,22 @@ its existing revision, and an Agent page uses one snapshot for its bounds
 and projections. Comment answers use the existing conditional terminal write.
 
 The personal performance workload uses fresh request messages, device inbox
-reads, device SSE and `Last-Event-ID` reconnect. This slice also serves the
-ordinary Agent message feed and the comment answer over device mTLS. The
-fixture covers no new chat or attachment writes, answer handoff receipts,
-shared messages, or imported Agent feeds containing older chat or advisory
-rows. The released default remains SQLite.
+reads, device SSE and `Last-Event-ID` reconnect. It uses no push or browser
+subscriptions. Compare the backends at overlapping stored counts per
+recipient. PostgreSQL currently rebuilds the recipient's rank view from their
+ordinary messages and replies while holding that recipient's feed lock. Agent
+catch-up also holds a connection while projecting one bounded page.
+
+The isolated path covers ordinary Agent message changes and advisories
+produced by new PostgreSQL operations. The reader returns a storage error and
+keeps the saved position if a page contains unsupported imported chat entries
+or imported session advisories without the runtime ID lookup. Shared-capable
+feeds need the separate shared slice. Organization accounts may discover
+shared features through `/v2/me` today.
+
+The PostgreSQL path does not expose Agent listening presence or focus frames,
+push hints or delivery, Progress reminder scheduling, or answer handoff
+receipts. It accepts fresh personal sends without files, grouped choices or
+supersedes, and comment answers from the recent certificate lane. Retained
+certificate-lane answers and other answer kinds are outside this fixture.
+The released default remains SQLite.

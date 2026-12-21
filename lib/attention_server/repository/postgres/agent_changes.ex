@@ -7,6 +7,7 @@ defmodule AttentionServer.Repository.Postgres.AgentChanges do
   alias AttentionServer.Repository.Postgres.{
     AgentMessage,
     Certificates,
+    LegacyAdvisoryIndex,
     Settings,
     Streams,
     Transaction
@@ -61,23 +62,12 @@ defmodule AttentionServer.Repository.Postgres.AgentChanges do
   end
 
   defp project(
-         {person, origin} = scope,
+         scope,
          %{kind: "message", resource_id: resource, rev: rev},
          mode
        ) do
     with {:item, {sender, external}} <- ChangeLog.decode_resource(resource),
-         {:ok, %{rows: [[item]]}} <-
-           Transaction.query(
-             """
-             SELECT recipient.item_id
-             FROM harklight.messages AS message
-             JOIN harklight.message_recipients AS recipient ON recipient.message_id=message.id
-               AND recipient.person_id=message.person_id
-             WHERE message.person_id=$1 AND message.origin_key=$2 AND message.sender_id=$3
-               AND message.message_id=$4 AND message.kind='ordinary'
-             """,
-             [person, origin, sender, external]
-           ),
+         {:ok, item} <- item_id(scope, sender, external),
          {:ok, %{"message" => %{"rev" => ^rev} = message}} <- AgentMessage.read(scope, item, mode) do
       {:ok, message}
     else
@@ -85,6 +75,60 @@ defmodule AttentionServer.Repository.Postgres.AgentChanges do
     end
   end
 
+  defp project(
+         scope,
+         %{kind: "advisory", resource_id: "item-advisory:" <> resource, rev: rev},
+         mode
+       ) do
+    with [id, item] <- String.split(resource, ":", parts: 2),
+         {:item, {sender, external}} <- ChangeLog.decode_resource(item) do
+      advisory(scope, sender, external, id, rev, mode)
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp project(
+         {person, origin} = scope,
+         %{kind: "advisory", resource_id: "advisory:" <> id, session: session, rev: rev},
+         mode
+       ) do
+    with {:ok, {sender, external}} <-
+           LegacyAdvisoryIndex.message_for_id({person, origin, session}, id) do
+      advisory(scope, sender, external, id, rev, mode)
+    end
+  end
+
   # Keep the caller's saved position when a retained row cannot be projected.
   defp project(_scope, _row, _mode), do: {:error, :storage_unavailable}
+
+  defp advisory(scope, sender, external, id, rev, mode) do
+    with {:ok, item} <- item_id(scope, sender, external),
+         {:ok, %{"message" => %{"advisories" => advisories}}} <-
+           AgentMessage.read(scope, item, mode),
+         %{"decided_at_rev" => decided} = notice <-
+           Enum.find(advisories, &(&1["advisory_id"] == id)),
+         true <- is_integer(decided) and decided <= rev do
+      {:ok, %{"item_id" => item, "advisory" => notice}}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
+  defp item_id({person, origin}, sender, external) do
+    case Transaction.query(
+           """
+           SELECT recipient.item_id
+           FROM harklight.messages AS message
+           JOIN harklight.message_recipients AS recipient ON recipient.message_id=message.id
+             AND recipient.person_id=message.person_id
+           WHERE message.person_id=$1 AND message.origin_key=$2 AND message.sender_id=$3
+             AND message.message_id=$4 AND message.kind='ordinary'
+           """,
+           [person, origin, sender, external]
+         ) do
+      {:ok, %{rows: [[item]]}} -> {:ok, item}
+      _ -> {:error, :storage_unavailable}
+    end
+  end
 end

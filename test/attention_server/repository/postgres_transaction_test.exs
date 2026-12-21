@@ -445,6 +445,90 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       Mint.HTTP.close(reader)
     end
 
+    test "Agent feed resumes through advisories created for fresh personal sends" do
+      alias AttentionServer.{ClientAPIFeedClient, JSON, TLSFixtures}
+
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      person = "postgres-fresh-advisories"
+      seed_postgres_message_account(certs, person, "a1", "a2")
+      put_bulk_seen_preparation(person)
+      port = start_postgres_message_listener(certs)
+      sender = ClientAPIFeedClient.connect(port, certs, "a2")
+      headers = [{"content-type", "application/json"}]
+
+      requests = [
+        {"12345678-1234-4234-8234-123456789ad1", %{}},
+        {"12345678-1234-4234-8234-123456789ad2", %{"session" => "12345678-1234-4234-8234-123456789abc"}}
+      ]
+
+      # Legacy Agents can send an untyped Seen action with their own caption.
+      # Its normalized FYI uses the marker path, since its descriptor differs
+      # from the canonical typed FYI acknowledgment.
+      seen = AttentionServer.Message.seen_descriptor()
+      [action] = seen["actions"]
+      answer_ui = Map.put(seen, "actions", [Map.put(action, "label", "Noted")])
+
+      {items, sender} =
+        Enum.map_reduce(requests, sender, fn {key, session}, sender ->
+          body = Map.merge(session, %{
+            "sender" => "app:fixture",
+            "message" => %{"title" => "Advisory fixture", "created_at" => 1, "answer_ui" => answer_ui}
+          })
+
+          {sender, 200, %{"message" => %{"item_id" => item}}} =
+            postgres_json_request(sender, "POST", "/v2/agent/messages",
+              [{"idempotency-key", key} | headers], JSON.encode!(body))
+
+          {item, sender}
+        end)
+
+      {sender, 200, %{"rev" => 2}} = postgres_json_request(sender, "GET", "/v2/agent/changes")
+
+      # Advance only product time. Both ordinary FYIs can now bounce when a
+      # released client acknowledges them, through the existing bulk route.
+      previous = Application.get_env(:attention_server, :test_clock_offset_ms)
+      Application.put_env(:attention_server, :test_clock_offset_ms, (previous || 0) + 8 * 86_400_000)
+      on_exit(fn ->
+        if is_nil(previous) do
+          Application.delete_env(:attention_server, :test_clock_offset_ms)
+        else
+          Application.put_env(:attention_server, :test_clock_offset_ms, previous)
+        end
+      end)
+
+      reader = ClientAPIFeedClient.connect(port, certs, "a1")
+      snapshot = %{"items" => Enum.map(items, &%{"item_id" => &1, "request_revision" => 1})}
+      {reader, 200, %{"results" => results}} =
+        postgres_json_request(reader, "POST", "/v2/items/acknowledge", headers, JSON.encode!(snapshot))
+      assert Enum.map(results, & &1["outcome"]) == ["marked", "marked"]
+      Mint.HTTP.close(reader)
+
+      {sender, first_rev, first} = postgres_next_advisory(sender, 2)
+      {sender, second_rev, second} = postgres_next_advisory(sender, first_rev)
+      assert [first, second] == items
+      assert second_rev > first_rev
+
+      {sender, 200, %{"changes" => [], "rev" => ^second_rev}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{second_rev}")
+      Mint.HTTP.close(sender)
+    end
+
+    defp postgres_next_advisory(sender, saved) do
+      {sender, 200, %{"rev" => rev, "changes" => [message, change]}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?limit=2",
+          [{"last-event-id", Integer.to_string(saved)}])
+
+      assert rev == saved + 2
+      assert %{"rev" => message_rev, "kind" => "message", "data" => %{"rev" => message_rev}} = message
+      assert message_rev == rev - 1
+      assert %{"rev" => ^rev, "kind" => "advisory", "data" => %{"item_id" => item,
+        "advisory" => %{"advisory_type" => "unseen_interval_elapsed", "decided_at_rev" => decided}}} = change
+
+      assert decided <= rev
+      {sender, rev, item}
+    end
+
     defp assert_pg_lock_wait(kind, predicate, attempts \\ 100)
 
     defp assert_pg_lock_wait(kind, _predicate, 0), do: flunk("no PostgreSQL #{kind} lock wait")
