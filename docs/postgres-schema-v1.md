@@ -121,6 +121,24 @@ facts and attachments, then stream metadata, retained rows and jobs. Keep
 unfinished imports unpublished. Field-level legacy mappings and readiness
 validation remain part of importer and backend integration.
 
+## Feed wakes across Servers
+
+Several Servers can serve from one PostgreSQL database. Each write that wakes
+streams after commit (Agent sends, group sends and answers, and answers with a
+comment) also runs `pg_notify` on the `harklight_feed_wake` channel inside the
+same transaction, so the notification is delivered only if the write commits.
+Its payload lists the affected stream heads as `[person_id, origin_key, head]`
+and a per-process token naming the Server that sent it, split into payloads of
+at most 7,000 bytes. Each Server keeps one extra connection, outside the
+request pool, that `LISTEN`s on the channel and wakes its own subscribed
+streams for notifications from other Servers; the sending Server wakes its own
+streams directly after commit. The connection reconnects on its own. Each time
+`LISTEN` becomes active it reads the current head of every locally subscribed
+stream once and wakes the streams that are behind, so a change committed while
+it was disconnected is not left for the heartbeat. The idle heartbeat recheck
+of the durable cursor remains the backstop for any lost notification. No table
+or schema change is involved, and a SQLite Server is unaffected.
+
 ## Shared inbox count summaries
 
 The optional `shared_inbox_counts_v1` compatibility fact stores one derived

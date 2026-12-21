@@ -55,6 +55,7 @@ ChangeLog.read(store, person, after, limit) ::
   # :cursor_expired.
 ChangeLog.subscribe(person) :: :ok     # caller gets {:change_log, person, head}
 ChangeLog.unsubscribe(person) :: :ok   # after each committed append; a wake-up only
+  # on PostgreSQL, also after another Server's commit (docs/postgres-schema-v1.md)
 ChangeLog.prune(store, before_ms) :: {:ok, deleted}   # raises the floor; the Relay
   # runs it daily with a 30-day window
 ChangeLog.created_at(store, person, resource_id) :: {:ok, at_ms} | {:error, :not_found}

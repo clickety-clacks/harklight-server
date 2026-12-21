@@ -367,6 +367,122 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       Mint.HTTP.close(reader)
     end
 
+    test "a change committed by another Server wakes this Server's HTTPS stream through PostgreSQL" do
+      alias AttentionServer.{ClientAPIFeedClient, TLSFixtures}
+      alias AttentionServer.Repository.Postgres.{Wake, WakeListener}
+
+      # A heartbeat recheck cannot account for any delivery in this test.
+      Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 60_000)
+      on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+
+      database = Ecto.Repo.Supervisor.parse_url(System.fetch_env!("HARKLIGHT_POSTGRES_TEST_URL"))
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      person = "postgres-cross-server-wake"
+      seed_postgres_message_account(certs, person, "a1", "a2")
+      port = start_postgres_message_listener(certs)
+      start_supervised!({WakeListener, database}, id: :wake_listener)
+      first_listener = await_wake_listener(nil)
+
+      observer = start_supervised!({Postgrex.Notifications, database}, id: :observer)
+      {:ok, _} = Postgrex.Notifications.listen(observer, Wake.channel())
+
+      {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+      {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+
+      # A real send publishes its committed feed heads, marked as this Server's.
+      sender = ClientAPIFeedClient.connect(port, certs, "a2")
+      {sender, %{"message" => %{"item_id" => item}}} =
+        postgres_message_send(sender, "12345678-1234-4234-8234-1234567c0001", "Cross-Server")
+      {reader, feed, events} = ClientAPIFeedClient.changes_through(reader, feed, 2)
+      assert %{event: "item", id: item_rev, data: %{"item_id" => ^item}} = List.last(events)
+      assert_receive {:notification, ^observer, _, _, payload}, 2_000
+      own = Wake.origin()
+      assert %{"o" => ^own, "h" => entries} = :json.decode(payload)
+      assert [^person, "", ^item_rev] in entries
+      assert Enum.any?(entries, &match?([^person, origin, _] when origin != "", &1))
+      assert Wake.decode(payload) == :own
+      :ok = stop_supervised!(:observer)
+
+      # Another Server commits and publishes; this Server sends no local wake.
+      rev = other_server_commit(person)
+      {reader, feed, elapsed} = timed_change(reader, feed, rev)
+      assert elapsed < 2_000
+
+      # A change committed while the listener is away arrives when it listens again.
+      stop_supervised!(:wake_listener)
+      gap = other_server_commit(person)
+      start_supervised!({WakeListener, database}, id: :wake_listener)
+      {reader, feed, elapsed} = timed_change(reader, feed, gap)
+      assert elapsed < 2_000
+
+      # A dropped listener connection reconnects and keeps delivering.
+      listener = await_wake_listener(nil)
+      assert listener != first_listener
+      assert {:ok, %{rows: [[true]]}} =
+               Transaction.query("SELECT pg_terminate_backend($1)", [listener])
+      await_wake_listener(listener)
+      after_drop = other_server_commit(person)
+      {reader, _feed, elapsed} = timed_change(reader, feed, after_drop)
+      assert elapsed < 2_000
+      Mint.HTTP.close(reader)
+
+      # The saved position still replays everything after it.
+      {reader, feed} =
+        port
+        |> ClientAPIFeedClient.connect(certs, "a1")
+        |> ClientAPIFeedClient.open_feed("?after=0", [{"last-event-id", Integer.to_string(item_rev)}])
+      {reader, _feed, replay} = ClientAPIFeedClient.changes_through(reader, feed, after_drop)
+      assert Enum.all?(replay, &(&1.id > item_rev))
+      assert %{event: "counts", id: ^after_drop} = List.last(replay)
+      Mint.HTTP.close(reader)
+      Mint.HTTP.close(sender)
+    end
+
+    defp other_server_commit(person) do
+      alias AttentionServer.Repository.Postgres.Wake
+
+      scope = {person, ""}
+
+      assert {:ok, rev} =
+               Transaction.run([scope], fn heads ->
+                 with {:ok, rev} <-
+                        Transaction.append(heads, scope, [
+                          %{kind: "counts", resource_id: "counts", session_handle: nil,
+                            created_at_ms: 1, first_seen_at_ms: nil}
+                        ]),
+                      :ok <- Wake.publish(%{person => rev}, "another-server") do
+                   {:ok, rev}
+                 end
+               end)
+
+      rev
+    end
+
+    defp timed_change(reader, feed, rev) do
+      started = System.monotonic_time(:millisecond)
+      {reader, feed, events} = AttentionServer.ClientAPIFeedClient.changes_through(reader, feed, rev)
+      assert %{id: ^rev} = List.last(events)
+      {reader, feed, System.monotonic_time(:millisecond) - started}
+    end
+
+    # The backend PID of the listening connection, once it differs from `previous`.
+    defp await_wake_listener(previous, attempts \\ 100) do
+      channel = AttentionServer.Repository.Postgres.Wake.channel()
+
+      {:ok, %{rows: rows}} =
+        Transaction.query(
+          "SELECT pid FROM pg_stat_activity WHERE query = $1 AND pid <> pg_backend_pid()",
+          [~s(LISTEN "#{channel}")]
+        )
+
+      case Enum.map(rows, &hd/1) -- [previous] do
+        [pid] -> pid
+        _ when attempts > 0 -> Process.sleep(50); await_wake_listener(previous, attempts - 1)
+        other -> flunk("wake listener not listening: #{inspect(other)}")
+      end
+    end
+
     test "an idle PostgreSQL device heartbeat rechecks account, readiness, authority and retention" do
       alias AttentionServer.{ClientAPIFeedClient, DeviceIdentity, TLSFixtures}
       alias AttentionServer.Store.AuthSchema
