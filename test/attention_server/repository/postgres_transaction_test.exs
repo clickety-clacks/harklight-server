@@ -631,6 +631,34 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       {sender, 200, %{"rev" => ^rev, "changes" => [answer]}} =
         postgres_json_request(sender, "GET", "/v2/agent/delivery-baseline?page=#{answer_page}", features)
       assert %{"kind" => "answer", "data" => %{"item_id" => ^shared_id}} = answer
+
+      {:ok, base} = JSON.decode_line(body <> "\n")
+      fyi = %{"title" => "Group FYI", "created_at" => 1, "message_type" => "fyi",
+              "answer_ui" => AttentionServer.Message.seen_descriptor()}
+      headers = [{"idempotency-key", "12345678-1234-4234-8234-123456789ae5"} | json_headers]
+      {sender, 200, %{"message" => %{"item_id" => fyi_id}}} =
+        postgres_json_request(sender, "POST", "/v2/agent/messages", headers,
+          JSON.encode!(%{base | "message" => fyi}))
+
+      reader = ClientAPIFeedClient.connect(port, certs, "a1")
+      {reader, 200, %{"items" => inbox}} =
+        postgres_json_request(reader, "GET", "/v2/inbox", features)
+      assert %{"item_id" => fyi_item} = Enum.find(inbox, &(get_in(&1, ["shared", "shared_id"]) == fyi_id))
+      snapshot = JSON.encode!(%{"items" => [%{"item_id" => fyi_item, "request_revision" => 1}]})
+      {reader, 200, %{"results" => [%{"outcome" => "marked"}]}} =
+        postgres_json_request(reader, "POST", "/v2/items/acknowledge", json_headers, snapshot)
+      Mint.HTTP.close(reader)
+
+      {sender, 200, %{"changes" => changes}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{rev}", agent_headers)
+      assert [%{"kind" => "seen", "data" => %{"item_id" => ^fyi_id}}] =
+        Enum.filter(changes, &(&1["kind"] == "seen"))
+
+      negotiated = [{"harklight-api-version", "2026-12-12"} | agent_headers]
+      {sender, 200, %{"changes" => changes}} =
+        postgres_json_request(sender, "GET", "/v2/agent/changes?after=#{rev}", negotiated)
+      assert [%{"kind" => "acknowledged", "data" => %{"item_id" => ^fyi_id}}] =
+        Enum.filter(changes, &(&1["kind"] == "acknowledged"))
       Mint.HTTP.close(sender)
     end
 
