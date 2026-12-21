@@ -171,10 +171,7 @@ defmodule AttentionServer.Server do
           )
           |> Keyword.put(:public_origin, public_origin)
           |> Keyword.put(:hosted_addresses, hosted_addresses)
-          |> Keyword.put(
-            :invitations_configured,
-            Keyword.has_key?(relay_opts, :join_configuration)
-          )
+          |> Keyword.put(:invitations_configured, Keyword.has_key?(relay_opts, :join_configuration))
           |> Keyword.put(
             :hosted_testflight_url,
             if(deployment_mode == :saas,
@@ -277,14 +274,8 @@ defmodule AttentionServer.Server do
               optional_child_spec(
                 :hosted_http,
                 HostedHTTP,
-                [
-                  relay: relay_name,
-                  port: hosted_port,
-                  ip: {127, 0, 0, 1},
-                  groups:
-                    Keyword.get(opts, :groups) == true and
-                      Keyword.get(opts, :shared_messages) == true
-                ],
+                [relay: relay_name, port: hosted_port, ip: {127, 0, 0, 1},
+                 groups: Keyword.get(opts, :groups) == true and Keyword.get(opts, :shared_messages) == true],
                 :hosted_http,
                 :listener_start,
                 :supervisor

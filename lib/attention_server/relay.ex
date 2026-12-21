@@ -1724,36 +1724,60 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:claim_company_observation, issuers}, _from, state) do
-    result = with {:ok, settings, identities} <- company_observation_candidates(state, issuers) do
-      case identities do
-        [] -> {:ok, nil}
-        _ ->
-          with {:ok, claim} <- AttentionServer.CompanyObservations.claim(state.store.db, identities, AttentionServer.CompanySetup.observation_revision(settings), state.clock.()) do
-            {:ok, if(claim, do: Map.put(claim, :client_id, settings["client_id"]))}
-          end
+    result =
+      with {:ok, settings, identities} <- company_observation_candidates(state, issuers) do
+        case identities do
+          [] ->
+            {:ok, nil}
+
+          _ ->
+            with {:ok, claim} <-
+                   AttentionServer.CompanyObservations.claim(
+                     state.store.db,
+                     identities,
+                     AttentionServer.CompanySetup.observation_revision(settings),
+                     state.clock.()
+                   ) do
+              {:ok, if(claim, do: Map.put(claim, :client_id, settings["client_id"]))}
+            end
+        end
+      else
+        :unavailable -> {:ok, nil}
+        error -> error
       end
-    else
-      :unavailable -> {:ok, nil}
-      error -> error
-    end
+
     {:reply, result, state}
   end
 
   defp dispatch_call({:finish_company_observation, claim, result}, _from, state) do
     with {:ok, settings, identities} <- company_observation_candidates(state, [claim.issuer]),
-         true <- AttentionServer.CompanySetup.observation_revision(settings) == claim.settings_revision,
+         true <-
+           AttentionServer.CompanySetup.observation_revision(settings) == claim.settings_revision,
          true <- settings["client_id"] == claim.client_id,
-         true <- Enum.any?(identities, &(&1.issuer == claim.issuer and &1.subject == claim.subject and &1.person_id == claim.person_id)),
+         true <-
+           Enum.any?(
+             identities,
+             &(&1.issuer == claim.issuer and &1.subject == claim.subject and
+                 &1.person_id == claim.person_id)
+           ),
          true <- AttentionServer.CompanyObservations.current?(state.store.db, claim) do
       outcome = AttentionServer.CompanyObserver.outcome(result, claim)
-      applied = if outcome == :denied,
-        do: people_operation(state, :lock, {claim.person_id, "company", nil}),
-        else: {:reply, :ok, state}
+
+      applied =
+        if outcome == :denied,
+          do: people_operation(state, :lock, {claim.person_id, "company", nil}),
+          else: {:reply, :ok, state}
+
       case applied do
         {:reply, :ok, next} ->
-          reply = with :ok <- AttentionServer.CompanyObservations.finish(next.store.db, claim, outcome), do: {:ok, outcome}
+          reply =
+            with :ok <- AttentionServer.CompanyObservations.finish(next.store.db, claim, outcome),
+                 do: {:ok, outcome}
+
           {:reply, reply, next}
-        other -> other
+
+        other ->
+          other
       end
     else
       _ -> {:reply, {:ok, :superseded}, state}
@@ -6075,19 +6099,36 @@ defmodule AttentionServer.Relay do
 
   defp local_passkey_operation(_state, _operation, _request), do: {:error, :invalid_passkey}
 
-  defp company_observation_candidates(%{deployment_mode: :self_hosted,
-         company_recovery_owner_person: owner, store: %{db: db, auth_schema: %{}, engine: engine}}, issuers)
+  defp company_observation_candidates(
+         %{
+           deployment_mode: :self_hosted,
+           company_recovery_owner_person: owner,
+           store: %{db: db, auth_schema: %{}, engine: engine}
+         },
+         issuers
+       )
        when is_binary(owner) and not is_nil(db) do
     with true <- AttentionServer.CompanySetup.enabled?(db),
          {:ok, settings} <- AttentionServer.CompanySetup.read(db),
          true <- settings["issuer"] in issuers,
          %MapSet{} = members <- Map.get(engine.local_organizations, :default),
-         {:ok, [[1]]} <- AttentionServer.Store.RecordTable.select(db,
-           "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'harklight_company_bindings'"),
-         {:ok, rows} <- AttentionServer.Store.RecordTable.select(db, "SELECT issuer, subject, person_id FROM harklight_company_bindings WHERE issuer = ?", [settings["issuer"]]) do
-      identities = for [issuer, subject, person] <- rows,
-        person != owner and MapSet.member?(members, person) and Map.has_key?(engine.owners, person),
-        do: %{issuer: issuer, subject: subject, person_id: person}
+         {:ok, [[1]]} <-
+           AttentionServer.Store.RecordTable.select(
+             db,
+             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'harklight_company_bindings'"
+           ),
+         {:ok, rows} <-
+           AttentionServer.Store.RecordTable.select(
+             db,
+             "SELECT issuer, subject, person_id FROM harklight_company_bindings WHERE issuer = ?",
+             [settings["issuer"]]
+           ) do
+      identities =
+        for [issuer, subject, person] <- rows,
+            person != owner and MapSet.member?(members, person) and
+              Map.has_key?(engine.owners, person),
+            do: %{issuer: issuer, subject: subject, person_id: person}
+
       {:ok, settings, identities}
     else
       false -> :unavailable
@@ -6096,6 +6137,7 @@ defmodule AttentionServer.Relay do
       error -> error
     end
   end
+
   defp company_observation_candidates(_, _), do: :unavailable
 
   defp company_member_operation(state, :begin, {context, browser, session}) do

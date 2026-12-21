@@ -52,9 +52,9 @@ defmodule AttentionServer.CompanyObservationsTest do
   setup c do
     path = Path.join(c.tmp_dir, "state.sqlite3")
     {:ok, seed} = Relay.start_link(store_path: path)
-    {:ok, owner} = Relay.operator_bootstrap(seed, @owner_key)
-    {:ok, member} = Relay.operator_bootstrap(seed, @member_key)
-    {:ok, sibling} = Relay.operator_bootstrap(seed, @sibling_key)
+    {:ok, owner} = GenServer.call(seed, {:operator_bootstrap, @owner_key})
+    {:ok, member} = GenServer.call(seed, {:operator_bootstrap, @member_key})
+    {:ok, sibling} = GenServer.call(seed, {:operator_bootstrap, @sibling_key})
     GenServer.stop(seed)
     {:ok, clock} = Agent.start_link(fn -> System.system_time(:millisecond) end)
     test = self()
@@ -345,6 +345,8 @@ defmodule AttentionServer.CompanyObservationsTest do
     due(c, "member-subject")
     assert Worker.run_once(c.worker) == {:ok, :denied}
     saved = observations(c)
+    target = Enum.find(saved, &(hd(&1) == "member-subject"))
+    assert Enum.at(target, 2) == Agent.get(c.clock, & &1) + CompanyObservations.interval_ms()
     assert length(saved) == 2
     Supervisor.stop(c.supervisor)
     restarted = start_server(c)
