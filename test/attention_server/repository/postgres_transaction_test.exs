@@ -777,6 +777,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert Enum.map(events, & &1.id) == [3, 5, 7, 9, 10]
       Mint.HTTP.close(second)
 
+      assert {:ok, :ready} = Transaction.snapshot(fn -> SharedCounts.capture(sender_person) end)
+      assert {:ok, _} = Transaction.query(
+        "DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+        [SharedCounts.family(), Attributes.key(sender_person)]
+      )
+      assert {:ok, {nil, _revisions, _buckets} = before_answer} =
+        Transaction.snapshot(fn -> SharedCounts.capture(sender_person) end)
+
       results =
         for {cert, item, key} <- [
               {"a1", first_item, "12345678-1234-4234-8234-123456789ae3"},
@@ -797,6 +805,8 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert [{200, %{"item" => %{"terminal" => %{"state" => "answered"}}}},
               {409, %{"error" => "already_answered"}}] = results
 
+      assert {:ok, :retry} = SharedCounts.publish(sender_person, before_answer)
+      assert {:ok, :published} = SharedCountsBackfill.backfill_person(sender_person)
       for person <- [sender_person, member] do
         assert {:ok, :ready} = Transaction.snapshot(fn -> SharedCounts.capture(person) end)
         assert {:ok, 4} = Transaction.snapshot(fn ->

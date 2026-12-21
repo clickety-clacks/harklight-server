@@ -260,6 +260,25 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
           assert {:ok, ^expected} =
             Transaction.snapshot(fn -> SharedCounts.read(member, groups?, organizations) end)
         end
+
+        # An import preserves the historical group in the encoded attributes
+        # even when the corresponding SQL group reference is absent.
+        assert {:error, :fixture_rollback} = Transaction.run([], fn _ ->
+          assert {:ok, %{num_rows: 1}} = Transaction.query(
+            "UPDATE harklight.messages SET group_id=NULL WHERE kind='shared' AND group_id=$1",
+            [history["group_id"]]
+          )
+          assert {:ok, %{num_rows: 1}} = Transaction.query(
+            "DELETE FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+            [SharedCounts.family(), Attributes.key(member)]
+          )
+          assert {:ok, {nil, _revisions, _buckets} = deleted_group} = SharedCounts.capture(member)
+          assert {:ok, :published} = SharedCounts.publish(member, deleted_group)
+          assert {:ok, 2} = SharedCounts.scan(member, false, organizations)
+          assert {:ok, 2} = SharedCounts.read(member, false, organizations)
+          assert {:ok, 0} = SharedCounts.read(member, true, MapSet.new())
+          {:error, :fixture_rollback}
+        end)
       end)
     end
 
