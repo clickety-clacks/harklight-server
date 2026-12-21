@@ -502,7 +502,7 @@ defmodule AttentionServer.ClientAPIReadRoutesTest do
     errors = AttentionServer.ClientAPISchema.errors(defs, "Me", body)
     assert errors -- ["Me: undeclared principal", "Me: undeclared server"] == []
 
-    assert body["account"] == %{"state" => "active"}
+    assert body["account"] == %{"state" => "active", "company_locked" => false}
 
     assert body["features"] == %{
              "bulk_seen" => true,
