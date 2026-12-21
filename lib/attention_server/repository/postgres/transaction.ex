@@ -99,6 +99,9 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
       @sql_opts
     )
   rescue
+    _error in DBConnection.ConnectionError ->
+      {:error, :storage_unavailable}
+
     error in Postgrex.Error ->
       case error.postgres do
         %{code: code} when code in @rollback_codes -> {:error, error}

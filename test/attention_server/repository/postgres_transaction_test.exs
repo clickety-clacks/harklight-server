@@ -70,7 +70,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     setup_all do
-      config = [url: System.fetch_env!("HARKLIGHT_POSTGRES_TEST_URL")]
+      config = [url: System.fetch_env!("HARKLIGHT_POSTGRES_TEST_URL"), queue_target: 25, queue_interval: 75]
       assert {:error, :postgres_disabled} = Pool.start_link(config)
       Application.put_env(:attention_server, :postgres_repository, true)
       on_exit(fn -> Application.delete_env(:attention_server, :postgres_repository) end)
@@ -337,6 +337,61 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       {reader, _feed, [%{event: "counts", id: 1}]} =
         ClientAPIFeedClient.changes_through(reader, feed, 1)
       Mint.HTTP.close(reader)
+    end
+
+    test "an exhausted PostgreSQL pool closes an open stream without advancing its saved position" do
+      alias AttentionServer.{ClientAPIFeedClient, TLSFixtures}
+
+      Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 100)
+      on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      seed_postgres_message_account(certs, "postgres-feed-pool-pressure", "a1", "a2")
+      port = start_postgres_message_listener(certs)
+
+      sender = ClientAPIFeedClient.connect(port, certs, "a2")
+      {sender, _} =
+        postgres_message_send(sender, "12345678-1234-4234-8234-123456789ba1", "Saved item")
+      reader = ClientAPIFeedClient.connect(port, certs, "a1", :http1)
+      {reader, 200, %{"rev" => saved}} = postgres_json_request(reader, "GET", "/v2/inbox")
+      headers = [{"last-event-id", Integer.to_string(saved)}]
+      {reader, feed} = ClientAPIFeedClient.open_feed(reader, "?after=0", headers)
+      {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+
+      test = self()
+      holders =
+        for _ <- 1..4 do
+          Task.async(fn ->
+            Repo.checkout(fn ->
+              send(test, {:held, self()})
+              receive do
+                :release -> :ok
+              end
+            end)
+          end)
+        end
+
+      try do
+        for %Task{pid: pid} <- holders, do: assert_receive({:held, ^pid}, 1_000)
+        assert {:error, :storage_unavailable} = Transaction.snapshot(fn -> {:ok, :ready} end)
+        {reader, _feed, closing} = ClientAPIFeedClient.until_closing(reader, feed)
+        assert %{event: "closing", data: %{"reason" => "storage_unavailable"}} = closing
+        assert is_nil(closing[:id])
+        Mint.HTTP.close(reader)
+      after
+        for %Task{pid: pid} <- holders, do: send(pid, :release)
+        Task.await_many(holders)
+      end
+
+      {sender, %{"message" => %{"item_id" => later}}} =
+        postgres_message_send(sender, "12345678-1234-4234-8234-123456789ba2", "Offline item")
+      {reader, feed} =
+        port |> ClientAPIFeedClient.connect(certs, "a1", :http1) |> ClientAPIFeedClient.open_feed("?after=0", headers)
+      {reader, _feed, changes} = ClientAPIFeedClient.changes_through(reader, feed, saved + 2)
+      assert %{id: id, event: "item", data: %{"item_id" => ^later}} = List.last(changes)
+      assert id > saved
+      Mint.HTTP.close(reader)
+      Mint.HTTP.close(sender)
     end
 
     test "a blocked send holds only its feed and cannot be skipped by a saved cursor" do
@@ -4550,6 +4605,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert observed["features"]["feedback"] == false
             assert observed["features"]["intent"] == false
             expected = expected |> put_in(["features", "feedback"], false) |> put_in(["features", "intent"], false)
+            # The imported self-hosted account has no lock at these parity checks.
+            # SQLite can omit the field when its fixture cannot read the People tables.
+            expected =
+              if mode == :self_hosted,
+                do: update_in(expected["account"], &Map.put_new(&1, "company_locked", false)),
+                else: expected
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
             assert observed["server"] == %{"id" => "fixture"}
