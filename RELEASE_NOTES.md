@@ -1,3 +1,17 @@
+# Harklight Server v0.2.88
+
+- Existing trusted Hosted browser and native session grants can carry the
+  company sign-in method. The change prepares the Server for company sign-in.
+  It adds no sign-in option to the website, app, or self-hosted Server.
+
+**Store.** No migration is needed.
+
+**Compatibility.** Protocol 0.2, SQLite FORMAT32 and auth generation 1 remain
+unchanged. API versions 2026-12-09 through 2026-12-13 remain accepted. The
+package bundles Harklight Web 0.2.58. This release adds no Agent API
+requirements. Native app compatibility was not newly verified. Company
+sign-in requires separate Hosted and native app verification before activation.
+
 # Harklight Server v0.2.87
 
 - One iPhone can receive push notifications for every account signed in on
