@@ -680,6 +680,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert [{200, %{"item" => %{"terminal" => %{"state" => "answered"}}}},
               {409, %{"error" => "already_answered"}}] = results
 
+      second = ClientAPIFeedClient.connect(port, certs, "b1")
+      {second, 200, %{"counts" => %{"unresolved" => 4}, "rev" => 12}} =
+        postgres_json_request(second, "GET", "/v2/inbox", features)
+      {second, second_feed} = ClientAPIFeedClient.open_feed(second, "?after=10",
+        [{"harklight-continuation", member_token} | features])
+      {second, _feed, _, 12} = postgres_group_delivery(second, second_feed, 12, shared_id, 4)
+      Mint.HTTP.close(second)
+
       agent_headers = [{"harklight-continuation", agent_token} | features]
       {sender, 200, %{"changes" => changes, "rev" => rev}} =
         postgres_json_request(sender, "GET", "/v2/agent/changes", agent_headers)
