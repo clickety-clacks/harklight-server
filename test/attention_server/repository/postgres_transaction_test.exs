@@ -399,7 +399,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       assert_receive {:notification, ^observer, _, _, payload}, 2_000
       own = Wake.origin()
       assert %{"o" => ^own, "h" => entries} = :json.decode(payload)
-      assert [^person, "", ^item_rev] in entries
+      assert [person, "", item_rev] in entries
       assert Enum.any?(entries, &match?([^person, origin, _] when origin != "", &1))
       assert Wake.decode(payload) == :own
       :ok = stop_supervised!(:observer)
