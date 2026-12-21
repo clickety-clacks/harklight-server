@@ -303,7 +303,7 @@ defmodule AttentionServer.CompanySetupTest do
     assert is_binary(code)
   end
 
-  test "a pending setup test is not resumed on another store", c do
+  test "a callback cannot resume where the pending test row is absent", c do
     cookie = sign_in(c.server, c.person, @key)
     owner = %{person_id: c.person}
 

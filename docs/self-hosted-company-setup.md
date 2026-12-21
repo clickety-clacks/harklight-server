@@ -54,8 +54,9 @@ Stopped SQLite backups and the private FORMAT32 export preserve the settings
 and pending test tables, including secret-bearing data. Treat them as private
 Server state. Both tables are registered as source-only for PostgreSQL import:
 this increment does not import company configuration or secrets there. The
-company setup page is unavailable on PostgreSQL in this increment. In-progress
-tests are not resumed on a different store. Future supported cutover and
+company setup page is unavailable on PostgreSQL in this increment. A callback cannot resume a test if the destination store lacks its pending
+test row. PostgreSQL import skips those rows; this is not a separate store
+identity check against a full SQLite copy containing them. Future supported cutover and
 configuration preservation need their own decision; this increment makes no
 customer reconnect promise.
 
