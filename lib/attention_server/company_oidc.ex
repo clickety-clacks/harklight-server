@@ -2,7 +2,8 @@ defmodule AttentionServer.CompanyOIDC do
   @moduledoc """
   OIDC adapter for the administrator's non-binding company connection test.
   Discovery, authorization and ID-token validation belong to Oidcc. No tokens
-  or identity claims leave this adapter after the test completes.
+  leave this adapter. Setup tests discard identity; member callers receive only
+  the validated issuer/subject for an explicitly scoped account decision.
   """
 
   def authorize(settings, test, callback) do
@@ -16,12 +17,18 @@ defmodule AttentionServer.CompanyOIDC do
     _ -> {:error, :provider_unavailable}
   end
 
+  # Setup tests intentionally discard the validated identity. Member callers
+  # obtain only issuer/subject and decide account authority in their own flow.
   def complete(settings, test, callback, code) do
+    with {:ok, _identity} <- authenticate(settings, test, callback, code), do: :ok
+  end
+
+  def authenticate(settings, test, callback, code) do
     with {:ok, context} <- context(settings),
-         {:ok, %Oidcc.Token{id: %Oidcc.Token.Id{claims: %{"sub" => subject}}}}
-         when is_binary(subject) and subject != "" <-
+         {:ok, %Oidcc.Token{id: %Oidcc.Token.Id{claims: %{"iss" => issuer, "sub" => subject}}}}
+         when is_binary(issuer) and is_binary(subject) and subject != "" <-
            Oidcc.Token.retrieve(code, context, options(test, callback)) do
-      :ok
+      {:ok, %{issuer: issuer, subject: subject}}
     else
       _ -> {:error, :provider_refused}
     end

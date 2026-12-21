@@ -60,10 +60,10 @@ defmodule AttentionServer.Migration.SourceTables do
   # (present once browser push has been configured) are not carried.
   # hosted_person_file_deletions (present once an account was deleted) only names
   # files of this store still to be unlinked.
-  # Company settings/test continuations remain in the private SQLite export.
-  # This setup-only increment has no PostgreSQL dashboard configuration import;
-  # configure the connection again when supported and restart pending tests.
-  @source_only ~w(harklight_company_settings harklight_company_tests hosted_person_file_deletions harklight_feedback_log harklight_intent_log harklight_api_connections harklight_browser_push_bindings harklight_browser_push_deliveries harklight_browser_push_intents harklight_browser_push_sessions agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
+  # SQLite company settings, durable identity bindings and transient flows
+  # remain in the private export. PostgreSQL member/configuration import is
+  # unsupported here; future cutover must decide binding preservation/relinking.
+  @source_only ~w(harklight_company_bindings harklight_company_flows harklight_company_settings harklight_company_tests hosted_person_file_deletions harklight_feedback_log harklight_intent_log harklight_api_connections harklight_browser_push_bindings harklight_browser_push_deliveries harklight_browser_push_intents harklight_browser_push_sessions agent_account_changes agent_account_log_meta agent_account_log_state agent_change_log_state client_change_log_state client_rank_basis client_selected_ranks relay_large_data_refs relay_record_generation relay_records relay_state)
 
   def disposition(table) do
     cond do

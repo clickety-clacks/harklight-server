@@ -304,6 +304,13 @@ defmodule AttentionServer.Relay do
   Names, administrators and invitations on a self-hosted Server. The dashboard
   checks that the signed-in person is an administrator before a change.
   """
+  def company_member(server, operation, payload),
+    do: ActivityLog.call(server, {:company_member, operation, payload})
+
+  def company_member_help(server), do: GenServer.call(server, :company_member_help)
+
+  def company_enabled?(server), do: GenServer.call(server, :company_enabled?)
+
   def company_setup(server, authority, operation, payload),
     do: GenServer.call(server, {:company_setup, authority, operation, payload})
 
@@ -1711,6 +1718,39 @@ defmodule AttentionServer.Relay do
     {:reply, result, state}
   end
 
+  defp dispatch_call({:company_member, :pending?, reference}, _from,
+         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) when not is_nil(db),
+    do: {:reply, AttentionServer.CompanyMembers.pending?(db, reference), state}
+
+  defp dispatch_call({:company_member, operation, payload}, _from,
+         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) when not is_nil(db) do
+    if AttentionServer.CompanySetup.enabled?(db) do
+      with :ok <- AttentionServer.CompanyMembers.ensure_tables(db) do
+        company_member_operation(state, operation, payload)
+      else
+        error -> {:reply, error, state}
+      end
+    else
+      {:reply, {:error, :disabled}, state}
+    end
+  end
+  defp dispatch_call({:company_member, :pending?, _}, _from, state), do: {:reply, false, state}
+  defp dispatch_call({:company_member, _, _}, _from, state), do: {:reply, {:error, :disabled}, state}
+
+  defp dispatch_call(:company_member_help, _from,
+         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) when not is_nil(db) do
+    result = with :ok <- AttentionServer.CompanySetup.ensure_tables(db),
+         {:ok, settings} <- AttentionServer.CompanySetup.read(db),
+      do: {:ok, AttentionServer.CompanySetup.public(settings)}
+    {:reply, result, state}
+  end
+  defp dispatch_call(:company_member_help, _from, state), do: {:reply, {:error, :disabled}, state}
+
+  defp dispatch_call(:company_enabled?, _from,
+         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) when not is_nil(db),
+    do: {:reply, AttentionServer.CompanySetup.enabled?(db), state}
+  defp dispatch_call(:company_enabled?, _from, state), do: {:reply, false, state}
+
   defp dispatch_call({:company_setup, {configured, person}, operation, payload}, _from,
          %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) when not is_nil(db) do
     result =
@@ -1719,6 +1759,7 @@ defmodule AttentionServer.Relay do
           case {operation, payload} do
             {:read, _} -> AttentionServer.CompanySetup.read(db)
             {:save, fields} -> AttentionServer.CompanySetup.save(db, fields)
+            {:set_enabled, enabled} -> AttentionServer.CompanySetup.set_enabled(db, enabled)
             {:begin_test, browser} -> AttentionServer.CompanySetup.begin_test(db, person, browser)
             {:take_test, {browser, reference}} -> AttentionServer.CompanySetup.take_test(db, person, browser, reference)
           end
@@ -2340,7 +2381,7 @@ defmodule AttentionServer.Relay do
     methods =
       case {state.store.auth_schema, state.deployment_mode} do
         {%{}, :saas} -> {:ok, state.hosted_sign_in_methods}
-        {%{}, :self_hosted} -> {:ok, ~w(owner_code)}
+        {%{}, :self_hosted} -> {:ok, if(AttentionServer.CompanySetup.enabled?(state.store.db), do: ~w(owner_code company), else: ~w(owner_code))}
         _ -> {:error, :disabled}
       end
 
@@ -5991,6 +6032,120 @@ defmodule AttentionServer.Relay do
   end
 
   defp local_passkey_operation(_state, _operation, _request), do: {:error, :invalid_passkey}
+
+  defp company_member_operation(state, :begin, {context, browser, session}) do
+    result = with {:ok, context} <- company_member_context(state, context, session),
+      do: AttentionServer.CompanyMembers.begin(state.store.db, context, browser)
+    {:reply, result, state}
+  end
+
+  defp company_member_operation(state, :flow, {reference, browser, session}) do
+    result = with {:ok, flow} <- AttentionServer.CompanyMembers.flow(state.store.db, reference, browser) do
+      case company_link_session(state, flow, session) do
+        :ok -> {:ok, flow}
+        {:error, reason} -> {:error, reason, flow["purpose"]}
+      end
+    end
+    {:reply, result, state}
+  end
+
+  defp company_member_operation(state, :finish, {reference, browser, session, identity}) do
+    with {:ok, flow} <- AttentionServer.CompanyMembers.flow(state.store.db, reference, browser) do
+      company_member_finish(state, flow, session, identity)
+    else
+      error -> {:reply, error, state}
+    end
+  end
+
+  defp company_link_session(state, %{"purpose" => "link"} = flow, session) when is_binary(session) do
+    with true <- Base.encode16(BrowserAuth.hash(session)) == flow["session_hash"],
+         {:ok, person} <- session_owner(BrowserAuth.hash(session), state),
+         true <- person == flow["person_id"], do: :ok, else: (_ -> {:error, :invalid_sign_in})
+  end
+  defp company_link_session(_, %{"purpose" => "link"}, _), do: {:error, :invalid_sign_in}
+  defp company_link_session(_, _, _), do: :ok
+
+  defp company_member_context(state, %{"purpose" => "join", "token" => token} = context, _session) do
+    with {:ok, invitation} <- People.invitation(state.store.db, :token, token),
+      do: {:ok, Map.put(context, "person_id", invitation.person_id)}
+  end
+
+  defp company_member_context(state, %{"purpose" => "link"} = context, session) when is_binary(session) do
+    with {:ok, person} <- session_owner(BrowserAuth.hash(session), state) do
+      {:ok, context |> Map.put("person_id", person) |> Map.put("session_hash", Base.encode16(BrowserAuth.hash(session)))}
+    end
+  end
+
+  defp company_member_context(state, %{"purpose" => "sign_in"} = context, _session) do
+    case context["transaction"] do
+      nil -> {:ok, context}
+      transaction ->
+        if NativeSignIn.pending_transaction?(state.store.db, transaction, state.clock.()),
+          do: {:ok, context}, else: {:error, :invalid_sign_in}
+    end
+  end
+  defp company_member_context(_, _, _), do: {:error, :invalid_sign_in}
+
+  defp company_member_finish(state, %{"purpose" => "join"} = flow, _session, identity) do
+    join_invitation(state, flow["token"], "company", fn db, principal ->
+      with :ok <- AttentionServer.CompanyMembers.bind(db, identity, principal.person),
+        do: AttentionServer.CompanyMembers.spend(db, flow["state"])
+    end)
+  end
+
+  defp company_member_finish(state, %{"purpose" => "link"} = flow, session, identity) when is_binary(session) do
+    result = with true <- Base.encode16(BrowserAuth.hash(session)) == flow["session_hash"],
+         {:ok, person} <- session_owner(BrowserAuth.hash(session), state),
+         true <- person == flow["person_id"] do
+      AttentionServer.Store.RecordTable.transaction(state.store.db, fn ->
+        with :ok <- AttentionServer.CompanyMembers.bind(state.store.db, identity, person),
+             :ok <- AttentionServer.CompanyMembers.spend(state.store.db, flow["state"]),
+          do: {:ok, %{linked: true, method: "company"}}
+      end)
+    else
+      _ -> {:error, :invalid_sign_in}
+    end
+    {:reply, result, state}
+  end
+
+  defp company_member_finish(state, %{"purpose" => "sign_in"} = flow, _session, identity) do
+    with {:ok, person} <- AttentionServer.CompanyMembers.person(state.store.db, identity),
+         {:ok, locks} <- People.locks(state.store.db, person) do
+      cleared = if Enum.any?(locks, &(&1.source == "company")),
+        do: people_operation(state, :unlock, {person, "company", person}),
+        else: {:reply, :ok, state}
+      case cleared do
+        {:reply, :ok, state} -> company_member_session(state, flow, person)
+        {:reply, error, state} -> {:reply, error, state}
+      end
+    else
+      error -> {:reply, error, state}
+    end
+  end
+  defp company_member_finish(state, _, _, _), do: {:reply, {:error, :invalid_sign_in}, state}
+
+  defp company_member_session(state, flow, person) do
+    result = with %{key: key} <- Map.get(state.store.engine.owners, person),
+         {:ok, revision} <- Engine.owner_revision(state.store.engine, person, key) do
+      AttentionServer.Store.RecordTable.transaction(state.store.db, fn ->
+        grant = case flow["transaction"] do
+          nil ->
+            cookie = BrowserAuth.new_secret()
+            with :ok <- BrowserAuth.add_session(state.store.db, BrowserAuth.hash(cookie), person, key, revision, "self_hosted", state.clock.()),
+              do: {:ok, %{cookie: cookie, method: "company"}}
+          transaction ->
+            with {:ok, reference} <- NativeSignIn.authorize_local_company(state.store.db, transaction, person, state.clock.()),
+              do: {:ok, %{transaction: reference, method: "company"}}
+        end
+        with {:ok, result} <- grant,
+             :ok <- AttentionServer.CompanyMembers.spend(state.store.db, flow["state"]),
+          do: {:ok, result}
+      end)
+    else
+      _ -> {:error, :forbidden}
+    end
+    {:reply, result, state}
+  end
 
   defp people_operation(state, :join_options, token) do
     result =

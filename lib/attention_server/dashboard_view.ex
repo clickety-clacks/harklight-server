@@ -102,6 +102,10 @@ defmodule AttentionServer.DashboardView do
         ""
       end
 
+    company_card = if Keyword.get(chrome, :company_members, false),
+      do: ~s(<section class="card"><h2>Company sign-in</h2><p>Link your company login to this signed-in Harklight account. Your existing sign-in methods stay available.</p><form action="/connections/company" method="post"><input type="hidden" name="confirm" value="link"><button class="btn" type="submit">Link company sign-in to this account</button></form></section>),
+      else: ""
+
     back =
       case Keyword.get(chrome, :account_url) do
         url when is_binary(url) -> back_link(url, "Your account")
@@ -113,7 +117,7 @@ defmodule AttentionServer.DashboardView do
         ~s(<div class="hk-head"><div><h1>Connections</h1><p class="sub">The devices and agent connections approved for your Harklight account.</p></div>#{sign_in_action}</div>) <>
         ~s(<p class="intro">#{connections_intro(hosted?)}</p>) <>
         notice(Keyword.get(page, :notice)) <>
-        ~s(<div class="stack">#{waiting_card}#{list_card}#{adding}</div>)
+        ~s(<div class="stack">#{waiting_card}#{list_card}#{adding}#{company_card}</div>)
 
     layout(person_name, "Connections", content, chrome,
       page: "devices-page",
@@ -1109,7 +1113,7 @@ defmodule AttentionServer.DashboardView do
       "@media (max-width: 600px){.hk-nav{flex-wrap:wrap;justify-content:flex-end}}"
   end
 
-  @doc "The setup-only company connection page for a self-hosted administrator."
+  @doc "The company connection page for a self-hosted administrator."
   def company_setup(person_name, settings, callback, chrome, notice) do
     fields = Enum.map_join([
       {"issuer", "Provider issuer", "url"},
@@ -1120,10 +1124,12 @@ defmodule AttentionServer.DashboardView do
       ~s(<label>#{label}<input type="#{type}" name="#{key}" value="#{escape(settings[key])}"></label>)
     end)
     secret_help = if settings["secret_saved"], do: "A client secret is saved. Leave this empty to keep it.", else: "Enter the client secret supplied by your provider, if required."
+    enabled = settings["enabled"] == true
+    switch = ~s(<section class="card"><h2>Member sign-in</h2><p>Company sign-in is #{if enabled, do: "on", else: "off"}. Turning it off keeps existing account locks in place.</p><form action="/company-sign-in/enabled" method="post"><input type="hidden" name="enabled" value="#{if enabled, do: "no", else: "yes"}"><button class="btn" type="submit">#{if enabled, do: "Turn off company sign-in", else: "Turn on company sign-in"}</button></form></section>)
     content =
       ~s(<div class="hk-head"><div><h1>Company sign-in</h1><p class="sub">Connect your company’s identity provider.</p></div></div>) <>
-      ~s(<p class="intro">Optional setup for this Server. Company sign-in for members is not available yet. Your current sign-in and recovery methods stay available.</p>) <>
-      if_notice(notice) <>
+      ~s(<p class="intro">Optional setup for this Server. Your current sign-in and recovery methods stay available.</p>) <>
+      if_notice(notice) <> switch <>
       ~s(<section class="card"><h2>Connection</h2><p>Register this callback address with your provider:</p><p><code>#{escape(callback)}</code></p>) <>
       ~s(<form action="/company-sign-in" method="post" class="stack">#{fields}<label>Client secret<input type="password" name="client_secret" value="" autocomplete="new-password"></label><p class="sub">#{secret_help}</p><button class="btn" type="submit">Save connection</button></form></section>) <>
       ~s(<section class="card"><h2>Test your sign-in</h2><p>Use the saved settings to test your own provider login while the connection is off. This does not connect your Harklight account, add people or change anyone’s access.</p><form action="/company-sign-in/test" method="post"><input type="hidden" name="test" value="own_sign_in"><button class="btn" type="submit">Test my sign-in</button></form></section>)

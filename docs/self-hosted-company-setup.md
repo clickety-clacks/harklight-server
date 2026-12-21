@@ -17,7 +17,9 @@ authorization-code exchange and ID-token validation. The result returns to
 the settings page and tokens are discarded. Success confirms only that login,
 not staff assignment, offline access or offboarding timing.
 
-This increment has no member sign-in or activation control. The test creates
+Member company sign-in is separately controlled by the administrator’s on/off
+choice and defaults off; see [member sign-in](self-hosted-company-members.md).
+The setup test creates
 no person, binding, regular session, membership or lock change. Passkeys,
 codes, remembered methods, legacy owner links where configured, native
 sign-in and agent returns keep their current conditions. Company Workspace
@@ -33,11 +35,9 @@ Test snapshots are bound to the initiating administrator and browser session
 and consumed on callback.
 
 `CompanyOIDC.authorize/3` and `complete/4` are setup-test operations. They
-return neither tokens nor identity claims for binding. A later member flow
-needs its own binding/lifecycle contract and cannot use test success to grant
-access. Issuer/client/contact configuration can be reused. Member enablement,
-membership, grant renewal, lock decisions, app compatibility and activation
-remain separate work.
+return neither tokens nor identity claims for binding. The member flow uses its own binding/continuation contract and cannot use
+setup-test success to grant access. Issuer/client/contact configuration can be reused. Member bindings and login are described in the member guide. Provider grant
+renewal, offboarding, app compatibility and live activation remain separate.
 
 ## Verification
 

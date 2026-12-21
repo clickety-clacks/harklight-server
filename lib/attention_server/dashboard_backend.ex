@@ -42,6 +42,38 @@ defmodule AttentionServer.DashboardBackend do
   def administrator?(%__MODULE__{} = backend, %{person_id: person}),
     do: people(backend, :administrator?, {backend.configured_owner_person, person}) == {:ok, true}
 
+  def company_available(%__MODULE__{relay: relay}, _context), do: Relay.company_enabled?(relay)
+
+  def company_enable(backend, {principal, enabled}),
+    do: company(backend, principal, :set_enabled, enabled)
+
+  def company_member_pending(%__MODULE__{relay: relay}, reference),
+    do: Relay.company_member(relay, :pending?, reference)
+
+  def company_member_start(%__MODULE__{relay: relay} = backend, {context, browser, session}) do
+    with {:ok, flow} <- Relay.company_member(relay, :begin, {context, browser, session}),
+         {:ok, url} <- AttentionServer.CompanyOIDC.authorize(flow["settings"], flow, company_callback(backend)),
+      do: {:ok, %{url: url, state: flow["state"]}}
+  end
+
+  def company_member_finish(%__MODULE__{relay: relay} = backend, {reference, browser, session, query}) do
+    case Relay.company_member(relay, :flow, {reference, browser, session}) do
+      {:ok, flow} ->
+        with code when is_binary(code) <- query["code"],
+             {:ok, identity} <- AttentionServer.CompanyOIDC.authenticate(flow["settings"], flow, company_callback(backend), code),
+             {:ok, result} <- Relay.company_member(relay, :finish, {reference, browser, session, identity}) do
+          {:ok, Map.put(result, :company_purpose, flow["purpose"]), flow["return"]}
+        else
+          {:error, reason} -> {:error, reason, flow["purpose"]}
+          _ -> {:error, :provider_refused, flow["purpose"]}
+        end
+      {:error, reason, purpose} -> {:error, reason, purpose}
+      {:error, reason} -> {:error, reason, "sign_in"}
+    end
+  end
+
+  def company_help(%__MODULE__{relay: relay}, _context), do: Relay.company_member_help(relay)
+
   def company_settings(backend, principal) do
     with {:ok, settings} <- company(backend, principal, :read, nil),
       do: {:ok, AttentionServer.CompanySetup.public(settings)}

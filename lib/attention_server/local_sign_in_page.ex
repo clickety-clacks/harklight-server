@@ -3,7 +3,7 @@ defmodule AttentionServer.LocalSignInPage do
 
   alias AttentionServer.ConnectionsSignInPage
 
-  def html(native_passkeys?, signed_out?, connections?) do
+  def html(native_passkeys?, signed_out?, connections?, company? \\ false) do
     status = if signed_out?, do: "You are signed out.", else: ""
 
     form = """
@@ -20,6 +20,14 @@ defmodule AttentionServer.LocalSignInPage do
     <p id="sign-in-status" role="status">#{status}</p>
     <noscript>Enable JavaScript to sign in.</noscript>
     """
+
+    form =
+      form <>
+        if(company?,
+          do:
+            ~s(<p><a id="use-company" href="/sign-in/company">Sign in with your company</a></p>),
+          else: ""
+        )
 
     scripts = """
     <script src="/sign-in/code.js" defer></script>
@@ -46,6 +54,15 @@ defmodule AttentionServer.LocalSignInPage do
     const params = new URLSearchParams(location.search);
     const appReturn = params.get("return") === "app";
     const transaction = params.get("transaction");
+    const company = document.getElementById("use-company");
+    company?.addEventListener("click", event => {
+      event.preventDefault();
+      const target = new URL(company.href);
+      for (const key of ["return", "transaction"]) {
+        if (params.has(key)) target.searchParams.set(key, params.get(key));
+      }
+      location.assign(target.href);
+    });
 
     if (appReturn) {
       document.querySelector(".preferences").hidden = true;

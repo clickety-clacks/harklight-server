@@ -6,3 +6,5 @@ Code.require_file("../support/pre_change_log_store.ex", __DIR__)
 Code.require_file("../support/agent_api_in_process.ex", __DIR__)
 Code.require_file("../support/relay_readers.ex", __DIR__)
 Code.require_file("../support/touch_oracle.ex", __DIR__)
+
+Code.require_file("../support/company_oidc_provider.ex", __DIR__)
