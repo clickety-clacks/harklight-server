@@ -1,0 +1,70 @@
+# Hosted account locks (company offboarding)
+
+The trusted Hosted listener can lock one Hosted account for a named reason and
+lift it again. Hosted decides when: it owns the provider conclusions, the
+membership checks and which reason a result means. The Server only holds the
+lock and refuses the account while any reason holds it. Nothing here is
+reachable from outside the loopback listener, and a self-hosted Server has no
+such route (its own People lock is unchanged).
+
+## Requests
+
+`POST /person-locks`, body `{"person_id":"…","source":"company"|"administrator","locked":true|false}`
+
+| Status | Body | When |
+| --- | --- | --- |
+| 200 | `{"person_id","source","locked","sources":[…],"billing_stopped","restricted"}` | Applied (committed) or already so. `locked` is the named source's state; `sources` lists every reason now holding the account, sorted; `restricted` is whether the account is stopped at all (a lock or billing). |
+| 400 | `{"error":"invalid_request"}` | A missing or mistyped field, or a `source` other than `company` or `administrator`. |
+| 404 | `{"error":"unknown_person"}` | Not a Hosted account. |
+| 503 | `{"error":"storage_unavailable"}` | Nothing was applied. |
+
+`GET /persons/:person_id/locks` returns 200 `{"person_id","sources":[…],"billing_stopped":bool}`
+or 404 `unknown_person`, to reconcile after a restart.
+
+A request is idempotent and atomic: a 503 or a lost reply means repeat the same request. Who set a lock stays in Hosted; the Server records only the source (its audit shows the Hosted component as actor).  Each reason sets and lifts only its own: lifting
+`company` leaves `administrator`, and the account stays locked while either
+holds it. The Server never lifts a lock itself, and turning company sign-in off
+in Hosted does not touch locks.
+
+## Billing is separate
+
+`POST /delivery-state` keeps its request and response. While the account is
+locked it only records the billing state (its response `state` is the state
+requested); delivery stays stopped. Lifting the last lock restores delivery
+unless billing has stopped it. `billing_stopped` in the `GET` reports it.
+
+## What a locked account is refused
+
+Stored on the account row, so it survives restart. On locking, in the same
+commit: the account's own browser sessions end and its approved but unredeemed
+app sign-ins are withdrawn. Other accounts signed in on the same browser keep
+their sessions. After that:
+
+* Browser sign-in: `POST /session-grants` (browser or app) and
+  `POST /sign-in-links` answer 403 `{"error":"locked"}`; a grant issued
+  before the lock fails at `POST /session-grants/redeem` with 401
+  `unauthorized`; an app sign-in already authorized is refused at redemption.
+  This holds for every method (`google`, `apple`, `email_code`, `passkey`,
+  `company`).
+* Reads, sends, feeds, Agent API and connector grants: delivery is stopped, so
+  they answer 403 `account_paused` as for a billing stop; open feeds close,
+  browser and phone push stop. `GET /v2/me` still answers and reports the
+  stopped delivery.
+* Nothing is deleted. Messages, devices and grants remain and work again once
+  every reason is lifted.
+
+## Not covered here
+
+Hosted must pick the reason, check fresh company authentication before it sends
+`locked:false`, and show the person a locked message (the Server's 403 `locked`
+and 403 `account_paused` are what it sees). Clients that keep messages already
+loaded (web and phone) need their own handling of the stopped-delivery answer.
+Notifications already delivered, and copies held outside Harklight, cannot be
+recalled. The legacy certificate request line, which is not enabled for Hosted,
+still lets a stopped account answer items already delivered, as for a billing
+stop.
+
+Evidence: `test/hosted_company_lock_test.exs` (contract, persistence,
+billing independence, sessions, every sign-in method, phone, reads, connector
+and Agent refusal, restore) and `test/hosted_account_test.exs` (push
+suppression and refusal of new content).

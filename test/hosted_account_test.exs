@@ -787,6 +787,73 @@ defmodule AttentionServer.HostedAccountTest do
     end
   end
 
+  describe "hosted company lock" do
+    test "suppresses push and refuses new content, billing cannot lift it, and restoring brings push back",
+         %{certs: certs, dir: dir} do
+      relay = start_relay(certs, dir, dashboard_origin: @origin, push_enabled: true)
+      assert {:ok, alice} = Relay.hosted_account_create(relay, "acct-lock-alice")
+      assert {:ok, bob} = Relay.hosted_account_create(relay, "acct-lock-bob")
+
+      for {person, origin, reader} <- [
+            {alice, "alice-origin", "alice-reader"},
+            {bob, "bob-origin", "bob-reader"}
+          ] do
+        assert :ok = Relay.setup_device(relay, person, origin)
+        assert :ok = Relay.setup_device(relay, person, reader)
+        assert :ok = Relay.setup_sender(relay, origin, "app:test")
+
+        assert %{"type" => "ok"} =
+                 relay_request(relay, reader, %{
+                   "type" => "push_register",
+                   "op_id" => relay_op(301),
+                   "revision" => 1,
+                   "profile_id" => "harklight-sandbox",
+                   "address_kind" => "apns_token",
+                   "address" => String.duplicate("ab", 32)
+                 })
+      end
+
+      forward = fn relay, origin, op, id ->
+        relay_request(relay, origin, %{
+          "type" => "forward",
+          "op_id" => relay_op(op),
+          "session_handle" => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "message" => %{"sender_id" => "app:test", "message_id" => id, "created_at" => 1, "title" => id}
+        })
+      end
+
+      assert %{"type" => "ok"} = forward.(relay, "alice-origin", 302, "before-lock")
+      assert {200, %{"sources" => ["company"]}} = hosted_post(relay, "/person-locks", %{"person_id" => alice, "source" => "company", "locked" => true})
+
+      # Alice's queued push is not claimed, new content is refused, Bob is unaffected.
+      later = System.system_time(:millisecond) + 300_001
+      assert {:ok, nil} = Relay.claim_push(relay, later)
+
+      assert %{"type" => "error", "reason" => "inactive_account"} = forward.(relay, "alice-origin", 303, "refused-while-locked")
+      assert %{"type" => "ok"} = forward.(relay, "bob-origin", 304, "bob-unaffected")
+
+      # Billing restoring does not lift the lock.
+      assert {200, %{"state" => "RESTORED"}} = hosted_post(relay, "/delivery-state", %{"person_id" => alice, "state" => "RESTORED"})
+      assert %{"type" => "error", "reason" => "inactive_account"} = forward.(relay, "alice-origin", 305, "still-refused")
+
+      GenServer.stop(relay)
+      relay = start_relay(certs, dir, dashboard_origin: @origin, push_enabled: true)
+      assert %{"type" => "error", "reason" => "inactive_account"} = forward.(relay, "alice-origin", 306, "refused-after-restart")
+
+      assert {200, %{"sources" => []}} = hosted_post(relay, "/person-locks", %{"person_id" => alice, "source" => "company", "locked" => false})
+      assert %{"type" => "ok"} = forward.(relay, "alice-origin", 307, "after-restore")
+      assert {:ok, %{}} = Relay.claim_push(relay, System.system_time(:millisecond) + 300_001)
+
+      messages = relay_engine(relay).messages
+      assert Map.has_key?(messages, {alice, "app:test", "before-lock"})
+      assert Map.has_key?(messages, {alice, "app:test", "after-restore"})
+      refute Map.has_key?(messages, {alice, "app:test", "refused-while-locked"})
+      refute Map.has_key?(messages, {alice, "app:test", "still-refused"})
+      assert Map.has_key?(messages, {bob, "app:test", "bob-unaffected"})
+      GenServer.stop(relay)
+    end
+  end
+
   describe "hosted listener" do
     setup ctx do
       server = start_hosted_listener(ctx)

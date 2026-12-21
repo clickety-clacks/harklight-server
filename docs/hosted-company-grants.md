@@ -33,3 +33,6 @@ restart, replay and session use. Existing discovery/configuration tests in
 
 The hosted agent connect test also exercises a stand-in Hosted company browser
 grant, session resolution, and the existing agent approval continuation.
+
+Locking a Hosted account for a company or administrator reason is described in
+`docs/hosted-company-locks.md`.

@@ -203,7 +203,8 @@ defmodule AttentionServer.NativeSignIn do
   defp prepare_device(db, engine, person, method, proof, old_proof, now) do
     old_device = old_device_status(engine, person, method, proof, old_proof)
 
-    with {:ok, next, device, status} <- recipient(engine, person, proof.label, old_device),
+    with true <- not Engine.locked_out?(engine, person) || {:error, :unauthorized},
+         {:ok, next, device, status} <- recipient(engine, person, proof.label, old_device),
          {:ok, previous} <- device_session_hash(db, device) do
       redemption = Map.merge(proof, %{person: person, device: device, old_device: status,
                                       previous: previous, now: now})

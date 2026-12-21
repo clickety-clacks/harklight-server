@@ -80,6 +80,8 @@ defmodule AttentionServer.HostedRequests do
       {"POST", "/algorithm", _} -> with_request(conn, &set_algorithm(&1, &2, opts))
       {"POST", "/sign-in-links", _} -> with_request(conn, &create_sign_in_link(&1, &2, opts))
       {"POST", "/delivery-state", _} -> with_request(conn, &set_delivery_state(&1, &2, opts))
+      {"POST", "/person-locks", _} -> with_request(conn, &set_person_lock(&1, &2, opts))
+      {"GET", _, ["persons", person, "locks"]} -> person_locks(conn, opts.relay, person)
       {"POST", "/importance-feedback", _} -> with_request(conn, &set_importance_feedback(&1, &2, opts))
       {"POST", "/test-reset", _} -> with_request(conn, &test_reset(&1, &2, opts))
       {"GET", _, ["persons", person, "agent-connected"]} ->
@@ -300,6 +302,7 @@ defmodule AttentionServer.HostedRequests do
       {:ok, grant} -> json(conn, 200, %{"grant" => grant})
       {:error, :invalid_request} -> json(conn, 400, %{"error" => "invalid_request"})
       {:error, :invalid_sign_in} -> json(conn, 401, %{"error" => "unauthorized"})
+      {:error, :locked} -> json(conn, 403, %{"error" => "locked"})
       {:error, :not_hosted} -> json(conn, 404, %{"error" => "unknown_person"})
       {:error, :disabled} -> send_resp(conn, 404, "")
       _ -> json(conn, 503, %{"error" => "storage_unavailable"})
@@ -315,6 +318,7 @@ defmodule AttentionServer.HostedRequests do
       {:ok, reference} -> json(conn, 200, %{"transaction" => reference})
       {:error, :invalid_request} -> json(conn, 400, %{"error" => "invalid_request"})
       {:error, :invalid_sign_in} -> json(conn, 401, %{"error" => "unauthorized"})
+      {:error, :locked} -> json(conn, 403, %{"error" => "locked"})
       {:error, :not_hosted} -> json(conn, 404, %{"error" => "unknown_person"})
       {:error, :disabled} -> send_resp(conn, 404, "")
       _ -> json(conn, 503, %{"error" => "storage_unavailable"})
@@ -348,6 +352,7 @@ defmodule AttentionServer.HostedRequests do
     case Relay.hosted_sign_in_create(opts.relay, person, label) do
       {:ok, url} -> json(conn, 200, %{"sign_in_url" => url})
       {:error, :not_hosted} -> json(conn, 404, %{"error" => "unknown_person"})
+      {:error, :locked} -> json(conn, 403, %{"error" => "locked"})
       {:error, :invalid_label} -> json(conn, 400, %{"error" => "invalid_label"})
       {:error, :no_public_origin} -> json(conn, 503, %{"error" => "no_public_origin"})
       {:error, :storage_unavailable} -> json(conn, 503, %{"error" => "storage_unavailable"})
@@ -404,6 +409,42 @@ defmodule AttentionServer.HostedRequests do
 
       {:error, :storage_unavailable} ->
         json(conn, 503, %{"error" => "storage_unavailable"})
+    end
+  end
+
+  defp set_person_lock(conn, request, opts) do
+    person = Map.get(request, "person_id")
+    source = Map.get(request, "source")
+    locked? = Map.get(request, "locked")
+
+    with true <- is_binary(person) and source in ["company", "administrator"] and is_boolean(locked?),
+         {:ok, result} <- Relay.hosted_lock(opts.relay, person, source, locked?) do
+      json(conn, 200, %{
+        "person_id" => result.person_id,
+        "source" => result.source,
+        "locked" => result.locked,
+        "sources" => result.sources,
+        "billing_stopped" => result.billing_stopped,
+        "restricted" => result.restricted
+      })
+    else
+      false -> json(conn, 400, %{"error" => "invalid_request"})
+      {:error, :unknown_person} -> json(conn, 404, %{"error" => "unknown_person"})
+      {:error, _} -> json(conn, 503, %{"error" => "storage_unavailable"})
+    end
+  end
+
+  defp person_locks(conn, relay, person) do
+    case Relay.hosted_lock_state(relay, person) do
+      {:ok, state} ->
+        json(conn, 200, %{
+          "person_id" => person,
+          "sources" => state.locks,
+          "billing_stopped" => state.billing_stopped
+        })
+
+      {:error, :unknown_person} ->
+        json(conn, 404, %{"error" => "unknown_person"})
     end
   end
 
