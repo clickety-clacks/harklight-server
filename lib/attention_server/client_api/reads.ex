@@ -45,6 +45,7 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   @default_limit 50
   @max_limit 200
+  @search_kinds [:agent, :device, :browser]
 
   ## Routes (mounted by ClientAPI.Router)
 
@@ -119,9 +120,11 @@ defmodule AttentionServer.ClientAPI.Reads do
 
   @doc false
   def get_search(conn, %Context{principal: %{kind: kind} = principal} = ctx)
-      when kind in [:agent, :device] do
+      when kind in @search_kinds do
     conn = fetch_query_params(conn)
-    params = query(conn, ~w(q sender message_id state session memento limit page))
+    fields = if kind == :browser, do: ~w(q page), else: ~w(q sender message_id state session memento limit page)
+    params = query(conn, fields)
+
     conn
     |> Plug.Conn.put_resp_header("harklight-account-search", "1")
     |> respond(search(ctx.relay, principal, params))
@@ -709,7 +712,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   defp read({:search_snapshot, who}, state) do
     engine = state.store.engine
 
-    with {:ok, %{person: person, kind: kind} = principal} when kind in [:agent, :device] <-
+    with {:ok, %{person: person, kind: kind} = principal} when kind in @search_kinds <-
            principal(engine, who),
          :ok <- ChangeLog.ranks_available(state.store, person),
          {:ok, position} <- head(state, person) do
@@ -720,7 +723,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   defp read({:search_candidates, who, position, sequence, filters}, state) do
     engine = state.store.engine
 
-    with {:ok, %{person: person, kind: kind} = principal} when kind in [:agent, :device] <-
+    with {:ok, %{person: person, kind: kind} = principal} when kind in @search_kinds <-
            principal(engine, who),
          :ok <- search_position(state, person, position) do
       {:ok, Search.candidates(engine, principal, sequence, filters)}
@@ -730,7 +733,7 @@ defmodule AttentionServer.ClientAPI.Reads do
   defp read({:search_items, who, position, matches}, state) do
     engine = state.store.engine
 
-    with {:ok, %{person: person, kind: kind} = principal} when kind in [:agent, :device] <-
+    with {:ok, %{person: person, kind: kind} = principal} when kind in @search_kinds <-
            principal(engine, who),
          :ok <- ChangeLog.ranks_available(state.store, person),
          :ok <- search_position(state, person, position),

@@ -197,6 +197,45 @@ defmodule AttentionServer.BrowserAccountsTest do
     assert me(c, browser, account: c.ben) == c.ben
   end
 
+  test "browser search pages through matches for the selected account", c do
+    browser = both_signed_in(c)
+    path = "/v2/search?q=orchard"
+
+    for n <- 1..21 do
+      question(c, c.anna, "orchard-#{n}", %{
+        "title" => "Anna orchard #{n}",
+        "mementos" => ["sender-private"]
+      })
+    end
+
+    question(c, c.anna, "nonmatch", %{"mementos" => ["orchard"]})
+    question(c, c.ben, "orchard-1", %{"title" => "Ben orchard"})
+
+    assert {401, _, _} = get(c, %{}, path)
+
+    assert {200, headers, %{"items" => matches, "next_page" => next_page}} =
+             get(c, browser, path, account: c.anna)
+
+    assert {"harklight-account-search", "1"} in headers
+    assert Enum.map(matches, & &1["message"]["title"]) == Enum.map(21..2, &"Anna orchard #{&1}")
+    assert Enum.all?(matches, &(&1["as"] == "knock"))
+    refute Enum.any?(matches, &Map.has_key?(&1["message"], "mementos"))
+
+    continuation = path <> "&" <> URI.encode_query(%{"page" => next_page})
+
+    assert {200, _, %{"items" => [last]} = finished} =
+             get(c, browser, continuation, account: c.anna)
+
+    assert last["message"]["title"] == "Anna orchard 1"
+    refute Map.has_key?(finished, "next_page")
+
+    assert {200, _, %{"items" => [ben_match]}} = get(c, browser, path)
+    assert ben_match["message"]["title"] == "Ben orchard"
+    assert {200, _, %{"items" => [^ben_match]}} = get(c, browser, path, account: c.ben)
+    assert {400, _, %{"error" => "invalid_field", "field" => "page"}} =
+             get(c, browser, continuation, account: c.ben)
+  end
+
   test "an account that is not signed in here is refused and nobody else is signed out", c do
     browser = sign_in(c, %{}, c.anna, "anna@one.example")
     {_, browser} = accounts(c, browser)
