@@ -31,12 +31,14 @@ in Hosted does not touch locks.
 A `source: "company"` request may add `company_sign_in_contact`, an object with
 independently optional string `name` and `email` display fields. Omission keeps
 the previous projection for compatible existing callers. An object replaces it:
-nonblank values are trimmed; `{}` or no usable display values explicitly removes
-the saved contact. Administrator-source requests do not change this metadata.
+nonblank values are trimmed; `null` explicitly removes the saved contact.
+An empty object `{}` or no usable display values also removes it. Administrator-source requests do not change this metadata.
 The source-company response echoes the accepted `company_sign_in_contact`
-object, using `{}` for no saved contact. An older Server may omit the echo;
-Hosted must still accept the applied lock and use App fallback rather than
-retrying the lock endlessly or fabricating contact.
+object, using `null` for no saved contact. An older Server may omit the echo;
+that acknowledges lock authority, not contact delivery. Hosted may keep separate
+contact-only pending work for an ordinary delayed retry, but must still accept
+the applied lock and use App fallback. Missing/mismatched optional help metadata
+does not fail or block accepted lock authority and never fabricates contact.
 
 Hosted selects only the existing contact for that exact person's team. Contact
 edits/removal use the same ordinary projection retry for existing company holds,

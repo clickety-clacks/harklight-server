@@ -438,7 +438,7 @@ defmodule AttentionServer.HostedRequests do
       body =
         if source == "company" do
           # The response describes only the exact person's accepted display projection.
-          Map.put(body, "company_sign_in_contact", result.company_sign_in_contact || %{})
+          Map.put(body, "company_sign_in_contact", result.company_sign_in_contact)
         else
           body
         end

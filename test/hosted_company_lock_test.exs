@@ -178,12 +178,12 @@ defmodule AttentionServer.HostedCompanyLockTest do
 
     refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
 
-    for malformed <- [nil, "helper", %{"name" => 1}, %{"email" => false}] do
+    for malformed <- ["helper", %{"name" => 1}, %{"email" => false}] do
       assert {400, %{"error" => "invalid_request"}} = project.(malformed)
     end
 
     assert {200, %{"sources" => []}} = locks(c.relay, c.alice)
-    assert {200, %{"company_sign_in_contact" => %{}}} = lock(c.relay, c.alice, "company", true)
+    assert {200, %{"company_sign_in_contact" => nil}} = lock(c.relay, c.alice, "company", true)
     refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
 
     assert {200, %{"company_sign_in_contact" => contact}} =
@@ -219,11 +219,14 @@ defmodule AttentionServer.HostedCompanyLockTest do
              project.(%{"email" => "new@example.test"})
 
     assert me.(alice_phone)["company_sign_in_contact"] == %{"email" => "new@example.test"}
-    assert {200, %{"company_sign_in_contact" => %{}}} = project.(%{})
+    assert {200, %{"company_sign_in_contact" => nil}} = project.(%{})
+    refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
+    assert {200, _} = project.(%{"name" => "Temporary Helper"})
+    assert {200, %{"company_sign_in_contact" => nil}} = project.(nil)
     refute Map.has_key?(me.(alice_phone), "company_sign_in_contact")
     assert me.(alice_phone)["company_locked"] == true
     assert me.(alice_phone)["state"] == "paused"
-    assert {200, %{"company_sign_in_contact" => %{}}} = project.(%{"name" => " ", "email" => " "})
+    assert {200, %{"company_sign_in_contact" => nil}} = project.(%{"name" => " ", "email" => " "})
     assert {200, _} = project.(%{"name" => "Final Helper"})
     assert {200, _} = lock(c.relay, c.alice, "company", false)
     assert me.(alice_phone)["state"] == "paused" and me.(alice_phone)["company_locked"] == false

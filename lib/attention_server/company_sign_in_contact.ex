@@ -23,6 +23,9 @@ defmodule AttentionServer.CompanySignInContact do
       :error ->
         {:ok, :unchanged}
 
+      {:ok, nil} ->
+        {:ok, {:replace, nil}}
+
       {:ok, fields} when is_map(fields) ->
         if Enum.all?(~w(name email), fn key ->
              not Map.has_key?(fields, key) or is_binary(fields[key])
