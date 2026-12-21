@@ -18,7 +18,8 @@ defmodule AttentionServer.CompanySetupTest.Provider do
           "response_types_supported" => ["code"],
           "subject_types_supported" => ["public"],
           "id_token_signing_alg_values_supported" => ["RS256"],
-          "token_endpoint_auth_methods_supported" => ["client_secret_basic"],
+          "token_endpoint_auth_methods_supported" =>
+            if(provider.public, do: ["none"], else: ["client_secret_basic"]),
           "code_challenge_methods_supported" => ["S256"]
         })
 
@@ -41,9 +42,18 @@ defmodule AttentionServer.CompanySetupTest.Provider do
         fields = URI.decode_query(body)
         query = provider.codes[fields["code"]]
 
-        if get_req_header(conn, "authorization") == [
-             "Basic " <> Base.encode64("fixture-client:invented-secret")
-           ] and query do
+        authenticated =
+          if provider.public do
+            get_req_header(conn, "authorization") == [] and
+              fields["client_id"] == "fixture-client" and
+              not Map.has_key?(fields, "client_secret")
+          else
+            get_req_header(conn, "authorization") == [
+              "Basic " <> Base.encode64("fixture-client:invented-secret")
+            ]
+          end
+
+        if authenticated and query do
           claims = %{
             "iss" => provider.issuer,
             "sub" => "invented-admin",
@@ -157,64 +167,89 @@ defmodule AttentionServer.CompanySetupTest do
     stop(restarted)
   end
 
-  test "own provider test while off changes no person, binding, session or lock", c do
-    certs = TLSFixtures.create!(server_san: "DNS:localhost")
+  for public <- [false, true] do
+    test "own provider test public=#{public} while off changes no person, binding, session or lock",
+         c do
+      public = unquote(public)
+      certs = TLSFixtures.create!(server_san: "DNS:localhost")
 
-    on_exit(fn ->
-      File.rm_rf!(certs)
-      :public_key.cacerts_clear()
-    end)
-
-    :ok = :public_key.cacerts_load(Path.join(certs, "ca.pem"))
-
-    {:ok, provider} =
-      Agent.start_link(fn ->
-        %{issuer: nil, key: JOSE.JWK.generate_key({:rsa, 2048}), codes: %{}, refuse: false}
+      on_exit(fn ->
+        File.rm_rf!(certs)
+        :public_key.cacerts_clear()
       end)
 
-    listener =
-      start_supervised!(
-        {Bandit,
-         plug: {AttentionServer.CompanySetupTest.Provider, provider},
-         scheme: :https,
-         port: 0,
-         ip: {127, 0, 0, 1},
-         certfile: Path.join(certs, "server.pem"),
-         keyfile: Path.join(certs, "server.key")}
-      )
+      :ok = :public_key.cacerts_load(Path.join(certs, "ca.pem"))
 
-    {:ok, {_, port}} = ThousandIsland.listener_info(listener)
-    issuer = "https://localhost:#{port}"
-    Agent.update(provider, &%{&1 | issuer: issuer})
-    assert {:ok, _} = Oidcc.ProviderConfiguration.load_configuration(issuer)
-    cookie = sign_in(c.server, c.person, @key)
-    assert submit(c.server, "/company-sign-in", cookie, fields(issuer)).status == 200
-    other_browser = sign_in(c.server, c.person, @key)
-    before = account_state(c.server)
+      {:ok, provider} =
+        Agent.start_link(fn ->
+          %{
+            issuer: nil,
+            key: JOSE.JWK.generate_key({:rsa, 2048}),
+            codes: %{},
+            refuse: false,
+            public: public
+          }
+        end)
 
-    for refused <- [false, true] do
-      Agent.update(provider, &%{&1 | refuse: refused})
-      response = submit(c.server, "/company-sign-in/test", cookie, %{"test" => "own_sign_in"})
-      assert response.status == 303
-      [url] = Plug.Conn.get_resp_header(response, "location")
-      assert URI.parse(url).host == "localhost"
-      authorize = Req.get!(url, redirect: false)
-      callback = authorize.headers["location"] |> hd() |> URI.parse()
-      wrong_browser = call(c.server, :get, callback.path <> "?" <> callback.query, other_browser)
-      assert wrong_browser.resp_body =~ "did not succeed"
-      result = call(c.server, :get, callback.path <> "?" <> callback.query, cookie)
-      assert result.status == 200
-      assert result.resp_body =~ if(refused, do: "did not succeed", else: "test succeeded")
-      refute result.resp_body =~ "invented-secret"
+      listener =
+        start_supervised!(
+          {Bandit,
+           plug: {AttentionServer.CompanySetupTest.Provider, provider},
+           scheme: :https,
+           port: 0,
+           ip: {127, 0, 0, 1},
+           certfile: Path.join(certs, "server.pem"),
+           keyfile: Path.join(certs, "server.key")}
+        )
+
+      {:ok, {_, port}} = ThousandIsland.listener_info(listener)
+      issuer = "https://localhost:#{port}"
+      Agent.update(provider, &%{&1 | issuer: issuer})
+      assert {:ok, _} = Oidcc.ProviderConfiguration.load_configuration(issuer)
+      cookie = sign_in(c.server, c.person, @key)
+      settings = if public, do: %{fields(issuer) | "client_secret" => ""}, else: fields(issuer)
+      assert submit(c.server, "/company-sign-in", cookie, settings).status == 200
+      other_browser = sign_in(c.server, c.person, @key)
+
+      assert :ok =
+               DashboardBackend.set_administrator(
+                 c.server.backend,
+                 {%{person_id: c.person}, c.other, true}
+               )
+
+      other_admin_browser = sign_in(c.server, c.other, @other_key)
+      before = account_state(c.server)
+
+      for refused <- [false, true] do
+        Agent.update(provider, &%{&1 | refuse: refused})
+        response = submit(c.server, "/company-sign-in/test", cookie, %{"test" => "own_sign_in"})
+        assert response.status == 303
+        [url] = Plug.Conn.get_resp_header(response, "location")
+        assert URI.parse(url).host == "localhost"
+        authorize = Req.get!(url, redirect: false)
+        callback = authorize.headers["location"] |> hd() |> URI.parse()
+
+        for wrong_cookie <- [other_browser, other_admin_browser] do
+          wrong_browser =
+            call(c.server, :get, callback.path <> "?" <> callback.query, wrong_cookie)
+
+          assert wrong_browser.resp_body =~ "did not succeed"
+        end
+
+        result = call(c.server, :get, callback.path <> "?" <> callback.query, cookie)
+        assert result.status == 200
+        assert result.resp_body =~ if(refused, do: "did not succeed", else: "test succeeded")
+        refute result.resp_body =~ "invented-secret"
+        assert account_state(c.server) == before
+        replay = call(c.server, :get, callback.path <> "?" <> callback.query, cookie)
+        assert replay.resp_body =~ "did not succeed"
+      end
+
+      assert call(c.server, :get, "/sign-in", nil).resp_body =~ "passkey"
+      assert {:ok, methods} = Relay.native_sign_in_methods(c.server.relay)
+      refute "company" in methods
       assert account_state(c.server) == before
-      replay = call(c.server, :get, callback.path <> "?" <> callback.query, cookie)
-      assert replay.resp_body =~ "did not succeed"
     end
-
-    assert call(c.server, :get, "/sign-in", nil).resp_body =~ "passkey"
-    assert {:ok, methods} = Relay.native_sign_in_methods(c.server.relay)
-    refute "company" in methods
-    assert account_state(c.server) == before
   end
 
   test "configured owner has optional setup with People off, Hosted gains no route", c do
@@ -248,6 +283,90 @@ defmodule AttentionServer.CompanySetupTest do
     assert call(hosted, :get, "/company-sign-in", cookie).status == 404
     assert {:ok, %{"code" => code}} = Relay.owner_sign_in_code(c.server.relay, c.person, @key)
     assert is_binary(code)
+  end
+
+  test "a pending setup test is not resumed on another store", c do
+    cookie = sign_in(c.server, c.person, @key)
+    owner = %{person_id: c.person}
+
+    assert {:ok, _} =
+             DashboardBackend.company_save(
+               c.server.backend,
+               {owner, fields("https://provider.example.test")}
+             )
+
+    stop(c.server)
+    other_path = c.path <> ".other"
+    File.cp!(c.path, other_path)
+    original = start(c.path, c.person)
+    other = start(other_path, c.person)
+
+    on_exit(fn ->
+      stop(original)
+      stop(other)
+    end)
+
+    assert {:ok, pending} =
+             Relay.company_setup(original.relay, {c.person, c.person}, :begin_test, cookie)
+
+    before = account_state(other)
+
+    callback =
+      "/company-sign-in/callback?" <>
+        URI.encode_query(%{"state" => pending["state"], "code" => "invented-code"})
+
+    response = call(other, :get, callback, cookie)
+    assert response.status == 200
+    assert response.resp_body =~ "did not succeed"
+    assert account_state(other) == before
+
+    assert {:ok, _} =
+             Relay.company_setup(
+               original.relay,
+               {c.person, c.person},
+               :take_test,
+               {cookie, pending["state"]}
+             )
+  end
+
+  test "deleting an initiating administrator removes only their pending tests", c do
+    owner = %{person_id: c.person}
+    assert :ok = DashboardBackend.set_administrator(c.server.backend, {owner, c.other, true})
+    other_cookie = sign_in(c.server, c.other, @other_key)
+    owner_cookie = sign_in(c.server, c.person, @key)
+
+    assert {:ok, _} =
+             DashboardBackend.company_save(
+               c.server.backend,
+               {owner, fields("https://provider.example.test")}
+             )
+
+    assert {:ok, other_test} =
+             Relay.company_setup(c.server.relay, {c.person, c.other}, :begin_test, other_cookie)
+
+    assert {:ok, own_test} =
+             Relay.company_setup(c.server.relay, {c.person, c.person}, :begin_test, owner_cookie)
+
+    assert :ok = DashboardBackend.lock_person(c.server.backend, {owner, c.other})
+    assert :ok = DashboardBackend.delete_person(c.server.backend, {owner, c.other})
+    state = :sys.get_state(c.server.relay)
+
+    assert {:ok, [[0]]} =
+             RecordTable.select(
+               state.store.db,
+               "SELECT count(*) FROM harklight_company_tests WHERE state = ?",
+               [other_test["state"]]
+             )
+
+    assert {:ok, [[1]]} =
+             RecordTable.select(
+               state.store.db,
+               "SELECT count(*) FROM harklight_company_tests WHERE state = ?",
+               [own_test["state"]]
+             )
+
+    assert {:ok, settings} = DashboardBackend.company_settings(c.server.backend, owner)
+    assert settings["secret_saved"]
   end
 
   defp account_state(server) do

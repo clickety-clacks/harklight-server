@@ -48,7 +48,10 @@ defmodule AttentionServer.CompanyOIDC do
          configuration,
          keys,
          settings["client_id"],
-         settings["client_secret"]
+         if(settings["client_secret"] == "",
+           do: :unauthenticated,
+           else: settings["client_secret"]
+         )
        )}
     end
   end

@@ -48,12 +48,17 @@ checks unchanged people, regular sessions and locks. Existing People and
 sign-in suites regress independent methods and returns. All accounts and
 provider fixtures are invented.
 
-## Backup and PostgreSQL cutover
+## SQLite backup and migration-export scope
 
 Stopped SQLite backups and the private FORMAT32 export preserve the settings
 and pending test tables, including secret-bearing data. Treat them as private
 Server state. Both tables are registered as source-only for PostgreSQL import:
 this increment does not import company configuration or secrets there. The
-company setup page is unavailable on PostgreSQL in this increment. Re-enter
-the settings when company setup is supported there, and start a new provider
-test; an in-progress test is never resumed across cutover.
+company setup page is unavailable on PostgreSQL in this increment. In-progress
+tests are not resumed on a different store. Future supported cutover and
+configuration preservation need their own decision; this increment makes no
+customer reconnect promise.
+
+An empty saved secret uses Oidcc’s unauthenticated (public-client) context.
+Deleting a person also removes pending setup tests they initiated; server-wide
+settings and other administrators’ tests remain.
