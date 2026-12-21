@@ -231,6 +231,46 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert get(router, "/v2/me", "not-enrolled").status == 401
   end
 
+  test "a failed contact edit keeps the held contact and retries through the same transaction", c do
+    old = %{"name" => "Original Helper"}
+    new = %{"email" => "new-helper@example.test"}
+
+    project = fn contact ->
+      hosted(c.relay, "/person-locks", %{
+        "person_id" => c.alice,
+        "source" => "company",
+        "locked" => true,
+        "company_sign_in_contact" => contact
+      })
+    end
+
+    assert {200, %{"company_sign_in_contact" => ^old}} = project.(old)
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok =
+        Sqlite3.execute(
+          state.store.db,
+          "CREATE TRIGGER reject_contact BEFORE UPDATE ON relay_record_generation BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;"
+        )
+
+      state
+    end)
+
+    assert {503, %{"error" => "storage_unavailable"}} = project.(new)
+    assert {200, %{"sources" => ["company"]}} = locks(c.relay, c.alice)
+
+    assert AttentionServer.Engine.hosted_account(:sys.get_state(c.relay).store.engine, c.alice)[
+             "company_sign_in_contact"
+           ] == old
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok = Sqlite3.execute(state.store.db, "DROP TRIGGER reject_contact")
+      state
+    end)
+
+    assert {200, %{"company_sign_in_contact" => ^new, "sources" => ["company"]}} = project.(new)
+  end
+
   test "contact metadata reopens and exports on its existing account row and deletion removes it",
        c do
     alias AttentionServer.{Engine, Store}
@@ -274,7 +314,7 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert Engine.hosted_account(reopened.engine, c.alice)["company_sign_in_contact"] == fields
     :ok = Store.close(reopened)
     {:ok, relay} = Relay.start_link(c.opts)
-    assert :ok = Relay.delete_hosted_person(relay, c.alice)
+    assert {:ok, :deleted} = Relay.delete_hosted_person(relay, c.alice)
     engine = :sys.get_state(relay).store.engine
     assert Engine.hosted_account(engine, c.alice) == nil
     assert Engine.hosted_account(engine, c.bob)["company_sign_in_contact"] == fields
