@@ -331,7 +331,6 @@ defmodule AttentionServer.ClientAPI.Reads do
               response
               |> Map.put("sender_names", view.sender_names)
               |> with_connection_name(view.connection_name)
-              |> with_postgres_company_lock(view.company_locked?)
             else
               response
             end
@@ -354,11 +353,6 @@ defmodule AttentionServer.ClientAPI.Reads do
       other -> respond(conn, other)
     end
   end
-
-  defp with_postgres_company_lock(response, nil), do: response
-
-  defp with_postgres_company_lock(response, held),
-    do: put_in(response, ["account", "company_locked"], held)
 
   @doc false
   def get_file(conn, %Context{} = ctx) do

@@ -3353,25 +3353,28 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
     end
 
     test "PostgreSQL owner lookup honors a self-hosted lock and a hosted billing pause" do
+      alias AttentionServer.BrowserAuth
+      alias AttentionServer.ClientAPI.Router
       alias AttentionServer.Repository.CommittedRead
+      alias AttentionServer.Repository.Postgres.Identities
 
       person = "postgres-owner-lock-fixture"
       key = "postgres-owner-lock-key"
+      cookie = "synthetic-owner-lock-cookie"
+      stage_browser_principal(%{person: person, key: key, owner_revision: 1, session_id: BrowserAuth.hash(cookie)})
+      opts = Router.init(relay: nil, repository: :postgres, auth: {:browser, Identities, nil},
+        deployment_mode: :self_hosted)
+      request = browser_request(:get, "/v2/me", cookie)
 
       assert {:ok, _} =
                Transaction.query(
-                 "INSERT INTO harklight.people (id, delivery_state) VALUES ($1, 'STOPPED')",
+                 "UPDATE harklight.people SET delivery_state = 'STOPPED' WHERE id = $1",
                  [person]
-               )
-
-      assert {:ok, _} =
-               Transaction.query(
-                 "INSERT INTO harklight.principals (key, person_id, kind, revision) VALUES ($1, $2, 'owner', 1)",
-                 [key, person]
                )
 
       assert {:error, :forbidden} = CommittedRead.execute(:postgres, {:owner_identity, key})
       assert {:error, :forbidden} = CommittedRead.execute(:postgres, {:owner_revision, person, key})
+      assert %{status: 401} = Router.call(request, opts)
 
       assert {:ok, _} =
                Transaction.query("UPDATE harklight.people SET delivery_state = 'RESTORED' WHERE id = $1", [
@@ -3379,6 +3382,7 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
                ])
 
       assert {:ok, ^person, 1} = CommittedRead.execute(:postgres, {:owner_identity, key})
+      assert %{status: 200} = Router.call(request, opts)
 
       assert {:ok, _} =
                Transaction.query(
@@ -4605,12 +4609,6 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
             assert observed["features"]["feedback"] == false
             assert observed["features"]["intent"] == false
             expected = expected |> put_in(["features", "feedback"], false) |> put_in(["features", "intent"], false)
-            # The imported self-hosted account has no lock at these parity checks.
-            # SQLite can omit the field when its fixture cannot read the People tables.
-            expected =
-              if mode == :self_hosted,
-                do: update_in(expected["account"], &Map.put_new(&1, "company_locked", false)),
-                else: expected
             # This unit fixture creates two independent server identities.
             assert Map.delete(expected, "server") == Map.delete(observed, "server")
             assert observed["server"] == %{"id" => "fixture"}
@@ -4620,23 +4618,6 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       admitted = [{"a1", :device}, {"a2", :device}, {"b1", :device}, {"unknown", :denied}]
       check.(relay, :self_hosted, admitted)
-
-      put_certificate_fact("harklight_person_locks", {person, "company"}, [person, "company", nil, 1])
-
-      assert {:ok, _} =
-               Transaction.query("UPDATE harklight.people SET delivery_state = 'STOPPED' WHERE id = $1", [person])
-
-      {_, enrolled} = credentials["a1"]
-      postgres = Router.init(relay: nil, repository: :postgres, auth: :device, deployment_mode: :self_hosted)
-      assert %{status: 200, resp_body: body} = Router.call(enrolled, postgres)
-      assert {:ok, %{"account" => %{"state" => "paused", "company_locked" => true}}} =
-               JSON.decode_line(body <> "\n")
-
-      assert {:ok, _} =
-               Transaction.query("DELETE FROM harklight.compatibility_facts WHERE family = 'harklight_person_locks' AND address = $1",
-                 [Attributes.key({person, "company"})])
-      assert {:ok, _} =
-               Transaction.query("UPDATE harklight.people SET delivery_state = NULL WHERE id = $1", [person])
 
       File.write!(flags_path, ~s({"server_matched_push_routing":true}))
       check.(relay, :self_hosted, admitted)

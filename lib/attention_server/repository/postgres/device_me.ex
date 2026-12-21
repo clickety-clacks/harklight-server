@@ -13,11 +13,7 @@ defmodule AttentionServer.Repository.Postgres.DeviceMe do
                   ARRAY(SELECT pattern FROM harklight.sender_grants
                         WHERE principal_key = $4 ORDER BY pattern COLLATE "C"),
                   (SELECT attributes FROM harklight.principals WHERE key = $4),
-                  auth.body, roster.body,
-                  EXISTS (
-                    SELECT 1 FROM harklight.compatibility_facts
-                    WHERE family = 'harklight_person_locks' AND address = $5
-                  )
+                  auth.body, roster.body
            FROM harklight.people AS person
            CROSS JOIN harklight.server_identity AS identity
            LEFT JOIN harklight.hosted_accounts AS hosted ON hosted.person_id = person.id
@@ -27,14 +23,13 @@ defmodule AttentionServer.Repository.Postgres.DeviceMe do
              ON roster.family = 'harklight_migration_roster' AND roster.address = $3
            WHERE person.id = $1
            """,
-           [person, Attributes.key(1), Attributes.key(key), key, Attributes.key({person, "company"})]
+           [person, Attributes.key(1), Attributes.key(key), key]
          ) do
-      {:ok, %{rows: [[instance, delivery, profile, hosted, organizations, grants, principal, auth, roster, company_lock]]}} ->
+      {:ok, %{rows: [[instance, delivery, profile, hosted, organizations, grants, principal, auth, roster]]}} ->
         with {:ok, profile} <- if(profile?, do: Profiles.decode(profile, hosted), else: {:ok, nil}) do
           {:ok, %{
             instance: instance,
             paused?: delivery == "STOPPED",
-            company_locked?: company_locked?(hosted, mode, company_lock),
             organizations: organizations,
             sender_names: Engine.legacy_sender_names(Certificates.agent_connection?(principal, grants != []), grants),
             migration?: Certificates.migration_available?(key, person, mode, auth, roster),
@@ -45,16 +40,6 @@ defmodule AttentionServer.Repository.Postgres.DeviceMe do
 
       _ ->
         {:error, :storage_unavailable}
-    end
-  end
-
-  defp company_locked?(nil, :self_hosted, company_lock), do: company_lock
-  defp company_locked?(nil, _mode, _company_lock), do: nil
-
-  defp company_locked?(hosted, _mode, _company_lock) do
-    case Attributes.decode(hosted) do
-      {:ok, %{} = account} -> "company" in Map.get(account, :locks, [])
-      _ -> nil
     end
   end
 
