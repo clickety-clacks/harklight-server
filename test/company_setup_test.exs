@@ -189,6 +189,7 @@ defmodule AttentionServer.CompanySetupTest do
     assert {:ok, _} = Oidcc.ProviderConfiguration.load_configuration(issuer)
     cookie = sign_in(c.server, c.person, @key)
     assert submit(c.server, "/company-sign-in", cookie, fields(issuer)).status == 200
+    other_browser = sign_in(c.server, c.person, @key)
     before = account_state(c.server)
 
     for refused <- [false, true] do
@@ -199,6 +200,8 @@ defmodule AttentionServer.CompanySetupTest do
       assert URI.parse(url).host == "localhost"
       authorize = Req.get!(url, redirect: false)
       callback = authorize.headers["location"] |> hd() |> URI.parse()
+      wrong_browser = call(c.server, :get, callback.path <> "?" <> callback.query, other_browser)
+      assert wrong_browser.resp_body =~ "did not succeed"
       result = call(c.server, :get, callback.path <> "?" <> callback.query, cookie)
       assert result.status == 200
       assert result.resp_body =~ if(refused, do: "did not succeed", else: "test succeeded")

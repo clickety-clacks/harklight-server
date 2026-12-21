@@ -47,3 +47,13 @@ visibility, and successful/refused login against a local TLS provider. It
 checks unchanged people, regular sessions and locks. Existing People and
 sign-in suites regress independent methods and returns. All accounts and
 provider fixtures are invented.
+
+## Backup and PostgreSQL cutover
+
+Stopped SQLite backups and the private FORMAT32 export preserve the settings
+and pending test tables, including secret-bearing data. Treat them as private
+Server state. Both tables are registered as source-only for PostgreSQL import:
+this increment does not import company configuration or secrets there. The
+company setup page is unavailable on PostgreSQL in this increment. Re-enter
+the settings when company setup is supported there, and start a new provider
+test; an in-progress test is never resumed across cutover.

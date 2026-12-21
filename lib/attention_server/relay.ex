@@ -1634,7 +1634,7 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:company_setup, {configured, person}, operation, payload}, _from,
-         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) do
+         %{deployment_mode: :self_hosted, store: %{auth_schema: %{}, db: db}} = state) when not is_nil(db) do
     result =
       if People.administrator?(db, configured, person) do
         with :ok <- AttentionServer.CompanySetup.ensure_tables(db) do
