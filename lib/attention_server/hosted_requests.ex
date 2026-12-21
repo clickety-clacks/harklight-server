@@ -287,6 +287,7 @@ defmodule AttentionServer.HostedRequests do
       {:ok, token} -> json(conn, 200, %{"token" => token})
       {:error, :disabled} -> json(conn, 404, %{"error" => "not_found"})
       {:error, :not_hosted} -> json(conn, 404, %{"error" => "unknown_person"})
+      {:error, :locked} -> json(conn, 403, %{"error" => "locked"})
       {:error, :invalid_request} -> json(conn, 400, %{"error" => "invalid_request"})
       _ -> json(conn, 503, %{"error" => "storage_unavailable"})
     end

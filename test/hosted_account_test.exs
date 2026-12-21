@@ -842,7 +842,7 @@ defmodule AttentionServer.HostedAccountTest do
 
       assert {200, %{"sources" => []}} = hosted_post(relay, "/person-locks", %{"person_id" => alice, "source" => "company", "locked" => false})
       assert %{"type" => "ok"} = forward.(relay, "alice-origin", 307, "after-restore")
-      assert {:ok, %{}} = Relay.claim_push(relay, System.system_time(:millisecond) + 300_001)
+      assert {:ok, %{person: ^alice}} = Relay.claim_push(relay, System.system_time(:millisecond) + 300_001)
 
       messages = relay_engine(relay).messages
       assert Map.has_key?(messages, {alice, "app:test", "before-lock"})

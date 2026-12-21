@@ -1079,7 +1079,7 @@ defmodule AttentionServer.Relay do
        when map_size(request) == 3 and is_binary(person) and byte_size(person) > 0 and
               is_binary(name) and byte_size(name) > 0 and is_binary(email) and
               byte_size(email) > 0 do
-    case hosted_record(state.store.engine, person) do
+    case hosted_unlocked_record(state.store.engine, person) do
       {:ok, _} ->
         now = state.clock.()
         token = BrowserAuth.new_secret()
@@ -1175,6 +1175,11 @@ defmodule AttentionServer.Relay do
   # Locking ends the person's own browser sessions and withdraws their pending
   # app sign-ins, in the commit that records the lock. Other people's sessions in
   # the same browser stay.
+  defp drop_phone_links(state, person) do
+    links = Map.reject(state.hosted_phone_links, fn {_, grant} -> grant.person == person end)
+    %{state | hosted_phone_links: links}
+  end
+
   defp hosted_lock_sessions(%{auth_schema: %{}, db: db}, person, true),
     do: BrowserAuth.person_sessions(db, person)
 
@@ -1191,7 +1196,8 @@ defmodule AttentionServer.Relay do
       case state.store do
         %{auth_schema: %{}} when locked? ->
           Map.put(audit, :person_rows, fn db ->
-            with :ok <- NativeSignIn.withdraw_authorized(db, person) do
+            with :ok <- NativeSignIn.withdraw_authorized(db, person),
+                 :ok <- BrowserAuth.withdraw_grants(db, person) do
               Enum.reduce_while(sessions, :ok, fn hash, :ok ->
                 case BrowserAuth.delete_session(db, hash) do
                   :ok -> {:cont, :ok}
@@ -1220,6 +1226,16 @@ defmodule AttentionServer.Relay do
     case Engine.owner_revision(engine, person, key) do
       {:error, :forbidden} -> {:error, :locked}
       other -> other
+    end
+  end
+
+  defp hosted_unlocked_record(engine, person) do
+    with {:ok, record} <- hosted_record(engine, person),
+         false <- Engine.locked_out?(engine, person) do
+      {:ok, record}
+    else
+      true -> {:error, :locked}
+      error -> error
     end
   end
 
@@ -2117,6 +2133,7 @@ defmodule AttentionServer.Relay do
            restricted: sources != [] or billing
          },
          {:ok, state} <- commit_hosted_lock(state, next, person, source, locked?, sessions) do
+      state = if locked?, do: drop_phone_links(state, person), else: state
       {:reply, {:ok, result}, Enum.reduce(sessions, state, &close_browser_session(&2, &1))}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}

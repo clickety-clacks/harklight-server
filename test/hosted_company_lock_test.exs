@@ -26,7 +26,7 @@ defmodule AttentionServer.HostedCompanyLockTest do
 
   setup %{tmp_dir: dir} do
     path = Path.join(dir, "relay.sqlite3")
-    opts = [store_path: path, deployment_mode: :saas, dashboard_origin: @origin, sign_in_s1: true]
+    opts = [store_path: path, deployment_mode: :saas, dashboard_origin: @origin, sign_in_s1: true, hosted_phone_configure: true]
     {:ok, relay} = Relay.start_link(opts)
     {:ok, alice} = Relay.hosted_account_create(relay, "fixture-alice")
     {:ok, bob} = Relay.hosted_account_create(relay, "fixture-bob")
@@ -85,6 +85,36 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert {200, %{"sources" => ["administrator", "company"]}} = lock(restarted, c.alice, "company", true)
   end
 
+  test "a failed write applies nothing and the same request succeeds on retry", c do
+    {:ok, browser} = DashboardBrowserSession.start_link(relay: c.relay)
+    cookie = browser_session(c.relay, c.alice, "alice-failed-write")
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok =
+        Sqlite3.execute(
+          state.store.db,
+          "CREATE TRIGGER reject_lock BEFORE UPDATE ON relay_record_generation " <>
+            "BEGIN SELECT RAISE(ABORT, 'forced storage failure'); END;"
+        )
+
+      state
+    end)
+
+    assert {503, %{"error" => "storage_unavailable"}} = lock(c.relay, c.alice, "company", true)
+    assert {200, %{"sources" => [], "billing_stopped" => false}} = locks(c.relay, c.alice)
+    assert {:ok, %{person_id: _}} = DashboardBrowserSession.resolve(browser, cookie)
+    assert {200, _} = hosted(c.relay, "/session-grants", %{
+             "purpose" => "browser", "person_id" => c.alice, "transaction" => "still-open", "method" => "google"})
+
+    :sys.replace_state(c.relay, fn state ->
+      :ok = Sqlite3.execute(state.store.db, "DROP TRIGGER reject_lock")
+      state
+    end)
+
+    assert {200, %{"locked" => true, "sources" => ["company"]}} = lock(c.relay, c.alice, "company", true)
+    assert {:error, :invalid_session} = DashboardBrowserSession.resolve(browser, cookie)
+  end
+
   test "billing and locks are independent in both orders", c do
     stopped = &hosted(c.relay, "/delivery-state", %{"person_id" => &1, "state" => &2})
 
@@ -126,6 +156,11 @@ defmodule AttentionServer.HostedCompanyLockTest do
     # Grants issued before the lock are refused when redeemed.
     pending = grant(c.relay, c.alice, "pending-before-lock", "company")
     pending_native = authorize_app(c.relay, c.alice, "native-before-lock", "company")
+    assert {200, %{"sign_in_url" => link}} =
+             hosted(c.relay, "/sign-in-links", %{"person_id" => c.alice, "label" => "Alice"})
+
+    pending_link = URI.parse(link).fragment
+    {:ok, link_browser} = DashboardBrowserSession.start_link(relay: c.relay)
 
     assert {200, %{"locked" => true}} = lock(c.relay, c.alice, "company", true)
 
@@ -157,7 +192,12 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert {401, %{"error" => "unauthorized"}} =
              hosted(c.relay, "/session-grants/redeem", %{"grant" => pending, "transaction" => "pending-before-lock"})
 
-    assert {:error, :unauthorized} = redeem_app(c, pending_native, "native-before-lock")
+    assert {:error, 401} = redeem_app(c, pending_native, "native-before-lock")
+    assert {:error, :invalid_link} = DashboardBrowserSession.redeem(link_browser, pending_link)
+
+    phone = %{"person_id" => c.alice, "display_name" => "Alice", "email" => "alice@example.test"}
+    assert {403, %{"error" => "locked"}} = hosted(c.relay, "/session-link-tokens", phone)
+    assert {200, %{"token" => _}} = hosted(c.relay, "/session-link-tokens", %{phone | "person_id" => c.bob})
 
     # The other account signs in as before.
     assert {200, %{"sign_in_url" => _}} =
@@ -182,6 +222,14 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert {200, %{"sources" => []}} = lock(restarted, c.alice, "administrator", false)
     assert {200, %{"sign_in_url" => _}} =
              hosted(restarted, "/sign-in-links", %{"person_id" => c.alice, "label" => "Alice"})
+
+    # Approvals made before the lock do not come back when it lifts.
+    assert {401, _} =
+             hosted(restarted, "/session-grants/redeem", %{"grant" => pending, "transaction" => "pending-before-lock"})
+
+    {:ok, after_browser} = DashboardBrowserSession.start_link(relay: restarted)
+    assert {:error, :invalid_link} = DashboardBrowserSession.redeem(after_browser, pending_link)
+    assert {200, %{"token" => _}} = hosted(restarted, "/session-link-tokens", phone)
 
     {:ok, restarted_browser} = DashboardBrowserSession.start_link(relay: restarted)
     assert {:error, :invalid_session} = DashboardBrowserSession.resolve(restarted_browser, alice_cookie)
@@ -216,7 +264,10 @@ defmodule AttentionServer.HostedCompanyLockTest do
     assert {200, %{"conversation" => conversation}} =
              hosted(c.relay, "/connector-grants/#{grant}/send", send_body.(10))
 
+    :ok = AttentionServer.ChangeLog.subscribe_closing(%{kind: :device, key: "alice-feed", person: c.alice})
+
     assert {200, %{"locked" => true}} = lock(c.relay, c.alice, "company", true)
+    assert_receive {:client_closing, {:person, alice}, :account_paused} when alice == c.alice
 
     assert get(router, "/v2/inbox", alice_bearer).status == 403
     assert %{"error" => "account_paused"} = json(get(router, "/v2/inbox", alice_bearer))
@@ -333,7 +384,7 @@ defmodule AttentionServer.HostedCompanyLockTest do
       )
       |> Router.call(router)
 
-    if response.status == 200, do: {:ok, bearer}, else: {:error, :unauthorized}
+    if response.status == 200, do: {:ok, bearer}, else: {:error, response.status}
   end
 
   defp phone(c, router, person, label) do

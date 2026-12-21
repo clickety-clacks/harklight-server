@@ -1144,11 +1144,19 @@ defmodule AttentionServer.Engine do
         held = Map.get(account, :locks, [])
         next = if locked?, do: Enum.uniq(Enum.sort([source | held])), else: List.delete(held, source)
 
-        {:ok, apply_hosted_lock(engine, person, account, held, next), next}
+        locked = apply_hosted_lock(engine, person, account, held, next)
+        {:ok, if(locked?, do: withdraw_browser_sign_ins(locked, person), else: locked), next}
     end
   end
 
   def set_hosted_lock(%__MODULE__{}, _person, _source, _locked?), do: {:error, :invalid_request}
+
+  # Sign-in links issued before a lock do not wait to revive when it lifts.
+  defp withdraw_browser_sign_ins(engine, person) do
+    engine.browser_sign_ins
+    |> Enum.filter(fn {_, item} -> item.person == person end)
+    |> Enum.reduce(engine, fn {hash, _}, acc -> delete_row(acc, :browser_sign_ins, hash) end)
+  end
 
   defp apply_hosted_lock(engine, _person, _account, held, held), do: engine
 

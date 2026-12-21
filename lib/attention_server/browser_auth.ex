@@ -407,6 +407,10 @@ defmodule AttentionServer.BrowserAuth do
            )
   end
 
+  @doc "Withdraws a person's browser sign-ins that were approved and not yet redeemed."
+  def withdraw_grants(db, person),
+    do: RecordTable.run(db, "DELETE FROM harklight_browser_grants WHERE person_id = ?", [person])
+
   @doc "The hashes of a person's browser sessions."
   def person_sessions(db, person) do
     with {:ok, rows} <-

@@ -50,8 +50,23 @@ their sessions. After that:
   they answer 403 `account_paused` as for a billing stop; open feeds close,
   browser and phone push stop. `GET /v2/me` still answers and reports the
   stopped delivery.
+* Approvals made before the lock do not come back when it lifts: pending
+  browser grants, sign-in links, app sign-ins and phone links of that person are
+  withdrawn when the lock is set (other people's are kept), and a phone link is
+  also refused while locked (403 `locked` from `POST /session-link-tokens`).
+* Push: notifications queued or being prepared are not sent once the lock
+  commits. One already handed to the push service cannot be recalled.
 * Nothing is deleted. Messages, devices and grants remain and work again once
   every reason is lifted.
+
+## Rollback and storage
+
+The store format (FORMAT32) is unchanged, but a locked account's row carries
+extra fields. A Server from before this change refuses to open a store while
+any account holds a lock (it reports the store as unavailable). Lift every lock
+first and the older Server opens it again; this was checked with a synthetic
+store. The PostgreSQL import carries the row but does not yet enforce locks;
+that is follow-on work.
 
 ## Not covered here
 
@@ -65,6 +80,7 @@ still lets a stopped account answer items already delivered, as for a billing
 stop.
 
 Evidence: `test/hosted_company_lock_test.exs` (contract, persistence,
-billing independence, sessions, every sign-in method, phone, reads, connector
-and Agent refusal, restore) and `test/hosted_account_test.exs` (push
+billing independence, sessions, withdrawn pending approvals, every sign-in
+method, phone, reads, open-feed closing, connector and Agent refusal, failed
+write and retry, restore) and `test/hosted_account_test.exs` (push
 suppression and refusal of new content).
