@@ -223,6 +223,21 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
     end
   end
 
+  def offset_page(person, offset, limit), do: read(&Transaction.query/2, person, "", limit, offset)
+
+  def count(person) do
+    {prefix, upper} = bounds(person)
+
+    with :ok <- require_order(person),
+         {:ok, %{rows: [[count]]}} <-
+           Transaction.query("SELECT count(*) FROM harklight.compatibility_facts WHERE family=$1 AND address>$2 AND address<$3",
+             [@order_family, prefix, upper]) do
+      {:ok, count}
+    else
+      _ -> {:error, :storage_unavailable}
+    end
+  end
+
   def verify_order(query, person, ranks) do
     expected =
       ranks
@@ -246,7 +261,7 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
     end
   end
 
-  defp read(query, person, after_key, limit) do
+  defp read(query, person, after_key, limit, offset \\ 0) do
     {prefix, upper} = bounds(person)
 
     case query.(
@@ -262,7 +277,7 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
            LEFT JOIN LATERAL (
              SELECT address, body FROM harklight.compatibility_facts
              WHERE family = $3 AND address > $4 AND address < $5
-             ORDER BY address LIMIT $6
+             ORDER BY address LIMIT $6 OFFSET $7
            ) AS ranked ON state.ready
            ORDER BY ranked.address
            """,
@@ -272,7 +287,8 @@ defmodule AttentionServer.Repository.Postgres.InboxRanks do
              @order_family,
              prefix <> after_key,
              upper,
-             limit + 1
+             limit + 1,
+             offset
            ]
          ) do
       {:ok, %{rows: [[true, nil, nil]]}} ->

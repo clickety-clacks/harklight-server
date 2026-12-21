@@ -15,7 +15,7 @@ defmodule HarklightPerf.PostgresSeed do
     Transaction
   }
 
-  def run(root, build_info, archive_sha256) do
+  def run(root, build_info, archive_sha256, group_name) do
     fields =
       for line <- File.stream!(build_info),
           [key, value] <- [line |> String.trim_trailing() |> String.split("=", parts: 2)],
@@ -64,6 +64,7 @@ defmodule HarklightPerf.PostgresSeed do
 
         Enum.each(inactive_seats, &insert_person(&1, "STOPPED"))
         Enum.each(seats, &seed_account(&1, tls))
+        :ok = seed_group(seats, group_name)
         exec("UPDATE harklight.import_state SET phase='validated',manifest_sha256=$1", [digest])
         {:ok, state} = ServePublication.state(true)
         people = Enum.sort(Enum.map(seats, &Map.fetch!(&1, "person")))
@@ -111,6 +112,34 @@ defmodule HarklightPerf.PostgresSeed do
     end
   end
 
+  defp seed_group(_seats, nil), do: :ok
+
+  defp seed_group([first | _] = seats, name) do
+    true = Enum.all?(seats, &(&1["org"] == first["org"]))
+    organization = "step2-fixture"
+    group = "step2-fixture-group"
+    exec("INSERT INTO harklight.organizations (id) VALUES ($1)", [organization])
+
+    for %{"person" => person} <- seats do
+      exec("INSERT INTO harklight.organization_members VALUES ($1,$2)", [organization, person])
+      fact("shared_read_access", person, true)
+    end
+
+    exec(
+      "INSERT INTO harklight.groups (id,organization_id,manager_id,name) VALUES ($1,$2,$3,$4)",
+      [group, organization, first["person"], name]
+    )
+
+    for %{"person" => person} <- seats do
+      exec("INSERT INTO harklight.group_members (group_id,person_id) VALUES ($1,$2)", [
+        group,
+        person
+      ])
+    end
+
+    :ok
+  end
+
   defp insert_person(person, state),
     do: exec("INSERT INTO harklight.people (id,delivery_state) VALUES ($1,$2)", [person, state])
 
@@ -148,5 +177,6 @@ end
 HarklightPerf.PostgresSeed.run(
   System.fetch_env!("CAL_STATE"),
   System.fetch_env!("CAL_BUILD_INFO"),
-  System.fetch_env!("CAL_ARCHIVE_SHA256")
+  System.fetch_env!("CAL_ARCHIVE_SHA256"),
+  System.get_env("CAL_GROUP_NAME")
 )

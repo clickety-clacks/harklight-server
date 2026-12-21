@@ -86,7 +86,11 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
     end
   end
 
-  defp answers(id) do
+  def recipients(id, revision) do
+    with {:ok, _members, recipients} <- members(id, revision), do: {:ok, recipients}
+  end
+
+  def answers(id) do
     with {:ok, %{rows: rows}} <- Transaction.query("SELECT id,body FROM harklight.answers WHERE message_id=$1", [id]) do
       Enum.reduce_while(rows, {:ok, %{}}, fn [key, encoded], {:ok, acc} ->
         case Attributes.decode(encoded) do
