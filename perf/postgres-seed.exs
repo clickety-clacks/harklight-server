@@ -16,6 +16,17 @@ defmodule HarklightPerf.PostgresSeed do
   }
 
   def run(root, build_info, archive_sha256) do
+    fields =
+      for line <- File.stream!(build_info),
+          [key, value] <- [line |> String.trim_trailing() |> String.split("=", parts: 2)],
+          key in ["source_commit", "version"],
+          into: %{} do
+        {key, value}
+      end
+
+    %{"source_commit" => _, "version" => _} = fields
+    candidate = Map.put(fields, "archive_sha256", archive_sha256)
+
     env = System.get_env()
     {:ok, opts} = Config.postgres_options(env, :local)
     {:ok, _} = Repo.start_link(Keyword.put(opts, :name, Repo))
@@ -60,17 +71,6 @@ defmodule HarklightPerf.PostgresSeed do
         :ok = ServePublication.write(state, proof)
         {:ok, ServePublication.document(state, proof)}
       end)
-
-    fields =
-      build_info
-      |> File.stream!()
-      |> Enum.map(&String.split(String.trim_trailing(&1), "=", parts: 2))
-      |> Map.new(fn [key, value] -> {key, value} end)
-
-    candidate =
-      fields
-      |> Map.take(["source_commit", "version"])
-      |> Map.put("archive_sha256", archive_sha256)
 
     private = Path.join(root, "postgres-serve")
     File.mkdir!(private)
