@@ -3008,6 +3008,8 @@ if System.get_env("HARKLIGHT_MIGRATION_TEST_URL") do
       assert observed["features"]["feedback"] == false
       assert observed["features"]["intent"] == false
       expected = expected |> put_in(["features", "feedback"], false) |> put_in(["features", "intent"], false)
+      # The PostgreSQL store reports no company-lock marker; the SQLite stores do.
+      expected = update_in(expected, ["account"], &Map.delete(&1, "company_locked"))
       assert observed == expected, inspect(CompatibilityScenarios.differences(expected, observed))
     end
 
