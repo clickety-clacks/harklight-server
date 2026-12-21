@@ -6,9 +6,10 @@ defmodule AttentionServer.ClientAPI.AgentReads do
   import Plug.Conn, only: [fetch_query_params: 1]
 
   alias AttentionServer.{AgentChangeLog, Engine, JSON, Message, RouteBIndex}
-  alias AttentionServer.AgentAPI.RecipientReach
-  alias AttentionServer.ClientAPI.{AgentResources, Auth, Context, Errors, Projection, Reads, SharedCapability, SharedReads}
-  alias AttentionServer.Repository.Postgres.{AgentMessage, Settings, SharedAccess, Transaction}
+  alias AttentionServer.AgentAPI.{Feed, RecipientReach}
+  alias AttentionServer.ClientAPI.Feed, as: ClientFeed
+  alias AttentionServer.ClientAPI.{AgentResources, Auth, Context, Errors, FeedStream, Projection, Reads, SharedCapability, SharedReads}
+  alias AttentionServer.Repository.Postgres.{AgentChanges, AgentMessage, Settings, SharedAccess, Transaction}
 
   @page_size 50
   @filters ~w(session sender legacy_message_id)
@@ -69,6 +70,38 @@ defmodule AttentionServer.ClientAPI.AgentReads do
 
       _ ->
         Reads.respond(conn, {:error, :storage_unavailable})
+    end
+  end
+
+  @doc false
+  def postgres_changes(conn, ctx, mode) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, %{kind: :device} = principal} <- Auth.device(conn, {:postgres, mode}),
+         {:ok, %{shared?: false, continuation: nil}} <- SharedCapability.parse(conn),
+         {:ok, cursor} <- ClientFeed.cursor(conn),
+         {:ok, limit} <- ClientFeed.limit(conn.query_params["limit"]),
+         {:ok, session} <- Feed.session(conn.query_params["session"]),
+         {:ok, ack2} <- Feed.capability(conn, true) do
+      ctx = %{ctx | principal: principal, params: %{deployment_mode: mode, session: session, ack2: ack2}}
+
+      if ClientFeed.event_stream?(conn) do
+        FeedStream.serve(conn, ctx, cursor, AgentChanges)
+      else
+        case AgentChanges.read(ctx, cursor, limit) do
+          {:ok, changes, more, position} ->
+            conn |> Feed.echo_capability(ack2) |> ClientFeed.send_batch(changes, more, position)
+
+          {:error, reason} ->
+            ClientFeed.send_read_error(conn, reason)
+        end
+      end
+    else
+      {:ok, _other} -> ClientFeed.send_read_error(conn, :unsupported)
+      {:error, :unavailable} -> Errors.send_error(conn, "retry_later")
+      {:error, "invalid_field", field} -> Errors.send_error(conn, "invalid_field", field: field)
+      {:error, field} when is_binary(field) -> Errors.send_error(conn, "invalid_field", field: field)
+      {:error, reason} -> ClientFeed.send_read_error(conn, reason)
     end
   end
 

@@ -327,9 +327,13 @@ defmodule AttentionServer.ClientAPI.Reads do
             |> me_organization_features(organizations, ctx.shared_features.groups)
 
           response =
-            if kind == :device,
-              do: response |> Map.put("sender_names", view.sender_names) |> with_connection_name(view.connection_name),
-              else: response
+            if kind == :device do
+              response
+              |> Map.put("sender_names", view.sender_names)
+              |> with_connection_name(view.connection_name)
+            else
+              response
+            end
           response =
             if view.migration? and kind == :device and is_nil(principal.session_id),
               do: put_in(response, ["features", "auth_migration"], true),

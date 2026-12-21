@@ -6,6 +6,7 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
 
   @positions "runtime_legacy_advisory_positions"
   @coverage "runtime_legacy_advisory_coverage"
+  @by_id "runtime_legacy_advisory_ids"
   @page_size 256
   @max_position 9_223_372_036_854_775_807
 
@@ -18,8 +19,40 @@ defmodule AttentionServer.Repository.Postgres.LegacyAdvisoryIndex do
          {:ok, prefix} <- covered_prefix(scope, previous_high),
          :ok <- seed_unindexed_prefix(scope, prefix, previous_high),
          {:ok, address, body} <- LegacyAdvisoryEntry.locator(scope, position, entry),
-         :ok <- put_position(address, body) do
+         :ok <- put_position(address, body),
+         :ok <- put_id(scope, entry) do
       publish(scope, prefix || 0, position)
+    end
+  end
+
+  # The Agent log carries only this ID and the session. Runtime writes keep
+  # its message address so replay need not walk the session to find it.
+  def message_for_id(scope, id) do
+    case Transaction.query(
+           "SELECT body FROM harklight.compatibility_facts WHERE family=$1 AND address=$2",
+           [@by_id, Attributes.key({scope, id})]
+         ) do
+      {:ok, %{rows: [[body]]}} ->
+        case Attributes.decode(body) do
+          {:ok, {sender, message}} when is_binary(sender) and is_binary(message) ->
+            {:ok, {sender, message}}
+
+          _ ->
+            {:error, :storage_unavailable}
+        end
+
+      _ ->
+        {:error, :storage_unavailable}
+    end
+  end
+
+  defp put_id(scope, %{"advisory_id" => id, "sender_id" => sender, "message_id" => message}) do
+    case Transaction.query(
+           "INSERT INTO harklight.compatibility_facts (family,address,body) VALUES ($1,$2,$3)",
+           [@by_id, Attributes.key({scope, id}), Attributes.encode({sender, message})]
+         ) do
+      {:ok, %{num_rows: 1}} -> :ok
+      {:error, _} = error -> error
     end
   end
 

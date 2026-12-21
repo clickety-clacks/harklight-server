@@ -59,6 +59,28 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
 
   def remove(row, at), do: reproject(row, :bounced, :current, at)
 
+  # The caller holds the person feed lock. Build from the current rows
+  # before inserting the message so stored ranks still describe that view.
+  def insert({person, _, _} = key, record, head, at) do
+    with {:ok, %{attributes: settings}} <- Settings.for_person(person),
+         {:ok, view} <- current_view(:current, Map.get(settings, :algorithm_choices, "baseline"), person),
+         :ok <- InboxRanks.source_ready(person),
+         :ok <- InboxRanks.require_order(person),
+         {:ok, previous, prior, keys} <-
+           rank_snapshot(&Transaction.query/2, person, is_map(view)),
+         ^keys <- Resources.rank_unit_keys(prior),
+         next =
+           previous
+           |> Engine.put_message(key, record)
+           |> Engine.put_row(:persons, person, max(previous.persons[person], record.accepted_seq))
+           |> Engine.put_row(:events, {person, record.accepted_seq}, %{kind: :delivery, key: key}) do
+      replace(key, view, previous, next, prior, keys, head, at)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
   def reconfigure(person, old_choice, new_choice, heads, at) do
     with {:ok, state} <- SelectedRankView.state(person),
          {:ok, previous_view} <- current_view(:current, old_choice, person),
