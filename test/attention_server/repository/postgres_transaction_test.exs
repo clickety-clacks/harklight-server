@@ -322,8 +322,31 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       seed_postgres_message_account(certs, person, "a1", "a2")
       port = start_postgres_message_listener(certs)
 
+      trace = make_ref()
+      test = self()
+      :ok = :telemetry.attach(trace, Repo.config()[:telemetry_prefix] ++ [:query],
+        fn _event, _measurements, %{query: query} = metadata, {test, trace} ->
+          sql = query |> String.trim() |> String.upcase()
+          send(test, {trace, self(), sql})
+
+          if String.contains?(sql, "CERTIFICATE.*") do
+            {:ok, %{rows: [[at_head? | _]]}} = metadata.result
+            send(test, {trace, self(), {:heartbeat_probe, at_head?}})
+          end
+        end, {test, trace})
+      on_exit(fn -> :telemetry.detach(trace) end)
+
       {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
       {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+
+      {stream, full_page} = feed_transaction(trace)
+      assert length(full_page) == 9
+
+      {reader, feed, [%{event: "heartbeat"}]} = ClientAPIFeedClient.events(reader, feed, 1)
+      assert_receive {^trace, ^stream, idle_statement}, 1_000
+      assert idle_statement =~ "CERTIFICATE.*"
+      assert_receive {^trace, ^stream, {:heartbeat_probe, true}}, 1_000
+      refute_received {^trace, ^stream, "BEGIN"}
 
       # The request can disappear after committing but before waking its subscribers.
       scope = {person, ""}
@@ -336,7 +359,89 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       {reader, _feed, [%{event: "counts", id: 1}]} =
         ClientAPIFeedClient.changes_through(reader, feed, 1)
+      assert_receive {^trace, ^stream, {:heartbeat_probe, false}}, 1_000
+      {^stream, pending_page} = feed_transaction(trace, stream)
+      assert length(pending_page) == 10
+      assert Enum.any?(pending_page, &String.contains?(&1, "WITH BOUNDS AS"))
+      :ok = :telemetry.detach(trace)
       Mint.HTTP.close(reader)
+    end
+
+    test "an idle PostgreSQL device heartbeat rechecks account, readiness, authority and retention" do
+      alias AttentionServer.{ClientAPIFeedClient, DeviceIdentity, TLSFixtures}
+      alias AttentionServer.Store.AuthSchema
+
+      Application.put_env(:attention_server, :client_api_feed_heartbeat_ms, 100)
+      on_exit(fn -> Application.delete_env(:attention_server, :client_api_feed_heartbeat_ms) end)
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      person = "postgres-feed-idle-checks"
+      seed_postgres_message_account(certs, person, "a1", "a2")
+      port = start_postgres_message_listener(certs)
+
+      for {reason, invalidate, params, restore} <- [
+            {"account_paused", "UPDATE harklight.people SET delivery_state = 'STOPPED' WHERE id=$1",
+             [person], "UPDATE harklight.people SET delivery_state = NULL WHERE id=$1"},
+            {"storage_unavailable", "DELETE FROM harklight.compatibility_facts WHERE family='client_rank_state' AND address=$1",
+             [Attributes.key(person)], "INSERT INTO harklight.compatibility_facts VALUES ('client_rank_state', $1, $2)"},
+            {"revoked", "UPDATE harklight.principals SET revoked = true WHERE person_id=$1",
+             [person], "UPDATE harklight.principals SET revoked = false WHERE person_id=$1"},
+            {"cursor_expired", "INSERT INTO harklight.stream_heads (person_id, origin_key, head, floor) VALUES ($1, '', 1, 1)",
+             [person], "DELETE FROM harklight.stream_heads WHERE person_id=$1 AND origin_key=''"}
+          ] do
+        {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+        {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+
+        assert {:ok, _} = Transaction.query(invalidate, params)
+        {reader, _feed, closing} = ClientAPIFeedClient.until_closing(reader, feed)
+        assert %{event: "closing", data: %{"reason" => ^reason}} = closing
+        refute Map.has_key?(closing, :id)
+        Mint.HTTP.close(reader)
+
+        restore_params = if reason == "storage_unavailable", do: params ++ [Attributes.encode(true)], else: params
+        assert {:ok, _} = Transaction.query(restore, restore_params)
+      end
+
+      {:ok, key} = DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(certs, "a1"))
+      with_pg_auth_generation(AuthSchema.supported_generation(), fn ->
+        put_certificate_fact("harklight_migration_roster", key, [key, person, "legacy"])
+
+        try do
+          {reader, feed} = port |> ClientAPIFeedClient.connect(certs, "a1") |> ClientAPIFeedClient.open_feed()
+          {reader, %{status: 200} = feed} = ClientAPIFeedClient.await_open(reader, feed)
+          {reader, feed, [%{event: "heartbeat"}, %{event: "heartbeat"}]} =
+            ClientAPIFeedClient.events(reader, feed, 2)
+
+          put_certificate_fact("harklight_migration_roster", key, [key, person, "activated"])
+          {reader, _feed, closing} = ClientAPIFeedClient.until_closing(reader, feed)
+          assert %{event: "closing", data: %{"reason" => "revoked"}} = closing
+          refute Map.has_key?(closing, :id)
+          Mint.HTTP.close(reader)
+        after
+          assert {:ok, _} = Transaction.query(
+            "DELETE FROM harklight.compatibility_facts WHERE family='harklight_migration_roster' AND address=$1",
+            [Attributes.key(key)]
+          )
+        end
+      end)
+    end
+
+    defp feed_transaction(trace, expected_stream \\ nil) do
+      assert_receive {^trace, stream, statement} when is_nil(expected_stream) or expected_stream == stream, 1_000
+
+      case statement do
+        "BEGIN" -> {stream, feed_statements(trace, stream, [statement])}
+        _ -> feed_transaction(trace, expected_stream)
+      end
+    end
+
+    defp feed_statements(trace, stream, acc) do
+      assert_receive {^trace, ^stream, statement}, 1_000
+
+      case statement do
+        "COMMIT" -> Enum.reverse([statement | acc])
+        _ -> feed_statements(trace, stream, [statement | acc])
+      end
     end
 
     test "an exhausted PostgreSQL pool closes an open stream without advancing its saved position" do
@@ -634,23 +739,30 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         postgres_json_request(sender, "POST", "/v2/agent/messages", key, body)
       {sender, 200, ^sent} = postgres_json_request(sender, "POST", "/v2/agent/messages", key, body)
 
-      {first, first_feed, first_item, _} = postgres_group_delivery(first, first_feed, 2, shared_id)
-      {second, _second_feed, second_item, saved} = postgres_group_delivery(second, second_feed, 2, shared_id)
+      {first, first_feed, first_item, _} = postgres_group_delivery(first, first_feed, 2, shared_id, 1)
+      {second, _second_feed, second_item, saved} = postgres_group_delivery(second, second_feed, 2, shared_id, 1)
       assert first_item != second_item
       Mint.HTTP.close(second)
 
-      key = [{"idempotency-key", "12345678-1234-4234-8234-123456789ae2"} | json_headers]
-      {sender, 200, %{"message" => %{"item_id" => later}}} =
-        postgres_json_request(sender, "POST", "/v2/agent/messages", key, body)
-      assert later != shared_id
-      {first, _first_feed, _, _} = postgres_group_delivery(first, first_feed, 4, later)
+      {later_ids, {sender, first, _first_feed}} =
+        Enum.map_reduce(2..5, {sender, first, first_feed}, fn count, {sender, first, first_feed} ->
+          key = "12345678-1234-4234-8234-12345678000#{count}"
+          {sender, 200, %{"message" => %{"item_id" => later}}} =
+            postgres_json_request(sender, "POST", "/v2/agent/messages",
+              [{"idempotency-key", key} | json_headers], body)
+          assert later != shared_id
+          {first, first_feed, _, _} = postgres_group_delivery(first, first_feed, count * 2, later, count)
+          {later, {sender, first, first_feed}}
+        end)
       Mint.HTTP.close(first)
 
       second = ClientAPIFeedClient.connect(port, certs, "b1")
       read_headers = [{"last-event-id", Integer.to_string(saved)}, {"harklight-continuation", member_token} | features]
       {second, second_feed} = ClientAPIFeedClient.open_feed(second, "?after=0", read_headers)
-      {second, _feed, _, resumed} = postgres_group_delivery(second, second_feed, 4, later)
-      assert resumed > saved
+      {second, _feed, events} = ClientAPIFeedClient.changes_through(second, second_feed, 10)
+      assert for(%{event: "item", data: %{"shared" => %{"shared_id" => id}}} <- events, do: id) == later_ids
+      assert [%{id: 10, data: %{"unresolved" => 5}}] = Enum.filter(events, &(&1.event == "counts"))
+      assert Enum.map(events, & &1.id) == [3, 5, 7, 9, 10]
       Mint.HTTP.close(second)
 
       results =
@@ -672,6 +784,14 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
 
       assert [{200, %{"item" => %{"terminal" => %{"state" => "answered"}}}},
               {409, %{"error" => "already_answered"}}] = results
+
+      second = ClientAPIFeedClient.connect(port, certs, "b1")
+      {second, 200, %{"counts" => %{"unresolved" => 4}, "rev" => 12}} =
+        postgres_json_request(second, "GET", "/v2/inbox", features)
+      {second, second_feed} = ClientAPIFeedClient.open_feed(second, "?after=10",
+        [{"harklight-continuation", member_token} | features])
+      {second, _feed, _, 12} = postgres_group_delivery(second, second_feed, 12, shared_id, 4)
+      Mint.HTTP.close(second)
 
       agent_headers = [{"harklight-continuation", agent_token} | features]
       {sender, 200, %{"changes" => changes, "rev" => rev}} =
@@ -845,12 +965,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       {reader, feed, token}
     end
 
-    defp postgres_group_delivery(reader, feed, through, id) do
+    defp postgres_group_delivery(reader, feed, through, id, count) do
       {reader, feed, events} = AttentionServer.ClientAPIFeedClient.changes_through(reader, feed, through)
       assert [%{event: "item", data: %{"item_id" => item, "shared" => %{"shared_id" => ^id}}}] =
         Enum.filter(events, &(&1.event == "item"))
-      assert [%{event: "counts", data: %{"unresolved" => count}}] = Enum.filter(events, &(&1.event == "counts"))
-      assert count in [1, 2]
+      assert [%{event: "counts", data: %{"unresolved" => ^count}}] = Enum.filter(events, &(&1.event == "counts"))
       {reader, feed, item, List.last(events).id}
     end
 

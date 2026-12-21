@@ -29,6 +29,40 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
          do: {:ok, person, kind}
   end
 
+  # Prove the ordinary device's page is empty in one statement snapshot.
+  # A result we cannot prove takes the normal read path and its error handling.
+  def idle_feed_status(key, person, mode, cursor) when mode in [:self_hosted, :saas] do
+    sql = """
+    SELECT coalesce(head.head, 0) = $5 AND coalesce(head.floor, 0) <= $5
+             AND account.delivery_state IS DISTINCT FROM 'STOPPED'
+             AND EXISTS (
+               SELECT 1 FROM harklight.compatibility_facts
+               WHERE family = 'client_rank_state' AND address = $6
+             ),
+           certificate.*
+    FROM (#{@scope_sql}) AS certificate
+    JOIN harklight.people AS account ON account.id = certificate.person_id
+    LEFT JOIN harklight.stream_heads AS head ON head.person_id = account.id AND head.origin_key = ''
+    WHERE account.id = $4
+    """
+
+    case Transaction.query(sql, [key, Attributes.key(1), Attributes.key(key), person, cursor, Attributes.key(person)]) do
+      {:ok, %{rows: [[true | certificate]]}} ->
+        case resolve_device(certificate, key, mode, false) do
+          {:ok, ^person, :device, _} -> :at_head
+          _ -> :read
+        end
+
+      {:ok, _} ->
+        :read
+
+      {:error, _} ->
+        {:error, :storage_unavailable}
+    end
+  rescue
+    _error in DBConnection.ConnectionError -> {:error, :storage_unavailable}
+  end
+
   def lock_device(principal, mode) do
     with {:ok, _receipt_lane} <- lock_recipient_device(principal, mode), do: :ok
   end
@@ -46,8 +80,8 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
 
   defp resolve_scope(key, mode, sql, diagnostic? \\ false) do
     case Transaction.query(sql, [key, Attributes.key(1), Attributes.key(key)]) do
-      {:ok, %{rows: [[person, "device", auth, roster, attributes, granted?, native?]]}} ->
-        device(key, person, mode, auth, roster, agent_connection?(attributes, granted?), native?, diagnostic?)
+      {:ok, %{rows: [certificate]}} ->
+        resolve_device(certificate, key, mode, diagnostic?)
 
       {:ok, _} ->
         {:error, :unauthorized}
@@ -56,6 +90,11 @@ defmodule AttentionServer.Repository.Postgres.Certificates do
         {:error, :storage_unavailable}
     end
   end
+
+  defp resolve_device([person, "device", auth, roster, attributes, granted?, native?], key, mode, diagnostic?),
+    do: device(key, person, mode, auth, roster, agent_connection?(attributes, granted?), native?, diagnostic?)
+
+  defp resolve_device(_certificate, _key, _mode, _diagnostic?), do: {:error, :unauthorized}
 
   # The device was approved as an agent connection. Devices imported before
   # the explicit marker existed are recognized by the sender grants that

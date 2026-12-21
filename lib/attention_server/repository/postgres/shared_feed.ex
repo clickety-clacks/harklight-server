@@ -208,10 +208,14 @@ defmodule AttentionServer.Repository.Postgres.SharedFeed do
     end
   end
 
+  defp unresolved(_person, [], _organizations), do: {:ok, 0}
+
   defp unresolved(person, rows, organizations) do
+    decode = Attributes.batch_decoder()
+
     Enum.reduce_while(rows, {:ok, 0}, fn [body, attrs], {:ok, count} ->
-      with {:ok, record} <- Attributes.decode(body),
-           {:ok, recipient} <- Attributes.decode(attrs) do
+      with {:ok, record} <- decode.(body),
+           {:ok, recipient} <- decode.(attrs) do
         ids = [record[:answer_id], recipient[:answer_id]] |> Enum.reject(&is_nil/1)
         scope = %{shared_answers: Map.new(ids, &{&1, true})}
 

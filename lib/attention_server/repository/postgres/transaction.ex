@@ -190,43 +190,44 @@ defmodule AttentionServer.Repository.Postgres.Transaction do
   end
 
   defp append_row(person, origin, revision, change) do
-    resource = [person, origin, change.kind, change.resource_id]
     revision_kind = if origin == "" and change.kind == "item_removed", do: "item", else: change.kind
-    revision_key = [person, origin, revision_kind, change.resource_id]
 
+    # The stream lock makes the old and new revisions distinct. The delete
+    # reads the previous resource revision from this statement's snapshot.
     with {:ok, _} <-
            query(
              """
-             DELETE FROM harklight.stream_changes AS changes
-             USING harklight.stream_resource_revisions AS resources
-             WHERE resources.person_id = $1 AND resources.origin_key = $2
-               AND resources.resource_kind = $3 AND resources.resource_id = $4
-               AND changes.person_id = resources.person_id
-               AND changes.origin_key = resources.origin_key
-               AND changes.revision = resources.revision
-             """,
-             revision_key
-           ),
-         {:ok, _} <-
-           query(
-             """
-             INSERT INTO harklight.stream_changes
-               (person_id, origin_key, resource_kind, resource_id, revision,
-                session_handle, created_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             """,
-             resource ++ [revision, change.session_handle, change.created_at_ms]
-           ),
-         {:ok, _} <-
-           query(
-             """
+             WITH removed AS (
+               DELETE FROM harklight.stream_changes AS changes
+               USING harklight.stream_resource_revisions AS resources
+               WHERE resources.person_id = $1 AND resources.origin_key = $2
+                 AND resources.resource_kind = $8 AND resources.resource_id = $4
+                 AND changes.person_id = resources.person_id
+                 AND changes.origin_key = resources.origin_key
+                 AND changes.revision = resources.revision
+             ), appended AS (
+               INSERT INTO harklight.stream_changes
+                 (person_id, origin_key, resource_kind, resource_id, revision,
+                  session_handle, created_at_ms)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+             )
              INSERT INTO harklight.stream_resource_revisions
                (person_id, origin_key, resource_kind, resource_id, revision, first_seen_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6)
+             VALUES ($1, $2, $8, $4, $5, $9)
              ON CONFLICT (person_id, origin_key, resource_kind, resource_id)
              DO UPDATE SET revision = excluded.revision
              """,
-             revision_key ++ [revision, change.first_seen_at_ms]
+             [
+               person,
+               origin,
+               change.kind,
+               change.resource_id,
+               revision,
+               change.session_handle,
+               change.created_at_ms,
+               revision_kind,
+               change.first_seen_at_ms
+             ]
            ) do
       :ok
     end

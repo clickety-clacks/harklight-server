@@ -13,11 +13,18 @@ defmodule AttentionServer.Repository.Postgres.Attributes do
 
   def key(value), do: :erlang.term_to_binary(value, @options)
 
-  def decode(%{"encoding" => @encoding, "data" => data} = envelope)
+  def decode(envelope), do: decode(envelope, &load_modules/0)
+
+  # Safe decoding needs the stored atoms loaded once for a batch.
+  def batch_decoder do
+    :ok = load_modules()
+    fn envelope -> decode(envelope, fn -> :ok end) end
+  end
+
+  defp decode(%{"encoding" => @encoding, "data" => data} = envelope, prepare)
       when map_size(envelope) == 2 and is_binary(data) do
     with {:ok, payload} <- Base.decode64(data) do
-      :ok = StoredTerms.load_keyed_atoms()
-      Code.ensure_loaded!(Ref)
+      :ok = prepare.()
 
       case :erlang.binary_to_term(payload, [:safe, :used]) do
         {value, used} when used == byte_size(payload) -> {:ok, value}
@@ -30,5 +37,11 @@ defmodule AttentionServer.Repository.Postgres.Attributes do
     ArgumentError -> {:error, :invalid_attributes}
   end
 
-  def decode(_), do: {:error, :invalid_attributes}
+  defp decode(_, _prepare), do: {:error, :invalid_attributes}
+
+  defp load_modules do
+    :ok = StoredTerms.load_keyed_atoms()
+    Code.ensure_loaded!(Ref)
+    :ok
+  end
 end

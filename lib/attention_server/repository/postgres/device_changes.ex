@@ -46,6 +46,19 @@ defmodule AttentionServer.Repository.Postgres.DeviceChanges do
     end
   end
 
+  def read_heartbeat(%Context{principal: %{key: key, person: person,
+                         shared_capability: %{shared?: false, continuation: nil}},
+                         params: %{deployment_mode: mode}} = ctx, cursor, limit)
+      when cursor <= @max_cursor do
+    case Certificates.idle_feed_status(key, person, mode, cursor) do
+      :at_head -> {:ok, [], false, cursor}
+      :read -> read(ctx, cursor, limit)
+      error -> error
+    end
+  end
+
+  def read_heartbeat(ctx, cursor, limit), do: read(ctx, cursor, limit)
+
   defp render(viewer, rows) do
     Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, changes} ->
       case project(viewer, row, ChangeLog.decode_resource(row.resource_id)) do
