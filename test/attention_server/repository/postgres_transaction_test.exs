@@ -634,23 +634,30 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         postgres_json_request(sender, "POST", "/v2/agent/messages", key, body)
       {sender, 200, ^sent} = postgres_json_request(sender, "POST", "/v2/agent/messages", key, body)
 
-      {first, first_feed, first_item, _} = postgres_group_delivery(first, first_feed, 2, shared_id)
-      {second, _second_feed, second_item, saved} = postgres_group_delivery(second, second_feed, 2, shared_id)
+      {first, first_feed, first_item, _} = postgres_group_delivery(first, first_feed, 2, shared_id, 1)
+      {second, _second_feed, second_item, saved} = postgres_group_delivery(second, second_feed, 2, shared_id, 1)
       assert first_item != second_item
       Mint.HTTP.close(second)
 
-      key = [{"idempotency-key", "12345678-1234-4234-8234-123456789ae2"} | json_headers]
-      {sender, 200, %{"message" => %{"item_id" => later}}} =
-        postgres_json_request(sender, "POST", "/v2/agent/messages", key, body)
-      assert later != shared_id
-      {first, _first_feed, _, _} = postgres_group_delivery(first, first_feed, 4, later)
+      {later_ids, {sender, first, _first_feed}} =
+        Enum.map_reduce(2..5, {sender, first, first_feed}, fn count, {sender, first, first_feed} ->
+          key = "12345678-1234-4234-8234-12345678000#{count}"
+          {sender, 200, %{"message" => %{"item_id" => later}}} =
+            postgres_json_request(sender, "POST", "/v2/agent/messages",
+              [{"idempotency-key", key} | json_headers], body)
+          assert later != shared_id
+          {first, first_feed, _, _} = postgres_group_delivery(first, first_feed, count * 2, later, count)
+          {later, {sender, first, first_feed}}
+        end)
       Mint.HTTP.close(first)
 
       second = ClientAPIFeedClient.connect(port, certs, "b1")
       read_headers = [{"last-event-id", Integer.to_string(saved)}, {"harklight-continuation", member_token} | features]
       {second, second_feed} = ClientAPIFeedClient.open_feed(second, "?after=0", read_headers)
-      {second, _feed, _, resumed} = postgres_group_delivery(second, second_feed, 4, later)
-      assert resumed > saved
+      {second, _feed, events} = ClientAPIFeedClient.changes_through(second, second_feed, 10)
+      assert for(%{event: "item", data: %{"shared" => %{"shared_id" => id}}} <- events, do: id) == later_ids
+      assert [%{id: 10, data: %{"unresolved" => 5}}] = Enum.filter(events, &(&1.event == "counts"))
+      assert Enum.map(events, & &1.id) == [3, 5, 7, 9, 10]
       Mint.HTTP.close(second)
 
       results =
@@ -845,12 +852,11 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       {reader, feed, token}
     end
 
-    defp postgres_group_delivery(reader, feed, through, id) do
+    defp postgres_group_delivery(reader, feed, through, id, count) do
       {reader, feed, events} = AttentionServer.ClientAPIFeedClient.changes_through(reader, feed, through)
       assert [%{event: "item", data: %{"item_id" => item, "shared" => %{"shared_id" => ^id}}}] =
         Enum.filter(events, &(&1.event == "item"))
-      assert [%{event: "counts", data: %{"unresolved" => count}}] = Enum.filter(events, &(&1.event == "counts"))
-      assert count in [1, 2]
+      assert [%{event: "counts", data: %{"unresolved" => ^count}}] = Enum.filter(events, &(&1.event == "counts"))
       {reader, feed, item, List.last(events).id}
     end
 
