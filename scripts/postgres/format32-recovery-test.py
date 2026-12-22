@@ -2,6 +2,7 @@
 """Real filesystem recovery with controlled service observations, not serve proof."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -89,6 +90,78 @@ class RecoveryTest(unittest.TestCase):
 
     def restore(self):
         return recovery.restore(self.root, self.state, self.unit_dir, self.archive, True)
+
+    def test_backup_admission_binds_original_and_refuses_drift_without_writes(self):
+        self.backup()
+        admission = recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+        self.assertEqual(admission["archive"], str(self.archive))
+        self.assertEqual(recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive, True), admission)
+        old_config = (self.state / "server.env").read_bytes()
+        (self.state / "server.env").write_bytes(b"changed config")
+        with self.assertRaises(recovery.archive.Refusal):
+            recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive, True)
+        (self.state / "server.env").write_bytes(old_config)
+        # The same admission remains usable after owned setup; it is not a new backup.
+        (self.root / "postgres").mkdir()
+        (self.state / "postgres.env").write_text("synthetic destination config")
+        self.assertEqual(recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive), admission)
+        before = self.archive.read_bytes()
+        for path, error in ((self.state / "relay.sqlite3", "backup_source_changed"),
+                            (self.package / "run", "original_package_or_unit_changed"),
+                            (self.unit, "original_package_or_unit_changed"),
+                            (self.dropins / recovery.HOLD, "service_hold_missing")):
+            old = path.read_bytes()
+            path.write_bytes(b"changed")
+            with self.assertRaisesRegex(recovery.archive.Refusal, error):
+                recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+            path.write_bytes(old)
+            self.assertEqual(recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive), admission)
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_backup_admission_rechecks_effective_hold_without_repair(self):
+        self.backup()
+        archive_bytes = self.archive.read_bytes()
+        for status, enablement, error in (("1", "enabled", "service_hold_ineffective"),
+                                           ("", "disabled", "original_service_state_changed")):
+            self.success_exit_status, self.enablement = status, enablement
+            self.calls.clear()
+            with self.assertRaisesRegex(recovery.archive.Refusal, error):
+                recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+            self.assertNotIn(("daemon-reload",), self.calls)
+            self.assertEqual(self.archive.read_bytes(), archive_bytes)
+            self.assertFalse((self.root / "postgres").exists())
+        self.success_exit_status, self.enablement = "TERM RTMIN+3", "enabled"
+        recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+
+    def test_pre_export_checks_original_material_with_owned_setup_additions(self):
+        self.backup()
+        dependency = self.dropins / "postgres.conf"
+        dependency.write_text("[Unit]\nRequires=harklight-postgres.service\n")
+        (self.root / "postgres-setup.json").write_text(json.dumps({
+            "root": str(self.root), "state": str(self.state), "unit_dir": str(self.unit_dir),
+            "service": 1, "dropin_sha256": recovery.archive.file_digest(dependency)}))
+        (self.state / "postgres.env").write_text("owned setup destination")
+        self.calls.clear()
+        recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive, pre_export=True)
+        self.assertNotIn(("daemon-reload",), self.calls)
+        for path in (self.external, self.state / "server.env", dependency):
+            original = path.read_bytes(); path.write_bytes(b"changed")
+            with self.assertRaises(recovery.archive.Refusal):
+                recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive, pre_export=True)
+            path.write_bytes(original)
+
+    def test_admission_refuses_changed_disk_dropin_with_cached_manager(self):
+        (self.dropins / "10-original.conf").rename(self.dropins / "zz-original.conf")
+        self.backup()
+        observed = recovery.stopped()
+        path = self.dropins / "zz-original.conf"
+        path.write_text("[Service]\nExecCondition=\n")
+        self.calls.clear()
+        with patch.object(recovery, "stopped", return_value=observed):
+            with self.assertRaisesRegex(recovery.archive.Refusal, "original_package_or_unit_changed"):
+                recovery.verify_backup(self.root, self.state, self.unit_dir, self.archive)
+        self.assertEqual(path.read_text(), "[Service]\nExecCondition=\n")
+        self.assertNotIn(("daemon-reload",), self.calls)
 
     def test_backup_and_restore_original_paths_without_postgres(self):
         result = self.backup()
