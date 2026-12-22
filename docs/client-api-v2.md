@@ -2902,8 +2902,11 @@ Account-capable search includes the response header `Harklight-Account-Search: 1
 
 `q` is an optional case-sensitive literal substring of any string value in
 the current message body, including strings nested inside arrays and objects.
-Object keys and non-string scalars do not match. The maximum is 1,024 UTF-8
-bytes. Omit `q` to skip the text filter. Optional `sender` and `message_id`
+Object keys and non-string scalars do not match. A `q` that is an item ID
+(`i` or `I` followed by the item's number, such as `i1313` or `I1313`, with
+surrounding whitespace ignored) also matches that item, so pasting an item ID
+finds it. An item that matches both ways appears once. The maximum is 1,024
+UTF-8 bytes. Omit `q` to skip the text filter. Optional `sender` and `message_id`
 are exact matches. `sender` accepts any sender label and
 `message_id` must be nonempty. Optional `session` matches a retained session
 UUIDv4 exactly. Optional `state` is one of `open`, `answered`, `cleared`,

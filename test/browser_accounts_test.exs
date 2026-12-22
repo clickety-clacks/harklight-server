@@ -236,6 +236,34 @@ defmodule AttentionServer.BrowserAccountsTest do
              get(c, browser, continuation, account: c.ben)
   end
 
+  test "browser search finds an item by its item ID in either case", c do
+    browser = both_signed_in(c)
+    question(c, c.anna, "target", %{"title" => "Anna kestrel"})
+    question(c, c.anna, "other", %{"title" => "Anna heron"})
+
+    assert {200, _, %{"items" => [target]}} =
+             get(c, browser, "/v2/search?q=kestrel", account: c.anna)
+
+    "i" <> digits = id = target["item_id"]
+    search = &get(c, browser, "/v2/search?" <> URI.encode_query(%{"q" => &1}), account: c.anna)
+
+    for q <- [id, "I" <> digits, "  #{id} "] do
+      assert {200, _, %{"items" => [found]}} = search.(q)
+      assert found["item_id"] == id
+      assert found["message"]["title"] == "Anna kestrel"
+    end
+
+    # Text matching is unchanged: a newer item quoting the ID is listed too,
+    # newest first, and each item appears once.
+    question(c, c.anna, "quote", %{"title" => "About #{id}"})
+    assert {200, _, %{"items" => items}} = search.(id)
+    assert Enum.map(items, & &1["message"]["title"]) == ["About #{id}", "Anna kestrel"]
+
+    for q <- ["i#{digits}0", "i0#{digits}", "x#{digits}"] do
+      assert {200, _, %{"items" => []}} = search.(q)
+    end
+  end
+
   test "an account that is not signed in here is refused and nobody else is signed out", c do
     browser = sign_in(c, %{}, c.anna, "anna@one.example")
     {_, browser} = accounts(c, browser)

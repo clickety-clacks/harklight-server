@@ -60,9 +60,22 @@ defmodule AttentionServer.ClientAPI.Search do
   end
 
   # Content matching may read LargeData. The request does that work between
-  # bounded Relay reads of the same person log position.
+  # bounded Relay reads of the same person log position. A q that is an item ID
+  # (`i<N>`, either case, surrounding whitespace ignored) also matches that item.
   def matches(filters, before, limit, load),
-    do: collect_matches(filters["q"], before - 1, limit + 1, load, [])
+    do: collect_matches({filters["q"], item_seq(filters["q"])}, before - 1, limit + 1, load, [])
+
+  defp item_seq(nil), do: nil
+
+  defp item_seq(query) do
+    with <<i, digits::binary>> when i in [?i, ?I] <- String.trim(query),
+         {seq, ""} <- Integer.parse(digits),
+         true <- Integer.to_string(seq) == digits do
+      seq
+    else
+      _ -> nil
+    end
+  end
 
   defp collect_matches(_query, 0, _needed, _load, reversed),
     do: {:ok, Enum.reverse(reversed)}
@@ -72,7 +85,7 @@ defmodule AttentionServer.ClientAPI.Search do
 
     with {:ok, candidates} <- load.(latest..earliest//-1) do
       Enum.reduce_while(candidates, {needed, reversed}, fn {seq, key, message}, {left, acc} ->
-        case {contains?(message, query), left} do
+        case {matches?(seq, message, query), left} do
           {true, 1} -> {:halt, {0, [{seq, key} | acc]}}
           {true, _} -> {:cont, {left - 1, [{seq, key} | acc]}}
           {false, _} -> {:cont, {left, acc}}
@@ -135,6 +148,9 @@ defmodule AttentionServer.ClientAPI.Search do
   defp state_matches?(%{terminal: nil}, "open"), do: true
   defp state_matches?(%{terminal: %{state: state}}, state), do: true
   defp state_matches?(_, _), do: false
+
+  defp matches?(seq, _message, {_text, seq}), do: true
+  defp matches?(_seq, message, {text, _item}), do: contains?(message, text)
 
   defp contains?(_value, nil), do: true
   defp contains?(value, needle) when is_binary(value), do: String.contains?(value, needle)
