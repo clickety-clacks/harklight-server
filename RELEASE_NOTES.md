@@ -23,6 +23,9 @@
   existing install are not yet released, so this is not a runnable path for
   operators. SQLite remains the default, and a Server started without
   `ATTENTION_SERVER_STORE_BACKEND=postgres` behaves exactly as before.
+- In the PostgreSQL serving preview, several Servers sharing one database now
+  wake each other's live streams when a change commits, instead of waiting for
+  the next idle recheck of up to 20 seconds. SQLite Servers run no new code.
 
 **Store.** SQLite FORMAT32 is unchanged. This release adds no migration. On
 Hosted, saved company help contacts are stored on the existing account row.
