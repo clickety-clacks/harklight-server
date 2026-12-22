@@ -2,7 +2,8 @@ Code.require_file("../support/migration_fixtures.ex", __DIR__)
 
 defmodule AttentionServer.Migration.Format32Test do
   use ExUnit.Case, async: true
-  alias AttentionServer.{Relay, Store, Migration.Format32}
+  alias AttentionServer.{ConnectorGrants, JSON, Relay, Store}
+  alias AttentionServer.Migration.{Bundle, Format32, Frames}
   alias Exqlite.Sqlite3
 
   setup do
@@ -56,26 +57,108 @@ defmodule AttentionServer.Migration.Format32Test do
              )
   end
 
-  test "refuses conversion of a source with a revoked connector grant", %{root: root, path: path} do
+  test "seals active and revoked connector grants with their origin history", %{root: root, path: path} do
     {:ok, relay} = Relay.start_link(store_path: path, deployment_mode: :saas)
-    assert {:ok, _} = Relay.hosted_account_create(relay, "export-fixture")
-    id = "00000000-0000-4000-8000-000000000001"
+    assert {:ok, person} = Relay.hosted_account_create(relay, "export-fixture")
+    active = "00000000-0000-4000-8000-000000000001"
+    revoked = "00000000-0000-4000-8000-000000000002"
 
-    assert {:ok, %{"grant_id" => ^id}} =
-             Relay.connector_grant(relay, :provision, nil, %{
-               "account_ref" => "export-fixture",
-               "grant_id" => id
+    histories =
+      for {id, label} <- [{active, "Active"}, {revoked, "Revoked"}] do
+        assert {:ok, %{"grant_id" => ^id}} =
+                 Relay.connector_grant(relay, :provision, nil, %{
+                   "account_ref" => "export-fixture",
+                   "grant_id" => id,
+                   "label" => label
+                 })
+
+        assert {:ok, %{"conversation" => conversation, "item_id" => item}} =
+                 Relay.connector_grant(relay, :send, id, %{
+                   "op_id" => "00000000-0000-4000-8000-000000000010",
+                   "message" => %{"title" => "Export fixture", "created_at" => 1}
+                 })
+
+        [{key, message}] =
+          Enum.filter(:sys.get_state(relay).store.engine.messages, fn
+            {{^person, _, ^conversation}, _} -> true
+            _ -> false
+          end)
+
+        {^person, sender, ^conversation} = key
+        {id, key, message.origin, sender, conversation, item}
+      end
+
+    assert :ok = Relay.setup_device(relay, person, "fixture-recipient")
+    [{^active, _, _, _, _, _}, {^revoked, _, revoked_origin, sender, conversation, item}] = histories
+
+    frame = %{
+      "v" => 1,
+      "type" => "discussion",
+      "op_id" => "00000000-0000-4000-8000-000000000011",
+      "sender_id" => sender,
+      "message_id" => conversation,
+      "request_revision" => 1,
+      "text" => "Follow-up"
+    }
+
+    assert {:ok, line} = Relay.request_line(relay, "fixture-recipient", JSON.encode!(frame) <> "\n")
+    assert {:ok, %{"type" => "ok"}} = JSON.decode_line(line)
+
+    assert {:ok, %{"events" => [%{"entry_id" => cursor}], "next_cursor" => cursor}} =
+             relay
+             |> Relay.connector_grant(:updates, revoked, %{"conversation" => conversation})
+             |> ConnectorGrants.response()
+
+    assert {:ok, %{"entry_id" => reply_id}} =
+             Relay.connector_grant(relay, :reply, revoked, %{
+               "conversation" => conversation,
+               "item_id" => item,
+               "in_reply_to" => cursor,
+               "text" => "Connector reply",
+               "op_id" => "00000000-0000-4000-8000-000000000012"
              })
 
-    assert :ok = Relay.connector_grant(relay, :revoke, id, nil)
+    [^conversation, cursor_position] = String.split(cursor, ".")
+    [^conversation, reply_position] = String.split(reply_id, ".")
+    cursor_position = String.to_integer(cursor_position)
+    reply_position = String.to_integer(reply_position)
+    assert cursor_position < reply_position
+    assert :ok = Relay.connector_grant(relay, :revoke, revoked, nil)
+    engine = :sys.get_state(relay).store.engine
     assert :ok = GenServer.stop(relay)
     before = File.read!(path)
 
-    assert {:error, :unsupported_source_record_address} =
-             Format32.preflight(path,
-               provenance: AttentionServer.MigrationFixtures.provenance(path),
-               scratch_root: root
-             )
+    bundle = Path.join(root, "bundle")
+    assert {:ok, summary} =
+             Bundle.export(path, bundle, supervisor: {:operator, "synthetic fixture", "Relay stopped"})
+    assert {:ok, manifest, ^summary} = Bundle.verify(bundle)
+
+    assert {:ok, records} =
+             Frames.fold(Path.join(bundle, "records.frames"), manifest.data.records, %{}, fn
+               {address, value}, acc -> {:ok, Map.put(acc, address, value)}
+             end)
+
+    assert %{revoked: false, label: "Active"} = records[{:row, :connector_grants, active}]
+    assert %{revoked: true, label: "Revoked"} = records[{:row, :connector_grants, revoked}]
+    revoked_scope = {person, revoked_origin}
+
+    assert %{"text" => "Follow-up"} =
+             records[{:origin_feed, revoked_scope, {:entry, cursor_position}}]
+
+    assert %{"text" => "Connector reply"} =
+             records[{:origin_feed, revoked_scope, {:entry, reply_position}}]
+
+    for {id, key, origin, _, _, _} <- histories do
+      assert records[{:row, :connector_grants, id}] === Map.fetch!(engine.connector_grants, id)
+      assert records[{:row, :messages, key}] === Map.fetch!(engine.messages, key)
+      scope = {person, origin}
+      feed = Map.fetch!(engine.origin_feeds, scope)
+      assert records[{:origin_feed, scope, :high}] == feed.high
+
+      for {position, entry} <- feed.entries do
+        assert records[{:origin_feed, scope, {:entry, position}}] === entry
+      end
+    end
 
     assert File.read!(path) == before
   end
