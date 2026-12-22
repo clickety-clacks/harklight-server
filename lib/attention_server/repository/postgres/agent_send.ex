@@ -13,7 +13,8 @@ defmodule AttentionServer.Repository.Postgres.AgentSend do
     InboxCounts,
     Operations,
     Settings,
-    Transaction
+    Transaction,
+    Wake
   }
 
   def execute(%{person: person, key: origin} = actor, mode, op, digest, prepare, project, at) do
@@ -25,7 +26,8 @@ defmodule AttentionServer.Repository.Postgres.AgentSend do
              {:ok, serving?} <- Settings.lock_agent_account(person),
              {:ok, {status, body, replayed?}} <-
                execute_operation(serving?, {person, origin, op}, digest, prepare, project, at),
-             {:ok, heads} <- if(replayed?, do: {:ok, %{}}, else: feed_heads(scope)) do
+             {:ok, heads} <- if(replayed?, do: {:ok, %{}}, else: feed_heads(scope)),
+             :ok <- Wake.publish(heads) do
           {:ok, {{status, body, replayed?}, heads}}
         end
       end)

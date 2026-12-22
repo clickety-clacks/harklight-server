@@ -17,7 +17,8 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     Repo,
     SeenMarker,
     Settings,
-    Transaction
+    Transaction,
+    Wake
   }
 
   # OrdinarySeen has locked the item and checked eligibility. The transaction
@@ -142,7 +143,8 @@ defmodule AttentionServer.Repository.Postgres.SeenAnswer do
     result =
       Transaction.run([], fn _ ->
         with {:ok, outcome} <- apply_certificate_comment(actor, mode, item, revision, comment, key, at, :closed),
-             {:ok, heads} <- comment_heads(person, item, outcome) do
+             {:ok, heads} <- comment_heads(person, item, outcome),
+             :ok <- Wake.publish(heads) do
           {:ok, {outcome, heads}}
         end
       end)

@@ -13,7 +13,8 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
     SharedCounts,
     SharedSummary,
     Transaction,
-    Via
+    Via,
+    Wake
   }
 
   def send(actor, capability, flags, key, digest, attrs, selector, at) do
@@ -25,7 +26,8 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
            :ok <- persist_message(record, next.shared_recipients),
            {:ok, heads} <-
              append(record, next, nil, nil, at),
-           {:ok, via} <- Via.origin(record.sender_key) do
+           {:ok, via} <- Via.origin(record.sender_key),
+           :ok <- publish(heads) do
         rev = Map.fetch!(heads, {record.sender_person, record.sender_key})
         message = SharedMessages.sender_message(next, record, rev) |> AttentionServer.Via.put(via)
         recipients = %{"kind" => "group", "group_id" => group.id}
@@ -54,7 +56,8 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
              SharedAnswers.answer(old, record, recipient, actor.person, revision, value, at),
            :ok <- persist_answer(record, next.shared_messages[record.id], next.shared_answers[id]),
            {:ok, heads} <- append(next.shared_messages[record.id], next, record, id, at),
-           {:ok, body} <- SharedSummary.read(actor.person, item) do
+           {:ok, body} <- SharedSummary.read(actor.person, item),
+           :ok <- publish(heads) do
         {:ok, 200, receipt(body, heads)}
       else
         {:answer_conflict, terminal} -> {:error, {:already_answered, terminal}}
@@ -90,8 +93,10 @@ defmodule AttentionServer.Repository.Postgres.GroupDelivery do
     end
   end
 
-  defp notify_scope(person, ""), do: person
-  defp notify_scope(person, origin), do: {:agent, person, origin}
+  defp notify_scope(person, origin), do: Wake.scope(person, origin)
+
+  defp publish(heads),
+    do: Wake.publish(Map.new(heads, fn {{person, origin}, head} -> {notify_scope(person, origin), head} end))
 
   defp receipt(body, heads) do
     Map.put(

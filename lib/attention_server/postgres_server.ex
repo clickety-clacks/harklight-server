@@ -5,22 +5,25 @@ defmodule AttentionServer.PostgresServer do
 
   alias AttentionServer.{BrowserOrigin, ClientAPI, HTTP2FeedHandler}
   alias AttentionServer.PostgresServer.Handoff
-  alias AttentionServer.Repository.Postgres.{Identities, Pool}
+  alias AttentionServer.Repository.Postgres.{Config, Identities, Pool, WakeListener}
 
   def start_link([]) do
     env = System.get_env()
     build_info = Path.expand("../../BUILD_INFO", Application.app_dir(:attention_server))
 
     with {:ok, plan} <- Handoff.load(env, build_info),
+         {:ok, {:postgres, database}} <- Config.from_env(env),
          {:ok, device, web} <- listener_options(env) do
-      Supervisor.start_link(__MODULE__, {plan, device, web})
+      Supervisor.start_link(__MODULE__, {plan, database, device, web})
     end
   end
 
   @impl true
-  def init({plan, device, web}) do
+  def init({plan, database, device, web}) do
     children = [
       %{id: :postgres_pool, start: {Pool, :start_serving, [plan.publication]}, shutdown: :infinity},
+      # Wakes from other Servers sharing the database (see Postgres.Wake).
+      Supervisor.child_spec({WakeListener, database}, id: :postgres_wake_listener),
       Supervisor.child_spec({ClientAPI.Listener, device}, id: :client_api),
       Supervisor.child_spec({Bandit, web}, id: :web_listener),
       Supervisor.child_spec({Handoff, plan}, id: :startup_acknowledgement)
