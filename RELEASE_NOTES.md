@@ -1,3 +1,43 @@
+# Harklight Server v0.2.91
+
+- An enrolled device can read an optional
+  `account.company_sign_in_contact` from `GET /v2/me` while its account has a
+  company-source hold. It carries the saved help name, email, or both, so the
+  App can tell a locked-out member whom to contact. Accounts without a usable
+  saved contact omit the field. Self-hosted Servers read the saved company
+  help contact even when company sign-in is off. Hosted supplies the contact
+  for the person's own team through the existing company lock request, where
+  omission keeps the saved contact and `null` or `{}` clears it.
+
+- **PostgreSQL serving preview (off by default).** The isolated PostgreSQL
+  repository can now serve personal and group Agent sends, member feeds and
+  first answers in PostgreSQL transactions. Eligible connected devices receive
+  sends live, and a reconnecting device catches up from its retained cursor.
+  When two people answer the same request at once, exactly one answer wins and
+  the other gets the existing "already answered" response, as on SQLite. Open
+  group inbox counts are kept as summaries updated alongside each send and
+  answer. A one-time backfill, described in `docs/postgres-schema-v1.md`,
+  builds them for a staged database that already holds messages; until then
+  the Server counts from history as before. PostgreSQL serving requires an
+  isolated, activated migration candidate, and migration and adoption of an
+  existing install are not yet released, so this is not a runnable path for
+  operators. SQLite remains the default, and a Server started without
+  `ATTENTION_SERVER_STORE_BACKEND=postgres` behaves exactly as before.
+
+**Store.** SQLite FORMAT32 is unchanged. This release adds no migration. On
+Hosted, saved company help contacts are stored on the existing account row.
+Before rolling a Hosted store back to 0.2.90 or earlier, explicitly clear those
+saved contacts; see `docs/hosted-company-locks.md` for which holds to keep for
+each older reader. Self-hosted Servers read the existing company settings and
+need no contact cleanup. The PostgreSQL schema adds no new files; an older
+staged validator rejects the new derived count summaries until they are
+discarded.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 remain accepted. The package bundles
+Harklight Web 0.2.58 and adds no Agent API requirements. The native App
+contact display requires separate qualification.
+
 # Harklight Server v0.2.90
 
 - An enrolled device can read `account.company_locked` from `GET /v2/me`
