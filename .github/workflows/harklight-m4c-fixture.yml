@@ -1,0 +1,31 @@
+# Disabled source for the disposable PostgreSQL qualification fixture.
+name: Harklight M4c protected-input fixture draft
+on:
+  workflow_dispatch: {} # No caller-supplied plan, paths, commands or proof inputs.
+permissions:
+  contents: read
+jobs:
+  protected-input-fixture:
+    # Deliberately disabled. Removal requires exact operator/job/source approval.
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Unresolved trusted source delivery
+        shell: bash
+        run: |
+          echo 'REFUSED: immutable checkout/action closure and accepted job recipe are unbound' >&2
+          exit 1
+      # No uses: tag is presented as an immutable action reference. The baseline
+      # uses actions/checkout@v7, but no resolved commit/content is approved here.
+      # The fixed installed source path below is also unbound, not RUNNER_TEMP
+      # or GITHUB_WORKSPACE input accepted as privileged authority.
+      - name: Stage only the approved recipe
+        run: sudo /usr/bin/python3 -B -I /opt/harklight-m4c-reviewed/entry.py stage
+      - name: Observe exact allocation
+        run: sudo /usr/bin/python3 -B -I /opt/harklight-m4c-reviewed/entry.py observe
+      - name: Stop before removing owned inputs
+        if: ${{ always() }}
+        run: sudo /usr/bin/python3 -B -I /opt/harklight-m4c-reviewed/entry.py teardown
+# No artifact uploader until sanitized outputs and immutable action bytes are
+# approved. No capability change, product start, build, or package publication.
