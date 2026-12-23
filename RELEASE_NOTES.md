@@ -1,3 +1,28 @@
+# Harklight Server v0.2.93
+
+- Search finds a message by its item ID. Searching for an `i<N>` ID such as
+  `i1313` (in either case) finds that item, and searching for a shared or
+  group item's `shared_` ID, with no other search filters, finds it when the
+  item is visible to the searcher.
+  Text search is unchanged, an item matching both ways is listed once, and the
+  existing page size and continuation rules apply to the combined results.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration, and the item-ID lookup adds no writes. Rolling back to
+0.2.89 follows the 0.2.91 contact rollback: on Hosted, clear every saved company help contact
+(`company_sign_in_contact: null`) before an older Server opens the store. The
+0.2.89 Server reads the lock fields. The 0.2.89 store notes still apply: a
+restart before the background check repairs a missed write can stop the store
+from opening, and a Server without lock support refuses a store while a Hosted
+account is locked. See
+[Hosted company access locks](docs/hosted-company-locks.md#rollback-and-storage).
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 remain accepted. The package bundles
+Harklight Web 0.2.58 and adds no Agent API requirements. The PostgreSQL
+serving preview stays inactive unless `ATTENTION_SERVER_STORE_BACKEND=postgres`
+is set.
+
 # Harklight Server v0.2.92
 
 - This release carries the 0.2.91 changes below. The v0.2.91 tag was never
