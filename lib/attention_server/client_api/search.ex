@@ -112,12 +112,23 @@ defmodule AttentionServer.ClientAPI.Search do
     end
   end
 
+  @doc "The shared item ID a q names, when q is one and no other filter is set."
+  def shared_item_id(%{"q" => q} = filters) when map_size(filters) == 1 do
+    case String.trim(q) do
+      "shared_" <> _ = id -> id
+      _ -> nil
+    end
+  end
+
+  def shared_item_id(_filters), do: nil
+
   # Size the wire Items off the Relay, including messages stored as LargeData.
-  def response(_position, [], %{"sender" => _, "message_id" => _}, _page),
+  def response(_position, [], %{"sender" => _, "message_id" => _}, %{shared: nil}),
     do: {:error, :not_found}
 
-  def response(position, rendered, _filters, %{limit: limit, high: high, binding: binding}) do
+  def response(position, rendered, _filters, %{limit: limit, high: high, binding: binding} = page) do
     {items, last, more?} = take_page(rendered, limit, 0, [], nil)
+    items = if shared = page[:shared], do: [shared | items], else: items
     body = %{"rev" => position, "items" => items}
 
     if more? do

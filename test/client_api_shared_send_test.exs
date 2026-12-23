@@ -39,6 +39,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
       get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/1", headers)
     assert {200, %{"items" => [item], "rev" => head, "continuation" => continuation}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
     refute Map.has_key?(item["message"], "mementos")
+    shared_id = item["item_id"]
+    assert {200, %{"items" => [%{"item_id" => ^shared_id, "shared" => %{}}]}, _} =
+             get_request(ctx, server, "a2", "/v2/search?q=" <> URI.encode_www_form(" #{shared_id} "), headers)
     assert {200, %{"revision" => revision}, _} =
       get_request(ctx, server, "a2", "/v2/items/" <> item["item_id"] <> "/revisions/1", headers)
     refute Map.has_key?(revision["message"], "mementos")
@@ -180,6 +183,12 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, %{"items" => [%{"item_id" => manager_item}], "counts" => %{"unresolved" => 1}}, _} =
              get_request(ctx, server, "a1", "/v2/inbox", options)
     assert {404, _, _} = get_request(ctx, server, "a1", "/v2/items/" <> manager_item, shared_only)
+    # Search finds a group item by its visible ID, under the same visibility.
+    assert {200, %{"items" => [%{"item_id" => ^manager_item, "message" => %{"title" => "Shared planning"}}]}, _} =
+             get_request(ctx, server, "a1", "/v2/search?q=" <> manager_item, options)
+    assert {200, %{"items" => []}, _} =
+             get_request(ctx, server, "a1", "/v2/search?q=" <> manager_item, shared_only)
+    assert {200, %{"items" => []}, _} = get_request(ctx, server, "a1", "/v2/search?q=" <> manager_item, [])
     assert {200, %{"changes" => shared_changes}, _} =
              get_request(ctx, server, "a1", "/v2/changes?after=#{before}",
                [{"harklight-continuation", shared_token} | shared_only])

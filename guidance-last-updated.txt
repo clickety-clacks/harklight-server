@@ -15,4 +15,5 @@
 # Documented sender-written ask on messages; CLI/MCP send and revise.
 # Replies can act on a chat turn from an earlier revision of the same item.
 # Documented default-off message_files discovery and entry-local attachment:N placement.
-2026-12-20
+# Documented search by item ID: i IDs in either case and exact shared_ IDs.
+2026-12-23

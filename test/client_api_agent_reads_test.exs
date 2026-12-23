@@ -1500,6 +1500,24 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       end
     end
 
+    test "search lists an item matching both its item ID and its text once", ctx do
+      path = "/v2/agent/messages"
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => %{"title" => "Plain", "created_at" => 1}}
+      sent = request(ctx, "a1", "POST", path, body, 1)
+      assert sent.status == 200, sent.body
+      "i" <> digits = id = decode_response(sent)["message"]["item_id"]
+
+      revised = %{"message" => %{"title" => "See #{id}", "created_at" => 1}}
+      response = request(ctx, "a1", "PUT", path <> "/" <> id, revised, 2, [{"if-match", ~s("1")}])
+      assert response.status == 200, response.body
+
+      for q <- [id, "I" <> digits] do
+        assert %{"items" => [%{"item_id" => ^id, "message" => %{"title" => title}}]} =
+                 decode_response(get(ctx, "a2", "/v2/search?q=" <> q))
+        assert title == "See #{id}"
+      end
+    end
+
     test "mementos survive agent writes, revisions, feeds and account search but never person reads", ctx do
       path = "/v2/agent/messages"
       original = %{"title" => "Tracked", "created_at" => 1, "mementos" => ["topline:7", "", "topline:7"]}

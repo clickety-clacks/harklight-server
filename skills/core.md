@@ -560,8 +560,9 @@ harklight-agent item-get --item-id "$ITEM_ID" --entries
 harklight-agent item-get --sender-id "Claude Code" --message-id request-1
 ```
 
-A `--q` that is an item ID such as `i1313` (either case) also finds that
-item. Search (`GET /v2/search`) also accepts `--message-id`, `--state`, `--limit`
+A `--q` that is an item ID the person was shown also finds that item: an
+`i` ID such as `i1313` (either case), or, for a client that reads shared
+items, a shared or group item's exact `shared_` ID. Search (`GET /v2/search`) also accepts `--message-id`, `--state`, `--limit`
 and `--page` with a previous response's `next_page`. `item-get`
 (`GET /v2/items/{item_id}`) reads the person's item by `--item-id`, or the
 item an exact `--sender-id` and `--message-id` name; `--entries` adds its
