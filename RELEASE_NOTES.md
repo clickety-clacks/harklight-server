@@ -2,13 +2,14 @@
 
 - Search finds a message by its item ID. Searching for an `i<N>` ID such as
   `i1313` (in either case) finds that item, and searching for a shared or
-  group item's `shared_` ID finds it when the item is visible to the searcher.
+  group item's `shared_` ID, with no other search filters, finds it when the
+  item is visible to the searcher.
   Text search is unchanged, an item matching both ways is listed once, and the
   existing page size and continuation rules apply to the combined results.
 
 **Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
-adds no migration, and search writes nothing. Rolling back to 0.2.89 follows
-the 0.2.91 contact rollback: on Hosted, clear every saved company help contact
+adds no migration, and the item-ID lookup adds no writes. Rolling back to
+0.2.89 follows the 0.2.91 contact rollback: on Hosted, clear every saved company help contact
 (`company_sign_in_contact: null`) before an older Server opens the store. The
 0.2.89 Server reads the lock fields. The 0.2.89 store notes still apply: a
 restart before the background check repairs a missed write can stop the store
