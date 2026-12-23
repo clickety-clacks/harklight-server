@@ -1,3 +1,22 @@
+# Harklight Server v0.2.94
+
+- Agents can show the thread that contains an item: `POST /v2/agent/show`
+  accepts `target: "thread"` with an `item_id`, and the device receives a
+  `thread` show on the same paths as message and chat shows. Clients that send
+  API version `2026-12-23` receive it as `thread`; clients on an earlier
+  version receive the same show as `message`. An item without a thread is not
+  refused; the client opens the message. Shows still do not travel by push.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. The 0.2.93 rollback notes apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 remain accepted, and the new
+`2026-12-23` adds the thread show. The package bundles Harklight Web 0.2.58 and adds no Agent API
+requirements; an Agent needs the `show --thread` option to request a thread
+show. The PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.93
 
 - Search finds a message by its item ID. Searching for an `i<N>` ID such as
