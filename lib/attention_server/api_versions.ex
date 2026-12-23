@@ -41,7 +41,8 @@ defmodule AttentionServer.ApiVersions do
              AttentionServer.ApiVersions.UnknownContentPlaceholder,
              AttentionServer.ApiVersions.ChoiceGroups,
              AttentionServer.ApiVersions.SeenAcknowledgedSplit,
-             AttentionServer.ApiVersions.UrlShow
+             AttentionServer.ApiVersions.UrlShow,
+             AttentionServer.ApiVersions.ThreadShow
            ] ++ Application.compile_env(:attention_server, :api_version_test_changes, [])
 
   @header "harklight-api-version"

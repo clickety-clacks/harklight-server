@@ -251,7 +251,7 @@ defmodule AttentionServer.ClientAPI.AgentShow do
       not valid_id?(body["item_id"]) ->
         {:error, "invalid_field", "item_id"}
 
-      body["target"] not in ["message", "chat"] ->
+      body["target"] not in ["message", "chat", "thread"] ->
         {:error, "invalid_field", "target"}
 
       true ->

@@ -112,7 +112,9 @@ message the person's devices last reported. Use `harklight-agent focus --follow`
 to see the current focus and get one JSON line each time it changes.
 
 When the person asks to see a message, run
-`harklight-agent show --item-id <id>`. Add `--chat` to open its Chat.
+`harklight-agent show --item-id <id>`. Add `--chat` to open its Chat, or
+`--thread` to open the thread that contains it (older Harklight clients open
+the message instead).
 To open an absolute URL, run `harklight-agent show --url <URL>` or pass
 `url` to the MCP `show` tool.
 To Show in a signed-in browser session, pass its exact `device_id` from

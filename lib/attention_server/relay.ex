@@ -7283,7 +7283,7 @@ defmodule AttentionServer.Relay do
       not url? and not Message.nonempty?(request["message_id"]) ->
         {{:error, {:invalid_field, "message_id"}}, state}
 
-      request["target"] not in ["message", "chat", "url"] ->
+      request["target"] not in ["message", "chat", "thread", "url"] ->
         {{:error, {:invalid_field, "target"}}, state}
 
       Map.has_key?(request, "target_client") and Map.has_key?(request, "target_device_name") ->

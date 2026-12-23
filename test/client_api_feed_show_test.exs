@@ -12,6 +12,7 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   @agent String.duplicate("e", 64)
   @url_show_version "2026-12-13"
+  @thread_show_version "2026-12-23"
   @previous_version "2026-12-12"
 
   setup_all do
@@ -919,6 +920,49 @@ defmodule AttentionServer.ClientAPIFeedShowTest do
     assert %{"rev" => ^rev, "show" => %{"show_id" => ^id, "target" => "url"}} = body(delivered)
     Mint.HTTP.close(focus)
     Mint.HTTP.close(reader)
+    Mint.HTTP.close(origin)
+  end
+
+  test "a thread show reaches a current client as thread and an older client as message", ctx do
+    enable_show_origin(ctx)
+    assert {:ok, %{"items" => [%{"item_id" => item}]}} = ClientAPI.Reads.inbox(ctx.relay, ctx.reader)
+    device_id = ctx.reader
+    request = %{"target" => "thread", "item_id" => item, "device_id" => device_id}
+    origin = connect(ctx.port, ctx.certs, "a2")
+
+    origin =
+      Enum.reduce([{@thread_show_version, "thread", 71}, {@url_show_version, "message", 72}], origin, fn
+        {version, target, n}, origin ->
+          reader = connect(ctx.port, ctx.certs, "a1")
+          rev = head(ctx.relay)
+          {reader, feed} = open_feed(reader, "?after=#{rev}&api_version=#{version}")
+          {reader, feed} = await_open(reader, feed)
+
+          key = "00000000-0000-4000-8000-0000000000#{n}"
+          {origin, accepted} = show_request(origin, key, request, @thread_show_version)
+          assert accepted.status == 200
+          assert %{"show_id" => show_id, "device_id" => ^device_id, "state" => "sent"} = body(accepted)
+
+          {reader, _, event, _} = until_show(reader, feed)
+          assert %{data: %{"held_ms" => age} = live} = event
+
+          assert live == %{
+                   "show_id" => show_id,
+                   "device_id" => device_id,
+                   "item_id" => item,
+                   "target" => target,
+                   "held_ms" => age
+                 }
+
+          {reader, focused} = put_focus(reader, version)
+          assert %{"rev" => ^rev, "show" => %{"show_id" => ^show_id, "item_id" => ^item, "target" => ^target}} =
+                   body(focused)
+
+          Mint.HTTP.close(reader)
+          origin
+        end
+      )
+
     Mint.HTTP.close(origin)
   end
 

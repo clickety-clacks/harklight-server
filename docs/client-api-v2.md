@@ -85,6 +85,7 @@ rule and the changelog).
 | `2026-12-10` | Unknown content is shown as a placeholder. Clients at or after it show a message type, answer format or entry kind they do not recognise as "Can't show this message. Please update Harklight." Nothing on the wire changes. |
 | `2026-12-12` | Seen is split ([progress-seen.md](progress-seen.md), "Versions"). The checkmark is Acknowledged: `Item.acknowledged` and `SentMessage.acknowledged` (earlier: `seen`), answer outcome kind `acknowledged` (earlier: `seen`), the shared items' Agent change kind `acknowledged` (earlier: `seen`), `POST /v2/items/{item_id}/acknowledge` and `POST /v2/items/acknowledge` (earlier: `POST /v2/items/{item_id}/seen` and `POST /v2/items/seen`), bulk outcome `already_acknowledged` (earlier: `already_seen`) and `features.bulk_acknowledge` (earlier: `bulk_seen`). Seen now means the person viewed the item: `Item.seen`, `POST /v2/items/{item_id}/seen`, `POST /v2/items/seen` and `features.seen`, none of which exist earlier, and the push badge counts unseen items (earlier: open items). `Counts.unseen` is in every version. |
 | `2026-12-13` | The SSE `show` event and the focus write's `show` member can carry `target: "url"` with a `url` instead of an `item_id`. Earlier client versions omit URL shows. |
+| `2026-12-23` | The SSE `show` event and the focus write's `show` member can carry `target: "thread"` with an `item_id`: open the thread that contains the item. Earlier client versions receive the same show with `target: "message"`. |
 
 ## 3. Resources
 
@@ -923,13 +924,13 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
         "show_id": { "$ref": "#/$defs/OpaqueId" },
         "device_id": { "$ref": "#/$defs/OpaqueId" },
         "item_id": { "$ref": "#/$defs/OpaqueId" },
-        "target": { "enum": ["message", "chat", "url"] },
+        "target": { "enum": ["message", "chat", "thread", "url"] },
         "url": { "type": "string", "format": "uri" },
         "held_ms": { "type": "integer", "minimum": 0 }
       },
       "oneOf": [
         {
-          "properties": { "target": { "enum": ["message", "chat"] }, "url": false },
+          "properties": { "target": { "enum": ["message", "chat", "thread"] }, "url": false },
           "required": ["item_id"]
         },
         {
@@ -1207,8 +1208,13 @@ explicitly addressed browser session on that account.
   A `signed_out` report ends that availability.
 - **Held shows** are memory-only. They are **never change-log rows**, and
   nothing about focus or shows is stored. A show is
-  `{show_id, device_id, item_id, target: "message" | "chat", held_ms}` or,
-  from `2026-12-13`, `{show_id, device_id, target: "url", url, held_ms}`.
+  `{show_id, device_id, item_id, target: "message" | "chat", held_ms}`,
+  from `2026-12-13` `{show_id, device_id, target: "url", url, held_ms}`, or,
+  from `2026-12-23`, `{show_id, device_id, item_id, target: "thread", held_ms}`.
+  A thread show opens the thread that contains the item: the items that share
+  its sender and `thread`. When the item has no thread, the client opens the
+  message. Clients that declared an earlier version receive a thread show as
+  `target: "message"`.
   `held_ms` is its age when the Server writes it. Each show addresses exactly
   one device or browser session. An accepted show survives a `ttl_s` lapse
   without expiring.
@@ -2049,14 +2055,14 @@ send replay. It leaves the acceptance of the write and the Agent reply
       "not": { "required": ["device_id", "device_name"] },
       "properties": {
         "item_id": { "$ref": "#/$defs/OpaqueId" },
-        "target": { "enum": ["message", "chat", "url"] },
+        "target": { "enum": ["message", "chat", "thread", "url"] },
         "url": { "type": "string", "format": "uri" },
         "device_id": { "$ref": "#/$defs/OpaqueId" },
         "device_name": { "type": "string", "minLength": 1 }
       },
       "oneOf": [
         {
-          "properties": { "target": { "enum": ["message", "chat"] }, "url": false },
+          "properties": { "target": { "enum": ["message", "chat", "thread"] }, "url": false },
           "required": ["item_id"]
         },
         {
@@ -2253,8 +2259,12 @@ send replay. It leaves the acceptance of the write and the Agent reply
   leaves availability, answers, Chat, and pending delivery intact. An
   unknown session of this key returns `404 not_found`. A malformed session
   ID returns `400 invalid_field`.
-- **Show.** An enrolled device can show an item from its account or open an
-  absolute URL on one viewer device or browser session in that account. A URL
+- **Show.** An enrolled device can show an item from its account, the
+  item's chat or the thread that contains it (`target` `message`, `chat` or
+  `thread`, with `item_id`), or open an
+  absolute URL on one viewer device or browser session in that account. A
+  thread show to a client that last declared a version earlier than
+  `2026-12-23` reaches it as `target: "message"`. A URL
   request uses `target: "url"` and `url`. Any scheme is accepted. If the selected
   client last declared a version earlier than `2026-12-13`, the Server refuses
   the URL show with `400 unsupported`, `field: "target"` and
