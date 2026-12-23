@@ -135,14 +135,20 @@ defmodule AttentionServer.ClientAPI.Reads do
     fields = if kind == :browser, do: ~w(q page), else: ~w(q sender message_id state session memento limit page)
     params = query(conn, fields)
 
+    capability =
+      case SharedCapability.parse(conn) do
+        {:ok, capability} -> capability
+        _ -> %{shared?: false}
+      end
+
     conn
     |> Plug.Conn.put_resp_header("harklight-account-search", "1")
-    |> respond(search(ctx.relay, principal, params))
+    |> respond(search(ctx.relay, principal, params, capability))
   end
 
   def get_search(conn, %Context{}), do: Errors.send_error(conn, "not_found")
 
-  defp search(relay, who, params) do
+  defp search(relay, who, params, capability) do
     with {:ok, filters, limit} <- Search.query(params),
          {:ok, principal, current_high, position} <- call(relay, {:search_snapshot, who}),
          binding = Search.binding(principal, filters),
@@ -151,10 +157,22 @@ defmodule AttentionServer.ClientAPI.Reads do
            Search.matches(filters, before, limit, fn sequence ->
              call(relay, {:search_candidates, who, position, sequence, filters})
            end),
-         {:ok, items} <- call(relay, {:search_items, who, position, matches}) do
-      Search.response(position, items, filters, %{limit: limit, high: high, binding: binding})
+         {:ok, items} <- call(relay, {:search_items, who, position, matches}),
+         {:ok, shared} <- search_shared_item(relay, who, params["page"], filters, capability) do
+      Search.response(position, items, filters, %{limit: limit, high: high, binding: binding, shared: shared})
     end
   end
+
+  # A q that is the person's visible shared item ID finds that item on the
+  # first page, as item reads would show it.
+  defp search_shared_item(relay, who, nil, filters, %{shared?: true} = capability) do
+    case Search.shared_item_id(filters) do
+      nil -> {:ok, nil}
+      id -> call(relay, {:search_shared_item, who, id, capability})
+    end
+  end
+
+  defp search_shared_item(_relay, _who, _page, _filters, _capability), do: {:ok, nil}
 
   @doc false
   def get_item(conn, %Context{} = ctx) do
@@ -756,6 +774,20 @@ defmodule AttentionServer.ClientAPI.Reads do
            principal(engine, who),
          :ok <- search_position(state, person, position) do
       {:ok, Search.candidates(engine, principal, sequence, filters)}
+    end
+  end
+
+  defp read({:search_shared_item, who, id, capability}, state) do
+    engine = state.store.engine
+
+    with {:ok, %{person: person, kind: kind}} when kind in [:device, :browser] <- principal(engine, who),
+         true <- SharedCapability.readable?(state, person, capability),
+         {:ok, message, recipient} <- SharedMessages.recipient_message(engine, person, id),
+         true <- SharedCapability.visible?(message, capability),
+         {:ok, rev} <- ChangeLog.rev(state.store, person, ChangeLog.shared_item_resource(message.id)) do
+      {:ok, SharedMessages.person_item(engine, person, message, recipient, rev)}
+    else
+      _ -> {:ok, nil}
     end
   end
 

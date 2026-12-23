@@ -43,7 +43,7 @@ defmodule AttentionServer.ClientAPI.Search do
       when byte_size(encoded) < @max_token_bytes do
     with {:ok, <<high::64, before::64, ^binding::binary-size(32)>>} <-
            Base.url_decode64(encoded, padding: false),
-         true <- before > 0 and before <= high and high <= current_high do
+         true <- before > 0 and before <= high + 1 and high <= current_high do
       {:ok, high, before}
     else
       _ -> {:error, :invalid_field, "page"}
@@ -60,9 +60,22 @@ defmodule AttentionServer.ClientAPI.Search do
   end
 
   # Content matching may read LargeData. The request does that work between
-  # bounded Relay reads of the same person log position.
+  # bounded Relay reads of the same person log position. A q that is an item ID
+  # (`i<N>`, either case, surrounding whitespace ignored) also matches that item.
   def matches(filters, before, limit, load),
-    do: collect_matches(filters["q"], before - 1, limit + 1, load, [])
+    do: collect_matches({filters["q"], item_seq(filters["q"])}, before - 1, limit + 1, load, [])
+
+  defp item_seq(nil), do: nil
+
+  defp item_seq(query) do
+    with <<i, digits::binary>> when i in [?i, ?I] <- String.trim(query),
+         {seq, ""} <- Integer.parse(digits),
+         true <- Integer.to_string(seq) == digits do
+      seq
+    else
+      _ -> nil
+    end
+  end
 
   defp collect_matches(_query, 0, _needed, _load, reversed),
     do: {:ok, Enum.reverse(reversed)}
@@ -72,7 +85,7 @@ defmodule AttentionServer.ClientAPI.Search do
 
     with {:ok, candidates} <- load.(latest..earliest//-1) do
       Enum.reduce_while(candidates, {needed, reversed}, fn {seq, key, message}, {left, acc} ->
-        case {contains?(message, query), left} do
+        case {matches?(seq, message, query), left} do
           {true, 1} -> {:halt, {0, [{seq, key} | acc]}}
           {true, _} -> {:cont, {left - 1, [{seq, key} | acc]}}
           {false, _} -> {:cont, {left, acc}}
@@ -99,12 +112,22 @@ defmodule AttentionServer.ClientAPI.Search do
     end
   end
 
+  @doc "The shared item ID a q names, when q is one and no other filter is set."
+  def shared_item_id(%{"q" => q} = filters) when map_size(filters) == 1 do
+    case String.trim(q) do
+      "shared_" <> _ = id -> id
+      _ -> nil
+    end
+  end
+
+  def shared_item_id(_filters), do: nil
+
   # Size the wire Items off the Relay, including messages stored as LargeData.
-  def response(_position, [], %{"sender" => _, "message_id" => _}, _page),
+  def response(_position, [], %{"sender" => _, "message_id" => _}, %{shared: nil}),
     do: {:error, :not_found}
 
-  def response(position, rendered, _filters, %{limit: limit, high: high, binding: binding}) do
-    {items, last, more?} = take_page(rendered, limit, 0, [], nil)
+  def response(position, rendered, _filters, %{limit: limit, high: high, binding: binding} = page) do
+    {items, last, more?} = take_page(with_shared(page[:shared], rendered), limit, 0, [], nil)
     body = %{"rev" => position, "items" => items}
 
     if more? do
@@ -114,6 +137,12 @@ defmodule AttentionServer.ClientAPI.Search do
       {:ok, body}
     end
   end
+
+  # A shared hit goes first under the same page rules. When the page ends on
+  # it, the next page resumes at the first ordinary match.
+  defp with_shared(nil, rendered), do: rendered
+  defp with_shared(shared, [{seq, _} | _] = rendered), do: [{seq + 1, shared} | rendered]
+  defp with_shared(shared, []), do: [{nil, shared}]
 
   defp take_page([], _left, _size, reversed, last),
     do: {Enum.reverse(reversed), last, false}
@@ -135,6 +164,9 @@ defmodule AttentionServer.ClientAPI.Search do
   defp state_matches?(%{terminal: nil}, "open"), do: true
   defp state_matches?(%{terminal: %{state: state}}, state), do: true
   defp state_matches?(_, _), do: false
+
+  defp matches?(seq, _message, {_text, seq}), do: true
+  defp matches?(_seq, message, {text, _item}), do: contains?(message, text)
 
   defp contains?(_value, nil), do: true
   defp contains?(value, needle) when is_binary(value), do: String.contains?(value, needle)

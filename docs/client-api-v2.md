@@ -2902,8 +2902,19 @@ Account-capable search includes the response header `Harklight-Account-Search: 1
 
 `q` is an optional case-sensitive literal substring of any string value in
 the current message body, including strings nested inside arrays and objects.
-Object keys and non-string scalars do not match. The maximum is 1,024 UTF-8
-bytes. Omit `q` to skip the text filter. Optional `sender` and `message_id`
+Object keys and non-string scalars do not match. A `q` that is an item ID the
+person is shown also finds that item, with surrounding whitespace ignored:
+
+- An `i` item ID (`i` or `I` followed by the item's number, such as `i1313`
+  or `I1313`) matches that item. An item that matches both by ID and by text
+  appears once.
+- A `shared_` item ID (a shared or group item, exactly as the person sees it;
+  the part after `shared_` is case-sensitive) returns that item first on the
+  first page when `q` is the only filter. It follows the same visibility as
+  item reads: the request must carry `Harklight-Features: shared_messages`,
+  and also `groups` for a group item. Text search does not cover shared items.
+
+The maximum is 1,024 UTF-8 bytes. Omit `q` to skip the text filter. Optional `sender` and `message_id`
 are exact matches. `sender` accepts any sender label and
 `message_id` must be nonempty. Optional `session` matches a retained session
 UUIDv4 exactly. Optional `state` is one of `open`, `answered`, `cleared`,

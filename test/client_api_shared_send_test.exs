@@ -24,6 +24,34 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     %{certs: certs, server_opts: server_opts}
   end
 
+  test "a shared item found by its ID follows the search page rules", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, person, other} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, person, other])
+    headers = [{"harklight-features", "shared_messages"}]
+    assert {200, _, _} = send_request(ctx, server, @key, body([person]), true)
+    assert {200, %{"items" => [%{"item_id" => shared_id}]}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
+
+    # An ordinary item in the same account quotes the shared ID.
+    assert {:ok, own} = AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(ctx.certs, "a2"))
+    assert :ok = Relay.setup_sender(relay, own, "app:own")
+    quote = %{"sender" => "app:own", "message" => %{"title" => "About #{shared_id}", "created_at" => 2}}
+    assert {200, _, _} = write_request(ctx, server, "a2", "POST", "/v2/agent/messages", @another_key, quote, [])
+
+    path = "/v2/search?limit=1&q=" <> shared_id
+    assert {200, %{"items" => [%{"item_id" => ^shared_id}], "next_page" => page}, _} =
+             get_request(ctx, server, "a2", path, headers)
+    assert {200, %{"items" => [%{"message" => %{"title" => title}}]} = last, _} =
+             get_request(ctx, server, "a2", path <> "&page=" <> page, headers)
+    assert title == "About #{shared_id}"
+    refute Map.has_key?(last, "next_page")
+
+    assert {200, %{"items" => [%{"item_id" => ^shared_id}, %{"message" => %{"title" => ^title}}]} = both, _} =
+             get_request(ctx, server, "a2", "/v2/search?q=" <> shared_id, headers)
+    refute Map.has_key?(both, "next_page")
+  end
+
   test "shared message mementos remain on agent reads and revisions only", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)
@@ -39,6 +67,9 @@ defmodule AttentionServer.ClientAPISharedSendTest do
       get_request(ctx, server, "a1", "/v2/agent/messages/" <> id <> "/revisions/1", headers)
     assert {200, %{"items" => [item], "rev" => head, "continuation" => continuation}, _} = get_request(ctx, server, "a2", "/v2/inbox", headers)
     refute Map.has_key?(item["message"], "mementos")
+    shared_id = item["item_id"]
+    assert {200, %{"items" => [%{"item_id" => ^shared_id, "shared" => %{}}]}, _} =
+             get_request(ctx, server, "a2", "/v2/search?q=" <> URI.encode_www_form(" #{shared_id} "), headers)
     assert {200, %{"revision" => revision}, _} =
       get_request(ctx, server, "a2", "/v2/items/" <> item["item_id"] <> "/revisions/1", headers)
     refute Map.has_key?(revision["message"], "mementos")
@@ -180,6 +211,12 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, %{"items" => [%{"item_id" => manager_item}], "counts" => %{"unresolved" => 1}}, _} =
              get_request(ctx, server, "a1", "/v2/inbox", options)
     assert {404, _, _} = get_request(ctx, server, "a1", "/v2/items/" <> manager_item, shared_only)
+    # Search finds a group item by its visible ID, under the same visibility.
+    assert {200, %{"items" => [%{"item_id" => ^manager_item, "message" => %{"title" => "Shared planning"}}]}, _} =
+             get_request(ctx, server, "a1", "/v2/search?q=" <> manager_item, options)
+    assert {200, %{"items" => []}, _} =
+             get_request(ctx, server, "a1", "/v2/search?q=" <> manager_item, shared_only)
+    assert {200, %{"items" => []}, _} = get_request(ctx, server, "a1", "/v2/search?q=" <> manager_item, [])
     assert {200, %{"changes" => shared_changes}, _} =
              get_request(ctx, server, "a1", "/v2/changes?after=#{before}",
                [{"harklight-continuation", shared_token} | shared_only])
