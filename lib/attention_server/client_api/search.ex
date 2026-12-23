@@ -43,7 +43,7 @@ defmodule AttentionServer.ClientAPI.Search do
       when byte_size(encoded) < @max_token_bytes do
     with {:ok, <<high::64, before::64, ^binding::binary-size(32)>>} <-
            Base.url_decode64(encoded, padding: false),
-         true <- before > 0 and before <= high and high <= current_high do
+         true <- before > 0 and before <= high + 1 and high <= current_high do
       {:ok, high, before}
     else
       _ -> {:error, :invalid_field, "page"}
@@ -127,8 +127,7 @@ defmodule AttentionServer.ClientAPI.Search do
     do: {:error, :not_found}
 
   def response(position, rendered, _filters, %{limit: limit, high: high, binding: binding} = page) do
-    {items, last, more?} = take_page(rendered, limit, 0, [], nil)
-    items = if shared = page[:shared], do: [shared | items], else: items
+    {items, last, more?} = take_page(with_shared(page[:shared], rendered), limit, 0, [], nil)
     body = %{"rev" => position, "items" => items}
 
     if more? do
@@ -138,6 +137,12 @@ defmodule AttentionServer.ClientAPI.Search do
       {:ok, body}
     end
   end
+
+  # A shared hit goes first under the same page rules. When the page ends on
+  # it, the next page resumes at the first ordinary match.
+  defp with_shared(nil, rendered), do: rendered
+  defp with_shared(shared, [{seq, _} | _] = rendered), do: [{seq + 1, shared} | rendered]
+  defp with_shared(shared, []), do: [{nil, shared}]
 
   defp take_page([], _left, _size, reversed, last),
     do: {Enum.reverse(reversed), last, false}
