@@ -1487,20 +1487,23 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assigned = decode_response(get(ctx, "a1", "#{path}/#{bare}"))["message"]["thread"]
       assert AttentionServer.Message.uuid_v4?(assigned)
 
-      threads = %{first => "idea", heir => "idea", retracted => "idea", moved => "other", bare => assigned, progress => "idea"}
+      # People's clients see no thread until another message joins it; agents see it.
+      threads = %{first => "idea", heir => "idea", retracted => "idea", moved => "other", bare => nil, progress => "idea"}
+      agent_threads = Map.put(threads, bare, assigned)
       seen = fn items -> Map.new(items, &{&1["item_id"], &1["thread"]}) end
       kind = fn changes, kind -> for %{"kind" => ^kind, "data" => data} <- changes, do: data end
       json = [{"accept", "application/json"}]
 
       assert seen.(decode_response(get(ctx, "a2", "/v2/inbox"))["items"]) == threads
-      assert seen.(decode_response(get(ctx, "a2", "/v2/search"))["items"]) == threads
+      # a2 is an agent connection: account search shows it the assigned thread.
+      assert seen.(decode_response(get(ctx, "a2", "/v2/search"))["items"]) == agent_threads
       assert seen.(kind.(decode_response(get(ctx, "a2", "/v2/changes?after=0", json))["changes"], "item")) == threads
-      assert seen.(contract(ctx, "SentMessagesPage", get(ctx, "a1", path))["messages"]) == threads
-      assert seen.(kind.(decode_response(get(ctx, "a1", "/v2/agent/changes?after=0", json))["changes"], "message")) == threads
+      assert seen.(contract(ctx, "SentMessagesPage", get(ctx, "a1", path))["messages"]) == agent_threads
+      assert seen.(kind.(decode_response(get(ctx, "a1", "/v2/agent/changes?after=0", json))["changes"], "message")) == agent_threads
 
       for {id, thread} <- threads do
-        assert decode_response(get(ctx, "a2", "/v2/items/#{id}"))["item"]["thread"] == thread
-        assert decode_response(get(ctx, "a1", "#{path}/#{id}"))["message"]["thread"] == thread
+        assert decode_response(get(ctx, "a2", "/v2/items/#{id}"))["item"]["thread"] == agent_threads[id]
+        assert decode_response(get(ctx, "a1", "#{path}/#{id}"))["message"]["thread"] == agent_threads[id]
       end
     end
 

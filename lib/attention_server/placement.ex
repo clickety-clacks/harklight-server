@@ -135,7 +135,7 @@ defmodule AttentionServer.Placement do
       %{
         identity: {sender, id},
         message:
-          case thread(engine, key, record) do
+          case person_thread(engine, key, record) do
             thread when is_binary(thread) -> Map.put(message, "thread", thread)
             _ -> Map.delete(message, "thread")
           end,
@@ -354,6 +354,24 @@ defmodule AttentionServer.Placement do
   thread of the message it superseded.
   """
   def thread(engine, key, record), do: thread(engine, key, record, MapSet.new())
+
+  @doc """
+  The thread people's clients see: the message's thread, except a thread the
+  Server assigned to this message while no other message has joined it.
+  """
+  def person_thread(engine, key, record) do
+    thread = thread(engine, key, record)
+    if lone_assigned_thread?(key, record, thread), do: nil, else: thread
+  end
+
+  @doc "Whether `thread` was assigned to this message and no other message has joined it."
+  def lone_assigned_thread?({_, _, _} = key, record, thread) when is_binary(thread) do
+    Map.get(record, :group_thread) == thread and not Map.get(record, :thread_joined, false) and
+      is_nil(Message.sender_thread(record.message, Map.get(record, :revisions, %{}))) and
+      Message.assigned_thread(key, record.accepted_seq) == thread
+  end
+
+  def lone_assigned_thread?(_key, _record, _thread), do: false
 
   defp thread(engine, key, record, seen) do
     Message.sender_thread(record.message, Map.get(record, :revisions, %{})) ||

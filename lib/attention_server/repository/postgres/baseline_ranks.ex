@@ -1,7 +1,7 @@
 defmodule AttentionServer.Repository.Postgres.BaselineRanks do
   @moduledoc false
 
-  alias AttentionServer.{Engine, JSON, Placement, RouteBIndex}
+  alias AttentionServer.{Engine, JSON, Message, Placement, RouteBIndex}
   alias AttentionServer.ClientAPI.Resources
   alias AttentionServer.Repository.Postgres.{
     Attributes,
@@ -69,8 +69,9 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
          {:ok, previous, prior, keys} <-
            rank_snapshot(&Transaction.query/2, person, is_map(view)),
          ^keys <- Resources.rank_unit_keys(prior),
+         {:ok, joined} <- join_assigned_thread(previous, key, record),
          next =
-           previous
+           joined
            |> Engine.put_message(key, record)
            |> Engine.put_row(:persons, person, max(previous.persons[person], record.accepted_seq))
            |> Engine.put_row(:events, {person, record.accepted_seq}, %{kind: :delivery, key: key}) do
@@ -78,6 +79,41 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
     else
       {:error, _} = error -> error
       _ -> {:error, :rank_projection_unavailable}
+    end
+  end
+
+  # A message that joins a thread the Server assigned to an earlier message,
+  # alone in it until now, marks that message so its rank carries the thread
+  # and people's clients receive it as an item change.
+  defp join_assigned_thread(engine, {person, sender, _} = key, record) do
+    thread = Map.get(record, :group_thread)
+
+    with seq when is_integer(seq) <- Message.assigned_thread_seq(thread),
+         {first, earlier} <-
+           Enum.find(engine.messages, fn {{p, s, _} = k, r} ->
+             p == person and s == sender and k != key and r.accepted_seq == seq
+           end),
+         true <- Placement.lone_assigned_thread?(first, earlier, thread),
+         :ok <- persist_thread_joined(first, earlier) do
+      {:ok, Engine.put_message(engine, first, Map.put(earlier, :thread_joined, true))}
+    else
+      {:error, _} = error -> error
+      _ -> {:ok, engine}
+    end
+  end
+
+  defp persist_thread_joined(key, record) do
+    id = AttentionServer.Migration.ImportMessages.id(key, record)
+
+    with {:ok, %{rows: [[body]]}} <-
+           Transaction.query("SELECT attributes FROM harklight.messages WHERE id=$1 FOR UPDATE", [id]),
+         {:ok, attributes} when is_map(attributes) <- Attributes.decode(body),
+         {:ok, %{num_rows: 1}} <-
+           Transaction.query("UPDATE harklight.messages SET attributes=$2 WHERE id=$1",
+             [id, Attributes.encode(Map.put(attributes, :thread_joined, true))]) do
+      :ok
+    else
+      _ -> {:error, :storage_unavailable}
     end
   end
 
@@ -399,6 +435,7 @@ defmodule AttentionServer.Repository.Postgres.BaselineRanks do
           :placement_origin_target,
           :placement_seq,
           :group_thread,
+          :thread_joined,
           "full_bounced_at_ms",
           "importance_mark"
         ])

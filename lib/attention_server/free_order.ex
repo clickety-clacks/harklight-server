@@ -11,7 +11,7 @@ defmodule AttentionServer.FreeOrder do
       |> Enum.group_by(fn {{_, sender, id}, record} ->
         thread =
           if BounceDecision.inbox_open?(record),
-            do: Placement.thread(engine, {person, sender, id}, record)
+            do: Placement.person_thread(engine, {person, sender, id}, record)
 
         if is_binary(thread), do: {:thread, sender, thread}, else: {:message, sender, id}
       end)

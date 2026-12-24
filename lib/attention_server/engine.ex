@@ -4041,15 +4041,15 @@ defmodule AttentionServer.Engine do
           end
 
         # An agent API send with no thread of its own or inherited from a
-        # superseded message gets a new one, returned like a passed thread.
-        {message, group_thread, field_warnings} =
+        # superseded message gets a new one, kept as the record's thread and
+        # returned to the agent. People's clients see it only once another
+        # message joins it (Placement.person_thread/3).
+        {group_thread, field_warnings} =
           if is_nil(group_thread) and frame[:agent_api_v2] == true do
-            message = Message.assign_thread(message, key)
-
-            {message, message["thread"],
+            {Message.assigned_thread(key, seq),
              Enum.reject(field_warnings, &(&1["field"] == "thread"))}
           else
-            {message, group_thread, field_warnings}
+            {group_thread, field_warnings}
           end
 
         message =
@@ -4096,6 +4096,7 @@ defmodule AttentionServer.Engine do
 
         next =
           next
+          |> join_assigned_thread(key, group_thread)
           |> put_message(key, record)
           |> BounceDecision.record_initial(key, record)
           |> put_event(person, seq, :delivery, key)
@@ -4150,12 +4151,6 @@ defmodule AttentionServer.Engine do
             _ -> message
           end
 
-        message =
-          case {Map.get(record, :agent_api_v2), Message.valid_thread(message),
-                Message.valid_thread(record.message)} do
-            {true, nil, thread} when is_binary(thread) -> Map.put(message, "thread", thread)
-            _ -> message
-          end
 
         if Map.get(frame, "session_handle") != Map.get(record, :session_handle) or
              Map.get(frame, "vendor_session_id") != Map.get(record, :vendor_session_id) or
@@ -4178,6 +4173,19 @@ defmodule AttentionServer.Engine do
           reply = put_field_warnings(reply, Map.get(record, :field_warnings, field_warnings))
           {:ok, save_receipt(engine, person, device, op, semantic, reply), reply}
         end
+    end
+  end
+
+  # A message that joins a thread assigned to an earlier message, alone in it
+  # until now, changes that message so people's clients receive its thread.
+  defp join_assigned_thread(engine, {person, sender, _} = key, thread) do
+    with seq when is_integer(seq) <- Message.assigned_thread_seq(thread),
+         %{key: {^person, ^sender, _} = first} when first != key <- engine.events[{person, seq}],
+         %{} = record <- engine.messages[first],
+         true <- Placement.lone_assigned_thread?(first, record, thread) do
+      put_message(engine, first, Map.put(record, :thread_joined, true))
+    else
+      _ -> engine
     end
   end
 

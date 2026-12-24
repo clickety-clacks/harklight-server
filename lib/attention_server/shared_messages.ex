@@ -50,7 +50,15 @@ defmodule AttentionServer.SharedMessages do
   # supplies its stable operation-derived ID, and commits the receipt with these
   # rows. This transition never copies message content into recipient state.
   def create(%Engine{} = engine, attrs, recipients, selected) do
-    attrs = Map.update!(attrs, :message, &(&1 |> Message.normalize_kind() |> Message.assign_thread(attrs.id)))
+    attrs = Map.update!(attrs, :message, &Message.normalize_kind/1)
+
+    # A shared send without a thread gets one, kept on the record and shown
+    # to people only once another shared message from the sender joins it.
+    attrs =
+      case Message.valid_thread(attrs.message) do
+        nil -> Map.put(attrs, :assigned_thread, Message.assigned_thread(attrs.id, 0))
+        _thread -> attrs
+      end
     people = Enum.uniq(recipients)
 
     with {:ok, organization} <- select_organization(engine, attrs.sender_person, people, selected),
@@ -59,7 +67,8 @@ defmodule AttentionServer.SharedMessages do
          :ok <- admissible_recipients(reached, people, attrs.answer_policy, outcomes),
          false <- Map.has_key?(engine.shared_messages, attrs.id) do
       record = Map.merge(attrs, %{organization_id: organization, revision: 1, chat_open: true})
-      next = Engine.put_row(engine, :shared_messages, attrs.id, record)
+      next = join_assigned_thread(engine, record)
+      next = Engine.put_row(next, :shared_messages, attrs.id, record)
 
       next =
         Enum.reduce(reached, next, fn person, acc ->
@@ -71,6 +80,24 @@ defmodule AttentionServer.SharedMessages do
     else
       true -> {:error, :idempotency_conflict}
       error -> error
+    end
+  end
+
+  defp join_assigned_thread(engine, %{sender_id: sender, message: message}) do
+    case Message.valid_thread(message) do
+      nil ->
+        engine
+
+      thread ->
+        Enum.reduce(engine.shared_messages, engine, fn
+          {id, %{sender_id: ^sender, assigned_thread: ^thread} = first}, acc ->
+            if Map.get(first, :thread_joined),
+              do: acc,
+              else: Engine.put_row(acc, :shared_messages, id, Map.put(first, :thread_joined, true))
+
+          _, acc ->
+            acc
+        end)
     end
   end
 
@@ -658,7 +685,7 @@ defmodule AttentionServer.SharedMessages do
     }
     |> Resources.put_progress_dismissal(record.message, frozen || recipient)
     |> Map.merge(Map.take(record, ["created_at_ms"]))
-    |> put_thread(record)
+    |> put_thread(record, if(agent?, do: :sender, else: :person))
     |> Map.merge(Map.take(record.message, ["ask"]))
     |> Via.put(via(engine, record))
     |> maybe_group(if(frozen, do: Map.get(frozen, :group) || group_identity(engine, record), else: group_identity(engine, record)))
@@ -755,13 +782,18 @@ defmodule AttentionServer.SharedMessages do
   end
 
   @doc false
-  # The message's thread, kept through revisions that leave it out.
-  def put_thread(wire, record) do
+  # The message's thread, kept through revisions that leave it out. A thread
+  # the Server assigned reaches people only once another message joins it.
+  def put_thread(wire, record, viewer \\ :sender) do
     earlier =
       for {n, %{message: message}} <- Map.get(record, :history, %{}), n < record.revision,
         into: %{}, do: {n, message}
 
-    case Message.sender_thread(record.message, earlier) do
+    assigned =
+      if viewer == :sender or Map.get(record, :thread_joined),
+        do: Map.get(record, :assigned_thread)
+
+    case Message.sender_thread(record.message, earlier) || assigned do
       nil -> wire
       thread -> Map.put(wire, "thread", thread)
     end
