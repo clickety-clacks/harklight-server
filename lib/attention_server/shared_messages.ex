@@ -50,7 +50,7 @@ defmodule AttentionServer.SharedMessages do
   # supplies its stable operation-derived ID, and commits the receipt with these
   # rows. This transition never copies message content into recipient state.
   def create(%Engine{} = engine, attrs, recipients, selected) do
-    attrs = Map.update!(attrs, :message, &(&1 |> Message.normalize_kind() |> Message.assign_thread()))
+    attrs = Map.update!(attrs, :message, &(&1 |> Message.normalize_kind() |> Message.assign_thread(attrs.id)))
     people = Enum.uniq(recipients)
 
     with {:ok, organization} <- select_organization(engine, attrs.sender_person, people, selected),

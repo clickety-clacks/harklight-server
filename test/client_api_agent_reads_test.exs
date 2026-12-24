@@ -1483,7 +1483,11 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert %{"item" => %{"thread" => "idea", "terminal" => %{"state" => "answered"}}} = decode_response(response)
       assert request(ctx, "a1", "POST", "#{path}/#{retracted}/retract", %{}, 9).status == 200
 
-      threads = %{first => "idea", heir => "idea", retracted => "idea", moved => "other", bare => nil, progress => "idea"}
+      # A send without a thread is given a new one.
+      assigned = decode_response(get(ctx, "a1", "#{path}/#{bare}"))["message"]["thread"]
+      assert AttentionServer.Message.uuid_v4?(assigned)
+
+      threads = %{first => "idea", heir => "idea", retracted => "idea", moved => "other", bare => assigned, progress => "idea"}
       seen = fn items -> Map.new(items, &{&1["item_id"], &1["thread"]}) end
       kind = fn changes, kind -> for %{"kind" => ^kind, "data" => data} <- changes, do: data end
       json = [{"accept", "application/json"}]

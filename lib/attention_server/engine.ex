@@ -4040,11 +4040,11 @@ defmodule AttentionServer.Engine do
               {seq, Message.valid_thread(message), nil}
           end
 
-        # A send with no thread of its own or inherited from a superseded
-        # message gets a new one, returned to the sender like a passed thread.
+        # An agent API send with no thread of its own or inherited from a
+        # superseded message gets a new one, returned like a passed thread.
         {message, group_thread, field_warnings} =
-          if is_nil(group_thread) do
-            message = Message.assign_thread(message)
+          if is_nil(group_thread) and frame[:agent_api_v2] == true do
+            message = Message.assign_thread(message, key)
 
             {message, message["thread"],
              Enum.reject(field_warnings, &(&1["field"] == "thread"))}
@@ -4151,8 +4151,9 @@ defmodule AttentionServer.Engine do
           end
 
         message =
-          case {Message.valid_thread(message), Message.valid_thread(record.message)} do
-            {nil, thread} when is_binary(thread) -> Map.put(message, "thread", thread)
+          case {Map.get(record, :agent_api_v2), Message.valid_thread(message),
+                Message.valid_thread(record.message)} do
+            {true, nil, thread} when is_binary(thread) -> Map.put(message, "thread", thread)
             _ -> message
           end
 

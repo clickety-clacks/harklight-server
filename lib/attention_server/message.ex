@@ -731,17 +731,21 @@ defmodule AttentionServer.Message do
 
   @doc """
   Gives a message with no usable thread a new UUID thread, stored as if the
-  sender had passed it. A message with a thread keeps it.
+  sender had passed it. A message with a thread keeps it. The thread is
+  derived from `identity`, which names the message uniquely, so applying the
+  same send again gives the same thread.
   """
-  def assign_thread(message) when is_map(message) do
+  def assign_thread(message, identity) when is_map(message) do
     case valid_thread(message) do
-      nil -> Map.put(message, "thread", new_thread())
+      nil -> Map.put(message, "thread", new_thread(identity))
       _thread -> message
     end
   end
 
-  defp new_thread do
-    <<a::32, b::16, c::16, d::16, e::48>> = :crypto.strong_rand_bytes(16)
+  defp new_thread(identity) do
+    <<a::32, b::16, c::16, d::16, e::48, _::binary>> =
+      :crypto.hash(:sha256, :erlang.term_to_binary({:harklight_thread, identity}))
+
     c = Bitwise.bor(0x4000, Bitwise.band(c, 0x0FFF))
     d = Bitwise.bor(0x8000, Bitwise.band(d, 0x3FFF))
 
