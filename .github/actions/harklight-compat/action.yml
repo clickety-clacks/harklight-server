@@ -1,8 +1,9 @@
 name: Harklight compatibility
 description: >-
-  Checks a built Server package against Harklight Agent {current, previous} and Tightbeam current,
-  with the harness in the public tightbeam repository (compat/harklight). Fails when the cell against
-  the current Agent fails; the cell against the previous Agent never blocks and feeds only the
+  Checks a built Server package against Harklight Agent {current, previous} with Tightbeam current, and
+  the current Agent with Tightbeam previous, with the harness in the public tightbeam repository
+  (compat/harklight) checked out at each cell's Tightbeam release tag. Fails when the cell against the
+  current Agent and current Tightbeam fails; the other cells never block and feed only the
   compatibility line. The annotations name each failing operation and the Agent/Tightbeam versions.
   Otherwise writes compatibility.json into dist-dir and release notes with the computed line, listing
   only the versions whose cells passed.
@@ -26,11 +27,19 @@ outputs:
 runs:
   using: composite
   steps:
-    # The tightbeam commit is pinned here; it carries both the harness and the support-window rule.
+    # Each cell runs the harness at its own Tightbeam release tag, never a fixed commit. The harness at the
+    # current release also carries the support-window rule and the compatibility statement.
+    - name: Find the current Tightbeam release
+      id: latest
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: echo "tag=$(gh api repos/clickety-clacks/tightbeam/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+
     - uses: actions/checkout@v7
       with:
         repository: clickety-clacks/tightbeam
-        ref: 91cd03679f8fd5fff812e6beac09f6c36b633325
+        ref: ${{ steps.latest.outputs.tag }}
         sparse-checkout: compat/harklight
         persist-credentials: false
         path: .compat/tightbeam
@@ -52,6 +61,26 @@ runs:
         echo "previous=$(jq -er '.[0].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
         echo "current=$(jq -er '.[1].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
 
+    - name: Read the Tightbeam support window
+      id: tightbeam
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        window="$(node .compat/tightbeam/compat/harklight/window.mjs tightbeam)"
+        echo "$window"
+        echo "previous=$(jq -er '.[0].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
+        echo "current=$(jq -er '.[1].tag' <<<"$window")" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/checkout@v7
+      with:
+        repository: clickety-clacks/tightbeam
+        ref: ${{ steps.tightbeam.outputs.previous }}
+        sparse-checkout: compat/harklight
+        persist-credentials: false
+        path: .compat/tightbeam-previous
+
     - name: Check the previous Harklight Agent
       id: previous
       uses: ./.compat/tightbeam/compat/harklight
@@ -59,7 +88,7 @@ runs:
         label: server-agent-${{ steps.agents.outputs.previous }}-tightbeam-current
         server-dir: ${{ inputs.dist-dir }}
         agent-release: ${{ steps.agents.outputs.previous }}
-        tightbeam-release: latest
+        tightbeam-release: ${{ steps.tightbeam.outputs.current }}
 
     - name: Check the current Harklight Agent
       id: current
@@ -68,7 +97,16 @@ runs:
         label: server-agent-${{ steps.agents.outputs.current }}-tightbeam-current
         server-dir: ${{ inputs.dist-dir }}
         agent-release: ${{ steps.agents.outputs.current }}
-        tightbeam-release: latest
+        tightbeam-release: ${{ steps.tightbeam.outputs.current }}
+
+    - name: Check the previous Tightbeam
+      id: previous-tightbeam
+      uses: ./.compat/tightbeam-previous/compat/harklight
+      with:
+        label: server-agent-${{ steps.agents.outputs.current }}-tightbeam-previous
+        server-dir: ${{ inputs.dist-dir }}
+        agent-release: ${{ steps.agents.outputs.current }}
+        tightbeam-release: ${{ steps.tightbeam.outputs.previous }}
 
     - name: Stop publication when the cell against the current Harklight Agent failed
       shell: bash
@@ -77,9 +115,12 @@ runs:
         PREVIOUS_PASSED: ${{ steps.previous.outputs.passed }}
         CURRENT_AGENT: ${{ steps.agents.outputs.current }}
         CURRENT_PASSED: ${{ steps.current.outputs.passed }}
+        PREVIOUS_TIGHTBEAM: ${{ steps.tightbeam.outputs.previous }}
+        PREVIOUS_TIGHTBEAM_PASSED: ${{ steps.previous-tightbeam.outputs.passed }}
       run: |
         result() { [[ $1 == true ]] && echo passed || echo FAILED; }
         echo "previous Harklight Agent $PREVIOUS_AGENT: $(result "$PREVIOUS_PASSED") (reported in the compatibility line only)"
+        echo "previous Tightbeam $PREVIOUS_TIGHTBEAM with the current Agent: $(result "$PREVIOUS_TIGHTBEAM_PASSED") (reported in the compatibility line only)"
         echo "current Harklight Agent $CURRENT_AGENT: $(result "$CURRENT_PASSED")"
         if [[ "$CURRENT_PASSED" != true ]]; then
           echo "::error::The cell against the current Harklight Agent $CURRENT_AGENT failed; publication stops. The annotations above name each failing operation and the Agent/Tightbeam versions."
@@ -94,12 +135,14 @@ runs:
         NOTES: ${{ inputs.notes-file }}
         PREVIOUS: ${{ steps.previous.outputs.cell }}
         CURRENT: ${{ steps.current.outputs.cell }}
+        PREVIOUS_TIGHTBEAM: ${{ steps.previous-tightbeam.outputs.cell }}
       run: |
         set -euo pipefail
         results="$RUNNER_TEMP/harklight-compat-results"
-        mkdir -p "$results/previous" "$results/current"
+        mkdir -p "$results/previous" "$results/current" "$results/previous-tightbeam"
         cp "$PREVIOUS" "$results/previous/cell.json"
         cp "$CURRENT" "$results/current/cell.json"
+        cp "$PREVIOUS_TIGHTBEAM" "$results/previous-tightbeam/cell.json"
         archive="$(find "$DIST" -maxdepth 1 -name 'harklight-server-*-linux-x86_64.tar.gz' -printf '%f\n')"
         version="$(sed -E 's/^harklight-server-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.tar\.gz$/\1/' <<<"$archive")"
         line="$(node .compat/tightbeam/compat/harklight/declare.mjs harklight-server "$version" "$results" "$DIST/compatibility.json")"
