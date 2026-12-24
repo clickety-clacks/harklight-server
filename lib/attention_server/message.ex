@@ -730,6 +730,28 @@ defmodule AttentionServer.Message do
   def valid_thread(_), do: nil
 
   @doc """
+  Gives a message with no usable thread a new UUID thread, stored as if the
+  sender had passed it. A message with a thread keeps it.
+  """
+  def assign_thread(message) when is_map(message) do
+    case valid_thread(message) do
+      nil -> Map.put(message, "thread", new_thread())
+      _thread -> message
+    end
+  end
+
+  defp new_thread do
+    <<a::32, b::16, c::16, d::16, e::48>> = :crypto.strong_rand_bytes(16)
+    c = Bitwise.bor(0x4000, Bitwise.band(c, 0x0FFF))
+    d = Bitwise.bor(0x8000, Bitwise.band(d, 0x3FFF))
+
+    [{a, 8}, {b, 4}, {c, 4}, {d, 4}, {e, 12}]
+    |> Enum.map_join("-", fn {value, width} ->
+      value |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(width, "0")
+    end)
+  end
+
+  @doc """
   The thread the sender last gave: the current message's, else the newest
   earlier revision's. A revision that leaves the thread out keeps it.
   """

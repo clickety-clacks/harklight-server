@@ -4040,6 +4040,18 @@ defmodule AttentionServer.Engine do
               {seq, Message.valid_thread(message), nil}
           end
 
+        # A send with no thread of its own or inherited from a superseded
+        # message gets a new one, returned to the sender like a passed thread.
+        {message, group_thread, field_warnings} =
+          if is_nil(group_thread) do
+            message = Message.assign_thread(message)
+
+            {message, message["thread"],
+             Enum.reject(field_warnings, &(&1["field"] == "thread"))}
+          else
+            {message, group_thread, field_warnings}
+          end
+
         message =
           case origin_target do
             {_, target} -> Map.merge(Map.take(target.message, ["ask"]), message)
@@ -4135,6 +4147,12 @@ defmodule AttentionServer.Engine do
         message =
           case Map.get(engine.messages, Map.get(record, :placement_origin_target)) do
             %{message: inherited} -> Map.merge(Map.take(inherited, ["ask"]), message)
+            _ -> message
+          end
+
+        message =
+          case {Message.valid_thread(message), Message.valid_thread(record.message)} do
+            {nil, thread} when is_binary(thread) -> Map.put(message, "thread", thread)
             _ -> message
           end
 
