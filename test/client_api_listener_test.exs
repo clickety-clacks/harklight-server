@@ -1925,7 +1925,8 @@ defmodule AttentionServer.ClientAPIListenerTest do
       second = report.(40, "2026-12-25T12:01:00Z")
       message = %{progress_message() | "progress" => %{"percent" => 20, "segments" => [first]}}
       plan = %{"steps" => ["Import", "Verify"], "current_step" => "Import"}
-      body = %{"sender" => "app:test", "message" => message, "progress_plan" => plan}
+      body = %{"sender" => "app:test", "session" => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "message" => message, "progress_plan" => plan}
       headers = [{"idempotency-key", progress_op()}, {"content-type", "application/json"}]
       assert %{status: 200} = sent = progress_request(ctx, :agent, "POST", "/v2/agent/messages", headers, JSON.encode!(body))
       id = json(sent)["message"]["item_id"]
