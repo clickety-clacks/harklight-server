@@ -4189,6 +4189,12 @@ defmodule AttentionServer.Engine do
     end
   end
 
+  # A revision that moves a message into a thread assigned to an earlier
+  # message joins it the same way a new message does.
+  defp join_revised_thread(engine, key) do
+    join_assigned_thread(engine, key, Placement.thread(engine, key, Map.fetch!(engine.messages, key)))
+  end
+
   defp supersede_listed_targets(engine, person, device, op, new_key, message, accepted_at) do
     case Map.fetch(message, "supersedes") do
       :error ->
@@ -5244,6 +5250,7 @@ defmodule AttentionServer.Engine do
               next =
                 next
                 |> put_message(key, updated)
+                |> join_revised_thread(key)
                 |> save_receipt(person, actor, frame["op_id"], semantic, fields)
 
               {:ok, next, fields}
@@ -5338,6 +5345,7 @@ defmodule AttentionServer.Engine do
                   next =
                     next
                     |> put_message(key, updated)
+                    |> join_revised_thread(key)
                     |> BounceDecision.hold_timing(key)
                     |> put_conversation_event(person, seq, key, feed_entry)
                     |> queue_conversation_hint(person, seq)
