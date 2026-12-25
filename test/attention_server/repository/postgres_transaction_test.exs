@@ -841,9 +841,19 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         {conn, 200, %{"message" => %{"item_id" => id, "message" => acknowledgment}}} =
           postgres_json_request(conn, "POST", "/v2/agent/messages", headers, JSON.encode!(content))
         assert acknowledgment["progress"]["segments"] == [segment]
-        {conn, 200, %{"message" => %{"message" => message}}} =
-          postgres_json_request(conn, "GET", "/v2/agent/messages/" <> id,
-            [{"harklight-features", "shared_messages,groups"}])
+        {conn, message} = if recipients do
+          # Preview has no HTTP sender-summary route for shared IDs yet.
+          assert {:ok, origin} = AttentionServer.DeviceIdentity.from_certificate(TLSFixtures.certificate_der!(certs, "a2"))
+          assert {:ok, %{"message" => %{"message" => message}}} = Transaction.snapshot(fn ->
+            AttentionServer.Repository.Postgres.GroupAgent.message({person, origin}, id, true)
+          end)
+          {conn, message}
+        else
+          {conn, 200, %{"message" => %{"message" => message}}} =
+            postgres_json_request(conn, "GET", "/v2/agent/messages/" <> id,
+              [{"harklight-features", "shared_messages,groups"}])
+          {conn, message}
+        end
         assert message["progress"]["segments"] ==
           [Map.merge(segment, %{"step" => "Import", "plan_revision" => 1})]
         conn
