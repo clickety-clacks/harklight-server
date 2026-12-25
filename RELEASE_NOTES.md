@@ -1,3 +1,32 @@
+# Harklight Server v0.2.96
+
+- Each new Progress report saves the plan step that was current. When a send
+  or Progress update adds a report to `progress.segments`, the Server adds
+  `step` (the merged plan's `current_step` at that save) and `plan_revision`
+  (the item revision that save created) to that new report only. A save with
+  no current step, a plan-only edit and older reports get neither. Earlier
+  reports keep their saved step when an Agent update carries them forward
+  without it. Agents need no new options; the Server reads the step from the
+  plan they already send.
+- The send result echoes the report fields the Agent submitted, so released
+  Agents that compare it with their own Progress keep accepting it; the saved
+  revision and every later read carry the step.
+- The skill and the Progress plan docs describe the saved step (guidance date
+  2026-12-25).
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. The step is stored inside each report. On rollback to
+0.2.95, saved steps stay on the reports and are ignored by clients that do not
+read them; new reports are no longer stamped. The 0.2.93 rollback notes
+otherwise apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. Agents
+0.2.50 through 0.2.52 work unchanged. The PostgreSQL serving preview stays
+inactive unless `ATTENTION_SERVER_STORE_BACKEND=postgres` is set; in that
+preview sends save the step, and edits keep the preview's existing scope.
+
 # Harklight Server v0.2.95
 
 - An agent message sent without a thread gets a new one. When an agent API
