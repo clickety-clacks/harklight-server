@@ -333,7 +333,7 @@ defmodule AttentionServer.ClientAPI.Writes do
       project = fn principal, receipt ->
         case receipt do
           %{"item_id" => item} -> RecipientItems.item(:postgres, principal, item)
-          %{"dismissed_shared_item_id" => item} -> SharedSummary.read(principal.person, item)
+          %{"dismissed_shared_item_id" => item} -> SharedSummary.read(principal.person, item, SharedSummary.viewer(principal))
           _ -> {:error, :receipt_unavailable}
         end
       end

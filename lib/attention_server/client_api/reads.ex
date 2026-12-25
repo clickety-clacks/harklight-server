@@ -194,10 +194,10 @@ defmodule AttentionServer.ClientAPI.Reads do
   @doc false
   def get_postgres_shared_item(conn, %Context{params: %{item_id: item}} = ctx, mode) do
     result = postgres_recipient_read(conn, {:certificate, mode}, fn
-      %{person: person}, %{shared?: true, groups?: groups?} = capability ->
+      %{person: person} = principal, %{shared?: true, groups?: groups?} = capability ->
         with :ok <- SharedAccess.check(person, capability, ctx.shared_features),
              {:ok, _} <- SharedItems.revision_scope(person, item, groups?),
-             do: SharedSummary.read(person, item)
+             do: SharedSummary.read(person, item, SharedSummary.viewer(principal))
 
       _principal, _capability ->
         {:error, :not_found}

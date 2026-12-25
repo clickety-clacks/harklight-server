@@ -4,9 +4,17 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
   alias AttentionServer.ClientAPI.{PeopleProfiles, Resources, SharedAttachments}
   alias AttentionServer.Repository.Postgres.{Attributes, Profiles, Transaction}
 
+  # An agent connection sees the thread the Server assigned
+  # (SharedMessages.put_thread/3).
+  @doc false
+  def viewer(%{kind: :device, person: person, key: key}),
+    do: if(AttentionServer.Repository.Postgres.Certificates.agent_reader?(person, key), do: :sender, else: :person)
+
+  def viewer(_principal), do: :person
+
   # Current, writable recipient response for a committed shared mutation.
   # Authority/frozen checks belong to the transaction that calls this projection.
-  def read(person, item) do
+  def read(person, item, viewer \\ :person) do
     with {:ok, %{rows: [[id, revision, attrs, body, recipient, seen, head, rev, group_name]]}} <- Transaction.query("""
            SELECT m.id,m.revision,m.attributes,b.body,r.attributes,r.seen_revision,
                   s.head,coalesce(v.revision,nullif(s.seed_revision,0)),g.name
@@ -48,7 +56,7 @@ defmodule AttentionServer.Repository.Postgres.SharedSummary do
       }
       |> Resources.put_progress_dismissal(message, recipient)
       |> Map.merge(Map.take(record, ["created_at_ms"]))
-      |> SharedMessages.put_thread(record, :person)
+      |> SharedMessages.put_thread(record, viewer)
       |> Map.merge(Map.take(record.message, ["ask"]))
       |> AttentionServer.Via.put(via)
       item_body = if Map.has_key?(record, :group_id),
