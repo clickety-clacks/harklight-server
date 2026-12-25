@@ -212,8 +212,21 @@ defmodule AttentionServer.ClientAPI.AgentShow do
     do: {:ok, %{"target" => "url", "url" => url}}
 
   defp show_frame(state, person, %{"item_id" => item_id, "target" => target}) do
-    with {:ok, {^person, sender, message_id}} <-
-           Resources.person_item_key(state.store.engine, person, item_id) do
+    engine = state.store.engine
+
+    with {:ok, {^person, sender, message_id} = key} <- Resources.person_item_key(engine, person, item_id) do
+      # People's clients do not see a thread assigned to a message no other
+      # message has joined, so its thread show opens the message.
+      target =
+        with "thread" <- target,
+             record = engine.messages[key],
+             true <- AttentionServer.Placement.lone_assigned_thread?(key, record,
+               AttentionServer.Placement.thread(engine, key, record)) do
+          "message"
+        else
+          _ -> target
+        end
+
       {:ok,
        %{
          "item_id" => item_id,

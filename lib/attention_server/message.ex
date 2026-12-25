@@ -730,6 +730,38 @@ defmodule AttentionServer.Message do
   def valid_thread(_), do: nil
 
   @doc """
+  A new thread for a message sent without one: a UUID in version 4 format
+  derived from `identity`, which names the message uniquely, with `seq` (the
+  message's accepted position for its person, or 0) in its last 48 bits so
+  the message can be found from the thread. Deriving it means applying the
+  same send again gives the same thread.
+  """
+  def assigned_thread(identity, seq) when is_integer(seq) and seq >= 0 do
+    <<a::32, b::16, c::16, d::16, _::binary>> =
+      :crypto.hash(:sha256, :erlang.term_to_binary({:harklight_thread, identity}))
+
+    c = Bitwise.bor(0x4000, Bitwise.band(c, 0x0FFF))
+    d = Bitwise.bor(0x8000, Bitwise.band(d, 0x3FFF))
+    e = Bitwise.band(seq, 0xFFFFFFFFFFFF)
+
+    [{a, 8}, {b, 4}, {c, 4}, {d, 4}, {e, 12}]
+    |> Enum.map_join("-", fn {value, width} ->
+      value |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(width, "0")
+    end)
+  end
+
+  @doc "The accepted position an assigned thread names, or nil for another value."
+  def assigned_thread_seq(thread) do
+    with true <- uuid_v4?(thread),
+         <<_::binary-size(24), tail::binary-size(12)>> <- thread,
+         {seq, ""} <- Integer.parse(tail, 16) do
+      seq
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   The thread the sender last gave: the current message's, else the newest
   earlier revision's. A revision that leaves the thread out keeps it.
   """

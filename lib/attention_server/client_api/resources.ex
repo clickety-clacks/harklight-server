@@ -260,7 +260,7 @@ defmodule AttentionServer.ClientAPI.Resources do
   end
 
   @doc false
-  def ordinary_item_payload({person, sender, _id}, record, rank, facts) do
+  def ordinary_item_payload({person, sender, _id} = key, record, rank, facts) do
     rank = Map.delete(rank, "_reply")
     {thread, rank} = Map.pop(rank, "_thread")
 
@@ -274,7 +274,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "chat" => chat_window(facts.chat, record),
       "terminal" => terminal(person, record),
       "rank" => rank,
-      @viewer => %{"origin" => record.origin}
+      @viewer => %{"origin" => record.origin} |> put_present("thread", assigned_thread(key, record, thread))
     }
     # Round 8: arrival (today's free-order counter) orders the new-messages
     # area; created_at_ms is display only and absent when the record has none.
@@ -290,6 +290,15 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_progress_dismissal(record.message, record)
     |> put_viewed(facts)
   end
+
+  # The thread the Server assigned to this message, which agents see while
+  # people's clients do not (Placement.person_thread/3).
+  defp assigned_thread(key, record, nil) do
+    thread = Map.get(record, :group_thread)
+    if Placement.lone_assigned_thread?(key, record, thread), do: thread
+  end
+
+  defp assigned_thread(_key, _record, _shown), do: nil
 
   defp put_viewed(item, %{viewed: viewed}) when is_boolean(viewed), do: Map.put(item, "seen", viewed)
   defp put_viewed(item, _facts), do: item
@@ -711,7 +720,7 @@ defmodule AttentionServer.ClientAPI.Resources do
           %{"key" => Map.fetch!(keys, id), "section" => section}
           |> put_present("group", group)
           |> put_view_fields(entry)
-          |> put_present("_thread", Placement.thread(engine, key, Map.fetch!(engine.messages, key)))
+          |> put_present("_thread", Placement.person_thread(engine, key, Map.fetch!(engine.messages, key)))
 
         case acc do
           %{^id => %{"_reply" => reply}} -> Map.put(acc, id, Map.put(rank, "_reply", reply))
@@ -1543,10 +1552,12 @@ defmodule AttentionServer.ClientAPI.Resources do
   Renders a person-level payload for one principal: the wire form of an Item,
   Entry, Settings, Counts or removal.
   """
-  def render(:item, %{@viewer => %{"origin" => origin}} = item, %{key: key} = principal) do
+  def render(:item, %{@viewer => %{"origin" => origin} = viewer} = item, %{key: key} = principal) do
     Projection.run(Projection.change_key(item), fn ->
       item = Map.delete(item, @viewer)
-      item = if Map.get(principal || %{}, :agent?, false), do: item, else: Map.update!(item, "message", &Message.for_person/1)
+      agent? = Map.get(principal || %{}, :agent?, false)
+      item = if agent?, do: item, else: Map.update!(item, "message", &Message.for_person/1)
+      item = if agent?, do: put_present(item, "thread", viewer["thread"]), else: item
 
       if key == origin do
         item

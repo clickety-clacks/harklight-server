@@ -70,7 +70,8 @@ defmodule AttentionServer.Repository.Postgres.Items do
            """
            SELECT message.sender_id, message.message_id, message.origin_key,
                   message.accepted_at_ms, message.accepted_position, message.free_order,
-                  message.terminal, revision.accepted_at_ms, revision.body, recipient.attributes
+                  message.terminal, revision.accepted_at_ms, revision.body, recipient.attributes,
+                  message.attributes
            FROM harklight.message_recipients AS recipient
            JOIN harklight.messages AS message
              ON message.id = recipient.message_id AND message.person_id = recipient.person_id
@@ -81,8 +82,9 @@ defmodule AttentionServer.Repository.Postgres.Items do
            """,
            [person, item, revision]
          ) do
-      {:ok, %{rows: [[sender, external_id, origin, accepted, position, order, terminal, edited, body, attrs]]}} ->
+      {:ok, %{rows: [[sender, external_id, origin, accepted, position, order, terminal, edited, body, attrs, facts]]}} ->
         with {:ok, attributes} <- recipient_attributes(attrs),
+             {:ok, facts} when is_map(facts) <- decode_attributes(facts),
              {:ok, result} when is_map(result) or is_nil(result) <- Map.fetch(attributes, :origin_result),
              {:ok, terminal} when is_map(terminal) or is_nil(terminal) <- decode_terminal(terminal),
              {:ok, message} when is_map(message) and not is_struct(message) <- Attributes.decode(body),
@@ -94,6 +96,8 @@ defmodule AttentionServer.Repository.Postgres.Items do
             free_order: order, revision: revision
           }
           |> Map.merge(Map.take(attributes, [:progress_dismissed_revision]))
+          # The thread the Server assigned, which agents' reads show.
+          |> Map.merge(Map.take(facts, [:group_thread, :thread_joined]))
 
           {:ok, {person, sender, external_id}, record, files}
         else

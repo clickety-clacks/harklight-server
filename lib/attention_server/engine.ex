@@ -4040,6 +4040,18 @@ defmodule AttentionServer.Engine do
               {seq, Message.valid_thread(message), nil}
           end
 
+        # An agent API send with no thread of its own or inherited from a
+        # superseded message gets a new one, kept as the record's thread and
+        # returned to the agent. People's clients see it only once another
+        # message joins it (Placement.person_thread/3).
+        {group_thread, field_warnings} =
+          if is_nil(group_thread) and frame[:agent_api_v2] == true do
+            {Message.assigned_thread(key, seq),
+             Enum.reject(field_warnings, &(&1["field"] == "thread"))}
+          else
+            {group_thread, field_warnings}
+          end
+
         message =
           case origin_target do
             {_, target} -> Map.merge(Map.take(target.message, ["ask"]), message)
@@ -4084,6 +4096,7 @@ defmodule AttentionServer.Engine do
 
         next =
           next
+          |> join_assigned_thread(key, group_thread)
           |> put_message(key, record)
           |> BounceDecision.record_initial(key, record)
           |> put_event(person, seq, :delivery, key)
@@ -4138,6 +4151,7 @@ defmodule AttentionServer.Engine do
             _ -> message
           end
 
+
         if Map.get(frame, "session_handle") != Map.get(record, :session_handle) or
              Map.get(frame, "vendor_session_id") != Map.get(record, :vendor_session_id) or
              (not is_nil(support) and Map.get(record, :support) != support) or
@@ -4160,6 +4174,25 @@ defmodule AttentionServer.Engine do
           {:ok, save_receipt(engine, person, device, op, semantic, reply), reply}
         end
     end
+  end
+
+  # A message that joins a thread assigned to an earlier message, alone in it
+  # until now, changes that message so people's clients receive its thread.
+  defp join_assigned_thread(engine, {person, sender, _} = key, thread) do
+    with seq when is_integer(seq) <- Message.assigned_thread_seq(thread),
+         %{key: {^person, ^sender, _} = first} when first != key <- engine.events[{person, seq}],
+         %{} = record <- engine.messages[first],
+         true <- Placement.lone_assigned_thread?(first, record, thread) do
+      put_message(engine, first, Map.put(record, :thread_joined, true))
+    else
+      _ -> engine
+    end
+  end
+
+  # A revision that moves a message into a thread assigned to an earlier
+  # message joins it the same way a new message does.
+  defp join_revised_thread(engine, key) do
+    join_assigned_thread(engine, key, Placement.thread(engine, key, Map.fetch!(engine.messages, key)))
   end
 
   defp supersede_listed_targets(engine, person, device, op, new_key, message, accepted_at) do
@@ -5217,6 +5250,7 @@ defmodule AttentionServer.Engine do
               next =
                 next
                 |> put_message(key, updated)
+                |> join_revised_thread(key)
                 |> save_receipt(person, actor, frame["op_id"], semantic, fields)
 
               {:ok, next, fields}
@@ -5311,6 +5345,7 @@ defmodule AttentionServer.Engine do
                   next =
                     next
                     |> put_message(key, updated)
+                    |> join_revised_thread(key)
                     |> BounceDecision.hold_timing(key)
                     |> put_conversation_event(person, seq, key, feed_entry)
                     |> queue_conversation_hint(person, seq)
