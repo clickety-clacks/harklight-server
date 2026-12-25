@@ -11,24 +11,24 @@ defmodule AttentionServer.ClientAPI.ProgressPlan do
       cond do
         not Map.has_key?(body, "progress_plan") and map_size(stored_plan) == 0 ->
           {:ok, message}
-  
+
         not valid_edits?(edits) ->
           {:error, "invalid_field", "progress_plan"}
-  
+
         writable_progress?(message, previous) ->
           current_plan = Map.merge(stored_plan, edits)
           current_plan = Map.reject(current_plan, fn {_key, value} -> is_nil(value) end)
-  
+
           progress =
             if map_size(current_plan) == 0,
               do: Map.delete(message["progress"], "plan"),
               else: Map.put(message["progress"], "plan", current_plan)
-  
+
           {:ok, Map.put(message, "progress", progress)}
-  
+
         Map.has_key?(body, "progress_plan") ->
           {:error, "invalid_field", "progress_plan"}
-  
+
         true ->
           {:ok, message}
       end
