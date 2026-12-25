@@ -1,3 +1,31 @@
+# Harklight Server v0.2.95
+
+- An agent message sent without a thread gets a new one. When an agent API
+  send leaves `thread` out, the Server assigns a new UUID thread and returns it
+  in the send result. Applying the same send again returns the same thread.
+  Agents see the thread on item reads, search, lists and MCP. People's clients
+  do not see an assigned thread while it holds only that message, so a lone
+  message still looks unthreaded. When another message joins the thread, by a
+  send or a revision, the first message reaches clients again as an ordinary
+  item change carrying the thread. A thread show for a lone assigned thread
+  opens the message. Threads an agent supplies behave as before.
+- The skill and the MCP `thread` description explain the returned thread
+  (guidance date 2026-12-24).
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. The assigned thread is stored as the message's thread. On
+rollback to 0.2.94, those threads stay, and 0.2.94 shows them to people like
+any other thread, so a lone message sent without a thread appears threaded.
+The 0.2.93 rollback notes otherwise apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. An Agent
+without auto-thread output still works; it does not print the returned thread.
+The PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set; in that preview a group send
+that joins a lone assigned group thread does not update the earlier message.
+
 # Harklight Server v0.2.94
 
 - Agents can show the thread that contains an item: `POST /v2/agent/show`
