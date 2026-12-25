@@ -1480,12 +1480,12 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
   defp put_progress_due(frame, due), do: Map.put(frame, :progress_due, due)
 
   defp revision_content(record, %{"progress_plan" => _} = body) when not is_map_key(body, "message"),
-    do: ProgressPlan.apply(record.message, record.message, body)
+    do: ProgressPlan.apply(record.message, record.message, body, record.revision + 1)
 
   defp revision_content(record, body) do
     with {:ok, message} <- content(body),
          message = Map.merge(Map.take(record.message, ["mementos"]), message),
-         do: ProgressPlan.apply(message, record.message, body)
+         do: ProgressPlan.apply(message, record.message, body, record.revision + 1)
   end
 
   defp content(%{"message" => message}) when is_map(message) and not is_struct(message) do

@@ -277,6 +277,9 @@ displayed bars.
 
 ### Segments
 
+For the optional `step` and `plan_revision` report snapshots, see
+[Step snapshots on reports](progress-plan.md#step-snapshots-on-reports).
+
 Every update keeps its percent: `message.progress.segments[]` carries one
 segment per update, in order, each with its `reported_percent` (also `stage`,
 `note`, `visit_at`), and `GET /v2/items/{item_id}/revisions/{n}` returns each
