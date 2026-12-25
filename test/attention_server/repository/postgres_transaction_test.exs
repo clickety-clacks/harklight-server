@@ -814,6 +814,39 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
       {sender, rev, item}
     end
 
+    test "PostgreSQL personal and group Progress sends snapshot the active step" do
+      alias AttentionServer.{ClientAPI, ClientAPIFeedClient, JSON, TLSFixtures}
+      certs = TLSFixtures.create!()
+      on_exit(fn -> File.rm_rf!(certs) end)
+      person = "postgres-step-sender"
+      member = "postgres-step-member"
+      seed_postgres_message_account(certs, person, "a1", "a2")
+      seed_postgres_message_account(certs, member, "b1", "unknown")
+      group = seed_postgres_group(person, member)
+      listener = start_supervised!({ClientAPI.Listener,
+        repository: :postgres, deployment_mode: :self_hosted, shared_messages: true, groups: true,
+        certfile: Path.join(certs, "server.pem"), keyfile: Path.join(certs, "server.key"),
+        cacertfile: Path.join(certs, "ca.pem")})
+      sender = ClientAPIFeedClient.connect(ClientAPI.Listener.port(listener), certs, "a2")
+      segment = %{"visit_at" => "2026-12-25T12:00:00Z", "reported_percent" => 20}
+      body = %{"sender" => "app:fixture", "progress_plan" => %{"current_step" => "Import"},
+        "message" => %{"title" => "Progress snapshot", "created_at" => 1, "message_type" => "progress",
+          "answer_ui" => AttentionServer.Message.seen_descriptor(),
+          "progress" => %{"percent" => 20, "segments" => [segment]}}}
+      sender = Enum.reduce([{nil, "12345678-1234-4234-8234-123456789bb1"},
+        {%{"kind" => "group", "name" => group}, "12345678-1234-4234-8234-123456789bb2"}], sender, fn {recipients, key}, conn ->
+        content = if recipients, do: Map.put(body, "recipients", recipients), else: body
+        headers = [{"content-type", "application/json"}, {"harklight-features", "shared_messages,groups"},
+          {"idempotency-key", key}]
+        {conn, 200, %{"message" => %{"message" => message}}} =
+          postgres_json_request(conn, "POST", "/v2/agent/messages", headers, JSON.encode!(content))
+        assert message["progress"]["segments"] ==
+          [Map.merge(segment, %{"step" => "Import", "plan_revision" => 1})]
+        conn
+      end)
+      Mint.HTTP.close(sender)
+    end
+
     test "a PostgreSQL group send reaches member streams and one member's answer wins" do
       alias AttentionServer.{ClientAPI, ClientAPIFeedClient, JSON, TLSFixtures}
       alias AttentionServer.Migration.SharedCountsBackfill
