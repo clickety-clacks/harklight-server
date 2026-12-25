@@ -1937,11 +1937,11 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert sent_message(ctx, id)["message"]["progress"]["segments"] == [snapshot]
 
       # The client carries old reports without Server fields and rescales widths.
-      first = Map.put(first, "width", 0.5)
+      first = Map.put(first, "width", %JSON.DecimalToken{raw: "0.5"})
       message = put_in(message["progress"], %{"percent" => 40, "segments" => [first, second]})
       assert %{status: 200} = revise_progress(ctx, id, 1, message,
         %{"progress_plan" => %{"current_step" => "Verify"}})
-      expected = [Map.put(snapshot, "width", 0.5), Map.merge(second, %{"step" => "Verify", "plan_revision" => 2})]
+      expected = [Map.put(snapshot, "width", %JSON.DecimalToken{raw: "0.5"}), Map.merge(second, %{"step" => "Verify", "plan_revision" => 2})]
       assert sent_message(ctx, id)["message"]["progress"]["segments"] == expected
       assert %{status: 200} = progress_write(ctx, "PUT", "/v2/agent/messages/#{id}",
         %{"progress_plan" => %{"current_step" => "Ship"}}, [{"if-match", "2"}])
