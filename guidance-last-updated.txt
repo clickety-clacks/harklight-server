@@ -18,4 +18,5 @@
 # Documented search by item ID: i IDs in either case and exact shared_ IDs.
 # Documented showing a message's thread (show --thread, MCP show thread).
 # A send without a thread gets a new one, returned in the send result.
-2026-12-24
+# Documented automatic Progress report step snapshots.
+2026-12-25

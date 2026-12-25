@@ -1917,6 +1917,53 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"revision" => %{"message" => %{"progress" => ^expected}}} = json(previous)
     end
 
+    test "Progress reports snapshot the merged step and preserve carried stamps", ctx do
+      report = fn percent, visit ->
+        %{"stage" => "Work", "width" => 1, "visit_at" => visit, "reported_percent" => percent}
+      end
+      first = report.(20, "2026-12-25T12:00:00Z")
+      second = report.(40, "2026-12-25T12:01:00Z")
+      message = %{progress_message() | "progress" => %{"percent" => 20, "segments" => [first]}}
+      plan = %{"steps" => ["Import", "Verify"], "current_step" => "Import"}
+      body = %{"sender" => "app:test", "session" => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "message" => message, "progress_plan" => plan}
+      headers = [{"idempotency-key", progress_op()}, {"content-type", "application/json"}]
+      assert %{status: 200} = sent = progress_request(ctx, :agent, "POST", "/v2/agent/messages", headers, JSON.encode!(body))
+      id = json(sent)["message"]["item_id"]
+      assert json(sent)["message"]["message"]["progress"] == Map.put(message["progress"], "plan", plan)
+      assert %{status: 200} = replay = progress_request(ctx, :agent, "POST", "/v2/agent/messages", headers, JSON.encode!(body))
+      assert json(replay) == json(sent)
+      snapshot = Map.merge(first, %{"step" => "Import", "plan_revision" => 1})
+      assert sent_message(ctx, id)["message"]["progress"]["segments"] == [snapshot]
+
+      # The client carries old reports without Server fields and rescales widths.
+      first = Map.put(first, "width", %JSON.DecimalToken{raw: "0.5"})
+      message = put_in(message["progress"], %{"percent" => 40, "segments" => [first, second]})
+      assert %{status: 200} = revise_progress(ctx, id, 1, message,
+        %{"progress_plan" => %{"current_step" => "Verify"}})
+      expected = [Map.put(snapshot, "width", %JSON.DecimalToken{raw: "0.5"}), Map.merge(second, %{"step" => "Verify", "plan_revision" => 2})]
+      assert sent_message(ctx, id)["message"]["progress"]["segments"] == expected
+      assert %{status: 200} = progress_write(ctx, "PUT", "/v2/agent/messages/#{id}",
+        %{"progress_plan" => %{"current_step" => "Ship"}}, [{"if-match", "2"}])
+      assert sent_message(ctx, id)["message"]["progress"]["segments"] == expected
+
+      third = report.(60, "2026-12-25T12:02:00Z")
+      message = put_in(message["progress"], %{"percent" => 60, "segments" => [first, second, third]})
+      assert %{status: 200} = revise_progress(ctx, id, 3, message)
+      assert sent_message(ctx, id)["message"]["progress"]["segments"] ==
+        expected ++ [Map.merge(third, %{"step" => "Ship", "plan_revision" => 4})]
+
+      fourth = report.(80, "2026-12-25T12:03:00Z")
+      message = put_in(message["progress"], %{"percent" => 80, "segments" => [first, second, third, fourth]})
+      assert %{status: 200} = revise_progress(ctx, id, 4, message,
+        %{"progress_plan" => %{"current_step" => nil}})
+      segments = sent_message(ctx, id)["message"]["progress"]["segments"]
+      assert Enum.take(segments, 2) == expected
+      assert List.last(segments) == fourth
+      assert %{status: 200} = history = progress_request(ctx, :device, "GET", "/v2/items/#{id}/revisions/1")
+      assert json(history)["revision"]["message"]["progress"]["segments"] == [snapshot]
+    end
+
     test "a restarted Server sends overdue reminders, then keeps 24-hour spacing", ctx do
       t0 = @progress_t0
       at_clock(ctx, t0)

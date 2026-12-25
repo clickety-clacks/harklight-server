@@ -62,3 +62,24 @@ Senders discover write support from `GET /v2/me`
 member. Senders should report unsupported explicit plan edits and continue to
 send ordinary Progress. Older readers can ignore the optional plan object, so
 there is no dated API version change.
+
+## Step snapshots on reports
+
+When a save appends a linked report to `message.progress.segments`, the Server
+adds `step` (the merged plan's `current_step`, verbatim) and `plan_revision`
+(the integer item revision created by that save) to the new segment. Both
+members are present together or absent. This applies to personal, shared and
+group Progress sends and report updates; no extra Agent flags are needed.
+
+Earlier segments retain their snapshots even when a replacement carries them
+without those members. A plan-only edit stamps nothing. Older segments, reports
+with no current step, and segments the Server cannot link have no snapshot;
+absence means unknown. There is no backfill. A saved label can outlive a rename
+in `plan.steps`; readers leave labels outside the current list unassigned.
+These optional read fields require no API version change or store migration.
+
+For compatibility with released Agents, a send acknowledgment (including an
+idempotent retry) echoes the submitted segment shape without adding these two
+members. The saved revision already has its snapshot: subsequent Item,
+SentMessage, feed and history reads include it. Report-update responses keep
+their existing read projection.

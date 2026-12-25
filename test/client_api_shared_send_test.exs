@@ -1124,6 +1124,35 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {"idempotent-replayed", "true"} in replay
   end
 
+  test "shared Progress report revisions keep each step snapshot", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+    initial = %{"visit_at" => "2026-12-25T12:00:00Z", "reported_percent" => 10}
+    message = %{"title" => "Working", "created_at" => 1, "message_type" => "progress",
+      "progress" => %{"percent" => 10, "segments" => [initial]},
+      "answer_ui" => AttentionServer.Message.seen_descriptor()}
+    send = Map.merge(body([first, second]), %{"message" => message,
+      "progress_plan" => %{"current_step" => "Import"}})
+    assert {200, %{"message" => %{"item_id" => id} = sent}, _} =
+      send_request(ctx, server, @key, send, true)
+    stamped = Map.merge(initial, %{"step" => "Import", "plan_revision" => 1})
+    assert sent["message"]["progress"]["segments"] == [initial]
+    assert {200, %{"message" => read}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
+    assert read["message"]["progress"]["segments"] == [stamped]
+    next = %{"visit_at" => "2026-12-25T12:01:00Z", "reported_percent" => 30}
+    message = put_in(message["progress"], %{"percent" => 30, "segments" => [initial, next]})
+    assert {200, %{"message" => updated}, _} = write_request(ctx, server, "a1", "PUT",
+      "/v2/agent/messages/" <> id, @another_key,
+      %{"message" => message, "progress_plan" => %{"current_step" => "Verify"}},
+      [{"if-match", "1"} | headers])
+    assert updated["message"]["progress"]["segments"] ==
+      [stamped, Map.merge(next, %{"step" => "Verify", "plan_revision" => 2})]
+  end
+
   test "shared Progress dismissal survives reopen and stays local to each recipient", ctx do
     opts = [shared_messages: true] ++ ctx.server_opts
     server = start_supervised!({Server, opts})
