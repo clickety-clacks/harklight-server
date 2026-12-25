@@ -1139,7 +1139,10 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert {200, %{"message" => %{"item_id" => id} = sent}, _} =
       send_request(ctx, server, @key, send, true)
     stamped = Map.merge(initial, %{"step" => "Import", "plan_revision" => 1})
-    assert sent["message"]["progress"]["segments"] == [stamped]
+    assert sent["message"]["progress"]["segments"] == [initial]
+    assert {200, %{"message" => read}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
+    assert read["message"]["progress"]["segments"] == [stamped]
     next = %{"visit_at" => "2026-12-25T12:01:00Z", "reported_percent" => 30}
     message = put_in(message["progress"], %{"percent" => 30, "segments" => [initial, next]})
     assert {200, %{"message" => updated}, _} = write_request(ctx, server, "a1", "PUT",

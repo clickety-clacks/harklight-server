@@ -77,3 +77,9 @@ with no current step, and segments the Server cannot link have no snapshot;
 absence means unknown. There is no backfill. A saved label can outlive a rename
 in `plan.steps`; readers leave labels outside the current list unassigned.
 These optional read fields require no API version change or store migration.
+
+For compatibility with released Agents, a send acknowledgment (including an
+idempotent retry) echoes the submitted segment shape without adding these two
+members. The saved revision already has its snapshot: subsequent Item,
+SentMessage, feed and history reads include it. Report-update responses keep
+their existing read projection.

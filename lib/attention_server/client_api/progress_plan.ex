@@ -38,6 +38,24 @@ defmodule AttentionServer.ClientAPI.ProgressPlan do
     end
   end
 
+  # Released Agents compare send acknowledgments with their submitted progress.
+  # Keep added read fields in storage and reads, but echo their input shape here.
+  def send_acknowledgment(%{"message" => %{"message" => %{"progress" => %{"segments" => segments}}}} = response,
+        %{"message" => %{"progress" => %{"segments" => incoming}}})
+      when is_list(segments) and is_list(incoming) do
+    segments = segments |> Enum.with_index() |> Enum.map(fn {segment, index} ->
+      original = Enum.at(incoming, index, %{})
+      if is_map(segment) and is_map(original) do
+        Map.drop(segment, ["step", "plan_revision"] -- Map.keys(original))
+      else
+        segment
+      end
+    end)
+    put_in(response, ["message", "message", "progress", "segments"], segments)
+  end
+
+  def send_acknowledgment(response, _body), do: response
+
   # Only a linked append is a new report. Carried widths may be recalculated
   # by clients, so use the report identity rather than the rendered width.
   defp snapshot(%{"progress" => %{"segments" => segments}} = message, previous, revision)

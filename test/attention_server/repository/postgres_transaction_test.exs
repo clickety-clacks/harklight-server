@@ -838,8 +838,12 @@ if System.get_env("HARKLIGHT_POSTGRES_TEST_URL") do
         content = if recipients, do: Map.put(body, "recipients", recipients), else: body
         headers = [{"content-type", "application/json"}, {"harklight-features", "shared_messages,groups"},
           {"idempotency-key", key}]
-        {conn, 200, %{"message" => %{"message" => message}}} =
+        {conn, 200, %{"message" => %{"item_id" => id, "message" => acknowledgment}}} =
           postgres_json_request(conn, "POST", "/v2/agent/messages", headers, JSON.encode!(content))
+        assert acknowledgment["progress"]["segments"] == [segment]
+        {conn, 200, %{"message" => %{"message" => message}}} =
+          postgres_json_request(conn, "GET", "/v2/agent/messages/" <> id,
+            [{"harklight-features", "shared_messages,groups"}])
         assert message["progress"]["segments"] ==
           [Map.merge(segment, %{"step" => "Import", "plan_revision" => 1})]
         conn

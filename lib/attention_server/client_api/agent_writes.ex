@@ -123,7 +123,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       attrs = Map.merge(attrs, Map.take(body, ["session"]))
 
       case GroupDelivery.send(principal, capability, ctx.shared_features, key, digest, attrs, selector, at) do
-        {:ok, _, _, _} = reply -> Writes.respond(conn, reply)
+        {:ok, _, _, _} = reply -> Writes.respond(conn, send_acknowledgment(reply, :send, body))
         error -> postgres_send_error(conn, error)
       end
     else
@@ -139,7 +139,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
       project = &postgres_replay_response(:send, {person, origin}, %{}, &1, :self_hosted)
 
       case AgentSend.execute(principal, :self_hosted, key, digest, prepare, project, at) do
-        {:ok, {status, response, replayed?}} -> Writes.respond(conn, {:ok, status, response, replayed?})
+        {:ok, {status, response, replayed?}} -> Writes.respond(conn, send_acknowledgment({:ok, status, response, replayed?}, :send, body))
         {:error, {:engine, reason, field, terminal}} ->
           {:error, token, field} = command_result({:error, reason, field, terminal}, :send)
           Writes.respond(conn, {:error, token, field, false})
@@ -207,7 +207,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
         {:ok, {status, response}} ->
           conn
           |> put_resp_header("idempotent-replayed", "true")
-          |> Errors.send_streamed_json(status, response)
+          |> Errors.send_streamed_json(status, if(operation == :send, do: ProgressPlan.send_acknowledgment(response, body), else: response))
 
         error ->
           postgres_replay_error(conn, error)
@@ -291,7 +291,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
         case send_with_files(ctx, key, digest, body, capability) do
           {:shared_error, token, details} -> Errors.send_error(conn, token, details: details)
-          result -> Writes.respond(conn, replay_success(ctx, :send, result))
+          result -> Writes.respond(conn, send_acknowledgment(replay_success(ctx, :send, result), :send, body))
         end
 
       {:ok, _} ->
@@ -344,7 +344,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
           error -> refusal(error)
         end
 
-      Writes.respond(conn, replay_success(ctx, operation, result))
+      Writes.respond(conn, send_acknowledgment(replay_success(ctx, operation, result), operation, body))
     else
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
     end
@@ -400,6 +400,11 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp call(ctx, request),
     do: GenServer.call(ctx.relay, {:client_api, __MODULE__, request}, :infinity)
+
+  defp send_acknowledgment({:ok, status, response, replayed?}, :send, body),
+    do: {:ok, status, ProgressPlan.send_acknowledgment(response, body), replayed?}
+
+  defp send_acknowledgment(result, _operation, _body), do: result
 
   defp replay_success(ctx, operation, {:stored, status, encoded}) do
     case JSON.decode_line(encoded <> "\n") do

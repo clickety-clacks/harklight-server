@@ -1924,7 +1924,14 @@ defmodule AttentionServer.ClientAPIListenerTest do
       first = report.(20, "2026-12-25T12:00:00Z")
       second = report.(40, "2026-12-25T12:01:00Z")
       message = %{progress_message() | "progress" => %{"percent" => 20, "segments" => [first]}}
-      id = send_progress(ctx, message, %{"progress_plan" => %{"steps" => ["Import", "Verify"], "current_step" => "Import"}})
+      plan = %{"steps" => ["Import", "Verify"], "current_step" => "Import"}
+      body = %{"sender" => "app:test", "message" => message, "progress_plan" => plan}
+      headers = [{"idempotency-key", progress_op()}, {"content-type", "application/json"}]
+      assert %{status: 200} = sent = progress_request(ctx, :agent, "POST", "/v2/agent/messages", headers, JSON.encode!(body))
+      id = json(sent)["message"]["item_id"]
+      assert json(sent)["message"]["message"]["progress"] == Map.put(message["progress"], "plan", plan)
+      assert %{status: 200} = replay = progress_request(ctx, :agent, "POST", "/v2/agent/messages", headers, JSON.encode!(body))
+      assert json(replay) == json(sent)
       snapshot = Map.merge(first, %{"step" => "Import", "plan_revision" => 1})
       assert sent_message(ctx, id)["message"]["progress"]["segments"] == [snapshot]
 
