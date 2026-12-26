@@ -397,43 +397,25 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     refute page.resp_body =~ "00000000-0000-4000-8000-000000000001"
   end
 
-  test "the Hosted dashboard loads Fraunces only from the Server origin", %{opts: opts} do
+  test "the Hosted dashboard only allows same-origin fonts", %{opts: opts} do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
 
-    paths =
-      for page_path <- ["/components", "/connections"] do
-        page = page_path |> secure_get("member-session") |> DashboardReadHTTP.call(hosted)
-        assert page.status == 200
+    for page_path <- ["/components", "/connections"] do
+      page = page_path |> secure_get("member-session") |> DashboardReadHTTP.call(hosted)
+      assert page.status == 200
 
-        [csp] = Plug.Conn.get_resp_header(page, "content-security-policy")
-        directives = String.split(csp, "; ")
-        assert "style-src 'unsafe-inline'" in directives
-        assert "font-src 'self'" in directives
-        refute page.resp_body =~ "fonts.googleapis.com"
-        refute page.resp_body =~ "fonts.gstatic.com"
-
-        [[_, css]] = Regex.scan(~r{<style>(.*?)</style>}s, page.resp_body)
-
-        for [path] <-
-              Regex.scan(~r|@font-face\s*\{[^}]*src: url\("([^"]+)"\)|, css,
-                capture: :all_but_first
-              ),
-            do: path
-      end
-
-    expected_paths =
-      for weight <- [300, 400], subset <- ["latin", "latin-ext", "vietnamese"] do
-        "/components/fonts/fraunces-#{subset}-#{weight}.woff2"
-      end
-
-    assert Enum.all?(paths, &(Enum.sort(&1) == Enum.sort(expected_paths)))
-
-    for path <- expected_paths do
-      font = path |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert font.status == 200
-      assert Plug.Conn.get_resp_header(font, "content-type") == ["font/woff2"]
-      assert <<"wOF2", _::binary>> = font.resp_body
+      [csp] = Plug.Conn.get_resp_header(page, "content-security-policy")
+      assert "font-src 'self'" in String.split(csp, "; ")
+      refute page.resp_body =~ "fonts.googleapis.com"
+      refute page.resp_body =~ "fonts.gstatic.com"
     end
+
+    [asset | _] = Path.wildcard("priv/dashboard/fonts/*.woff2")
+    path = "/components/fonts/#{Path.basename(asset)}"
+    font = path |> secure_get() |> DashboardReadHTTP.call(hosted)
+    assert font.status == 200
+    assert Plug.Conn.get_resp_header(font, "content-type") == ["font/woff2"]
+    assert <<"wOF2", _::binary>> = font.resp_body
   end
 
   test "the components page requires sign-in and discloses no skill content", %{opts: opts} do

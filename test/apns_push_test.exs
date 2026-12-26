@@ -25,6 +25,35 @@ defmodule AttentionServer.APNSPushTest.Provider do
   end
 end
 
+defmodule AttentionServer.APNSPushTest.RestartRelay do
+  @moduledoc false
+  use GenServer
+
+  def start_link(args), do: GenServer.start_link(__MODULE__, args)
+
+  @impl true
+  def init({owner, claim}) do
+    {:ok, %{owner: owner, claim: claim, starts: [:ok, {:error, :not_ready}, :ok]}}
+  end
+
+  @impl true
+  def handle_call(:enable_push, _from, %{starts: [result | rest]} = state) do
+    send(state.owner, {:apns_relay_enable, result})
+    {:reply, result, %{state | starts: rest}}
+  end
+
+  def handle_call({:claim_push, _now_ms}, _from, %{starts: []} = state) do
+    {:reply, {:ok, state.claim}, %{state | claim: nil}}
+  end
+
+  def handle_call({:claim_push, _now_ms}, _from, state), do: {:reply, {:ok, nil}, state}
+
+  def handle_call({:finish_push, claim, outcome, _now_ms}, _from, state) do
+    send(state.owner, {:apns_relay_finish, claim, outcome})
+    {:reply, :ok, state}
+  end
+end
+
 defmodule AttentionServer.APNSPushTest do
   use ExUnit.Case, async: false
 
@@ -310,6 +339,29 @@ defmodule AttentionServer.APNSPushTest do
     assert outcome.http_status == 410
     assert outcome.reason == "Unregistered"
     assert outcome.invalidated_at_ms == registered_at
+  end
+
+  test "the dispatcher resumes delivery after a worker dies and its first restart fails", ctx do
+    owner = self()
+    claim = dispatcher_claim()
+    relay = start_supervised!({AttentionServer.APNSPushTest.RestartRelay, {owner, claim}})
+
+    apns_send = fn _config, delivery, cached_token ->
+      send(owner, {:apns_send, delivery})
+      {%{state: "provider_accepted", status: 200, reason: nil}, cached_token}
+    end
+
+    opts = [relay: relay, apns: apns_options(ctx), apns_send: apns_send]
+    dispatcher = start_supervised!({AttentionServer.PushDispatcher, opts}, restart: :temporary)
+
+    assert_receive {:apns_relay_enable, :ok}
+    Process.exit(:sys.get_state(dispatcher).child, :kill)
+
+    assert_receive {:apns_relay_enable, {:error, :not_ready}}, 3_000
+    assert_receive {:apns_relay_enable, :ok}, 3_000
+    assert_receive {:apns_send, ^claim}, 1_000
+    assert_receive {:apns_relay_finish, ^claim, %{state: "provider_accepted"}}, 1_000
+    assert Process.alive?(dispatcher)
   end
 
   test "alert payload fitting respects APNs byte limits for long alert titles", ctx do
