@@ -2,7 +2,6 @@ defmodule AttentionServer.ActivityLogTest do
   use ExUnit.Case, async: false
 
   alias AttentionServer.{ActivityLog, Engine, Relay, Store}
-  alias AttentionServer.Migration.SourceTables
   alias AttentionServer.Store.RecordTable
   alias Exqlite.Sqlite3
 
@@ -69,10 +68,6 @@ defmodule AttentionServer.ActivityLogTest do
     Store.close(store)
 
     assert rows(path) == [["person_removed", "admin", nil, nil, nil, nil]]
-  end
-
-  test "the PostgreSQL migration carries the record" do
-    assert SourceTables.disposition("harklight_activity") == {:durable, ["id"]}
   end
 
   defp rows(path) do

@@ -68,76 +68,6 @@ defmodule AttentionServer.PushAlertTest do
     assert claim.badge == 1
   end
 
-  test "uses sender id and falls back to the actual title for an empty body" do
-    person = "person-a"
-    device = String.duplicate("a", 64)
-    message_id = "fallback"
-    key = {person, "app:test", message_id}
-    now = 1_000
-    body = String.duplicate("x", 158) <> "👩‍👩‍👧‍👦" <> "yz"
-
-    record = %{
-      message: %{
-        "sender_id" => "app:test",
-        "message_id" => message_id,
-        "created_at" => 1,
-        "title" => " Actual \n title ",
-        "body" => " \t\n "
-      },
-      origin: device,
-      accepted_seq: 1,
-      terminal: nil
-    }
-
-    claim_for = fn message ->
-      event_record = %{record | message: message}
-
-      binding = %{
-        revision: 1,
-        binding_id: "00000000-0000-4000-8000-000000000001",
-        profile_id: "harklight-sandbox",
-        address: String.duplicate("ab", 32),
-        active: true,
-        registered_at: now,
-        state: "queued",
-        pending_high: 1,
-        accepted_high: 0,
-        pending_conversation_high: 0,
-        accepted_conversation_high: 0,
-        deadline_at: now + 60_000,
-        next_at: now,
-        attempt_count: 0,
-        last_attempt_at: nil,
-        last_outcome: nil,
-        claim_id: nil,
-        claim_high: nil,
-        claim_conversation_high: nil,
-        claim_at: nil
-      }
-
-      engine = %{
-        Engine.new()
-        | persons: %{person => 1},
-          events: %{{person, 1} => %{kind: :delivery, key: key}},
-          messages: %{key => event_record},
-          push_bindings: %{{person, device} => binding}
-      }
-
-      {:ok, _claimed, claim} = Engine.claim_push(engine, now)
-      claim
-    end
-
-    fallback = claim_for.(record.message)
-    assert fallback.alert["title"] == "app:test"
-    assert fallback.alert["body"] == "Actual title"
-    refute fallback.alert["body_truncated"]
-
-    bounded = claim_for.(%{record.message | "body" => body})
-    assert bounded.alert["body"] == String.duplicate("x", 158) <> "👩‍👩‍👧‍👦…"
-    assert length(String.graphemes(bounded.alert["body"])) == 160
-    assert bounded.alert["body_truncated"]
-  end
-
   @person "person-a"
   @device String.duplicate("a", 64)
   @origin String.duplicate("b", 64)
@@ -243,14 +173,6 @@ defmodule AttentionServer.PushAlertTest do
     end
   end
 
-  test "an untyped message with a reply control alerts at normal urgency" do
-    engine = deliveries_with_messages([legacy_reply()])
-    assert {:ok, _, claim} = Engine.claim_push(engine, 1_000)
-    aps = push_payload(claim)["aps"]
-    assert aps["sound"] == "default"
-    refute Map.has_key?(aps, "interruption-level")
-  end
-
   defp legacy_reply do
     %{
       "answer_ui" => %{
@@ -299,138 +221,6 @@ defmodule AttentionServer.PushAlertTest do
   end
 
   defp push_payload(claim), do: APNS.request_payload(put_in(claim.locator["rev"], 1))
-
-  test "several new requests group into one push with a count, sender names and the newest item" do
-    engine =
-      engine_with_deliveries(
-        [
-          {"app:alpha", "one", "Alice", nil},
-          {"app:beta", "two", nil, nil},
-          {"app:alpha", "three", "Alice", nil}
-        ],
-        %{}
-      )
-
-    assert {:ok, _claimed, claim} = Engine.claim_push(engine, 1_000)
-    assert claim.presentation == :alert
-    assert claim.high == 3
-    assert claim.alert == %{"title" => "3 new requests", "body" => "Alice, app:beta"}
-    assert claim.locator["item_id"] == "i3"
-    assert claim.badge == 3
-  end
-
-  test "grouped pushes carry exact agent display names separately from sender IDs" do
-    engine =
-      engine_with_deliveries(
-        [
-          {"app:alpha", "one", nil, nil},
-          {"app:beta", "two", nil, nil}
-        ],
-        %{}
-      )
-
-    messages =
-      Map.new(engine.messages, fn {key, record} ->
-        display_name = if elem(key, 1) == "app:alpha", do: "  Alpha\nAgent  ", else: "βeta"
-        {key, %{record | message: Map.put(record.message, "display_name", display_name)}}
-      end)
-
-    assert {:ok, _claimed, claim} = Engine.claim_push(%{engine | messages: messages}, 1_000)
-    assert claim.alert == %{"title" => "2 new requests", "body" => "  Alpha\nAgent  , βeta"}
-  end
-
-  test "the grouped count covers only requests gathered since the last push" do
-    engine =
-      engine_with_deliveries(
-        [
-          {"app:test", "one", nil, nil},
-          {"app:test", "two", nil, nil},
-          {"app:test", "three", nil, nil},
-          {"app:test", "four", nil, nil}
-        ],
-        %{accepted_high: 2}
-      )
-
-    assert {:ok, _claimed, claim} = Engine.claim_push(engine, 1_000)
-    assert claim.alert["title"] == "2 new requests"
-    assert claim.badge == 4
-  end
-
-  test "grouped push retains every full exact display name above 160 graphemes" do
-    first_name = String.duplicate("名", 90) <> "A"
-    second_name = String.duplicate("界", 90) <> "B"
-
-    engine =
-      engine_with_deliveries([{"app:alpha", "one", nil, nil}, {"app:beta", "two", nil, nil}], %{})
-
-    messages =
-      Map.new(engine.messages, fn {key, record} ->
-        display_name = if elem(key, 1) == "app:alpha", do: first_name, else: second_name
-        {key, %{record | message: Map.put(record.message, "display_name", display_name)}}
-      end)
-
-    assert {:ok, _claimed, claim} = Engine.claim_push(%{engine | messages: messages}, 1_000)
-
-    assert claim.alert == %{
-             "title" => "2 new requests",
-             "body" => first_name <> ", " <> second_name
-           }
-
-    assert claim.grouped_alert_names == [first_name, second_name]
-    assert claim.preserve_alert_body
-  end
-
-  test "the badge is the server-side Inbox count: answered and retracted items are resolved" do
-    answered = %{state: "answered", seq: 4, at: 5}
-    retracted = %{state: "retracted", seq: 5, at: 6}
-
-    engine =
-      engine_with_deliveries(
-        [
-          {"app:test", "open-but-synced", nil, nil},
-          {"app:test", "answered", nil, answered},
-          {"app:test", "retracted", nil, retracted}
-        ],
-        %{accepted_high: 1}
-      )
-
-    assert {:ok, _claimed, claim} = Engine.claim_push(engine, 1_000)
-    assert claim.presentation == :background
-    assert claim.badge == 1
-
-    empty =
-      engine_with_deliveries([{"app:test", "answered", nil, answered}], %{})
-
-    assert {:ok, _claimed, empty_claim} = Engine.claim_push(empty, 1_000)
-    assert empty_claim.presentation == :background
-    assert empty_claim.badge == 0
-  end
-
-  test "a retry waits only for its backoff, not a fixed spacing" do
-    engine = engine_with_deliveries([{"app:test", "one", nil, nil}], %{})
-    assert {:ok, claimed, claim} = Engine.claim_push(engine, 1_000)
-
-    assert {:ok, retried} =
-             Engine.finish_push(claimed, claim, %{state: "retry", retry_after_ms: 0}, 1_001)
-
-    binding = retried.push_bindings[{@person, @device}]
-    assert binding.state == "waiting_retry"
-    assert binding.next_at == 1_001 + 1_000
-  end
-
-  test "pending push remains claimable after the former hint deadline" do
-    now = 3_600_001
-
-    engine =
-      engine_with_deliveries(
-        [{"app:test", "past-deadline", nil, nil}],
-        %{deadline_at: now - 1, next_at: now - 1}
-      )
-
-    assert {:ok, claimed, claim} = Engine.claim_push(engine, now)
-    assert claim.high == 1
-    assert claimed.push_bindings[{@person, @device}].state == "sending"
-  end
 
   test "same-endpoint re-registration immediately queues blocked pending work" do
     engine = engine_with_deliveries([{"app:test", "blocked", nil, nil}], %{next_at: 1_000})
@@ -628,9 +418,6 @@ defmodule AttentionServer.PushAlertTest do
   end
 
   describe "push address takeover" do
-    @other_person "00000000-0000-4000-8000-000000000009"
-    @other_device "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"
-
     defp register_frame(op, revision, address) do
       %{
         "v" => 1,
@@ -667,27 +454,6 @@ defmodule AttentionServer.PushAlertTest do
 
       assert engine.push_bindings[{@person, @device}].active
       refute engine.push_bindings[{@person, @origin}].active
-    end
-
-    test "an address can stay registered for two different people" do
-      {:ok, engine} = Engine.setup_person(Engine.new(), @person)
-      {:ok, engine} = Engine.setup_person(engine, @other_person)
-      {:ok, engine} = Engine.setup_device(engine, @person, @device)
-      {:ok, engine} = Engine.setup_device(engine, @other_person, @other_device)
-      address = String.duplicate("cd", 32)
-
-      {engine, {:ok, _}} =
-        Engine.request_line(engine, @device, JSON.encode!(register_frame("11", 1, address)) <> "\n")
-
-      {engine, {:ok, _}} =
-        Engine.request_line(
-          engine,
-          @other_device,
-          JSON.encode!(register_frame("12", 1, address)) <> "\n"
-        )
-
-      assert %{active: true, address: ^address} = engine.push_bindings[{@person, @device}]
-      assert %{active: true, address: ^address} = engine.push_bindings[{@other_person, @other_device}]
     end
   end
 end

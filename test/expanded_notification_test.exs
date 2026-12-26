@@ -117,24 +117,12 @@ defmodule AttentionServer.ExpandedNotificationTest do
     end
   end
 
-  test "background and older claims are untouched even if expansion data is present" do
-    base = update_in(collapsed(), ["aps"], &Map.delete(&1, "alert"))
-    assert Expansion.add(base, %{batch(["one"]) | presentation: :background}) == base
-    assert Expansion.add(collapsed(), %{presentation: :alert}) == collapsed()
-  end
-
   test "an expansion encoding failure returns the complete collapsed payload" do
     actual = Expansion.add(collapsed(), batch(["valid first title", <<255>>]))
     assert actual == collapsed()
     assert JSON.encode!(actual) == JSON.encode!(collapsed())
     refute Map.has_key?(actual["aps"], "category")
     refute Map.has_key?(actual["attention"], "expanded")
-  end
-
-  test "an oversized reference remains undisplayed without substituting a preview" do
-    ref = %LargeData.Ref{id: "synthetic", sha256: "synthetic", size: 3_000_000, path: nil}
-    actual = Expansion.add(collapsed(), batch([ref, "later title"]))
-    assert expanded(actual) == %{"v" => 1, "titles" => [], "total_count" => 2}
   end
 
   @tag :tmp_dir

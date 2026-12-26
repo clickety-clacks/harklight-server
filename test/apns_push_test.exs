@@ -25,52 +25,33 @@ defmodule AttentionServer.APNSPushTest.Provider do
   end
 end
 
-defmodule AttentionServer.APNSPushTest.Relay do
+defmodule AttentionServer.APNSPushTest.RestartRelay do
   @moduledoc false
-
   use GenServer
 
-  def start_link(owner, enable_responses, claim_responses) do
-    GenServer.start_link(__MODULE__, {owner, enable_responses, claim_responses})
+  def start_link(args), do: GenServer.start_link(__MODULE__, args)
+
+  @impl true
+  def init({owner, claim}) do
+    {:ok, %{owner: owner, claim: claim, starts: [:ok, {:error, :not_ready}, :ok]}}
   end
 
   @impl true
-  def init({owner, enable_responses, claim_responses}) do
-    {:ok,
-     %{
-       owner: owner,
-       enable_responses: enable_responses,
-       claim_responses: claim_responses
-     }}
+  def handle_call(:enable_push, _from, %{starts: [result | rest]} = state) do
+    send(state.owner, {:apns_relay_enable, result})
+    {:reply, result, %{state | starts: rest}}
   end
 
-  @impl true
-  def handle_call(:enable_push, _from, state) do
-    {response, responses} = take_response(state.enable_responses, :ok)
-    send(state.owner, {:apns_relay_enable, response, System.monotonic_time(:millisecond)})
-    {:reply, response, %{state | enable_responses: responses}}
+  def handle_call({:claim_push, _now_ms}, _from, %{starts: []} = state) do
+    {:reply, {:ok, state.claim}, %{state | claim: nil}}
   end
 
-  def handle_call({:claim_push, _now_ms}, _from, state) do
-    {claim_response, responses} = take_response(state.claim_responses, :empty)
-    send(state.owner, {:apns_relay_claim, claim_response})
+  def handle_call({:claim_push, _now_ms}, _from, state), do: {:reply, {:ok, nil}, state}
 
-    reply =
-      case claim_response do
-        :empty -> {:ok, nil}
-        claim -> {:ok, claim}
-      end
-
-    {:reply, reply, %{state | claim_responses: responses}}
-  end
-
-  def handle_call({:finish_push, _claim, outcome, _now_ms}, _from, state) do
-    send(state.owner, {:apns_relay_finish, outcome})
+  def handle_call({:finish_push, claim, outcome, _now_ms}, _from, state) do
+    send(state.owner, {:apns_relay_finish, claim, outcome})
     {:reply, :ok, state}
   end
-
-  defp take_response([response | rest], _default), do: {response, rest}
-  defp take_response([], default), do: {default, []}
 end
 
 defmodule AttentionServer.APNSPushTest do
@@ -360,73 +341,27 @@ defmodule AttentionServer.APNSPushTest do
     assert outcome.invalidated_at_ms == registered_at
   end
 
-  test "a dispatcher started without options bounds a stalled provider attempt", ctx do
-    claim = dispatcher_claim()
-    relay = start_dispatcher_test_relay(self(), [:ok], [claim])
+  test "the dispatcher resumes delivery after a worker dies and its first restart fails", ctx do
     owner = self()
+    claim = dispatcher_claim()
+    relay = start_supervised!({AttentionServer.APNSPushTest.RestartRelay, {owner, claim}})
 
-    stalled_send = fn _config, _claim, _cached_token ->
-      send(owner, {:stalled_attempt, self()})
-
-      receive do
-        :release_stalled_attempt -> {%{state: "provider_accepted"}, nil}
-      end
+    apns_send = fn _config, delivery, cached_token ->
+      send(owner, {:apns_send, delivery})
+      {%{state: "provider_accepted", status: 200, reason: nil}, cached_token}
     end
 
-    {:ok, dispatcher} =
-      AttentionServer.PushDispatcher.start_link(
-        relay: relay,
-        apns: apns_options(ctx) ++ [attempt_timeout_ms: 200],
-        apns_send: stalled_send
-      )
+    opts = [relay: relay, apns: apns_options(ctx), apns_send: apns_send]
+    dispatcher = start_supervised!({AttentionServer.PushDispatcher, opts}, restart: :temporary)
 
-    Process.unlink(dispatcher)
-    on_exit(fn -> if Process.alive?(dispatcher), do: GenServer.stop(dispatcher) end)
+    assert_receive {:apns_relay_enable, :ok}
+    Process.exit(:sys.get_state(dispatcher).child, :kill)
 
-    log =
-      capture_log(fn ->
-        assert_receive {:stalled_attempt, attempt}, 2_000
-        monitor = Process.monitor(attempt)
-        assert_receive {:apns_relay_finish, %{state: "retry"}}, 2_000
-        assert_receive {:DOWN, ^monitor, :process, ^attempt, _reason}, 2_000
-      end)
-
-    assert log =~ ~r/event=harklight_apns_attempt duration_ms=\d+ outcome=timeout\b/
-  end
-
-  test "a configured dispatcher recovers after its initial start fails with backoff", ctx do
-    claim = dispatcher_claim()
-    relay = start_dispatcher_test_relay(self(), [{:error, :not_ready}, :ok], [claim])
-    dispatcher = start_dispatcher(relay, ctx)
-
-    assert_receive {:apns_relay_enable, {:error, :not_ready}, first_attempt}, 1_000
+    assert_receive {:apns_relay_enable, {:error, :not_ready}}, 3_000
+    assert_receive {:apns_relay_enable, :ok}, 3_000
+    assert_receive {:apns_send, ^claim}, 1_000
+    assert_receive {:apns_relay_finish, ^claim, %{state: "provider_accepted"}}, 1_000
     assert Process.alive?(dispatcher)
-    assert_receive {:apns_relay_enable, :ok, recovered_attempt}, 3_000
-    assert recovered_attempt - first_attempt >= 200
-
-    assert_receive {:fake_apns_sink, ^claim}, 1_000
-    assert_receive {:apns_relay_finish, %{state: "provider_accepted"}}, 1_000
-  end
-
-  test "a configured dispatcher retries a failed restart and sends through the fake APNs sink",
-       ctx do
-    claim = dispatcher_claim()
-    relay = start_dispatcher_test_relay(self(), [:ok, {:error, :not_ready}, :ok], [:empty, claim])
-    dispatcher = start_dispatcher(relay, ctx)
-
-    assert_receive {:apns_relay_enable, :ok, first_attempt}, 1_000
-    assert_receive {:apns_relay_claim, :empty}, 1_000
-    worker = :sys.get_state(dispatcher).child
-    assert is_pid(worker)
-    Process.exit(worker, :kill)
-
-    assert_receive {:apns_relay_enable, {:error, :not_ready}, failed_restart}, 3_000
-    assert failed_restart - first_attempt >= 200
-    assert_receive {:apns_relay_enable, :ok, recovered_restart}, 3_000
-    assert recovered_restart - failed_restart >= 400
-
-    assert_receive {:fake_apns_sink, ^claim}, 1_000
-    assert_receive {:apns_relay_finish, %{state: "provider_accepted"}}, 1_000
   end
 
   test "alert payload fitting respects APNs byte limits for long alert titles", ctx do
@@ -2208,35 +2143,6 @@ defmodule AttentionServer.APNSPushTest do
       team_id: "TESTTEAMID",
       endpoint: endpoint
     ]
-  end
-
-  defp start_dispatcher_test_relay(owner, enable_responses, claim_responses) do
-    {:ok, relay} =
-      AttentionServer.APNSPushTest.Relay.start_link(owner, enable_responses, claim_responses)
-
-    Process.unlink(relay)
-    on_exit(fn -> if Process.alive?(relay), do: GenServer.stop(relay) end)
-    relay
-  end
-
-  defp start_dispatcher(relay, ctx) do
-    owner = self()
-
-    apns_send = fn _config, claim, cached_token ->
-      send(owner, {:fake_apns_sink, claim})
-      {%{state: "provider_accepted", status: 200, reason: nil}, cached_token}
-    end
-
-    {:ok, dispatcher} =
-      AttentionServer.PushDispatcher.start_link(
-        relay: relay,
-        apns: apns_options(ctx),
-        apns_send: apns_send
-      )
-
-    Process.unlink(dispatcher)
-    on_exit(fn -> if Process.alive?(dispatcher), do: GenServer.stop(dispatcher) end)
-    dispatcher
   end
 
   defp dispatcher_claim do

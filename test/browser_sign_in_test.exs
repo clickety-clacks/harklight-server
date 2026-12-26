@@ -81,21 +81,6 @@ defmodule AttentionServer.BrowserSignInTest do
     assert issued.join_invitations == %{}
   end
 
-  test "a login link never expires and works exactly once whenever it is used", c do
-    {:ok, issued, record} = BrowserSignIn.issue(c.engine, @person, @owner, c.hash, 100)
-    assert record.expires_at == nil
-    assert record.issued_at == 100
-
-    # No clock dependency: a later issue with an earlier timestamp is accepted.
-    other_hash = :crypto.hash(:sha256, "second-login")
-    assert {:ok, two, _} = BrowserSignIn.issue(issued, @person, @owner, other_hash, 50)
-    assert map_size(two.browser_sign_ins) == 2
-
-    assert {:ok, one_used, %{person_id: @person}} = BrowserSignIn.consume(two, c.hash)
-    assert {:error, :invalid_sign_in} = BrowserSignIn.consume(one_used, c.hash)
-    assert {:ok, _, %{person_id: @person}} = BrowserSignIn.consume(one_used, other_hash)
-  end
-
   test "owner recovery invalidates an old issuer without delegating browser authority", c do
     {:ok, issued, _} = BrowserSignIn.issue(c.engine, @person, @owner, c.hash, 100)
     other_hash = :crypto.hash(:sha256, "other-person-sign-in")

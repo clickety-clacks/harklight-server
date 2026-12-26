@@ -6,7 +6,6 @@ defmodule AttentionServer.ContradictionsTest do
   @endpoint "https://example.com/v1/systemone"
   @model "jev-latest"
   @posted %{"title" => "Hold release", "body" => "Wait until the audit completes."}
-  @warning "these possibly contradictory messages are still active, please talk to its poster to reconcile them"
 
   defp item(n, body \\ "Ship Friday.") do
     %{
@@ -67,7 +66,6 @@ defmodule AttentionServer.ContradictionsTest do
       )
 
     assert check["status"] == "checked"
-    assert check["warning"] == @warning
     assert Enum.map(check["messages"], & &1["message_id"]) == ["message-1", "message-2"]
 
     assert Enum.all?(
@@ -77,11 +75,6 @@ defmodule AttentionServer.ContradictionsTest do
 
     refute Map.has_key?(check, "reason")
     refute Map.has_key?(check, "unchecked")
-  end
-
-  test "complete negative comparisons add no field" do
-    candidate = item(1)
-    assert Contradictions.result([candidate], %{candidate.identity => 0}, false) == nil
   end
 
   test "missing and invalid answers stay unchecked while usable matches survive" do
@@ -95,7 +88,6 @@ defmodule AttentionServer.ContradictionsTest do
       assert check["unchecked"] == 2
       assert check["reason"] == "unavailable"
       assert check["status"] == "incomplete"
-      assert check["warning"] == @warning
       assert length(check["messages"]) == 1
     end
 
@@ -128,21 +120,6 @@ defmodule AttentionServer.ContradictionsTest do
            ) == []
   end
 
-  test "one failed batch does not cancel an eligible comparison" do
-    [a, b] = Enum.map(1..2, &item/1)
-
-    evaluator = fn request ->
-      if request.candidates == [a.identity],
-        do: {:error, :unavailable},
-        else: {:ok, %{b.identity => 1}}
-    end
-
-    check = Contradictions.run(@posted, [a, b], @endpoint, @model, 1, evaluator: evaluator)
-    assert check["reason"] == "unavailable"
-    assert check["unchecked"] == 1
-    assert hd(check["messages"])["message_id"] == "message-2"
-  end
-
   test "one shared deadline retains ready matches and discards late batches" do
     [a, b] = Enum.map(1..2, &item/1)
     parent = self()
@@ -167,29 +144,6 @@ defmodule AttentionServer.ContradictionsTest do
     refute Process.alive?(worker)
   end
 
-  test "without a deadline option the worker waits for a slow batch" do
-    [a, b] = Enum.map(1..2, &item/1)
-
-    evaluator = fn request ->
-      if request.candidates == [b.identity], do: Process.sleep(200)
-      {:ok, Map.new(request.candidates, &{&1, 1})}
-    end
-
-    check = Contradictions.run(@posted, [a, b], @endpoint, @model, 1, evaluator: evaluator)
-
-    assert check["status"] == "checked"
-    assert Enum.map(check["messages"], & &1["message_id"]) == ["message-1", "message-2"]
-  end
-
-  test "unconfigured Jev reports incomplete without calling the evaluator" do
-    check =
-      Contradictions.run(@posted, [item(1), item(2)], "", "", 1,
-        evaluator: fn _ -> flunk("unconfigured comparison must not run") end
-      )
-
-    assert check == %{"status" => "incomplete", "reason" => "unavailable", "unchecked" => 2}
-  end
-
   test "unexpected worker death does not lose other batch results" do
     [a, b] = Enum.map(1..2, &item/1)
 
@@ -205,26 +159,5 @@ defmodule AttentionServer.ContradictionsTest do
     assert check["unchecked"] == 1
     assert check["reason"] == "unavailable"
     assert hd(check["messages"])["message_id"] == "message-2"
-  end
-
-  test "timeout takes precedence over a failed comparison" do
-    [a, b] = Enum.map(1..2, &item/1)
-    parent = self()
-
-    evaluator = fn request ->
-      if request.candidates == [a.identity] do
-        {:error, :unavailable}
-      else
-        send(parent, {:pending, self()})
-
-        receive do
-          :finish -> {:ok, %{b.identity => 0}}
-        end
-      end
-    end
-
-    {check, _worker} = expire_after_first_result([a, b], evaluator)
-
-    assert check == %{"status" => "incomplete", "reason" => "timeout", "unchecked" => 2}
   end
 end

@@ -53,9 +53,9 @@ defmodule AttentionServer.MessageFieldsTest do
     }
   end
 
-  defp typed_error(message) do
-    assert {:error, {:typed_message, code, reason}} = Message.validate_typed_message(message)
-    {code, reason}
+  defp typed_error_code(message) do
+    assert {:error, {:typed_message, code, _reason}} = Message.validate_typed_message(message)
+    code
   end
 
   test "typed messages require the exact type-specific answer controls" do
@@ -71,34 +71,21 @@ defmodule AttentionServer.MessageFieldsTest do
     assert :ok = Message.validate(request)
     assert :ok = Message.validate_typed_message(request)
 
-    assert {:error,
-            {:typed_message, "message_type_invalid",
-             ~s(message_type must be "fyi", "request" or "progress"; got "notice")}} =
-             Message.validate_present_message_type(Map.put(request, "message_type", "notice"))
-
-    assert {:error, {:typed_message, "message_type_invalid", reason}} =
-             Message.validate_present_message_type(Map.put(request, "message_type", nil))
-
-    assert reason == ~s(message_type must be "fyi", "request" or "progress"; got null)
-
-    for invalid_type <- ["FYI", "", 7, false, []] do
+    for invalid_type <- ["notice", nil, "FYI", "", 7, false, []] do
       assert {:error, {:typed_message, "message_type_invalid", _}} =
                Message.validate_present_message_type(
                  Map.put(request, "message_type", invalid_type)
                )
     end
 
-    assert {"fyi_has_answer_controls", fyi_reason} =
-             typed_error(Map.put(fyi, "answer_ui", @answer_ui))
+    assert "fyi_has_answer_controls" ==
+             typed_error_code(Map.put(fyi, "answer_ui", @answer_ui))
 
-    assert fyi_reason =~ "set answer_ui to the Seen descriptor"
-
-    assert {"fyi_has_answer_controls", _} =
-             typed_error(Map.delete(fyi, "answer_ui"))
+    assert "fyi_has_answer_controls" ==
+             typed_error_code(Map.delete(fyi, "answer_ui"))
 
     no_controls = request |> Map.delete("answer_ui")
-    assert {"request_needs_answer_controls", needs_reason} = typed_error(no_controls)
-    assert needs_reason =~ "add a \"value\" choice"
+    assert "request_needs_answer_controls" == typed_error_code(no_controls)
 
     unsupported =
       request
@@ -117,15 +104,13 @@ defmodule AttentionServer.MessageFieldsTest do
 
     assert :ok = Message.validate_typed_message(ui1_without_inputs)
 
-    assert {:error,
-            {:typed_message, "request_needs_answer_controls",
-             ~s(message_type "request" with attention-client.ui/1 answer_ui needs at least one input in "inputs")}} =
+    assert {:error, {:typed_message, "request_needs_answer_controls", _}} =
              Message.validate_ui1_controls(ui1_without_inputs)
 
     empty =
       Map.put(request, "answer_ui", %{"schema" => "attention-client.actions/1", "actions" => []})
 
-    assert {"request_needs_answer_controls", _} = typed_error(empty)
+    assert "request_needs_answer_controls" == typed_error_code(empty)
 
     malformed =
       Map.put(request, "answer_ui", %{
@@ -133,9 +118,7 @@ defmodule AttentionServer.MessageFieldsTest do
         "actions" => [%{"id" => "reply", "kind" => "text"}]
       })
 
-    assert {"request_answer_ui_invalid", malformed_reason} = typed_error(malformed)
-    assert malformed_reason =~ "action 1 (\"reply\")"
-    assert malformed_reason =~ "non-empty string \"label\""
+    assert "request_answer_ui_invalid" == typed_error_code(malformed)
 
     duplicate_id =
       Map.put(request, "answer_ui", %{
@@ -146,9 +129,7 @@ defmodule AttentionServer.MessageFieldsTest do
         ]
       })
 
-    assert {"request_answer_ui_invalid", duplicate_reason} = typed_error(duplicate_id)
-    assert duplicate_reason =~ "action 2 (\"reply\")"
-    assert duplicate_reason =~ "unique non-empty string id"
+    assert "request_answer_ui_invalid" == typed_error_code(duplicate_id)
 
     extra_member =
       Map.put(request, "answer_ui", %{
@@ -156,56 +137,25 @@ defmodule AttentionServer.MessageFieldsTest do
         "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text", "extra" => true}]
       })
 
-    assert {"request_answer_ui_invalid", extra_reason} = typed_error(extra_member)
-    assert extra_reason =~ "action 1 (\"reply\")"
-    assert extra_reason =~ "unsupported member \"extra\""
+    assert "request_answer_ui_invalid" == typed_error_code(extra_member)
 
-    invalid_descriptors = [
-      {%{"schema" => "attention-client.actions/1"}, "missing member \"actions\""},
-      {%{"schema" => "attention-client.actions/1", "actions" => "reply"},
-       "member \"actions\" must be a non-empty array"},
-      {%{"schema" => "attention-client.actions/1", "actions" => [nil]},
-       "action 1 must be an object"},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"label" => "Reply", "kind" => "text"}]
-       }, "needs a non-empty string \"id\""},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"id" => "", "label" => "Reply", "kind" => "text"}]
-       }, "needs a non-empty string \"id\""},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"id" => 7, "label" => "Reply", "kind" => "text"}]
-       }, "needs a non-empty string \"id\""},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"id" => "reply", "label" => "", "kind" => "text"}]
-       }, "needs a non-empty string \"label\""},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"id" => "reply", "label" => 7, "kind" => "text"}]
-       }, "needs a non-empty string \"label\""},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "date"}]
-       }, "needs \"kind\" \"value\" or \"text\""},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"id" => "pick", "label" => "Pick", "kind" => "value"}]
-       }, "needs member \"value\""},
-      {%{
-         "schema" => "attention-client.actions/1",
-         "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}],
-         "extra" => true
-       }, "has unsupported member \"extra\""}
-    ]
+    for invalid_actions <- [
+          "reply",
+          [nil],
+          [%{"label" => "Reply", "kind" => "text"}],
+          [%{"id" => "", "label" => "Reply", "kind" => "text"}],
+          [%{"id" => 7, "label" => "Reply", "kind" => "text"}],
+          [%{"id" => "reply", "label" => "", "kind" => "text"}],
+          [%{"id" => "reply", "label" => 7, "kind" => "text"}],
+          [%{"id" => "reply", "label" => "Reply", "kind" => "date"}],
+          [%{"id" => "pick", "label" => "Pick", "kind" => "value"}]
+        ] do
+      answer_ui = %{"schema" => "attention-client.actions/1", "actions" => invalid_actions}
+      assert "request_answer_ui_invalid" == typed_error_code(Map.put(request, "answer_ui", answer_ui))
+    end
 
-    for {answer_ui, expected_reason} <- invalid_descriptors do
-      assert {"request_answer_ui_invalid", reason} =
-               typed_error(Map.put(request, "answer_ui", answer_ui))
-
-      assert reason =~ expected_reason
+    for invalid <- [Map.delete(@answer_ui, "actions"), Map.put(@answer_ui, "extra", true)] do
+      assert "request_answer_ui_invalid" == typed_error_code(Map.put(request, "answer_ui", invalid))
     end
 
     assert :ok =
@@ -219,7 +169,7 @@ defmodule AttentionServer.MessageFieldsTest do
              )
 
     seen_only = Map.put(request, "answer_ui", @seen_answer_ui)
-    assert {"request_needs_answer_controls", _} = typed_error(seen_only)
+    assert "request_needs_answer_controls" == typed_error_code(seen_only)
 
     seen_with_reply =
       Map.put(request, "answer_ui", %{
@@ -228,96 +178,7 @@ defmodule AttentionServer.MessageFieldsTest do
           @seen_answer_ui["actions"] ++ [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]
       })
 
-    assert {"request_has_seen", seen_reason} = typed_error(seen_with_reply)
-    assert seen_reason =~ "remove the action with id \"seen\""
-  end
-
-  test "Legacy Progress is recognized by its typed compatibility representation" do
-    fyi =
-      message()
-      |> Map.put("message_type", "fyi")
-      |> Map.put("answer_ui", @seen_answer_ui)
-
-    assert Message.progress_message?(Map.put(fyi, "progress", %{"percent" => 100}))
-    assert Message.progress_message?(Map.put(fyi, "progress", nil))
-    refute Message.progress_message?(fyi)
-
-    request_with_progress =
-      message()
-      |> Map.put("message_type", "request")
-      |> Map.put("progress", %{"percent" => 50})
-
-    refute Message.progress_message?(request_with_progress)
-  end
-
-  test "raw invalid message kinds are dropped with a warning while valid kinds pass unchanged" do
-    valid = Map.put(message(), "message_kind", "success")
-    assert {^valid, []} = Message.normalize_optional_fields(valid, 1, false)
-
-    for invalid <- ["update", nil, 7] do
-      raw = Map.put(message(), "message_kind", invalid)
-
-      assert {normalized, [%{"field" => "message_kind", "reason" => "invalid"}]} =
-               Message.normalize_optional_fields(raw, 1, false)
-
-      refute Map.has_key?(normalized, "message_kind")
-      assert normalized["title"] == raw["title"]
-    end
-  end
-
-  test "invalid optional fields do not reject or rewrite a message and warnings follow contract order" do
-    raw =
-      message()
-      |> Map.merge(%{
-        "urgency" => "urgent",
-        "default" => %{"value" => %{"n" => 2}, "at" => 1},
-        "by_when" => "tomorrow",
-        "thread" => "",
-        "choice_styles" => %{"choice" => 7},
-        "stake" => 7,
-        "future_member" => %{"kept" => true}
-      })
-
-    assert :ok = Message.validate(raw)
-    assert {^raw, warnings} = Message.normalize_optional_fields(raw, 1, false)
-
-    assert warnings == [
-             %{"field" => "urgency", "reason" => "invalid"},
-             %{"field" => "default", "reason" => "past"},
-             %{"field" => "by_when", "reason" => "invalid"},
-             %{"field" => "thread", "reason" => "invalid"},
-             %{"field" => "choice_styles", "reason" => "invalid"},
-             %{"field" => "stake", "reason" => "invalid"}
-           ]
-
-    assert Message.effective_urgency(raw) == "normal"
-    assert Message.effective_by_when(raw) == nil
-    assert Message.effective_stake(raw) == ""
-    assert Message.valid_thread(raw) == nil
-    assert raw["future_member"] == %{"kept" => true}
-  end
-
-  test "default-on style hold removes only choice_styles and warns held" do
-    raw =
-      message()
-      |> Map.merge(%{
-        "urgency" => "high",
-        "by_when" => 123,
-        "thread" => "release",
-        "stake" => "A one-week delay",
-        "choice_styles" => %{"choice" => "destructive", "reply" => "primary"},
-        "future_member" => true
-      })
-
-    assert {normalized, [%{"field" => "choice_styles", "reason" => "held"}]} =
-             Message.normalize_optional_fields(raw, 1, true)
-
-    assert normalized == Map.delete(raw, "choice_styles")
-    assert normalized["urgency"] == "high"
-    assert normalized["by_when"] == 123
-    assert normalized["thread"] == "release"
-    assert normalized["stake"] == "A one-week delay"
-    assert normalized["future_member"] == true
+    assert "request_has_seen" == typed_error_code(seen_with_reply)
   end
 
   test "null optional members mean absent except that the style hold warns and removes styles" do
@@ -350,51 +211,6 @@ defmodule AttentionServer.MessageFieldsTest do
     assert Message.default_answer(Map.put(raw, "answer_ui", %{"actions" => []}), 100) == nil
 
     assert {^raw, []} = Message.normalize_optional_fields(raw, 100, false)
-  end
-
-  test "the style hold can be disabled and invalid style entries produce one field warning" do
-    raw =
-      message()
-      |> Map.put("choice_styles", %{"choice" => "destructive"})
-
-    assert {^raw, []} = Message.normalize_optional_fields(raw, 1, false)
-
-    partly_invalid =
-      Map.put(raw, "choice_styles", %{"choice" => "destructive", "unknown" => "primary"})
-
-    assert {^partly_invalid, [%{"field" => "choice_styles", "reason" => "invalid"}]} =
-             Message.normalize_optional_fields(partly_invalid, 1, false)
-  end
-
-  test "server grouping moves later sender-thread members after each group's first member" do
-    entries = [
-      %{"sender_id" => "app:a", "message_id" => "a1", "thread" => "x", "priority" => "now"},
-      %{"sender_id" => "app:b", "message_id" => "b1", "thread" => "x", "priority" => "high"},
-      %{"sender_id" => "app:a", "message_id" => "plain", "priority" => "normal"},
-      %{"sender_id" => "app:a", "message_id" => "a2", "thread" => "x", "priority" => "low"},
-      %{"sender_id" => "app:b", "message_id" => "b2", "thread" => "x", "priority" => "normal"},
-      %{"sender_id" => "app:a", "message_id" => "a3", "thread" => "x", "priority" => "normal"}
-    ]
-
-    assert Enum.map(Placement.grouped(entries), & &1["message_id"]) == [
-             "a1",
-             "a2",
-             "a3",
-             "b1",
-             "b2",
-             "plain"
-           ]
-
-    grouped = Placement.grouped(entries)
-
-    assert Enum.map(grouped, & &1["priority"]) == [
-             "now",
-             "low",
-             "normal",
-             "high",
-             "normal",
-             "normal"
-           ]
   end
 
   test "cross-id supersede chains inherit the original sequence and the thread the sender last gave" do

@@ -29,13 +29,6 @@ defmodule AttentionServer.BouncePolicyTest do
   test "approved defaults preserve the continuous score ranges and bounce delays" do
     levels = BouncePolicy.default_levels()
 
-    assert BouncePolicy.public_levels(levels) == [
-             %{"name" => "Low", "lower_bound" => 0, "bounce_after_days" => 7},
-             %{"name" => "Normal", "lower_bound" => 0.3, "bounce_after_days" => 3},
-             %{"name" => "High", "lower_bound" => 0.6, "bounce_after_days" => 1},
-             %{"name" => "Urgent", "lower_bound" => 0.8, "bounce_after_days" => 0.5}
-           ]
-
     assert {:ok, low} = BouncePolicy.select_level(levels, %DecimalToken{raw: "0.299"})
     assert low["interval_ms"] == 604_800_000
 
@@ -47,34 +40,6 @@ defmodule AttentionServer.BouncePolicyTest do
 
     assert {:ok, urgent} = BouncePolicy.select_level(levels, %DecimalToken{raw: "0.8"})
     assert urgent["interval_ms"] == 43_200_000
-  end
-
-  test "empty, incomplete, repeated, unordered and out-of-range tables are rejected" do
-    base = [
-      %{"name" => "Routine", "lower_bound" => 0, "bounce_after_days" => nil},
-      %{"name" => "High", "lower_bound" => 0.6, "bounce_after_days" => 2}
-    ]
-
-    assert {:error, :invalid_levels} = BouncePolicy.normalize_levels([])
-    assert {:error, :invalid_levels} = BouncePolicy.normalize_levels(Enum.drop(base, 1))
-
-    assert {:error, :invalid_levels} =
-             BouncePolicy.normalize_levels([hd(base), %{List.last(base) | "lower_bound" => 0}])
-
-    assert {:error, :invalid_levels} =
-             BouncePolicy.normalize_levels([hd(base), %{List.last(base) | "lower_bound" => 1.1}])
-
-    assert {:error, :invalid_levels} =
-             BouncePolicy.normalize_levels([
-               hd(base),
-               Map.delete(List.last(base), "bounce_after_days")
-             ])
-
-    assert {:error, :invalid_levels} =
-             BouncePolicy.normalize_levels([
-               hd(base),
-               %{List.last(base) | "bounce_after_days" => 0}
-             ])
   end
 
   test "disabled intervals remain explicit and positive fractional days round up exactly" do

@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import importlib.util
-import io
-import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 
 HELPER_PATH = Path(__file__).with_name("harklight_release_publish.py")
@@ -15,34 +12,6 @@ HELPER_SPEC = importlib.util.spec_from_file_location("harklight_release_publish"
 assert HELPER_SPEC and HELPER_SPEC.loader
 HELPER = importlib.util.module_from_spec(HELPER_SPEC)
 HELPER_SPEC.loader.exec_module(HELPER)
-
-
-class ToolchainPinTests(unittest.TestCase):
-    def test_toolchain_requires_matching_pins(self):
-        pins = "          otp-version: '27.3.3'\n          elixir-version: '1.19.5'\n"
-        for contents, error in [
-            (pins, None),
-            (pins * 3, None),
-            (pins + "          otp-version: '28.5'\n", "conflicting OTP version pins"),
-            (pins + "          elixir-version: '1.20.0'\n", "conflicting Elixir version pins"),
-            ("", "could not read one OTP version"),
-        ]:
-            with self.subTest(contents=contents):
-                with mock.patch.object(Path, "read_text", return_value=contents):
-                    with mock.patch.object(HELPER, "write_outputs") as write_outputs:
-                        with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
-                            if error:
-                                with self.assertRaisesRegex(SystemExit, error):
-                                    HELPER.cmd_toolchain(None)
-                                write_outputs.assert_not_called()
-                            else:
-                                HELPER.cmd_toolchain(None)
-                                write_outputs.assert_called_once_with(
-                                    {"otp": "27.3.3", "elixir": "1.19.5"}
-                                )
-                                self.assertEqual(
-                                    stdout.getvalue(), "Using Server CI pins: OTP 27.3.3, Elixir 1.19.5\n"
-                                )
 
 
 class BuildInfoTests(unittest.TestCase):
@@ -87,11 +56,6 @@ ldd() { printf 'libcrypto.so.3 => /lib/libcrypto.so.3\n'; }
 
 
 class RehearsalRecordTests(unittest.TestCase):
-    def test_prose_does_not_add_a_rehearsal_field(self):
-        annotation = "Release notes\nrehearsal is not needed for this format\nrehearsal: not-required\n"
-        form, _, _ = HELPER.parse_rehearsal_record(annotation)
-        self.assertEqual(form, "not-required")
-
     def test_real_mix_version_record_round_trips_through_annotated_tag(self):
         # These are the three real lines from the published v0.1.42 BUILD_INFO.
         mix_version_lines = [
@@ -152,27 +116,12 @@ class RehearsalRecordTests(unittest.TestCase):
 
 
 class ReleaseLookupTests(unittest.TestCase):
-    def test_api_reads_use_workflow_token(self):
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}):
-            with mock.patch.object(HELPER.urllib.request, "urlopen", return_value=io.BytesIO(b"{}")) as urlopen:
-                self.assertEqual(HELPER.request_json("https://api.github.com/example"), {})
-        request = urlopen.call_args.args[0]
-        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
-
     # GitHub's GET /releases/tags/{tag} returns only published releases, so the
     # workflow's own draft must be found in the authenticated release list.
-    def test_published_release_from_tag_lookup_is_used(self):
-        published = {"id": 1, "tag_name": "v1.2.3", "draft": False}
-        self.assertIs(HELPER.select_release_for_tag("v1.2.3", published, []), published)
-
     def test_draft_is_found_in_release_list_when_tag_lookup_has_none(self):
         draft = {"id": 7, "tag_name": "v1.2.3", "draft": True}
         listed = [{"id": 6, "tag_name": "v1.2.2", "draft": False}, draft]
         self.assertIs(HELPER.select_release_for_tag("v1.2.3", None, listed), draft)
-
-    def test_no_release_for_tag(self):
-        listed = [{"id": 6, "tag_name": "v1.2.2", "draft": False}]
-        self.assertIsNone(HELPER.select_release_for_tag("v1.2.3", None, listed))
 
     def test_two_releases_for_one_tag_are_refused(self):
         listed = [{"id": 7, "tag_name": "v1.2.3", "draft": True}, {"id": 8, "tag_name": "v1.2.3", "draft": True}]

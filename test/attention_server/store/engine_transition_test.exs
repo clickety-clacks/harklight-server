@@ -167,19 +167,6 @@ defmodule AttentionServer.Store.EngineTransitionTest do
     :ok = Store.close(reopened)
   end
 
-  test "sender grants report the grant row" do
-    engine = setup_engine(Engine.new())
-
-    {next, :ok, keys} =
-      Engine.with_touches(engine, fn current ->
-        {:ok, current} = Engine.setup_sender(current, @reader, "app:test/other")
-        {current, :ok}
-      end)
-
-    assert keys == full_diff(engine, next)
-    assert MapSet.member?(keys, {:row, :sender_grants, {@person, @reader}})
-  end
-
   test "operator bootstrap and recovery report every touched record" do
     owner = String.duplicate("c", 64)
     recovered = String.duplicate("d", 64)

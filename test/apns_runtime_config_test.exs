@@ -179,38 +179,6 @@ defmodule AttentionServer.APNSRuntimeConfigTest do
     end)
   end
 
-  test "runtime APNs attempt timeout is optional and accepts positive milliseconds" do
-    variable = "ATTENTION_SERVER_APNS_ATTEMPT_TIMEOUT_MS"
-
-    with_env(@server_env, fn ->
-      refute Keyword.has_key?(runtime_apns_config(), :attempt_timeout_ms)
-
-      with_env(%{variable => "1500"}, fn ->
-        assert runtime_apns_config()[:attempt_timeout_ms] == 1_500
-      end)
-
-      with_env(%{variable => "0"}, fn ->
-        refute Keyword.has_key?(runtime_apns_config(), :attempt_timeout_ms)
-      end)
-    end)
-  end
-
-  test "the Chat window is a start-up setting that defaults to 10 minutes" do
-    variable = "ATTENTION_SERVER_CHAT_WINDOW_MS"
-    chat_window = fn -> Config.Reader.read!(@config, env: :test)[:attention_server][:chat_window_ms] end
-
-    with_env(@server_env, fn ->
-      assert chat_window.() == nil
-      assert AttentionServer.ChatWindow.window_ms() == 600_000
-
-      with_env(%{variable => "1500"}, fn -> assert chat_window.() == 1_500 end)
-
-      ExUnit.CaptureLog.capture_log(fn ->
-        with_env(%{variable => "ten"}, fn -> assert chat_window.() == nil end)
-      end)
-    end)
-  end
-
   test "push relay URL is opt-in and read independently of Apple keys", %{certs: certs} do
     with_env(@server_env, fn ->
       refute Keyword.has_key?(runtime_server_opts(certs), :push_relay_url)

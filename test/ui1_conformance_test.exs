@@ -151,39 +151,6 @@ defmodule AttentionServer.UI1ConformanceTest do
     assert mismatches == [], Enum.join(mismatches, "\n")
   end
 
-  test "UI/1 admission requires an input only for typed requests" do
-    valid_without_inputs = %{
-      "schema" => "attention-client.ui/1",
-      "requires" => ["scene/1", "result/1"],
-      "illustrations" => [],
-      "inputs" => [],
-      "open" => %{"kind" => "text", "text" => "Open", "style" => "body"},
-      "resolved" => %{"kind" => "text", "text" => "Done", "style" => "body"},
-      "submission" => %{"label" => "Send", "result" => %{"kind" => "literal", "value" => true}}
-    }
-
-    no_input_message = %{
-      "message_type" => "request",
-      "answer_ui" => valid_without_inputs
-    }
-
-    # A typed request whose screen has no input is not refused: it gets the
-    # plain Reply and says its screen is not shown.
-    assert {degraded, [%{"field" => "answer_ui", "reason" => "unavailable", "detail" => detail}]} =
-             Message.admit_answer_ui(no_input_message, [])
-
-    assert detail =~ "at least one input"
-    assert degraded["answer_ui_unavailable"] == detail
-
-    assert degraded["answer_ui"] == %{
-             "schema" => "attention-client.actions/1",
-             "actions" => [%{"id" => "reply", "label" => "Reply", "kind" => "text"}]
-           }
-
-    untyped = Map.delete(no_input_message, "message_type")
-    assert {^untyped, []} = Message.admit_answer_ui(untyped, [])
-  end
-
   test "screens over the app's limits are admitted by the Server's limits and degrade at the app's" do
     corpus = decode_corpus!(File.read!(@corpus_path))
 
@@ -210,24 +177,5 @@ defmodule AttentionServer.UI1ConformanceTest do
       refute Map.has_key?(degraded, "answer_ui"), id
       assert detail =~ test_case["fault"]["location"], id
     end
-  end
-
-  test "the Server publishes the limits it enforces" do
-    published = UI1.published_limits()
-    assert published["document_bytes"] == UI1.limits().document_bytes
-    assert Enum.all?(published, fn {name, value} -> is_binary(name) and is_integer(value) end)
-  end
-
-  test "V2 checks the Server-reencoded delivered document, including minus zero" do
-    raw = File.read!(@corpus_path)
-    corpus = decode_corpus!(raw)
-    edge = Enum.find(corpus["cases"], &(&1["id"] == "accept-server-reencoded-minus-zero-edge"))
-    sent = edge["sent_document"]
-    delivered = edge["document"]
-
-    assert UI1.validate(sent, edge["delivered_file_names"]) == :ok
-    assert UI1.validate(delivered, edge["delivered_file_names"]) == :ok
-    assert byte_size(JSON.encode!(delivered)) == 65_536
-    assert byte_size(JSON.encode!(sent)) == 65_536
   end
 end

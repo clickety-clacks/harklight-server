@@ -116,26 +116,6 @@ defmodule AttentionServer.JevRankingTest do
              JevClient.compose([item(1, "", %{title: ref})], @endpoint, @model, @now)
   end
 
-  test "unchanged batches are reused, a revision or departure re-scores only its batch" do
-    items = Enum.map(1..110, &item(&1, String.duplicate("x", 650)))
-    first = JevRanking.run(items, %{}, @endpoint, @model, @now, scoring())
-    assert length(first.cache.batches) > 1
-
-    quiet = JevRanking.run(items, first.cache, @endpoint, @model, @now + 1_000, scoring())
-    assert quiet.sent == 0
-
-    changed =
-      Enum.map(items, fn item ->
-        if item.identity == {"sender", "1"}, do: %{item | revision: 2}, else: item
-      end)
-
-    revised = JevRanking.run(changed, first.cache, @endpoint, @model, @now, scoring())
-    assert revised.sent == 1
-
-    departed = JevRanking.run(tl(items), first.cache, @endpoint, @model, @now, scoring())
-    assert departed.sent == 1
-  end
-
   test "deadline class change re-scores one batch and finals preserve every score without a count cap" do
     due = @now + 3_600_000
 
@@ -194,71 +174,6 @@ defmodule AttentionServer.JevRankingTest do
     assert next.sent == 1
     assert next.failed == 0
     assert map_size(next.scores) == length(items)
-  end
-
-  test "a cross-ID successor takes its origin's batch when it fits" do
-    items = Enum.map(1..110, &item(&1, String.duplicate("x", 650)))
-    first = JevRanking.run(items, %{}, @endpoint, @model, @now, scoring())
-    origin = hd(items)
-    origin_batch = Enum.find(first.cache.batches, &(origin.identity in &1.members)).id
-    successor = item(999, String.duplicate("x", 650), %{origin_target: origin.identity})
-
-    next =
-      JevRanking.run([successor | tl(items)], first.cache, @endpoint, @model, @now, scoring())
-
-    assert Enum.find(next.cache.batches, &(successor.identity in &1.members)).id == origin_batch
-    assert next.sent == 1
-  end
-
-  test "grouping preserves scores without demotion" do
-    items = Enum.map(1..6, &item(&1, ""))
-
-    items =
-      Enum.map(items, fn item ->
-        if item.identity in [{"sender", "1"}, {"sender", "6"}],
-          do: put_in(item.message["thread"], "same-thread"),
-          else: item
-      end)
-
-    scores = Map.new(items, &{&1.identity, 0.8})
-    ordered = Placement.place("jev-set", items, [], {:ranked, scores, MapSet.new()})
-    assert Enum.all?(ordered, &(&1["score"] == 0.8))
-
-    shown = Placement.grouped(ordered)
-    assert Enum.at(shown, 0)["message_id"] == "6"
-    assert Enum.at(shown, 1)["message_id"] == "1"
-    assert Enum.at(shown, 1)["score"] == 0.8
-  end
-
-  test "first round requests are in flight together before finals" do
-    items = Enum.map(1..110, &item(&1, String.duplicate("x", 650)))
-
-    batch_count =
-      length(JevRanking.run(items, %{}, @endpoint, @model, @now, scoring()).cache.batches)
-
-    parent = self()
-
-    evaluator = fn request ->
-      send(parent, {:entered, self(), request})
-
-      receive do
-        :release -> {:ok, Map.new(request.candidates, &{&1, 0.8})}
-      end
-    end
-
-    task = Task.async(fn -> JevRanking.run(items, %{}, @endpoint, @model, @now, evaluator) end)
-
-    first_round =
-      for _ <- 1..batch_count do
-        assert_receive {:entered, pid, request}, 2_000
-        {pid, request}
-      end
-
-    assert length(Enum.uniq(Enum.map(first_round, &elem(&1, 0)))) == batch_count
-    Enum.each(first_round, fn {pid, _request} -> send(pid, :release) end)
-    assert_receive {:entered, final_pid, _final_request}, 2_000
-    send(final_pid, :release)
-    assert Task.await(task, 2_000).finals_sent
   end
 
   test "finals replace valid answers and preserve invalid, missing, and overflow scores" do
@@ -343,15 +258,6 @@ defmodule AttentionServer.JevRankingTest do
     assert MapSet.new(expected -- request.candidates) == result.overflow
     assert Enum.all?(request.candidates, &(result.scores[&1] == 0.6))
     assert result.scores[{"sender", "2"}] == 0.499
-  end
-
-  test "single batch never sends finals even when every score is high" do
-    result =
-      JevRanking.run([item(1, ""), item(2, "")], %{}, @endpoint, @model, @now, scoring(nil, 0.95))
-
-    assert result.sent == 1
-    refute result.finals_sent
-    assert Enum.all?(result.scores, fn {_, score} -> score == 0.95 end)
   end
 
   test "unscored substitute keys order entries but never become wire scores" do

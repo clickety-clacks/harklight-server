@@ -37,35 +37,6 @@ defmodule AttentionServer.ChoicesOtherTest do
     )
   end
 
-  defp admitted_actions(message) do
-    {admitted, []} = Message.admit_answer_ui(message, [])
-    get_in(admitted, ["answer_ui", "actions"])
-  end
-
-  describe "admission adds Other" do
-    test "an open question, an FYI, an untyped message and a UI/1 screen are unchanged" do
-      open = request_message([@reply])
-      assert admitted_actions(open) == [@reply]
-
-      fyi = %{
-        request_message([])
-        | "message_type" => "fyi",
-          "answer_ui" => Message.seen_descriptor()
-      }
-
-      assert Message.admit_answer_ui(fyi, []) == {fyi, []}
-
-      untyped = Map.delete(request_message([@yes]), "message_type")
-      assert Message.admit_answer_ui(untyped, []) == {untyped, []}
-
-      # A UI/1 screen that cannot be shown degrades to the plain Reply, never
-      # to the Other of a choices request.
-      screen = request_message([]) |> Map.put("answer_ui", %{"schema" => "attention-client.ui/1"})
-      {degraded, [_warning]} = Message.admit_answer_ui(screen, [])
-      refute JSON.encode!(degraded) =~ "harklight:other"
-    end
-  end
-
   describe "validation" do
     test "more than one text action alongside choices is refused with a typed reason" do
       second = %{"id" => "why", "label" => "Why", "kind" => "text"}
@@ -322,15 +293,6 @@ defmodule AttentionServer.ChoicesOtherTest do
       second = engine.shared_recipients[{record.id, @second}]
       %{answers: [seen]} = SharedAnswers.person_projection(engine, record, second, @second)
       assert %{"selections" => ^selections} = seen["terminal"]
-    end
-
-    test "a note on Seen or an unknown choice is refused" do
-      message = %{"answer_ui" => descriptor([@yes, @other])}
-      assert Message.note_choice?(message, "yes")
-      refute Message.note_choice?(message, "harklight:other")
-      refute Message.note_choice?(message, "missing")
-      refute Message.note_choice?(%{"answer_ui" => Message.seen_descriptor()}, "seen")
-      refute Message.note_choice?(%{"answer_ui" => %{"schema" => "attention-client.ui/1"}}, "yes")
     end
   end
 

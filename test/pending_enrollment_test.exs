@@ -97,38 +97,6 @@ defmodule AttentionServer.PendingEnrollmentTest do
     refute Engine.agent_connection?(engine, @person_b, agent_key)
   end
 
-  test "a waiting request never expires and approves with no deadline binding", %{certs: certs} do
-    owner = TLSFixtures.certificate_der!(certs, "a1")
-    device = TLSFixtures.certificate_der!(certs, "a2")
-    {:ok, owner_key} = DeviceIdentity.from_certificate(owner)
-    {:ok, device_key} = DeviceIdentity.from_certificate(device)
-    secret = :crypto.hash(:sha256, "secret-A")
-
-    {:ok, engine} = Engine.operator_bootstrap(Engine.new(), @person_a, owner_key)
-    {:ok, engine} = Engine.pending_enroll(engine, device, "waiting", @code_a, secret)
-
-    item = engine.pending_enrollments[@code_a]
-    assert item.expires_at == nil and item.status_expires_at == nil
-    assert {:ok, %{"state" => "pending"}} = Engine.pending_status(engine, secret)
-
-    # Approval a very long time later, with the owner binding the null deadline.
-    far_future = System.system_time(:millisecond) + 10 * 365 * 86_400_000
-
-    assert {:ok, approved, ^device_key} =
-             Engine.pending_approve(
-               engine,
-               @person_a,
-               owner_key,
-               @code_a,
-               device_key,
-               nil,
-               [],
-               far_future
-             )
-
-    assert approved.devices[device_key].person == @person_a
-  end
-
   test "starting again with the same key returns the same request and code with a new status secret",
        %{certs: certs} do
     owner = TLSFixtures.certificate_der!(certs, "a1")

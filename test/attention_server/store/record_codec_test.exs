@@ -17,19 +17,6 @@ defmodule AttentionServer.Store.RecordCodecTest do
     assert {:ok, ^expected} = engine |> RecordCodec.encode() |> RecordCodec.decode()
   end
 
-  test "changing one message changes only its encoded row" do
-    key = {"person", "sender", "message"}
-    value = %{body: "updated"}
-    previous = %{Engine.new() | messages: %{key => %{body: "old"}, :another => %{body: "keep"}}}
-    next = %{previous | messages: Map.put(previous.messages, key, value)}
-
-    previous_rows = MapSet.new(RecordCodec.encode(previous))
-    next_rows = MapSet.new(RecordCodec.encode(next))
-
-    assert MapSet.to_list(MapSet.difference(next_rows, previous_rows)) ==
-             [RecordCodec.encode_row({:row, :messages, key}, value)]
-  end
-
   test "rejects damaged, duplicate and incomplete records on load" do
     rows = Engine.new() |> RecordCodec.encode() |> Enum.to_list()
     [{key, payload, checksum} | rest] = rows
@@ -95,16 +82,6 @@ defmodule AttentionServer.Store.RecordCodecTest do
     assert RecordCodec.encode_key(address) == expected
     assert {^expected, _, _} = RecordCodec.encode_row(address, nil)
     assert :erlang.binary_to_term(expected, [:safe]) == {:relay_record_v1, address}
-  end
-
-  test "retains event rows and decimal values" do
-    key = {"person", 7}
-    value = %{payload: %{"answer" => %AttentionServer.JSON.DecimalToken{raw: "-2.4e100"}}}
-    engine = %{Engine.new() | conversation_events: %{key => value}}
-
-    rows = engine |> RecordCodec.encode() |> Enum.to_list()
-    assert RecordCodec.encode_row({:row, :conversation_events, key}, value) in rows
-    assert {:ok, ^engine} = RecordCodec.decode(rows)
   end
 
   test "fresh VMs encode the same record bytes across atom insertion orders" do

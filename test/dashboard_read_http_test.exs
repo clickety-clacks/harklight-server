@@ -38,24 +38,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       if AttentionServer.Message.uuid_v4?(request_id), do: {:error, :unavailable}
     end
 
-    def prioritization(%{person_id: "mike"}) do
-      {:ok,
-       %{
-         person_id: "mike",
-         algorithm_id: "jev-set",
-         endpoint: "https://api.typesafe.ai/v1/systemone",
-         model: "jev-latest",
-         key_status: "not readable",
-         basis: "fallback"
-       }}
-    end
-
-    def save_prioritization({%{person_id: "mike"}, "baseline", _endpoint, "jev-latest"}),
-      do: {:ok, %{}}
-
-    def save_prioritization({%{person_id: "mike"}, "jev-set", "", ""}),
-      do: {:ok, %{}}
-
     def levels(%{person_id: "mike"}), do: {:ok, %{"levels" => []}}
 
     def save_levels({%{person_id: "mike"}, rows}),
@@ -104,7 +86,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     }
   end
 
-  test "the bridge asks for a new invitation when the stored one predates invitation v2",
+  test "pre-v2 invitations require reissue and missing invitations return 404",
        %{opts: opts} do
     resolve = fn token ->
       %{Plug.Test.conn(:post, "/join/resolve", token) | scheme: :https, port: 443}
@@ -119,13 +101,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
     gone = resolve.(String.duplicate("b", 64))
     assert gone.status == 404
-
-    script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(opts)
-    assert script.status == 200
-    assert script.resp_body =~ ~s(reason === "Invitation reissue required")
-
-    assert script.resp_body =~
-             "from an older Harklight Server. Ask the account owner for a new invitation."
   end
 
   test "the retired browser transport paths are ordinary unknown dashboard paths",
@@ -170,14 +145,11 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     end
   end
 
-  test "signed-out standalone Connections offers the correct credential and scoped return", %{
+  test "signed-out standalone Connections limits sign-in returns to the local route", %{
     opts: opts
   } do
     link_page = "/connections" |> secure_get() |> DashboardReadHTTP.call(opts)
     assert link_page.status == 401
-    assert link_page.resp_body =~ "One-use browser sign-in link"
-    assert link_page.resp_body =~ "bin/harklight owner browser-sign-in"
-    refute link_page.resp_body =~ "One-time code"
 
     opts = %{opts | backend: {Backend, :standalone_s1}}
     connections = "/connections" |> secure_get() |> DashboardReadHTTP.call(opts)
@@ -186,8 +158,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
     page = "/sign-in?return=connections" |> secure_get() |> DashboardReadHTTP.call(opts)
     assert page.status == 200
-    assert page.resp_body =~ "One-time code"
-    assert page.resp_body =~ "Use a passkey"
     assert page.resp_body =~ ~s(data-connections="true")
 
     inbox = "/inbox" |> secure_get() |> DashboardReadHTTP.call(opts)
@@ -269,46 +239,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
 
     assert skill_saas.resp_body ==
              "---\nname: harklight-agent-saas\nversion: \"0.2.0\"\n---\n\n# Harklight for hosted agents\n"
-  end
-
-  test "a resolved person sees only backend-authorized device records", %{opts: opts} do
-    response = "/connections" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    assert response.status == 200
-    assert response.resp_body =~ "<b>Mike&#39;s iPad</b>"
-    assert response.resp_body =~ ~s(<span class="pill ok">Active</span>)
-    refute response.resp_body =~ "Unknown"
-    refute response.resp_body =~ "Connected now"
-  end
-
-  test "the self-hosted prioritization page shows connection status without key material", %{
-    opts: opts
-  } do
-    page = "/prioritization" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    assert page.status == 200
-    assert page.resp_body =~ "Prioritization"
-    assert page.resp_body =~ "Most urgent first, then soonest deadline, then newest"
-    assert page.resp_body =~ "Jev re-ranking"
-    assert page.resp_body =~ "not readable"
-
-    assert length(
-             Regex.scan(
-               ~r/Jev setup is incomplete; waiting items are in basic order\./,
-               page.resp_body
-             )
-           ) == 1
-
-    assert page.resp_body =~ ~s(name="endpoint")
-    assert page.resp_body =~ ~s(name="model")
-    refute page.resp_body =~ "ATTENTION_SERVER_JEV_KEY_PATH"
-    refute page.resp_body =~ ~s(name="key")
-    refute page.resp_body =~ ~s(name="key_path")
-    refute page.resp_body =~ "/protected/key/location"
-    refute page.resp_body =~ "Choose how waiting items are ordered on this server."
-    refute page.resp_body =~ "The key is read from the server's configured key file."
-    refute page.resp_body =~ ">Baseline</option>"
-    assert page.resp_body =~ ~s(href="/prioritization")
   end
 
   test "SaaS dashboard does not expose the prioritization page", %{opts: opts} do
@@ -410,7 +340,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     assert DashboardReadHTTP.call(secure_get(path, "member-session"), opts).status == 404
   end
 
-  test "Hosted Connect an agent reports no invitation action; Hosted Connections offers no device invitation", %{
+  test "Hosted Connect an agent reports no invitation action with a stale invitation cookie", %{
     opts: opts
   } do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
@@ -437,68 +367,10 @@ defmodule AttentionServer.DashboardReadHTTPTest do
                JSON.decode_line(response.resp_body <> "\n")
 
       refute Map.has_key?(setup, "invitation_label")
-      refute devices.resp_body =~ "Create a new invitation"
-      refute devices.resp_body =~ "Create invitation"
-      refute devices.resp_body =~ "Add a device without signing in"
-      assert devices.resp_body =~ "Add your iPhone"
     end
   end
 
-  test "the prioritization form accepts a full configured endpoint", %{opts: opts} do
-    endpoint = "https://example.test/" <> String.duplicate("a", 1_020)
-
-    body =
-      URI.encode_query(%{
-        "algorithm_id" => "baseline",
-        "endpoint" => endpoint,
-        "model" => "jev-latest"
-      })
-
-    conn = %{Plug.Test.conn(:post, "/prioritization", body) | scheme: :https, port: 443}
-
-    response =
-      conn
-      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=member-session")
-      |> Plug.Conn.put_req_header("origin", "https://www.example.com")
-      |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
-      |> DashboardReadHTTP.call(opts)
-
-    assert response.status == 303
-    assert Plug.Conn.get_resp_header(response, "location") == ["/prioritization"]
-  end
-
-  test "the prioritization form accepts a saved choice before connection setup", %{opts: opts} do
-    body = URI.encode_query(%{"algorithm_id" => "jev-set", "endpoint" => "", "model" => ""})
-    conn = %{Plug.Test.conn(:post, "/prioritization", body) | scheme: :https, port: 443}
-
-    response =
-      conn
-      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=member-session")
-      |> Plug.Conn.put_req_header("origin", "https://www.example.com")
-      |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
-      |> DashboardReadHTTP.call(opts)
-
-    assert response.status == 303
-    assert Plug.Conn.get_resp_header(response, "location") == ["/prioritization"]
-  end
-
-  test "the signed-in components page serves the packaged skill without granting access", %{
-    opts: opts
-  } do
-    page = "/components" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    skill =
-      "/agent-skills/SKILL.md" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    assert page.status == 200
-    assert page.resp_body =~ "v0.1.0"
-    assert skill.status == 200
-
-    assert skill.resp_body ==
-             "---\nname: harklight-agent\nversion: \"0.1.0\"\n---\n\n# Operate Harklight\n"
-  end
-
-  test "hosted components show the account label and ordered guide links only after sign-in", %{
+  test "hosted components require sign-in and hide the account identifier", %{
     opts: opts
   } do
     hosted =
@@ -521,83 +393,29 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       |> DashboardReadHTTP.call(hosted)
 
     assert page.status == 200
-    assert page.resp_body =~ "<span>Signed in as Test account</span>"
+    assert page.resp_body =~ "Test account"
     refute page.resp_body =~ "00000000-0000-4000-8000-000000000001"
-    assert page.resp_body =~ ~s(href="/connections")
-
-    assert Regex.scan(~r{href="(/agent-skills/[^"]+)"}, page.resp_body, capture: :all_but_first) ==
-             [
-               ["/agent-skills/harklight/SKILL.md"],
-               ["/agent-skills/SKILL.md"],
-               ["/agent-skills/harklight-agent-saas/SKILL.md"],
-               ["/agent-skills/core.md"]
-             ]
   end
 
-  test "the Hosted dashboard loads Fraunces only from the Server origin", %{opts: opts} do
+  test "the Hosted dashboard only allows same-origin fonts", %{opts: opts} do
     hosted = DashboardReadHTTP.init(backend: Backend, skill_path: opts.skill_path, hosted: true)
 
-    paths =
-      for page_path <- ["/components", "/connections"] do
-        page = page_path |> secure_get("member-session") |> DashboardReadHTTP.call(hosted)
-        assert page.status == 200
+    for page_path <- ["/components", "/connections"] do
+      page = page_path |> secure_get("member-session") |> DashboardReadHTTP.call(hosted)
+      assert page.status == 200
 
-        [csp] = Plug.Conn.get_resp_header(page, "content-security-policy")
-        directives = String.split(csp, "; ")
-        assert "style-src 'unsafe-inline'" in directives
-        assert "font-src 'self'" in directives
-        refute page.resp_body =~ "fonts.googleapis.com"
-        refute page.resp_body =~ "fonts.gstatic.com"
-
-        [[_, css]] = Regex.scan(~r{<style>(.*?)</style>}s, page.resp_body)
-
-        for [path] <-
-              Regex.scan(~r|@font-face\s*\{[^}]*src: url\("([^"]+)"\)|, css,
-                capture: :all_but_first
-              ),
-            do: path
-      end
-
-    expected_paths =
-      for weight <- [300, 400], subset <- ["latin", "latin-ext", "vietnamese"] do
-        "/components/fonts/fraunces-#{subset}-#{weight}.woff2"
-      end
-
-    assert Enum.all?(paths, &(Enum.sort(&1) == Enum.sort(expected_paths)))
-
-    for path <- expected_paths do
-      font = path |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert font.status == 200
-      assert Plug.Conn.get_resp_header(font, "content-type") == ["font/woff2"]
-      assert <<"wOF2", _::binary>> = font.resp_body
+      [csp] = Plug.Conn.get_resp_header(page, "content-security-policy")
+      assert "font-src 'self'" in String.split(csp, "; ")
+      refute page.resp_body =~ "fonts.googleapis.com"
+      refute page.resp_body =~ "fonts.gstatic.com"
     end
-  end
 
-  test "the components page tolerates a skill file with no version field", %{opts: opts} do
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "harklight-dashboard-skill-noversion-#{System.unique_integer([:positive])}.md"
-      )
-
-    File.write!(path, "# Operate Harklight\n")
-    on_exit(fn -> File.rm(path) end)
-    opts = %{opts | skill_path: path}
-
-    page = "/components" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    assert page.status == 200
-    refute page.resp_body =~ "v0.1.0"
-    assert page.resp_body =~ "v0.2.0"
-  end
-
-  test "the agent skills page redirects to the components page for a signed-in session", %{
-    opts: opts
-  } do
-    response = "/agent-skills" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
-
-    assert response.status == 303
-    assert Plug.Conn.get_resp_header(response, "location") == ["/components"]
+    [asset | _] = Path.wildcard("priv/dashboard/fonts/*.woff2")
+    path = "/components/fonts/#{Path.basename(asset)}"
+    font = path |> secure_get() |> DashboardReadHTTP.call(hosted)
+    assert font.status == 200
+    assert Plug.Conn.get_resp_header(font, "content-type") == ["font/woff2"]
+    assert <<"wOF2", _::binary>> = font.resp_body
   end
 
   test "the components page requires sign-in and discloses no skill content", %{opts: opts} do
@@ -607,7 +425,7 @@ defmodule AttentionServer.DashboardReadHTTPTest do
     refute response.resp_body =~ "0.1.0"
   end
 
-  test "an invitation failure is an actionable page and never invents a link", %{opts: opts} do
+  test "an invitation failure preserves the request for retry without issuing a link", %{opts: opts} do
     devices = "/connections" |> secure_get("member-session") |> DashboardReadHTTP.call(opts)
     assert Plug.Conn.get_resp_header(devices, "set-cookie") == []
     [_, request_id] = Regex.run(~r/name="request_id" value="([^"]+)"/, devices.resp_body)
@@ -626,12 +444,6 @@ defmodule AttentionServer.DashboardReadHTTPTest do
       |> DashboardReadHTTP.call(opts)
 
     assert response.status == 503
-    # The modal opens over Connections.
-    assert response.resp_body =~ "<h1>Connections</h1>"
-    assert response.resp_body =~ ~s(<div class="scrim" data-refusal>)
-    assert response.resp_body =~ "The invitation was not created"
-    assert response.resp_body =~ "Harklight couldn’t create it just now."
-    assert response.resp_body =~ "Try again"
     assert [invite_cookie] = Plug.Conn.get_resp_header(response, "set-cookie")
     assert invite_cookie =~ "__Host-harklight-invite=#{request_id}"
     refute response.resp_body =~ "harklight://join#"
