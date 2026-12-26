@@ -152,7 +152,7 @@ defmodule AttentionServer.Engine do
         {:ok, next, nil}
 
       {{person, device} = key, binding} ->
-        claim_id = uuid_v4()
+        claim_id = Ecto.UUID.generate()
         stream =
           cond do
             binding.pending_high > 0 -> :request
@@ -494,7 +494,7 @@ defmodule AttentionServer.Engine do
 
         binding = %{
           revision: revision,
-          binding_id: uuid_v4(),
+          binding_id: Ecto.UUID.generate(),
           profile_id: frame["profile_id"],
           address: address,
           active: true,
@@ -839,24 +839,6 @@ defmodule AttentionServer.Engine do
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
-
-  defp uuid_v4 do
-    <<a::binary-size(6), b::8, c::8, d::8, e::binary-size(7)>> = :crypto.strong_rand_bytes(16)
-    b = Bitwise.bor(Bitwise.band(b, 15), 64)
-    d = Bitwise.bor(Bitwise.band(d, 63), 128)
-    hex = Base.encode16(<<a::binary, b, c, d, e::binary>>, case: :lower)
-
-    Enum.join(
-      [
-        String.slice(hex, 0, 8),
-        String.slice(hex, 8, 4),
-        String.slice(hex, 12, 4),
-        String.slice(hex, 16, 4),
-        String.slice(hex, 20, 12)
-      ],
-      "-"
-    )
-  end
 
   def setup_person(%__MODULE__{} = engine, person)
       when is_binary(person) and person != "" do
@@ -2643,26 +2625,9 @@ defmodule AttentionServer.Engine do
     {next, seq} = next_seq(engine, person)
     terminal = default_terminal_record(record, seq, now_ms)
 
-    next =
-      next
-      |> put_message(key, %{record | terminal: terminal})
-      |> put_event(person, seq, :lifecycle, key)
-      |> queue_push_hint(person, seq)
-
-    {next, terminal_entry} = Conversation.on_terminal(next, person, record, key, terminal)
-
-    if terminal_entry do
-      event = next.events[{person, seq}]
-
-      payload = %{
-        "event_id" => terminal_entry["event_id"],
-        "request_revision" => terminal_entry["request_revision"]
-      }
-
-      put_row(next, :events, {person, seq}, Map.put(event, :payload, payload))
-    else
-      next
-    end
+    next
+    |> put_terminal(person, key, record, terminal, true)
+    |> append_terminal_entry(person, key, record, terminal)
   end
 
   @doc false
@@ -3859,7 +3824,7 @@ defmodule AttentionServer.Engine do
           {:error, :key_conflict}
 
         :missing ->
-          id = uuid_v4()
+          id = Ecto.UUID.generate()
 
           body =
             case content["link"] do
@@ -3935,7 +3900,7 @@ defmodule AttentionServer.Engine do
     original_message = Map.get(frame, "message")
 
     with :ok <- Message.validate_present_message_type(original_message),
-         :ok <- valid_message(original_message),
+         :ok <- Message.validate(original_message),
          :ok <- Message.validate_typed_message(original_message),
          :ok <- valid_op(frame),
          :ok <- valid_conversation_send_fields(frame),
@@ -4295,27 +4260,53 @@ defmodule AttentionServer.Engine do
       seq: seq
     }
 
+    push? = is_binary(Map.get(record, :session_handle))
+
+    next
+    |> put_terminal(person, key, record, terminal, push?)
+    |> append_terminal_entry(person, key, record, terminal)
+  end
+
+  defp put_terminal(engine, person, key, record, terminal, push?) do
     next =
-      next
+      engine
       |> put_message(key, %{record | terminal: terminal})
-      |> put_event(person, seq, :lifecycle, key)
-      |> then(fn state ->
-        if is_binary(Map.get(record, :session_handle)),
-          do: queue_push_hint(state, person, seq),
-          else: state
-      end)
+      |> put_event(person, terminal.seq, :lifecycle, key)
 
-    {next, terminal_entry} = Conversation.on_terminal(next, person, record, key, terminal)
+    if push?, do: queue_push_hint(next, person, terminal.seq), else: next
+  end
 
-    if terminal_entry do
-      event = next.events[{person, seq}]
+  defp append_terminal_entry(engine, person, key, record, terminal) do
+    {next, entry} = Conversation.on_terminal(engine, person, record, key, terminal)
+
+    if entry do
+      event_key = {person, terminal.seq}
 
       payload = %{
-        "event_id" => terminal_entry["event_id"],
-        "request_revision" => terminal_entry["request_revision"]
+        "event_id" => entry["event_id"],
+        "request_revision" => entry["request_revision"]
       }
 
-      put_row(next, :events, {person, seq}, Map.put(event, :payload, payload))
+      event = Map.put(next.events[event_key], :payload, payload)
+      next = put_row(next, :events, event_key, event)
+
+      if terminal.state == "retracted" do
+        {next, _seq} =
+          append_conversation_fact(next, person, key, %{
+            "kind" => "retraction",
+            "author" => "origin",
+            "event_id" => entry["event_id"],
+            "request_revision" => entry["request_revision"],
+            "session_handle" => record.session_handle,
+            "terminal_seq" => terminal.seq,
+            "terminal_state" => "retracted",
+            "retracted_at" => terminal.at
+          })
+
+        next
+      else
+        next
+      end
     else
       next
     end
@@ -4414,52 +4405,13 @@ defmodule AttentionServer.Engine do
               else: fields
           end)
 
+        push? = answer? or is_binary(Map.get(record, :session_handle))
+
         next =
           next
-          |> put_message(key, %{record | terminal: terminal})
-          |> put_event(person, seq, :lifecycle, key)
-          |> then(fn state ->
-            if answer? or is_binary(Map.get(record, :session_handle)),
-              do: queue_push_hint(state, person, seq),
-              else: state
-          end)
+          |> put_terminal(person, key, record, terminal, push?)
           |> save_receipt(person, actor, op, semantic, reply)
-
-        {next, terminal_entry} = Conversation.on_terminal(next, person, record, key, terminal)
-
-        next =
-          if terminal_entry do
-            event = next.events[{person, seq}]
-
-            updated =
-              Map.put(event, :payload, %{
-                "event_id" => terminal_entry["event_id"],
-                "request_revision" => terminal_entry["request_revision"]
-              })
-
-            put_row(next, :events, {person, seq}, updated)
-          else
-            next
-          end
-
-        next =
-          if terminal_entry && terminal.state == "retracted" do
-            {state, _conversation_seq} =
-              append_conversation_fact(next, person, key, %{
-                "kind" => "retraction",
-                "author" => "origin",
-                "event_id" => terminal_entry["event_id"],
-                "request_revision" => terminal_entry["request_revision"],
-                "session_handle" => record.session_handle,
-                "terminal_seq" => seq,
-                "terminal_state" => "retracted",
-                "retracted_at" => terminal.at
-              })
-
-            state
-          else
-            next
-          end
+          |> append_terminal_entry(person, key, record, terminal)
 
         {:ok, next, reply}
     end
@@ -4634,35 +4586,10 @@ defmodule AttentionServer.Engine do
 
     next =
       next
-      |> put_message(key, %{record | terminal: terminal})
-      |> put_event(person, seq, :lifecycle, key)
-      |> queue_push_hint(person, seq)
-
-    {next, terminal_entry} = Conversation.on_terminal(next, person, record, key, terminal)
-
-    next =
-      if terminal_entry do
-        event = next.events[{person, seq}]
-
-        updated =
-          Map.put(event, :payload, %{
-            "event_id" => terminal_entry["event_id"],
-            "request_revision" => terminal_entry["request_revision"]
-          })
-
-        put_row(next, :events, {person, seq}, updated)
-      else
-        next
-      end
+      |> put_terminal(person, key, record, terminal, true)
+      |> append_terminal_entry(person, key, record, terminal)
 
     {:ok, next, %{"seq" => seq, "terminal_kind" => "no_comment"}}
-  end
-
-  defp valid_message(message) do
-    case Message.validate(message) do
-      :ok -> :ok
-      error -> error
-    end
   end
 
   defp valid_answer_revision(_engine, _person, _frame, false), do: :ok
@@ -5046,18 +4973,7 @@ defmodule AttentionServer.Engine do
           # first one records the event as acted on.
           next =
             if acted_turn do
-              {next, _acted_seq} =
-                append_acted_fact(
-                  next,
-                  person,
-                  key,
-                  acted_turn["event_id"],
-                  feed_entry["event_id"],
-                  revision,
-                  handle
-                )
-
-              next
+              append_acted_fact(next, person, key, acted_turn, feed_entry, revision, handle)
             else
               next
             end
@@ -5194,7 +5110,7 @@ defmodule AttentionServer.Engine do
 
         names = record.files_by_revision |> Map.get(1, []) |> Enum.map(& &1["name"])
 
-        with :ok <- valid_message(revised_message),
+        with :ok <- Message.validate(revised_message),
              :ok <- Message.validate_typed_message(revised_message),
              :ok <- v2_answer_ui(frame, revised_message, names) do
           {revised_message, screen_warnings} = Message.admit_answer_ui(revised_message, names)
@@ -5356,18 +5272,15 @@ defmodule AttentionServer.Engine do
                       acted_turn =
                         engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
 
-                      {state, _acted_seq} =
-                        append_acted_fact(
-                          next,
-                          person,
-                          key,
-                          acted_turn["event_id"],
-                          feed_entry["event_id"],
-                          revision,
-                          handle
-                        )
-
-                      state
+                      append_acted_fact(
+                        next,
+                        person,
+                        key,
+                        acted_turn,
+                        feed_entry,
+                        revision,
+                        handle
+                      )
                     else
                       next
                     end
@@ -5443,24 +5356,21 @@ defmodule AttentionServer.Engine do
     case Map.get(engine.messages, key) do
       %{message: stored} when is_map(stored) ->
         if Map.has_key?(message, "message_type") or Map.has_key?(stored, "message_type") do
-          with :ok <- Message.validate_revision_base(message),
-               revised <- effective_revised_message(stored, message),
-               :ok <- Message.validate_typed_message(revised) do
-            :ok
+          with :ok <- Message.validate_revision_base(message) do
+            Message.validate_typed_message(effective_revised_message(stored, message))
           end
         else
-          valid_message(message)
+          Message.validate(message)
         end
 
       _ ->
-        with :ok <- valid_message(message),
-             :ok <- Message.validate_typed_message(message) do
-          :ok
+        with :ok <- Message.validate(message) do
+          Message.validate_typed_message(message)
         end
     end
   end
 
-  defp valid_revision_message(_engine, _person, message), do: valid_message(message)
+  defp valid_revision_message(_engine, _person, message), do: Message.validate(message)
 
   # Replies to one person event are not limited to one: a later reply leaves the
   # event's acted record as it is. Duplicate operations are caught earlier by
@@ -5581,17 +5491,8 @@ defmodule AttentionServer.Engine do
                 acted_turn = engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
                 feed = next.origin_feeds[{person, actor}]
                 acting_turn = feed.entries[feed.high]
-
-                {next, _acted_seq} =
-                  append_acted_fact(
-                    next,
-                    person,
-                    key,
-                    acted_turn["event_id"],
-                    acting_turn["event_id"],
-                    next.messages[key].revision,
-                    handle
-                  )
+                revision = next.messages[key].revision
+                next = append_acted_fact(next, person, key, acted_turn, acting_turn, revision, handle)
 
                 {:ok, next, fields}
               else
@@ -5705,18 +5606,15 @@ defmodule AttentionServer.Engine do
                     acted_turn =
                       engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
 
-                    {state, _acted_seq} =
-                      append_acted_fact(
-                        next,
-                        person,
-                        key,
-                        acted_turn["event_id"],
-                        feed_entry["event_id"],
-                        record.revision,
-                        handle
-                      )
-
-                    state
+                    append_acted_fact(
+                      next,
+                      person,
+                      key,
+                      acted_turn,
+                      feed_entry,
+                      record.revision,
+                      handle
+                    )
                   else
                     next
                   end
@@ -5729,9 +5627,6 @@ defmodule AttentionServer.Engine do
         else
           _ -> failure("not_found")
         end
-
-      %{origin: ^actor, terminal: nil} ->
-        failure("not_answered")
 
       %{origin: ^actor} ->
         failure("not_answered")
@@ -5798,15 +5693,18 @@ defmodule AttentionServer.Engine do
     {next, seq}
   end
 
-  defp append_acted_fact(engine, person, key, acted_event_id, acting_event_id, revision, handle) do
-    append_conversation_fact(engine, person, key, %{
-      "kind" => "acted",
-      "author" => "origin",
-      "event_id" => acted_event_id,
-      "acting_event_id" => acting_event_id,
-      "request_revision" => revision,
-      "session_handle" => handle
-    })
+  defp append_acted_fact(engine, person, key, acted, acting, revision, handle) do
+    {next, _seq} =
+      append_conversation_fact(engine, person, key, %{
+        "kind" => "acted",
+        "author" => "origin",
+        "event_id" => acted["event_id"],
+        "acting_event_id" => acting["event_id"],
+        "request_revision" => revision,
+        "session_handle" => handle
+      })
+
+    next
   end
 
   defp valid_op(%{"op_id" => value}) do
@@ -6038,13 +5936,18 @@ defmodule AttentionServer.Engine do
 
   @doc false
   def queue_push_binding(binding, high, now_ms, immediate?) do
+    queue_push_binding(binding, :pending_high, high, now_ms, immediate?)
+  end
+
+  defp queue_push_binding(binding, field, high, now_ms, immediate?) do
+    pending = Map.fetch!(binding, field)
     fresh = binding.pending_high == 0 and binding.pending_conversation_high == 0
 
     # The first unsent item is eligible at once. Items arriving within five
     # minutes of the last push, or during an in-flight push, share a window.
     opens_window? =
       immediate? or fresh or
-        (binding.state == "sending" and high > binding.pending_high and is_nil(binding.next_at))
+        (binding.state == "sending" and high > pending and is_nil(binding.next_at))
 
     deadline_at = if opens_window?, do: now_ms, else: binding.deadline_at
 
@@ -6062,8 +5965,13 @@ defmodule AttentionServer.Engine do
         true -> binding.state
       end
 
-    %{binding | pending_high: max(binding.pending_high, high), deadline_at: deadline_at,
-                next_at: next_at, state: state}
+    %{
+      binding
+      | field => max(pending, high),
+        deadline_at: deadline_at,
+        next_at: next_at,
+        state: state
+    }
   end
 
   defp queue_conversation_hint(engine, person, high) do
@@ -6084,33 +5992,7 @@ defmodule AttentionServer.Engine do
           if (reply? and high > binding.accepted_conversation_high) or
                (MapSet.member?(engine.conversation_opened, key) and
                   high > Map.get(engine.conversation_cursors, key, 0)) do
-            fresh =
-              binding.pending_high == 0 and binding.pending_conversation_high == 0
-
-            opens_window? =
-              fresh or
-                (binding.state == "sending" and high > binding.pending_conversation_high and
-                   is_nil(binding.next_at))
-
-            deadline_at = if opens_window?, do: now_ms, else: binding.deadline_at
-
-            next_at = if opens_window?, do: push_open_at(binding, now_ms), else: binding.next_at
-
-            state =
-              cond do
-                binding.state in ["sending", "blocked_configuration"] -> binding.state
-                fresh -> "queued"
-                true -> binding.state
-              end
-
-            {key,
-             %{
-               binding
-               | pending_conversation_high: max(binding.pending_conversation_high, high),
-                 deadline_at: deadline_at,
-                 next_at: next_at,
-                 state: state
-             }}
+            {key, queue_push_binding(binding, :pending_conversation_high, high, now_ms, false)}
           else
             {key, binding}
           end
@@ -6259,7 +6141,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp queue_viewed_badges(before, engine, person, now_ms) do
-    work = uuid_v4()
+    work = Ecto.UUID.generate()
 
     Enum.reduce(engine.push_bindings, engine, fn
       {{^person, _device} = key, %{active: true} = binding}, next ->

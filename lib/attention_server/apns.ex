@@ -132,7 +132,7 @@ defmodule AttentionServer.APNS do
         Map.get(claim, :claim_id)
       )
 
-      {outcome("blocked_configuration", nil, nil, uuid_v4(), 0, nil), cached_tokens}
+      {outcome("blocked_configuration", nil, nil, Ecto.UUID.generate(), 0, nil), cached_tokens}
   end
 
   def deliver(%{profiles: profiles} = config, push, cached_tokens) do
@@ -211,7 +211,7 @@ defmodule AttentionServer.APNS do
 
   def retry(reason, claim, operation, retry_after_ms \\ 0) do
     Diagnostics.failure(operation, :push_request, reason, :retry, claim.claim_id)
-    outcome("retry", nil, nil, uuid_v4(), retry_after_ms, nil)
+    outcome("retry", nil, nil, Ecto.UUID.generate(), retry_after_ms, nil)
   end
 
   defp cached_token(_config, %{token: token, issued_at: issued_at} = cached, now_s)
@@ -294,7 +294,7 @@ defmodule AttentionServer.APNS do
 
   defp request(config, push, token) do
     endpoint = endpoint(config, push.profile_id)
-    request_id = uuid_v4()
+    request_id = Ecto.UUID.generate()
     path = "/3/device/" <> push.address
 
     headers = [
@@ -821,22 +821,4 @@ defmodule AttentionServer.APNS do
   end
 
   defp base64url(value), do: Base.url_encode64(value, padding: false)
-
-  defp uuid_v4 do
-    <<a::binary-size(6), b::8, c::8, d::8, e::binary-size(7)>> = :crypto.strong_rand_bytes(16)
-    b = Bitwise.bor(Bitwise.band(b, 15), 64)
-    d = Bitwise.bor(Bitwise.band(d, 63), 128)
-    hex = Base.encode16(<<a::binary, b, c, d, e::binary>>, case: :lower)
-
-    Enum.join(
-      [
-        String.slice(hex, 0, 8),
-        String.slice(hex, 8, 4),
-        String.slice(hex, 12, 4),
-        String.slice(hex, 16, 4),
-        String.slice(hex, 20, 12)
-      ],
-      "-"
-    )
-  end
 end

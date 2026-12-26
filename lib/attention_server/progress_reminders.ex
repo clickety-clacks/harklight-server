@@ -184,7 +184,7 @@ defmodule AttentionServer.ProgressReminders do
 
     notice =
       %{
-        "advisory_id" => uuid_v4(),
+        "advisory_id" => Ecto.UUID.generate(),
         "advisory_type" => @advisory_type,
         "author" => "server",
         "request_revision" => Map.get(record, :revision, 1),
@@ -226,15 +226,5 @@ defmodule AttentionServer.ProgressReminders do
 
   defp title(title) do
     if LargeData.ref?(title), do: LargeData.preview(title, 161), else: ""
-  end
-
-  defp uuid_v4 do
-    <<a::48, _::4, b::12, _::2, c::62>> = :crypto.strong_rand_bytes(16)
-
-    <<a::48, 4::4, b::12, 2::2, c::62>>
-    |> Base.encode16(case: :lower)
-    |> then(fn <<p1::binary-8, p2::binary-4, p3::binary-4, p4::binary-4, p5::binary-12>> ->
-      Enum.join([p1, p2, p3, p4, p5], "-")
-    end)
   end
 end

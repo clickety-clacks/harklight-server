@@ -1898,7 +1898,9 @@ defmodule AttentionServer.Relay do
   end
 
   defp dispatch_call({:replace_hosted_organization, ref, people}, _from, state) do
-    result = Engine.replace_hosted_organization(state.store.engine, ref, people, random_uuid_v4())
+    result =
+      Engine.replace_hosted_organization(state.store.engine, ref, people, Ecto.UUID.generate())
+
     commit_hosted_organization(state, result, "hosted_organization_replace")
   end
 
@@ -1917,7 +1919,7 @@ defmodule AttentionServer.Relay do
       AttentionServer.Groups.replace_hosted(
         state.store.engine,
         ref,
-        random_uuid_v4(),
+        Ecto.UUID.generate(),
         name,
         people,
         version
@@ -2119,7 +2121,7 @@ defmodule AttentionServer.Relay do
   defp dispatch_call({:hosted_account_create, account_ref}, _from, state) do
     engine = state.store.engine
     test? = is_binary(state.hosted_test_account) and account_ref == state.hosted_test_account
-    person = random_uuid_v4()
+    person = Ecto.UUID.generate()
     owner_key = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
 
     with {:ok, next, record} <-
@@ -3271,7 +3273,7 @@ defmodule AttentionServer.Relay do
       )
 
   defp dispatch_call({:operator_bootstrap, key}, _from, state) do
-    person = random_uuid_v4()
+    person = Ecto.UUID.generate()
 
     with {:ok, next_engine} <- Engine.operator_bootstrap(state.store.engine, person, key),
          {:ok, next_engine} <- Engine.set_local_organization_member(next_engine, person, true) do
@@ -4682,16 +4684,9 @@ defmodule AttentionServer.Relay do
   end
 
   defp pending_set_changed(state, person) do
-    previous = Map.get(state.priority_views, person)
-    state = ensure_priority_view(state, person)
-    engine = state.store.engine
+    {state, schedule?} = reassess_priority(state, person)
 
-    previous_entries =
-      if is_map(previous), do: Map.get(previous, :engine_entries, previous.entries), else: []
-
-    if Placement.reassess(engine, person, previous_entries, priority_choice(state, person)) ==
-         :whole_set and jev_ready?(state) and
-         Placement.ranking_items(engine, person) != [] do
+    if schedule? do
       schedule_priority_pass(state, person)
     else
       state |> clear_priority_cache(person) |> invalidate_priority_work(person)
@@ -4699,7 +4694,14 @@ defmodule AttentionServer.Relay do
   end
 
   defp priority_settings_changed(state, person) do
-    state = clear_priority_cache(state, person)
+    {state, schedule?} = state |> clear_priority_cache(person) |> reassess_priority(person)
+
+    if schedule?,
+      do: schedule_priority_pass(state, person),
+      else: invalidate_priority_work(state, person)
+  end
+
+  defp reassess_priority(state, person) do
     previous = Map.get(state.priority_views, person)
     state = ensure_priority_view(state, person)
     engine = state.store.engine
@@ -4707,13 +4709,11 @@ defmodule AttentionServer.Relay do
     previous_entries =
       if is_map(previous), do: Map.get(previous, :engine_entries, previous.entries), else: []
 
-    if Placement.reassess(engine, person, previous_entries, priority_choice(state, person)) ==
-         :whole_set and jev_ready?(state) and
-         Placement.ranking_items(engine, person) != [] do
-      schedule_priority_pass(state, person)
-    else
-      invalidate_priority_work(state, person)
-    end
+    schedule? =
+      Placement.reassess(engine, person, previous_entries, priority_choice(state, person)) ==
+        :whole_set and jev_ready?(state) and Placement.ranking_items(engine, person) != []
+
+    {state, schedule?}
   end
 
   defp invalidate_priority_work(state, person) do
@@ -5159,8 +5159,6 @@ defmodule AttentionServer.Relay do
         with {:ok, endpoint} <- JevClient.normalize_endpoint(endpoint),
              {:ok, model} <- JevClient.normalize_model(model) do
           save_priority_settings_authorized(state, person, key, algorithm, endpoint, model)
-        else
-          {:error, reason} -> {:error, reason}
         end
     end
   end
@@ -6446,7 +6444,14 @@ defmodule AttentionServer.Relay do
   defp people_result(%{store: %{db: db}} = state, :invite, {actor, name}) do
     people_write(state, fn ->
       with {:ok, invitation} <-
-             People.invite(db, random_uuid_v4(), random_uuid_v4(), name, actor, state.clock.()) do
+             People.invite(
+               db,
+               Ecto.UUID.generate(),
+               Ecto.UUID.generate(),
+               name,
+               actor,
+               state.clock.()
+             ) do
         event = people_event("person_invited", actor, invitation.person_id)
         {:ok, {:ok, invitation}, Map.put(event, :target_name, invitation.name)}
       end
@@ -6835,13 +6840,7 @@ defmodule AttentionServer.Relay do
             end
 
           _ ->
-            sender = Map.get(request, "sender_id")
-            message_id = Map.get(request, "message_id")
-
-            case Map.get(engine.messages, {person, sender, message_id}) do
-              %{origin: origin} -> {person, origin}
-              _ -> nil
-            end
+            origin_feed_target_for_person(engine, person, request)
         end
 
       _ ->
@@ -6915,24 +6914,6 @@ defmodule AttentionServer.Relay do
       person ->
         person
     end
-  end
-
-  defp random_uuid_v4 do
-    <<a::binary-size(6), b::8, c::8, d::8, e::binary-size(7)>> = :crypto.strong_rand_bytes(16)
-    b = Bitwise.bor(Bitwise.band(b, 15), 64)
-    d = Bitwise.bor(Bitwise.band(d, 63), 128)
-    hex = Base.encode16(<<a::binary, b, c, d, e::binary>>, case: :lower)
-
-    Enum.join(
-      [
-        String.slice(hex, 0, 8),
-        String.slice(hex, 8, 4),
-        String.slice(hex, 12, 4),
-        String.slice(hex, 16, 4),
-        String.slice(hex, 20, 12)
-      ],
-      "-"
-    )
   end
 
   if Mix.env() == :test do

@@ -30,8 +30,6 @@ defmodule AttentionServer.HeadlessDevice do
   @v2_page_limit 200
   @v2_batch_limit 500
 
-  def read(directory, endpoint), do: v2_read(directory, endpoint)
-
   # The answer file is the contract's AnswerBody: an object with at most one of
   # choice, comment and result, and optionally request_revision. `{}` answers
   # with no comment.
@@ -59,7 +57,7 @@ defmodule AttentionServer.HeadlessDevice do
   # (spec §5.1, rebaseline). Items no longer in the inbox are dropped.
   # With a stored cursor, read forward with the JSON change batch; without one,
   # or when the server says the cursor expired, take a full snapshot.
-  defp v2_read(directory, endpoint) do
+  def read(directory, endpoint) do
     identity = {Path.join(directory, "identity.pem"), Path.join(directory, "identity.key")}
 
     with {:ok, _} <- enrolled_identity(directory, endpoint),
@@ -111,14 +109,8 @@ defmodule AttentionServer.HeadlessDevice do
       {:ok, 410, %{"error" => "cursor_expired"}} ->
         {:error, :cursor_expired}
 
-      {:ok, _status, %{"error" => token} = error} when is_binary(token) ->
-        {:error, {:server, error}}
-
-      {:ok, _status, _body} ->
-        {:error, :invalid_v2_response}
-
-      error ->
-        error
+      other ->
+        read_error(other)
     end
   end
 
@@ -190,16 +182,16 @@ defmodule AttentionServer.HeadlessDevice do
           do: v2_page(endpoint, identity, limit, body, first_rev || rev, page_items, items),
           else: {:error, :invalid_v2_response}
 
-      {:ok, _status, %{"error" => token} = error} when is_binary(token) ->
-        {:error, {:server, error}}
-
-      {:ok, _status, _body} ->
-        {:error, :invalid_v2_response}
-
-      error ->
-        error
+      other ->
+        read_error(other)
     end
   end
+
+  defp read_error({:ok, _status, %{"error" => token} = error}) when is_binary(token),
+    do: {:error, {:server, error}}
+
+  defp read_error({:ok, _status, _body}), do: {:error, :invalid_v2_response}
+  defp read_error(error), do: error
 
   defp v2_item?(%{"item_id" => id, "rev" => rev}) when is_binary(id) and is_integer(rev),
     do: true
@@ -226,7 +218,7 @@ defmodule AttentionServer.HeadlessDevice do
   # this device originated (no `as`) is not answered; the server authorizes
   # everything else.
   defp v2_resolve(directory, endpoint, %{"sender_id" => sender, "message_id" => id}) do
-    with {:ok, %{"items" => items}} <- v2_read(directory, endpoint) do
+    with {:ok, %{"items" => items}} <- read(directory, endpoint) do
       case Enum.find(items, fn item ->
              item["sender"] == sender and get_in(item, ["message", "message_id"]) == id and
                Map.has_key?(item, "as")
