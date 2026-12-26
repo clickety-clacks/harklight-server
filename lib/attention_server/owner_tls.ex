@@ -11,7 +11,7 @@ defmodule AttentionServer.OwnerTLS do
 
   use GenServer
 
-  alias AttentionServer.{DeviceIdentity, Diagnostics, EnrolledLeafVerify, GuidedJoin, JSON, Relay}
+  alias AttentionServer.{DeviceIdentity, Diagnostics, EnrolledLeafVerify, GuidedJoin, JSON, Relay, TLS}
 
   @timeout :infinity
   @max_line 32 * 1024
@@ -55,37 +55,8 @@ defmodule AttentionServer.OwnerTLS do
              :listener_start,
              listen(opts, relay, certfile, keyfile, cacertfile),
              :unavailable
-           ),
-         {:ok, {_ip, port}} <-
-           Diagnostics.result(
-             :owner_tls,
-             :listener_address,
-             :ssl.sockname(listener),
-             :unavailable
-           ),
-         {:ok, supervisor} <-
-           Diagnostics.result(
-             :owner_tls,
-             :worker_start,
-             Task.Supervisor.start_link(),
-             :unavailable
            ) do
-      case Diagnostics.result(
-             :owner_tls,
-             :worker_start,
-             Task.Supervisor.start_child(supervisor, fn ->
-               accept_loop(listener, relay, supervisor)
-             end),
-             :unavailable
-           ) do
-        {:ok, _} ->
-          {:ok, %{listener: listener, supervisor: supervisor, port: port}}
-
-        error ->
-          :ssl.close(listener)
-          Supervisor.stop(supervisor, :normal)
-          {:stop, error}
-      end
+      TLS.start_acceptor(listener, :owner_tls, &serve(&1, relay))
     else
       error -> {:stop, error}
     end
@@ -95,10 +66,7 @@ defmodule AttentionServer.OwnerTLS do
   def handle_call(:port, _from, state), do: {:reply, state.port, state}
 
   @impl true
-  def terminate(_reason, state) do
-    :ssl.close(state.listener)
-    Supervisor.stop(state.supervisor, :normal)
-  end
+  def terminate(_reason, state), do: TLS.stop_acceptor(state)
 
   defp listen(opts, relay, certfile, keyfile, cacertfile) do
     :ssl.listen(Keyword.get(opts, :port, 0),
@@ -109,7 +77,7 @@ defmodule AttentionServer.OwnerTLS do
       packet_size: @max_line,
       reuseaddr: true,
       versions: [:"tlsv1.3"],
-      supported_groups: AttentionServer.TLS.groups(),
+      supported_groups: TLS.groups(),
       certfile: String.to_charlist(certfile),
       keyfile: String.to_charlist(keyfile),
       cacertfile: String.to_charlist(cacertfile),
@@ -119,45 +87,6 @@ defmodule AttentionServer.OwnerTLS do
       session_tickets: :disabled,
       early_data: :disabled
     )
-  end
-
-  defp accept_loop(listener, relay, supervisor) do
-    case :ssl.transport_accept(listener) do
-      {:ok, socket} ->
-        case Task.Supervisor.start_child(supervisor, fn -> await_socket(relay) end) do
-          {:ok, worker} ->
-            case :ssl.controlling_process(socket, worker) do
-              :ok ->
-                send(worker, {:socket, socket})
-
-              {:error, reason} ->
-                Diagnostics.failure(:owner_tls, :socket_control, reason, :closed)
-                send(worker, :abort)
-                :ssl.close(socket)
-            end
-
-          {:error, reason} ->
-            Diagnostics.failure(:owner_tls, :worker_start, reason, :closed)
-            :ssl.close(socket)
-        end
-
-        accept_loop(listener, relay, supervisor)
-
-      {:error, :closed} ->
-        :ok
-
-      {:error, reason} ->
-        Diagnostics.failure(:owner_tls, :accept, reason, :retry_100ms)
-        Process.sleep(100)
-        accept_loop(listener, relay, supervisor)
-    end
-  end
-
-  defp await_socket(relay) do
-    receive do
-      {:socket, socket} -> serve(socket, relay)
-      :abort -> :ok
-    end
   end
 
   defp serve(socket, relay) do

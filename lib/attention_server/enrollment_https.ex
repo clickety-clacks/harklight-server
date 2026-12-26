@@ -10,7 +10,7 @@ defmodule AttentionServer.EnrollmentHTTPS do
 
   use GenServer
 
-  alias AttentionServer.{DeviceIdentity, Diagnostics, EnrolledLeafVerify, JSON, Relay}
+  alias AttentionServer.{DeviceIdentity, Diagnostics, EnrolledLeafVerify, JSON, Relay, TLS}
 
   @timeout :infinity
   @max_header 8 * 1024
@@ -55,37 +55,8 @@ defmodule AttentionServer.EnrollmentHTTPS do
              :listener_start,
              listen(opts, certfile, keyfile),
              :unavailable
-           ),
-         {:ok, {_ip, port}} <-
-           Diagnostics.result(
-             :enrollment_https,
-             :listener_address,
-             :ssl.sockname(listener),
-             :unavailable
-           ),
-         {:ok, supervisor} <-
-           Diagnostics.result(
-             :enrollment_https,
-             :worker_start,
-             Task.Supervisor.start_link(),
-             :unavailable
            ) do
-      case Diagnostics.result(
-             :enrollment_https,
-             :worker_start,
-             Task.Supervisor.start_child(supervisor, fn ->
-               accept_loop(listener, relay, supervisor)
-             end),
-             :unavailable
-           ) do
-        {:ok, _} ->
-          {:ok, %{listener: listener, supervisor: supervisor, port: port}}
-
-        error ->
-          :ssl.close(listener)
-          Supervisor.stop(supervisor, :normal)
-          {:stop, error}
-      end
+      TLS.start_acceptor(listener, :enrollment_https, &serve(&1, relay))
     else
       error -> {:stop, error}
     end
@@ -95,10 +66,7 @@ defmodule AttentionServer.EnrollmentHTTPS do
   def handle_call(:port, _from, state), do: {:reply, state.port, state}
 
   @impl true
-  def terminate(_reason, state) do
-    :ssl.close(state.listener)
-    Supervisor.stop(state.supervisor, :normal)
-  end
+  def terminate(_reason, state), do: TLS.stop_acceptor(state)
 
   defp listen(opts, certfile, keyfile) do
     # Enrollment remains usable without a client certificate. If offered, TLS
@@ -127,52 +95,13 @@ defmodule AttentionServer.EnrollmentHTTPS do
           packet: :raw,
           reuseaddr: true,
           versions: [:"tlsv1.3"],
-          supported_groups: AttentionServer.TLS.groups(),
+          supported_groups: TLS.groups(),
           certfile: String.to_charlist(certfile),
           keyfile: String.to_charlist(keyfile),
           session_tickets: :disabled,
           early_data: :disabled
         ]
     )
-  end
-
-  defp accept_loop(listener, relay, supervisor) do
-    case :ssl.transport_accept(listener) do
-      {:ok, socket} ->
-        case Task.Supervisor.start_child(supervisor, fn -> await_socket(relay) end) do
-          {:ok, worker} ->
-            case :ssl.controlling_process(socket, worker) do
-              :ok ->
-                send(worker, {:socket, socket})
-
-              {:error, reason} ->
-                Diagnostics.failure(:enrollment_https, :socket_control, reason, :closed)
-                send(worker, :abort)
-                :ssl.close(socket)
-            end
-
-          {:error, reason} ->
-            Diagnostics.failure(:enrollment_https, :worker_start, reason, :closed)
-            :ssl.close(socket)
-        end
-
-        accept_loop(listener, relay, supervisor)
-
-      {:error, :closed} ->
-        :ok
-
-      {:error, reason} ->
-        Diagnostics.failure(:enrollment_https, :accept, reason, :retry_100ms)
-        Process.sleep(100)
-        accept_loop(listener, relay, supervisor)
-    end
-  end
-
-  defp await_socket(relay) do
-    receive do
-      {:socket, socket} -> serve(socket, relay)
-      :abort -> :ok
-    end
   end
 
   defp serve(socket, relay) do

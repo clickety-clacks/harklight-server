@@ -890,7 +890,7 @@ defmodule AttentionServer.BounceDecision do
     opened = kind == "soft_bounce"
 
     notice = %{
-      "advisory_id" => uuid_v4(),
+      "advisory_id" => Ecto.UUID.generate(),
       "advisory_type" => kind,
       "author" => "server",
       "request_revision" => sub,
@@ -982,7 +982,7 @@ defmodule AttentionServer.BounceDecision do
     feed_key = {person, origin, handle}
     feed = Map.get(engine.advisory_feeds, feed_key, empty_advisory_feed())
     sequence = feed.high + 1
-    advisory_id = uuid_v4()
+    advisory_id = Ecto.UUID.generate()
     origin_cursor = get_in(engine.origin_feeds, [{person, origin}, :high]) || 0
 
     entry = %{
@@ -1509,19 +1509,6 @@ defmodule AttentionServer.BounceDecision do
       _, index ->
         index
     end)
-  end
-
-  defp uuid_v4 do
-    <<a::binary-size(6), b::8, c::8, d::8, e::binary-size(7)>> = :crypto.strong_rand_bytes(16)
-
-    bytes =
-      <<a::binary, Bitwise.bor(Bitwise.band(b, 15), 64), c, Bitwise.bor(Bitwise.band(d, 63), 128),
-        e::binary>>
-
-    <<p1::binary-size(4), p2::binary-size(2), p3::binary-size(2), p4::binary-size(2),
-      p5::binary-size(6)>> = bytes
-
-    Enum.map_join([p1, p2, p3, p4, p5], "-", &Base.encode16(&1, case: :lower))
   end
 
   defp valid_configurations?(engine) do

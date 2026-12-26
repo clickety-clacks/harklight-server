@@ -1452,7 +1452,7 @@ defmodule AttentionServer.DashboardReadHTTP do
       when is_list(devices) and is_list(waiting) ->
         new_form_request_id =
           Keyword.get_lazy(page, :new_request_id, fn ->
-            if new_invitation_request?(conn), do: new_request_id()
+            if new_invitation_request?(conn), do: Ecto.UUID.generate()
           end)
 
         page =
@@ -1465,7 +1465,7 @@ defmodule AttentionServer.DashboardReadHTTP do
 
         page =
           if not opts.hosted and not Keyword.fetch!(chrome, :agent_enrollment_only),
-            do: Keyword.put(page, :phone_request_id, new_request_id()),
+            do: Keyword.put(page, :phone_request_id, Ecto.UUID.generate()),
             else: page
 
         conn
@@ -1644,7 +1644,7 @@ defmodule AttentionServer.DashboardReadHTTP do
   # Where the fix is a new invitation, the page behind the modal offers the
   # same new request; an uncertain failure keeps the same-request retry.
   defp invitation_failure(conn, opts, principal, status, reason) do
-    request_id = new_request_id()
+    request_id = Ecto.UUID.generate()
     refusal = DashboardView.invitation_refusal(reason, request_id, chrome(opts))
 
     page =
@@ -1675,7 +1675,7 @@ defmodule AttentionServer.DashboardReadHTTP do
           DashboardView.invitation(
             display_name(principal),
             invitation,
-            new_request_id(),
+            Ecto.UUID.generate(),
             chrome(opts)
           )
         )
@@ -1746,19 +1746,6 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   defp expected_origin(conn, opts), do: AttentionServer.BrowserOrigin.expected(conn, opts)
-
-  defp new_request_id do
-    <<a::binary-size(6), b::8, c::8, d::8, e::binary-size(7)>> = :crypto.strong_rand_bytes(16)
-
-    bytes =
-      <<a::binary, Bitwise.bor(Bitwise.band(b, 15), 64), c, Bitwise.bor(Bitwise.band(d, 63), 128),
-        e::binary>>
-
-    <<p1::binary-size(4), p2::binary-size(2), p3::binary-size(2), p4::binary-size(2),
-      p5::binary-size(6)>> = bytes
-
-    Enum.map_join([p1, p2, p3, p4, p5], "-", &Base.encode16(&1, case: :lower))
-  end
 
   defp form(conn, opts, keys, limit \\ 512) do
     with true <- trusted_form_origin?(conn, expected_origin(conn, opts)),

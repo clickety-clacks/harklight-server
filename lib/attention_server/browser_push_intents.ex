@@ -11,7 +11,7 @@ defmodule AttentionServer.BrowserPush.Intents do
     SharedPush
   }
 
-  alias AttentionServer.ClientAPI.{Reads, Resources}
+  alias AttentionServer.ClientAPI.{Reads, Resources, SharedReads}
   alias AttentionServer.Store.RecordTable
 
   # Push services accept a 4096-byte request body; aes128gcm adds 103 bytes
@@ -144,40 +144,8 @@ defmodule AttentionServer.BrowserPush.Intents do
     end
   end
 
-  defp authorize_item(state, principal, "shared_" <> _ = item) do
-    capability = %{shared?: true, groups?: state.groups}
-
-    case AttentionServer.ClientAPI.SharedReads.handle_call(
-           {principal, :person, :summary, item, capability},
-           nil,
-           state
-         ) do
-      {:reply, {:ok, _}, _} ->
-        :ok
-
-      {:reply, {:error, reason}, _}
-      when reason in [
-             :not_found,
-             "not_found",
-             :unauthorized,
-             "unauthorized",
-             :forbidden,
-             "forbidden",
-             :unsupported,
-             "unsupported"
-           ] ->
-        {:error, :not_found}
-
-      {:reply, {:error, _}, _} ->
-        {:error, :storage_unavailable}
-
-      _ ->
-        {:error, :not_found}
-    end
-  end
-
   defp authorize_item(state, principal, item) do
-    case Reads.handle_call({:item, principal, item}, nil, state) do
+    case read_item(state, principal, item) do
       {:reply, {:ok, _}, _} ->
         :ok
 
@@ -201,6 +169,13 @@ defmodule AttentionServer.BrowserPush.Intents do
         {:error, :not_found}
     end
   end
+
+  defp read_item(state, principal, "shared_" <> _ = item) do
+    capability = %{shared?: true, groups?: state.groups}
+    SharedReads.handle_call({principal, :person, :summary, item, capability}, nil, state)
+  end
+
+  defp read_item(state, principal, item), do: Reads.handle_call({:item, principal, item}, nil, state)
 
   def next(store) do
     with {:ok, rows} <-

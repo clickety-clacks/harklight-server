@@ -1231,20 +1231,16 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   def handle_call({:begin, who, key, digest, operation, marked?}, from, state) do
     reply =
-      with {:ok, principal} <- operation_principal(state.store.engine, who, operation),
+      with {:ok, principal} <- principal(state.store.engine, who),
            {:ok, nil} <- stored(state, principal.person, key, digest, who, from),
            durable = app_receipt(state, who, principal, key, digest, operation),
            :ok <- remember_reply_intent(state.store, durable, marked?),
            :ok <- precondition(state, who, principal, operation),
            {:ok, frame} <- frame(state.store.engine, principal, key, operation),
            {:ok, staged} <- staged_files(state, principal, operation) do
-        cond do
-          frame == :unchanged -> :unchanged
-          true -> {:apply, principal.engine_key, frame, staged, durable}
-        end
-      else
-        {:replay, status, body} -> {:replay, status, body}
-        error -> error
+        if frame == :unchanged,
+          do: :unchanged,
+          else: {:apply, principal.engine_key, frame, staged, durable}
       end
 
     {:reply, reply, state}
@@ -1252,23 +1248,20 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   def handle_call({:finish, who, key, digest, operation, outcome}, from, state) do
     reply =
-      with {:ok, principal} <- operation_principal(state.store.engine, who, operation) do
-        case outcome do
-          {:ok, reply} ->
-            case app_receipt(state, who, principal, key, digest, operation) do
-              nil ->
-                result =
-                  Projection.capture(fn -> render(operation, who, principal.person, reply, from, state) end)
+      with {:ok, principal} <- principal(state.store.engine, who),
+           {:ok, reply} <- outcome do
+        case app_receipt(state, who, principal, key, digest, operation) do
+          nil ->
+            result =
+              Projection.capture(fn ->
+                render(operation, who, principal.person, reply, from, state)
+              end)
 
-                receipt = receipt(operation, reply, result, principal)
-                remember(state, principal.person, key, digest, result, receipt)
+            receipt = receipt(operation, reply, result, principal)
+            remember(state, principal.person, key, digest, result, receipt)
 
-              durable ->
-                finish_app_receipt(state, durable, reply)
-            end
-
-          error ->
-            error
+          durable ->
+            finish_app_receipt(state, durable, reply)
         end
       end
 
@@ -2063,9 +2056,7 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   # A PUT or DELETE may come without a key; the engine still needs an op_id.
   defp op_id(key) when is_binary(key), do: key
-  defp op_id(nil), do: uuid_v4(:crypto.strong_rand_bytes(16))
-
-  defp operation_principal(engine, who, _operation), do: principal(engine, who)
+  defp op_id(nil), do: Ecto.UUID.generate()
 
   ## Principals
   #
@@ -2113,17 +2104,11 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   @doc false
   def browser_actor_key(person, session) do
-    recipient = uuid_v4(:crypto.hash(:sha256, "client_api_v2:" <> session))
-    BrowserRecipient.key(person, session, recipient)
-  end
+    <<a::48, _::4, b::12, _::2, c::62, _::binary>> =
+      :crypto.hash(:sha256, "client_api_v2:" <> session)
 
-  defp uuid_v4(<<a::48, _::4, b::12, _::2, c::62, _::binary>>) do
-    <<a::48, 4::4, b::12, 2::2, c::62>>
-    |> Base.encode16(case: :lower)
-    |> then(fn hex ->
-      <<p1::binary-8, p2::binary-4, p3::binary-4, p4::binary-4, p5::binary-12>> = hex
-      Enum.join([p1, p2, p3, p4, p5], "-")
-    end)
+    recipient = Ecto.UUID.load!(<<a::48, 4::4, b::12, 2::2, c::62>>)
+    BrowserRecipient.key(person, session, recipient)
   end
 
   ## HTTP helpers

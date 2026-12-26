@@ -159,20 +159,7 @@ defmodule AttentionServer.HeadlessV2Write do
     end
   end
 
-  def uuid_v4 do
-    <<a::32, b::16, c::16, d::16, e::48>> = :crypto.strong_rand_bytes(16)
-
-    Enum.join(
-      [
-        integer_hex(a, 8),
-        integer_hex(b, 4),
-        integer_hex(0x4000 ||| (c &&& 0x0FFF), 4),
-        integer_hex(0x8000 ||| (d &&& 0x3FFF), 4),
-        integer_hex(e, 12)
-      ],
-      "-"
-    )
-  end
+  defdelegate uuid_v4(), to: Ecto.UUID, as: :generate
 
   def hex(bytes), do: Base.encode16(bytes, case: :lower)
 
@@ -261,7 +248,4 @@ defmodule AttentionServer.HeadlessV2Write do
       error -> error
     end
   end
-
-  defp integer_hex(value, width),
-    do: value |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(width, "0")
 end
