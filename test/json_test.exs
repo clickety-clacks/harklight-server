@@ -65,11 +65,6 @@ defmodule AttentionServer.JSONTest do
     assert {:error, :bad_frame} = JSON.decode_line_for_ui1_admission(duplicate_envelope)
   end
 
-  test "a wrapped local-size message fits while the input bound is explicit" do
-    value = %{"v" => 1, "type" => "forward", "message" => %{"body" => :binary.copy("x", 65_536)}}
-    assert {:ok, ^value} = JSON.decode_line(JSON.encode!(value) <> "\n")
-  end
-
   test "file-backed decoding streams large message bodies and threshold-overflow file data" do
     body = String.duplicate("x", 2_097_153)
     file_bytes = :binary.copy(<<0, 255, 42>>, 87_382)

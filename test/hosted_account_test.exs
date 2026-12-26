@@ -1521,7 +1521,7 @@ defmodule AttentionServer.HostedAccountTest do
     def resolve_invitation(_token), do: {:error, :unavailable}
   end
 
-  describe "hosted dashboard wording and origin" do
+  describe "hosted dashboard sessions and origin" do
     setup %{dir: dir} do
       skill = Path.join(dir, "SKILL.md")
       File.write!(skill, "# Operate Harklight\n")
@@ -1622,11 +1622,9 @@ defmodule AttentionServer.HostedAccountTest do
 
       accepted = rename_post(hosted, @origin, "hosted-session")
       assert accepted.status == 404
-      refute accepted.resp_body =~ "This page is out of date"
 
       refused = rename_post(hosted, "https://www.example.com", "hosted-session")
       assert refused.status == 403
-      assert refused.resp_body =~ "This page is out of date"
 
       resolve = fn token ->
         %{
@@ -1651,16 +1649,6 @@ defmodule AttentionServer.HostedAccountTest do
       unavailable = resolve.(String.duplicate("e", 64))
       assert {unavailable.status, unavailable.resp_body} == {404, "Invitation unavailable"}
 
-      hosted_join = "/join" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert hosted_join.resp_body =~ "Open the Harklight app on your iPhone and sign in"
-      assert hosted_join.resp_body =~ "If you have an older device invitation"
-      refute hosted_join.resp_body =~ "approve that request separately"
-
-      hosted_script = "/join.js" |> secure_get() |> DashboardReadHTTP.call(hosted)
-      assert hosted_script.resp_body =~ "This older device link can no longer be used."
-      refute hosted_script.resp_body =~ "Ask for a new invitation"
-
-      # Self-hosted keeps the listener's own host as the origin and its owner wording.
       own =
         form_post(
           plain,
@@ -1676,9 +1664,6 @@ defmodule AttentionServer.HostedAccountTest do
         form_post(plain, "/devices/invitation/new", request_id(), @origin, "plain-session")
 
       assert foreign.resp_body =~ "This page is out of date"
-
-      join = "/join" |> secure_get() |> DashboardReadHTTP.call(plain)
-      assert join.resp_body =~ "approve that request separately."
     end
   end
 

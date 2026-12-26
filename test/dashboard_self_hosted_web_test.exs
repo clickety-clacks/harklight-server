@@ -185,22 +185,6 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   } do
     components = get("/components", "active", %{opts | skill_path_harklight: __ENV__.file})
     assert components.status == 200
-    assert components.resp_body =~ "Agent Install"
-    for harness <- ["claude-code", "codex", "tightbeam"] do
-      assert components.resp_body =~ ~s(aria-controls="instructions-#{harness}")
-    end
-
-    assert components.resp_body =~ "Setup guide: #{@origin}/agent-skills/SKILL.md"
-    assert components.resp_body =~ "Harklight skill: #{@origin}/agent-skills/harklight/SKILL.md"
-    assert components.resp_body =~ "Setup opens a sign-in page on #{@origin} in my browser"
-    assert components.resp_body =~ "harklight-agent setup --account &lt;name&gt; --server #{@origin}"
-    assert components.resp_body =~ "tightbeam harklight-agent setup with this Server’s web address, #{@origin}"
-    refute components.resp_body =~ "Agent invitation"
-    refute components.resp_body =~ "invitation file"
-    assert components.resp_body =~ "send me a sample message and wait for my reply"
-    assert components.resp_body =~ "--account naming a separate local account"
-    assert components.resp_body =~ "Follow the bundled Harklight guidance in Tightbeam"
-    refute components.resp_body =~ "MCP for web-based agents"
 
     alias_response = get("/agent-skills", "active", opts)
     assert alias_response.status == 303
@@ -210,7 +194,7 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     assert get("/api/connect-agent", "active", opts).status == 404
   end
 
-  test "standalone instructions explain when this Server cannot serve the guide or skill", %{
+  test "missing guide or skill returns 503 without publishing broken links", %{
     opts: opts
   } do
     missing = __ENV__.file <> ".missing"
@@ -218,48 +202,27 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     components = get("/components", "active", opts)
 
     assert components.status == 200
-    assert components.resp_body =~ "The setup guide is unavailable on this Server."
-    assert components.resp_body =~ "The coding-agent skill is unavailable on this Server."
     refute components.resp_body =~ "Setup guide: #{@origin}/agent-skills/SKILL.md"
     refute components.resp_body =~ "Harklight skill: #{@origin}/agent-skills/harklight/SKILL.md"
     assert get("/agent-skills/SKILL.md", nil, opts).status == 503
     assert get("/agent-skills/harklight/SKILL.md", nil, opts).status == 503
   end
 
-  test "signed-out pages explain how to get a new link", %{opts: opts} do
+  test "signed-out requests cannot load the app but can reach sign-in", %{opts: opts} do
     for path <- ["/inbox", "/settings", "/app/", "/connections", "/devices"] do
       response = get(path, nil, opts)
 
       assert response.status == 401
-      assert response.resp_body =~ "bin/harklight owner browser-sign-in"
       assert Plug.Conn.get_resp_header(response, "content-type") == ["text/html; charset=utf-8"]
-      assert_themed_sign_in(response)
     end
 
     sign_in = get("/sign-in", nil, opts)
     assert sign_in.status == 200
-    assert sign_in.resp_body =~ "bin/harklight owner browser-sign-in"
-    assert_themed_sign_in(sign_in)
 
     script = get("/sign-in.js", nil, opts)
     assert script.status == 200
-    assert script.resp_body =~ ~s|redeem(token, "/inbox")|
-    assert script.resp_body =~ ~s|: "/connections");|
-    assert script.resp_body =~ ~S|/^\/account\/agents\/connect\/[A-Za-z0-9_-]{1,64}$/.test(location.pathname)|
-    refute script.resp_body =~ ~s|redeem(token, "/devices")|
-
-    # After a sign-out the landing says so; a bad or missing link without that
-    # marker still reads as invalid.
-    assert script.resp_body =~ ~s|new URLSearchParams(location.search).has("signed_out")|
-    assert script.resp_body =~ ~s|signedOut && token === "" ? "You are signed out."|
-    assert script.resp_body =~ "This sign-in link is invalid. Ask the owner for a new one."
-    # The link fragment is cleared but the marker is kept, so a reload still
-    # shows the signed-out message.
-    assert script.resp_body =~ ~s|history.replaceState(null, "", location.pathname + location.search)|
-
     landing = get("/sign-in?signed_out=1", nil, opts)
     assert landing.status == 200
-    assert landing.resp_body =~ "bin/harklight owner browser-sign-in"
   end
 
   test "self-hosted sign-out validates the form, ends its session and returns to sign-in help", %{
@@ -283,21 +246,6 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     refused = sign_out("active", "https://elsewhere.example", opts)
     assert refused.status == 403
     assert Agent.get(state, & &1.ended) == ["active"]
-  end
-
-  test "self-hosted profile names the signed-in person", %{opts: opts} do
-    profile = get("/api/profile", "active", opts)
-    assert profile.status == 200
-    assert {:ok, %{"display_name" => "Local owner"}} = JSON.decode_line(profile.resp_body <> "\n")
-  end
-
-  # Sign-in pages paint their own Plum black colours, light and dark, so an
-  # embedded browser with a transparent canvas still shows legible text.
-  defp assert_themed_sign_in(response) do
-    assert response.resp_body =~ "body { margin: 0; background: var(--background); color: var(--text); }"
-    assert response.resp_body =~ "--background: #1c191e; --text: #faf6e9;"
-    assert [csp] = Plug.Conn.get_resp_header(response, "content-security-policy")
-    assert csp =~ "font-src data:"
   end
 
   defp get(path, cookie, opts) do

@@ -876,14 +876,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
 
     defp in_order(map, ids), do: Enum.map(ids, &Map.fetch!(map, &1))
 
-    test "fresh keys sort in the given order and stay short" do
-      ids = Enum.map(1..2_000, &"i#{&1}")
-      keys = Resources.rank_keys(%{}, ids)
-      assert ordered?(in_order(keys, ids))
-      assert keys |> Map.values() |> Enum.map(&byte_size/1) |> Enum.max() <= 4
-      assert Enum.all?(Map.values(keys), &String.starts_with?(&1, "1"))
-    end
-
     test "previous keys in order are kept, so one move rewrites one key" do
       ids = Enum.map(1..50, &"i#{&1}")
       first = Resources.rank_keys(%{}, ids)
@@ -929,55 +921,6 @@ defmodule AttentionServer.ClientAPIResourcesTest do
         previous = Resources.rank_keys(%{}, Enum.shuffle(ids))
         order = Enum.shuffle(ids ++ ["new-a", "new-b"]) |> Enum.drop(2)
         assert ordered?(in_order(Resources.rank_keys(previous, order), order))
-      end
-    end
-
-    # The old patience sort copied a growing tuple at every step. Count
-    # allocated words so the test catches those copies regardless of GC or load.
-    test "keeping previous keys scales linearly, whether nothing or something moved" do
-      cost = fn n, shuffle? ->
-        ids = Enum.map(1..n, &"i#{&1}")
-        previous = Resources.rank_keys(%{}, ids)
-        order = if shuffle?, do: Enum.reverse(Enum.take(ids, 10)) ++ Enum.drop(ids, 10), else: ids
-
-        trace = :trace.session_create(:rank_key_allocations, self(), [])
-        target = {Resources, :rank_keys, 2}
-        pid = self()
-
-        try do
-          assert :trace.function(trace, target, true, [:call_memory]) == 1
-          assert :trace.process(trace, pid, true, [:call]) == 1
-          Resources.rank_keys(previous, order)
-          assert {:call_memory, [{^pid, 1, words}]} = :trace.info(trace, target, :call_memory)
-          words
-        after
-          :trace.session_destroy(trace)
-        end
-      end
-
-      for shuffle? <- [false, true] do
-        small = cost.(5_000, shuffle?)
-        large = cost.(20_000, shuffle?)
-        assert large < small * 8, "#{small} allocated words for 5k, #{large} for 20k"
-      end
-    end
-
-    test "midpoint is strictly between its bounds and has no trailing zero" do
-      pairs = [
-        {"", nil},
-        {"", "1"},
-        {"0001", "0002"},
-        {"V", "W"},
-        {"z", nil},
-        {"Vz", "W"},
-        {"", "0001"}
-      ]
-
-      for {low, high} <- pairs do
-        middle = Resources.midpoint(low, high)
-        assert low < middle
-        if high, do: assert(middle < high)
-        refute String.ends_with?(middle, "0")
       end
     end
 

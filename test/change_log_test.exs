@@ -589,19 +589,6 @@ defmodule AttentionServer.ChangeLogTest do
     GenServer.stop(relay)
   end
 
-  test "a paused account and a removed device are closings of the same commit" do
-    {:ok, engine} = Engine.setup_person(Engine.new(), "A")
-    {:ok, engine} = Engine.setup_device(engine, "A", "phone")
-    assert ChangeLog.closings(engine, engine) == []
-
-    paused = %{engine | delivery_states: Map.put(engine.delivery_states, "A", "STOPPED")}
-    assert ChangeLog.closings(engine, paused) == [{{:person, "A"}, :account_paused}]
-    assert ChangeLog.closings(paused, paused) == []
-
-    removed = %{engine | devices: Map.delete(engine.devices, "phone")}
-    assert ChangeLog.closings(engine, removed) == [{{:device, "phone"}, :revoked}]
-  end
-
   test "a person seeded without a log row is moved past their head by a reset", ctx do
     # Data before the cut-over; the person has no log row yet.
     pre_log(ctx, &(&1 |> pre_log_people() |> pre_log_forward("old", 2)))

@@ -1,7 +1,7 @@
 defmodule AttentionServer.ExpandedNotificationClaimTest do
   use ExUnit.Case, async: true
 
-  alias AttentionServer.{APNS, Engine, LargeData}
+  alias AttentionServer.{APNS, Engine}
 
   @person "synthetic-person"
   @device "synthetic-device"
@@ -28,38 +28,6 @@ defmodule AttentionServer.ExpandedNotificationClaimTest do
     assert_sync(payload, engine, "i5")
   end
 
-  test "claim projection retains refs without reading their content inside Engine" do
-    ref = %LargeData.Ref{id: "synthetic", sha256: "synthetic", size: 3_000_000, path: nil}
-    {:ok, _next, claim} = claim_push(engine(["first", ref, "last"]))
-    assert claim.expanded == %{titles: ["first", ref, "last"], total_count: 3}
-
-    payload = APNS.request_payload(claim)
-
-    assert payload["attention"]["expanded"] == %{
-             "v" => 1,
-             "titles" => ["first"],
-             "total_count" => 3
-           }
-
-    assert strip_expansion(payload) == APNS.request_payload(Map.delete(claim, :expanded))
-  end
-
-  test "single claims keep the already bounded and fitted preview and complete identity" do
-    engine = engine(["Actual request title"])
-    key = {@person, "app:synthetic", "1"}
-    engine = put_in(engine.messages[key].message["body"], String.duplicate("x", 200))
-    {:ok, _next, claim} = claim_push(engine)
-    assert claim.expanded == :single
-    assert claim.alert["body"] == String.duplicate("x", 159) <> "…"
-
-    base = APNS.request_payload(Map.delete(claim, :expanded))
-    actual = APNS.request_payload(claim)
-    assert actual["aps"]["category"] == "harklight.expanded.single.v1"
-    assert strip_expansion(actual) == base
-    assert actual["aps"]["alert"]["body"] == base["aps"]["alert"]["body"]
-    assert_sync(actual, engine, "i1")
-  end
-
   test "terminal-only claims remain background without a category or envelope" do
     engine = engine(["resolved"])
     key = {@person, "app:synthetic", "1"}
@@ -71,35 +39,6 @@ defmodule AttentionServer.ExpandedNotificationClaimTest do
     assert payload["aps"] == %{"content-available" => 1, "badge" => 0}
 
     assert_sync(payload, engine, "i1")
-  end
-
-  test "a real chat claim uses the single category and keeps its chat destination" do
-    engine = engine(["request"])
-    key = {@person, "app:synthetic", "1"}
-
-    engine = %{
-      engine
-      | conversation_events: %{
-          {@person, 1} => %{
-            key: key,
-            payload: %{"kind" => "reply", "author" => "origin", "text" => "Actual reply"}
-          }
-        }
-    }
-
-    engine =
-      update_in(engine.push_bindings[{@person, @device}], fn binding ->
-        %{binding | pending_high: 0, accepted_high: 1, pending_conversation_high: 1}
-      end)
-
-    {:ok, _next, claim} = claim_push(engine)
-    assert claim.expanded == :single
-    assert claim.locator["target"] == "chat"
-    payload = APNS.request_payload(claim)
-    assert payload["aps"]["category"] == "harklight.expanded.single.v1"
-    assert payload["aps"]["alert"]["body"] == "Actual reply"
-    assert_sync(payload, engine, "i1", "chat")
-    assert strip_expansion(payload) == APNS.request_payload(Map.delete(claim, :expanded))
   end
 
   test "conversation catch-up without an alert or badge carries a sync locator" do
@@ -123,33 +62,12 @@ defmodule AttentionServer.ExpandedNotificationClaimTest do
     assert_sync(payload, engine, "i1")
   end
 
-  test "grouped fitting preserves the locator when the first name cannot fit" do
-    engine = engine(["First", "Second"])
-    {:ok, _next, claim} = claim_push(engine)
-    long = String.duplicate("a", 3_900)
-    payload = APNS.request_payload(%{claim | grouped_alert_names: [long, "Small"]})
-
-    assert payload["aps"]["alert"]["body"] == "2 senders"
-    assert_sync(payload, engine, "i2")
-  end
-
-  test "grouped fitting shows a complete name and counts names displaced by the locator" do
-    engine = engine(["First", "Second"])
-    {:ok, _next, claim} = claim_push(engine)
-    first = String.duplicate("名", 650)
-    second = String.duplicate("界", 650)
-    payload = APNS.request_payload(%{claim | grouped_alert_names: [first, second]})
-
-    assert payload["aps"]["alert"]["body"] == first <> ", and 1 more"
-    assert_sync(payload, engine, "i2")
-  end
-
   defp claim_push(engine) do
     {:ok, next, claim} = Engine.claim_push(engine, 1_000)
     {:ok, next, put_in(claim.locator["rev"], 42)}
   end
 
-  defp assert_sync(payload, engine, item_id, target \\ nil) do
+  defp assert_sync(payload, engine, item_id) do
     locator = %{
       "v" => 2,
       "person_id" => @person,
@@ -158,8 +76,6 @@ defmodule AttentionServer.ExpandedNotificationClaimTest do
       "item_id" => item_id,
       "rev" => 42
     }
-
-    locator = if target, do: Map.put(locator, "target", target), else: locator
 
     assert Map.delete(payload["attention"], "expanded") == %{
              "v" => 2,

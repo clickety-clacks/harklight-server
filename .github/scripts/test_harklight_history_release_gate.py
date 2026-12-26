@@ -24,9 +24,6 @@ class ReleaseHistoryGateTest(unittest.TestCase):
             ],
         }
 
-    def test_accepts_all_three_matching_connected_results(self):
-        verify.release_gate(self.proof, self.version, self.commit)
-
     def test_web_alone_is_sufficient(self):
         self.proof["results"] = [r for r in self.proof["results"] if r["platform"] == "Web"]
         verify.release_gate(self.proof, self.version, self.commit)

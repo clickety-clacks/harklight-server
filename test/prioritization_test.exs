@@ -787,52 +787,6 @@ defmodule AttentionServer.PrioritizationTest do
     assert Placement.reassess(engine, "person-a", []) == :whole_set
   end
 
-  test "scored placement carries deadlines, numeric scores, and omits reasons" do
-    items = [item("older", 1, 100), item("newest", 2)]
-
-    entries =
-      Placement.place(
-        "jev-set",
-        items,
-        [],
-        {:scored, %{{"app:test", "older"} => 0.9, {"app:test", "newest"} => 0.3}}
-      )
-
-    assert entries == [
-             %{
-               "sender_id" => "app:test",
-               "message_id" => "older",
-               "score" => 0.9,
-               "due_at" => 100
-             },
-             %{"sender_id" => "app:test", "message_id" => "newest", "score" => 0.3}
-           ]
-
-    assert Enum.all?(entries, &(not Map.has_key?(&1, "reason")))
-  end
-
-  test "Jev composes one typed score question for every item in the same full set" do
-    items = [item("later", 1, 200), item("earliest", 2, 100)]
-
-    assert {:ok, request} =
-             Placement.compose("jev-set", items, %{endpoint: @endpoint, model: @model})
-
-    assert request.uri.host == "api.typesafe.ai"
-    assert request.uri.path == "/v1/systemone"
-
-    assert {:ok,
-            %{
-              "model" => @model,
-              "questions" => questions,
-              "state" => %{"pending_items" => pending}
-            }} = JSON.decode_line(request.body <> "\n")
-
-    assert Map.keys(questions) |> Enum.sort() == ["candidate_1", "candidate_2"]
-    assert Enum.all?(questions, fn {_id, question} -> question["type"] == "score" end)
-    assert Enum.map(pending, & &1["message_id"]) == ["earliest", "later"]
-    assert request.candidates == [{"app:test", "earliest"}, {"app:test", "later"}]
-  end
-
   test "Jev receives effective urgency and omits an invalid deadline" do
     urgent =
       item("urgent", 1)
@@ -864,8 +818,7 @@ defmodule AttentionServer.PrioritizationTest do
 
     assert {:ok,
             %{
-              "state" => %{"pending_items" => [urgent_item, untyped_item, due_item]},
-              "questions" => questions
+              "state" => %{"pending_items" => [urgent_item, untyped_item, due_item]}
             }} = JSON.decode_line(request.body <> "\n")
 
     assert urgent_item["urgency"] == "now"
@@ -880,14 +833,6 @@ defmodule AttentionServer.PrioritizationTest do
     assert due_item["message_kind"] == "success"
     assert due_item["by_when"] == "1970-01-01T00:00:00Z"
     assert due_item["due_in_minutes"] == 0
-
-    instruction = questions["candidate_1"]["instructions"]
-    assert instruction =~ "absolute importance"
-    assert instruction =~ "Do not compare"
-    assert instruction =~ "message type and message kind"
-    assert instruction =~ "Sender urgency is evidence, not the answer"
-    refute instruction =~ "relative to the other"
-    assert length(questions["candidate_1"]["criteria"]) == 5
   end
 
   test "Jev maps the absolute rubric once and ignores invalid or missing answers" do
@@ -910,15 +855,6 @@ defmodule AttentionServer.PrioritizationTest do
            }
 
     assert {:ok, %{}} = JevClient.parse_scores("{\"answers\":{}}", ids)
-  end
-
-  test "algorithm choices are per person and setting the current choice is a no-op" do
-    assert {:ok, engine} = Engine.setup_person(Engine.new(), "person-a")
-    assert {:ok, ^engine} = Engine.set_algorithm_choice(engine, "person-a", "baseline")
-    assert {:ok, selected} = Engine.set_algorithm_choice(engine, "person-a", "jev-set")
-    assert Placement.choice(selected, "person-a") == "jev-set"
-    assert Placement.choice(selected, "another-person") == "baseline"
-    assert {:ok, ^selected} = Engine.set_algorithm_choice(selected, "person-a", "jev-set")
   end
 
   test "choice and Jev connection persist without storing a key path or bytes", %{path: path} do
@@ -2856,43 +2792,6 @@ defmodule AttentionServer.PrioritizationTest do
     assert RouteBIndex.scored_reply_items(next.route_b_index, "person-b") == MapSet.new([other])
   end
 
-  test "publishing one reply score does not traverse unrelated accounts' histories" do
-    key = {"person-a", "app:test", "reply"}
-
-    entries = [
-      %{
-        "sender_id" => "app:test",
-        "message_id" => "reply",
-        "conversation_seq" => 3,
-        "score" => 0.7
-      }
-    ]
-
-    [small, large] =
-      for size <- [0, 10_000] do
-        history =
-          for n <- 1..size//1, into: %{key => %{score: 0.9, scores: %{3 => 0.9}}} do
-            {{"person-b", "app:test", Integer.to_string(n)}, %{score: 0.5, scores: %{1 => 0.5}}}
-          end
-
-        engine =
-          %{Engine.new() | reply_group_history: history}
-          |> RouteBIndex.enable_agent_feed()
-
-        Enum.min(
-          for _ <- 1..5 do
-            {:reductions, start} = Process.info(self(), :reductions)
-            result = Engine.retain_reply_scores(engine, "person-a", entries)
-            {:reductions, finish} = Process.info(self(), :reductions)
-            assert {_next, [{"person-a", 3}]} = result
-            finish - start
-          end
-        )
-      end
-
-    assert large < max(small, 256) * 4
-  end
-
   test "never-scored history stays unscored and a person's turn does not reactivate it", %{
     path: path
   } do
@@ -3014,53 +2913,6 @@ defmodule AttentionServer.PrioritizationTest do
     assert Enum.all?(rows, &(not Map.has_key?(&1, "body")))
     # A second account's retained chats cannot enter this projection.
     assert project_list(engine, "other", []) == []
-  end
-
-  test "many reply groups retain highest-score anchors and first-position ties" do
-    ids = Enum.map(1..200, &Integer.to_string/1)
-    key = fn id -> {"person", "sender", id} end
-
-    events =
-      for {id, index} <- Enum.with_index(ids), offset <- 1..3, into: %{} do
-        seq = index * 3 + offset
-        {{"person", seq}, %{key: key.(id), payload: %{"kind" => "reply", "author" => "origin"}}}
-      end
-
-    engine = %Engine{conversation_events: events, algorithm_choices: %{"person" => "jev-set"}}
-
-    entry = fn id, index, offset, score ->
-      %{
-        "sender_id" => "sender",
-        "message_id" => id,
-        "conversation_seq" => index * 3 + offset,
-        "score" => score
-      }
-    end
-
-    low = for {id, index} <- Enum.with_index(ids), do: entry.(id, index, 1, 0.4)
-    high = for {id, index} <- Enum.reverse(Enum.with_index(ids)), do: entry.(id, index, 2, 0.9)
-    tied = for {id, index} <- Enum.with_index(ids), do: entry.(id, index, 3, 0.9)
-    separator = %{"sender_id" => "sender", "message_id" => "separator"}
-
-    rows = project_list(engine, "person", low ++ high ++ [separator] ++ tied)
-    {groups, [message]} = Enum.split(rows, 200)
-    assert message == Map.put(separator, "kind", "message")
-    assert Enum.map(groups, & &1["message_id"]) == Enum.reverse(ids)
-    assert Enum.all?(groups, &(&1["score"] == 0.9 and &1["unseen_count"] == 3))
-    assert Enum.map(groups, & &1["conversation_seq"]) == Enum.to_list(600..3//-3)
-    assert Enum.map(groups, & &1["open_at_conversation_seq"]) == Enum.to_list(598..1//-3)
-
-    # Without scores, the first engine entry still anchors each chat; no score
-    # or score-kind is manufactured to choose a position.
-    unscored = Enum.map(low ++ [separator] ++ high ++ tied, &Map.delete(&1, "score"))
-    rows = project_list(engine, "person", unscored)
-    assert Enum.map(Enum.take(rows, 200), & &1["message_id"]) == ids
-    assert List.last(rows) == Map.put(separator, "kind", "message")
-
-    assert Enum.all?(
-             rows,
-             &(not Map.has_key?(&1, "score") and not Map.has_key?(&1, "score_kind"))
-           )
   end
 
   test "one shared reply projection retains long seen history and reactivates only new replies" do

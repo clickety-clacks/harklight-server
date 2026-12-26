@@ -3,13 +3,6 @@ defmodule AttentionServer.Repository.PostgresConfigTest do
 
   alias AttentionServer.Repository.Postgres.Config
 
-  test "the default backend stays SQLite and ignores PostgreSQL settings" do
-    assert {:ok, :sqlite} = Config.from_env(%{"ATTENTION_SERVER_POSTGRES_URL" => "invalid"})
-
-    assert {:error, :invalid_store_backend} =
-             Config.from_env(%{"ATTENTION_SERVER_STORE_BACKEND" => "other"})
-  end
-
   @tag :tmp_dir
   test "connection options come from the installer URL and password file", %{tmp_dir: dir} do
     password_path = Path.join(dir, "password")

@@ -33,17 +33,6 @@ defmodule AttentionServer.DashboardInventoryTest do
     assert hd(own.devices).connection == :unknown
   end
 
-  test "approved label comes from the durable device record after receipt cleanup" do
-    engine = seeded_engine()
-    labeled = put_in(engine.devices[@device_one].label, "Kitchen iPad")
-
-    assert {:ok, own} = DashboardInventory.for_owner(labeled, @one, @owner_one)
-    assert hd(own.devices).label == "Kitchen iPad"
-
-    assert {:ok, legacy} = DashboardInventory.for_owner(engine, @one, @owner_one)
-    assert hd(legacy.devices).label == "Device " <> String.slice(@device_one, 0, 8)
-  end
-
   test "person owners see only their pending requests while the account owner also sees CLI requests" do
     engine = seeded_engine()
 

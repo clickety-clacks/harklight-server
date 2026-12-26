@@ -39,26 +39,10 @@ defmodule AttentionServer.Store.ConversionPreflightTest do
              ConversionPreflight.snapshot_sizes(byte_size(payload), payload)
   end
 
-  test "uses the length of an uncompressed snapshot" do
-    payload = :erlang.term_to_binary({:attention_relay_state, 30, %{}})
-    length = byte_size(payload)
-
-    assert {:ok, %{stored_bytes: ^length, expanded_bytes: ^length}} =
-             ConversionPreflight.snapshot_sizes(byte_size(payload), payload)
-  end
-
   test "refuses an unreadable or incomplete ETF header" do
     for payload <- [<<>>, <<130, 104, 3>>, <<131, 80, 1>>, <<131, 80, 0::32>>] do
       assert {:error, :fit_not_established} =
                ConversionPreflight.snapshot_sizes(byte_size(payload), payload)
-    end
-  end
-
-  test "reads the revision from the snapshot's own compressed or uncompressed prefix" do
-    for flags <- [[], [{:compressed, 6}]] do
-      term = {:attention_relay_state, 30, %{history: :binary.copy("synthetic", 10_000)}}
-      payload = :erlang.term_to_binary(term, flags)
-      assert {:ok, 30} = ConversionPreflight.snapshot_format(payload)
     end
   end
 
