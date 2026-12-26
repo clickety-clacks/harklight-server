@@ -88,8 +88,11 @@ runs:
       shell: bash
       run: |
         list() {
-          if grep -qE '^  scenarios:' "$1/compat/harklight/action.yml"; then
+          # direct-sends needs the action to pass it the other Agent of the support window.
+          if grep -qE '^ +direct-sends\)' "$1/compat/harklight/action.yml"; then
             echo "compat,direct-sends,shared-feed"
+          elif grep -qE '^  scenarios:' "$1/compat/harklight/action.yml"; then
+            echo "compat,shared-feed"
           fi
         }
         current=$(list .compat/tightbeam) previous=$(list .compat/tightbeam-previous)
