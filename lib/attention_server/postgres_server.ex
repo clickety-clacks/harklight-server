@@ -74,7 +74,7 @@ defmodule AttentionServer.PostgresServer do
         thousand_island_options: [
           handler_module: HTTP2FeedHandler,
           transport_options: [supported_groups: AttentionServer.TLS.groups()]
-        ],
+        ] ++ AttentionServer.Server.acceptor_options(),
         startup_log: false
       ]
 

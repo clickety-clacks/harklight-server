@@ -52,7 +52,7 @@ defmodule AttentionServer.ClientAPI.Listener do
             session_tickets: :disabled,
             early_data: :disabled
           ]
-        ] ++ Keyword.take(opts, [:read_timeout])
+        ] ++ AttentionServer.Server.acceptor_options() ++ Keyword.take(opts, [:read_timeout])
     )
   end
 

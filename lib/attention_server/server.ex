@@ -26,6 +26,16 @@ defmodule AttentionServer.Server do
 
   def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
+  @doc """
+  Acceptor options for each HTTP listener. An acceptor only takes a new
+  connection off the listening socket and hands it to a process of its own.
+  The library's default of 100 acceptors, each with two supervisors, is 300
+  idle processes and about 12 MB of resident memory per listener. Its
+  connection ceiling is per acceptor (100 x 16,384), so ten acceptors each
+  take ten times as many and the ceiling of a listener stays where it was.
+  """
+  def acceptor_options, do: [num_acceptors: 10, num_connections: 163_840]
+
   def relay(server), do: child(server, :relay)
 
   def port(server), do: server |> child(:client_api) |> ClientAPI.Listener.port()

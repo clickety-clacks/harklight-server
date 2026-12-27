@@ -44,6 +44,7 @@ defmodule AttentionServer.HostedHTTP do
          ip: Keyword.fetch!(opts, :ip),
          port: Keyword.fetch!(opts, :port),
          http_2_options: [enabled: false],
+         thousand_island_options: AttentionServer.Server.acceptor_options(),
          startup_log: false},
         id: :hosted_listener
       )
