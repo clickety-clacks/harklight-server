@@ -8,6 +8,13 @@ rows. Snapshot encoding and blob cleanup run in the owner. The read barrier
 still serves eligible reads from the committed generation while the SQLite
 worker writes.
 
+A commit to the keyed store hands the SQLite worker the changed records and the
+rows of its side tables, never an Engine. The worker is a separate process, so
+anything it is handed is copied into it, and an Engine is most of the Relay's
+memory. The steps of a commit that read an Engine (the retained receipt of an
+app write, a shared chat or a group change, and sign-in activation) run in the
+Relay when the worker's transaction reaches them, on the same connection.
+
 Retained snapshot memory grows with the number and byte size of live records
 (messages, conversation and lifecycle events, sessions, receipts, and other
 stored facts), the keys in their indexes and projections, and the compressed
