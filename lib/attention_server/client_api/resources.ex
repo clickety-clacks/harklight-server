@@ -26,7 +26,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   alias AttentionServer.ClientAPI.Projection
 
-  alias AttentionServer.{BounceDecision, ChatWindow, ChoiceGroups, Conversation, Engine, ImportanceFeedback, LargeData, Message, Placement, ReplyPriority}
+  alias AttentionServer.{BounceDecision, ChatWindow, ChoiceGroups, Conversation, Engine, ImportanceFeedback, LargeData, Message, Placement, ReplyPriority, RouteBIndex}
   alias AttentionServer.Repository.Postgres.LargeText
 
   @viewer "_viewer"
@@ -375,21 +375,12 @@ defmodule AttentionServer.ClientAPI.Resources do
     MapSet.member?(engine.opened_revisions, {person, sender, id, substantive})
   end
 
-  defp chat(engine, {person, _, _} = key, record, summary, reply) do
+  defp chat(engine, key, record, summary, reply) do
     read_through = Map.get(engine.chat_read_positions, key, 0)
 
     # Agent replies after the read position, as today's reply rows count them.
-    unread =
-      engine.route_b_index.conversations_by_item
-      |> Map.get(key, :gb_trees.empty())
-      |> :gb_trees.values()
-      |> Enum.count(fn seq ->
-        seq > read_through and
-          match?(
-            %{payload: %{"kind" => "reply", "author" => "origin"}},
-            Map.get(engine.conversation_events, {person, seq})
-          )
-      end)
+    {unseen, _seen} = RouteBIndex.split_origin_replies(engine, key, read_through)
+    unread = length(unseen)
 
     chat_payload(Map.get(record, :session_handle), %{
       chat_started: Map.get(summary, :chat_started, false),
@@ -867,26 +858,15 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   # A reply row's level: the highest among its unseen replies, or with none
   # unseen, its newest reply's.
-  defp reply_row_level(engine, {person, sender, id} = key, reply_entries) do
+  defp reply_row_level(engine, {_person, sender, id} = key, reply_entries) do
     record = Map.fetch!(engine.messages, key)
     read_through = Map.get(engine.chat_read_positions, key, 0)
     by_seq = Map.get(reply_entries, {sender, id}, %{})
 
-    replies =
-      engine.route_b_index.conversations_by_item
-      |> Map.get(key, :gb_trees.empty())
-      |> :gb_trees.values()
-      |> Enum.filter(fn seq ->
-        match?(
-          %{payload: %{"kind" => "reply", "author" => "origin"}},
-          Map.get(engine.conversation_events, {person, seq})
-        )
-      end)
-
     chosen =
-      case Enum.filter(replies, &(&1 > read_through)) do
-        [] -> Enum.take(replies, 1)
-        unseen -> unseen
+      case RouteBIndex.split_origin_replies(engine, key, read_through) do
+        {[], seen} -> List.wrap(seen)
+        {unseen, _seen} -> unseen
       end
 
     chosen

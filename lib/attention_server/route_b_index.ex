@@ -313,22 +313,84 @@ defmodule AttentionServer.RouteBIndex do
         do: {key, record}
   end
 
-  @doc "The agents' replies in the person's conversations, as `{{person, seq}, event}`."
-  def origin_reply_events(%{route_b_index: %{request_keys_by_id: ids} = index} = engine, person)
-      when is_map(ids) do
-    for {seq, _key} <- origin_replies(index, person),
-        %{} = event <- [Map.get(engine.conversation_events, {person, seq})],
-        do: {{person, seq}, event}
-  end
+  @doc """
+  The person's chats that have agent replies, as `{key, replies}`. Read a
+  chat's `replies` with `split_origin_replies/4`.
+  """
+  def origin_reply_chats(%{route_b_index: %{request_keys_by_id: ids} = index}, person)
+      when is_map(ids),
+      do: Map.get(index.origin_replies_by_person, person, %{})
 
-  def origin_reply_events(engine, person) do
-    for {{^person, _seq}, %{payload: %{"kind" => "reply", "author" => "origin"}}} = row <-
+  def origin_reply_chats(engine, person) do
+    for {{^person, seq}, %{key: key, payload: %{"kind" => "reply", "author" => "origin"}}} <-
           engine.conversation_events,
-        do: row
+        reduce: %{} do
+      chats ->
+        Map.update(chats, key, :gb_sets.singleton(-seq), &:gb_sets.add_element(-seq, &1))
+    end
   end
 
-  def origin_replies(index, person, high \\ nil),
-    do: ordered_candidates(index.origin_replies_by_person, person, high)
+  @doc """
+  One chat's agent replies around the person's read position: the positions
+  after it, newest first, and the newest one at or before it (nil when there
+  is none). It visits the replies after the read position and one more, so
+  the work follows what is unread and not the chat's length.
+  """
+  def split_origin_replies(engine, key, read_through),
+    do: split_origin_replies(engine, key, chat_origin_replies(engine, key), read_through)
+
+  def split_origin_replies(engine, {person, _, _}, replies, read_through) do
+    split_replies(
+      :gb_sets.iterator(replies),
+      engine.conversation_events,
+      person,
+      read_through,
+      []
+    )
+  end
+
+  defp split_replies(iterator, events, person, read_through, unseen) do
+    case :gb_sets.next(iterator) do
+      :none ->
+        {Enum.reverse(unseen), nil}
+
+      {order, next} ->
+        seq = -order
+
+        cond do
+          not is_map_key(events, {person, seq}) ->
+            split_replies(next, events, person, read_through, unseen)
+
+          seq > read_through ->
+            split_replies(next, events, person, read_through, [seq | unseen])
+
+          true ->
+            {Enum.reverse(unseen), seq}
+        end
+    end
+  end
+
+  defp chat_origin_replies(
+         %{route_b_index: %{request_keys_by_id: ids} = index},
+         {person, _, _} = key
+       )
+       when is_map(ids) do
+    index.origin_replies_by_person |> Map.get(person, %{}) |> Map.get(key, :gb_sets.empty())
+  end
+
+  defp chat_origin_replies(engine, {person, _, _} = key) do
+    engine.route_b_index.conversations_by_item
+    |> Map.get(key, :gb_trees.empty())
+    |> :gb_trees.values()
+    |> Enum.filter(fn seq ->
+      match?(
+        %{payload: %{"kind" => "reply", "author" => "origin"}},
+        Map.get(engine.conversation_events, {person, seq})
+      )
+    end)
+    |> Enum.map(&(-&1))
+    |> :gb_sets.from_ordset()
+  end
 
   def push_badge(index, person), do: Map.get(index.push_badges, person, 0)
 
@@ -536,8 +598,9 @@ defmodule AttentionServer.RouteBIndex do
          %{"kind" => "reply", "author" => "origin"}
        )
        when is_map(lookup) do
-    order = Map.get(index.origin_replies_by_person, person, :gb_trees.empty())
-    put_in(index.origin_replies_by_person[person], :gb_trees.enter(-seq, key, order))
+    chats = Map.get(index.origin_replies_by_person, person, %{})
+    replies = :gb_sets.add_element(-seq, Map.get(chats, key, :gb_sets.empty()))
+    put_in(index.origin_replies_by_person[person], Map.put(chats, key, replies))
   end
 
   defp put_origin_reply(index, _person, _seq, _key, _payload), do: index
