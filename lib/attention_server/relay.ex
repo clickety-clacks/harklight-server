@@ -6245,8 +6245,11 @@ defmodule AttentionServer.Relay do
   defp company_member_context(_, _, _), do: {:error, :invalid_sign_in}
 
   defp company_member_finish(state, %{"purpose" => "join"} = flow, _session, identity) do
+    # The commit worker copies what this function refers to, so not `state`.
+    clock = state.clock
+
     join_invitation(state, flow["token"], "company", fn db, principal ->
-      with :ok <- AttentionServer.CompanyMembers.bind(db, identity, principal.person, state.clock.()),
+      with :ok <- AttentionServer.CompanyMembers.bind(db, identity, principal.person, clock.()),
         do: AttentionServer.CompanyMembers.spend(db, flow["state"])
     end)
   end
@@ -6333,12 +6336,14 @@ defmodule AttentionServer.Relay do
 
   defp people_operation(state, :lock, {person, source, by}) do
     db = state.store.db
+    # The commit worker copies what `write` refers to, so not `state`.
+    clock = state.clock
 
     with true <- Map.has_key?(state.store.engine.persons, person) || {:error, :not_found},
          {:ok, locks} <- People.locks(db, person),
          {:ok, sessions} <- BrowserAuth.person_sessions(db, person),
          next = Engine.set_delivery_state(state.store.engine, person, "STOPPED"),
-         write = &People.lock(&1, person, source, by, sessions, state.clock.()),
+         write = &People.lock(&1, person, source, by, sessions, clock.()),
          row =
            unless(Enum.any?(locks, &(&1.source == source)),
              do: activity(state, people_event("person_locked_out", by, person))

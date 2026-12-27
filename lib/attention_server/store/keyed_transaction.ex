@@ -41,49 +41,88 @@ defmodule AttentionServer.Store.KeyedTransaction do
     }
   end
 
-  defp projects_receipt?(audit) do
-    match?(%{key: key} when is_binary(key), audit[:shared_chat]) or
-      is_map_key(audit, :group_receipt)
+  defp projects_receipt?(audit), do: shared_chat_receipt?(audit) or is_map_key(audit, :group_receipt)
+
+  defp shared_chat_receipt?(audit), do: match?(%{key: key} when is_binary(key), audit[:shared_chat])
+
+  # The worker is a separate process, so everything it is handed is copied into
+  # it. A store, an Engine or the app receipt's capture of the caller's state
+  # is the whole Relay heap, copied once per commit. Those inputs stay here:
+  # the worker asks for each step that reads them when its transaction reaches
+  # it, and this process runs the step on the same connection.
+  @engine_inputs [:receipt_store, :receipt_engine, :auth_engine, :app_store]
+
+  def commit(%{db: db, version: version, records: records, audit: audit} = transaction) do
+    worker =
+      transaction
+      |> Map.drop(@engine_inputs)
+      |> Map.put(:audit, Map.delete(audit, :app_receipt_capture))
+      |> Map.put(:engine_steps, engine_steps(audit))
+
+    Persistence.run(
+      fn ask ->
+        result =
+          RecordTable.commit(db, version, records, fn db, generation ->
+            write(db, generation, worker, ask)
+          end)
+
+        if match?({:ok, _}, result) do
+          :telemetry.execute(
+            [:harklight, :store, :commit, :committed],
+            %{generation: version + 1},
+            %{}
+          )
+        end
+
+        result
+      end,
+      &engine_step(&1, transaction)
+    )
   end
 
-  def commit(%{db: db, version: version, records: records} = transaction) do
-    Persistence.run(fn ->
-      result =
-        RecordTable.commit(db, version, records, fn db, generation ->
-          write(db, generation, transaction)
-        end)
-
-      if match?({:ok, _}, result) do
-        :telemetry.execute(
-          [:harklight, :store, :commit, :committed],
-          %{generation: version + 1},
-          %{}
-        )
-      end
-
-      result
-    end)
+  defp engine_steps(audit) do
+    [
+      auth_activation: is_map_key(audit, :auth_activation),
+      shared_chat_receipt: shared_chat_receipt?(audit),
+      group_receipt: is_map_key(audit, :group_receipt),
+      app_receipt: is_map_key(audit, :app_receipt_capture)
+    ]
+    |> Enum.filter(&elem(&1, 1))
+    |> Keyword.keys()
   end
 
-  defp write(db, generation, transaction) do
-    %{audit: audit, receipt_store: store, receipt_engine: engine} = transaction
+  defp engine_step({:auth_activation, _generation}, %{db: db, auth_engine: engine, audit: audit}),
+    do: write_auth_activation(db, engine, audit)
+
+  defp engine_step({:shared_chat_receipt, _generation}, transaction),
+    do: write_shared_chat_receipt(transaction.receipt_store, transaction.receipt_engine, transaction.audit)
+
+  defp engine_step({:group_receipt, _generation}, transaction),
+    do: write_group_receipt(transaction.receipt_store, transaction.receipt_engine, transaction.audit)
+
+  defp engine_step({:app_receipt, generation}, transaction),
+    do: write_app_receipt(transaction.audit, transaction.app_store, generation)
+
+  defp write(db, generation, transaction, ask) do
+    %{audit: audit, engine_steps: steps} = transaction
+    held = fn step -> if step in steps, do: ask.({step, generation}), else: :ok end
 
     with :ok <- AttentionServer.BrowserPush.Intents.write(db, transaction.browser_push),
          :ok <- DerivedIndex.write(db, transaction.derived),
          :ok <- write_reference_delta(db, transaction.deleted_paths, transaction.references),
          :ok <- write_audit(db, audit),
-         :ok <- write_auth_activation(db, transaction.auth_engine, audit),
+         :ok <- held.(:auth_activation),
          :ok <- write_auth_changes(db, audit),
          :ok <- AttentionServer.ActivityLog.write_audit(db, audit),
          {:ok, heads, agent_heads} <- append_change_logs(db, transaction.log, generation),
          :ok <- write_shared_receipt(db, transaction.change_log?, transaction.shared_receipt),
-         :ok <- write_shared_chat_receipt(store, engine, audit),
+         :ok <- held.(:shared_chat_receipt),
          :ok <- write_progress_dismissal_receipt(db, audit),
-         :ok <- write_group_receipt(store, engine, audit),
+         :ok <- held.(:group_receipt),
          :ok <- DerivedIndex.advance(db, generation),
          :ok <- AttentionServer.Store.PersonDeletion.write(db, audit),
          :ok <- AttentionServer.ImportanceFeedback.write(db, audit),
-         :ok <- write_app_receipt(audit, transaction.app_store, generation) do
+         :ok <- held.(:app_receipt) do
       {:ok, {heads, agent_heads}}
     end
   end
