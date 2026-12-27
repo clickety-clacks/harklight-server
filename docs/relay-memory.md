@@ -19,6 +19,18 @@ SQLite, active connections, and temporary request data add to process RSS.
 Unique Agent Show receipts add a traffic-dependent term for their existing
 30-day retention window.
 
+## Memory outside the Relay
+
+The packaged Server loads a library's code when it is first called
+(`RELEASE_MODE=interactive`, set in the release's `env.sh`). Its own modules
+are loaded when it starts. Starting it with `RELEASE_MODE=embedded` in the
+environment loads every bundled library at start instead, which costs about
+60 MB of resident memory on a running Server and more on an idle one.
+
+Each HTTP listener runs ten acceptor processes. A connection gets a process of
+its own once accepted, and a listener's connection ceiling is the library's
+default.
+
 ## Memory and the saved store
 
 The Relay answers from memory and saves only the records a change names. Once a
