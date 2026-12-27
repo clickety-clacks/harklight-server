@@ -744,10 +744,13 @@ defmodule AttentionServer.Message do
     d = Bitwise.bor(0x8000, Bitwise.band(d, 0x3FFF))
     e = Bitwise.band(seq, 0xFFFFFFFFFFFF)
 
-    [{a, 8}, {b, 4}, {c, 4}, {d, 4}, {e, 12}]
-    |> Enum.map_join("-", fn {value, width} ->
-      value |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(width, "0")
-    end)
+    # Lowercase hex, each part at its full width. Every ranking and item
+    # rendering derives this for each of a person's items, so it is formatted
+    # as bytes rather than through the grapheme-aware String functions.
+    <<a::binary-size(8), b::binary-size(4), c::binary-size(4), d::binary-size(4), e::binary-size(12)>> =
+      Base.encode16(<<a::32, b::16, c::16, d::16, e::48>>, case: :lower)
+
+    <<a::binary, ?-, b::binary, ?-, c::binary, ?-, d::binary, ?-, e::binary>>
   end
 
   @doc "The accepted position an assigned thread names, or nil for another value."
