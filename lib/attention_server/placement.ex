@@ -160,65 +160,53 @@ defmodule AttentionServer.Placement do
   def reply_items(%Engine{} = engine, person),
     do: elem(reply_projection(engine, person), 0)
 
+  # Each chat is read from its newest agent reply down to the person's read
+  # position, so the work follows the chats and what is unread in them, not
+  # every reply ever received.
   defp reply_projection(engine, person) do
     {items, groups} =
       engine
-      |> RouteBIndex.origin_reply_events(person)
-      |> Stream.reject(fn {_seq, event} ->
-        BounceDecision.fully_bounced?(engine.messages[event.key])
-      end)
-      |> Enum.reduce({[], %{}}, fn
-        {{_, seq}, %{key: key, payload: reply}}, {items, groups} ->
-          {_, sender, id} = key
-          unseen? = seq > Map.get(engine.chat_read_positions, key, 0)
-          group_key = {sender, id}
+      |> RouteBIndex.origin_reply_chats(person)
+      |> Enum.reduce({[], %{}}, fn {{_, sender, id} = key, replies}, {items, groups} = acc ->
+        record = Map.get(engine.messages, key)
+        read_through = Map.get(engine.chat_read_positions, key, 0)
 
-          group =
-            Map.get(groups, group_key, %{
-              newest: seq,
-              unseen_count: 0,
-              first_unseen: nil,
-              newest_unseen: nil
-            })
+        with false <- BounceDecision.fully_bounced?(record),
+             {unseen, seen} =
+               RouteBIndex.split_origin_replies(engine, key, replies, read_through),
+             newest when is_integer(newest) <- List.first(unseen) || seen do
+          group = %{
+            newest: newest,
+            unseen_count: length(unseen),
+            first_unseen: List.last(unseen),
+            newest_unseen: List.first(unseen)
+          }
 
-          group = %{group | newest: max(group.newest, seq)}
-
-          group =
-            if unseen? do
-              %{
-                group
-                | unseen_count: group.unseen_count + 1,
-                  first_unseen:
-                    if(group.first_unseen, do: min(group.first_unseen, seq), else: seq),
-                  newest_unseen: max(group.newest_unseen || seq, seq)
-              }
-            else
-              group
-            end
-
-          items =
-            case Map.get(engine.messages, key) do
-              %{message: parent} = record when unseen? ->
-                [
-                  %{
-                    identity: {sender, id, seq},
-                    message: Map.put(parent, "body", reply["text"]),
-                    accepted_seq: record.accepted_seq,
-                    revision: {record.revision, seq},
-                    reply: %{conversation_seq: seq, parent_body: parent["body"]}
-                  }
-                  | items
-                ]
-
-              _ ->
-                items
-            end
-
-          {items, Map.put(groups, group_key, group)}
+          {unseen_reply_items(engine, key, record, unseen) ++ items,
+           Map.put(groups, {sender, id}, group)}
+        else
+          _ -> acc
+        end
       end)
 
     {Enum.sort_by(items, & &1.identity), groups}
   end
+
+  defp unseen_reply_items(engine, {person, sender, id}, %{message: parent} = record, unseen) do
+    Enum.map(unseen, fn seq ->
+      reply = Map.fetch!(engine.conversation_events, {person, seq}).payload
+
+      %{
+        identity: {sender, id, seq},
+        message: Map.put(parent, "body", reply["text"]),
+        accepted_seq: record.accepted_seq,
+        revision: {record.revision, seq},
+        reply: %{conversation_seq: seq, parent_body: parent["body"]}
+      }
+    end)
+  end
+
+  defp unseen_reply_items(_engine, _key, _record, _unseen), do: []
 
   # The engine's mixed order supplies group positions; choose the highest
   # scored unseen member, then collapse the chat and group message threads.

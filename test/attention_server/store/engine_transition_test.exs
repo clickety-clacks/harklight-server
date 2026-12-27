@@ -199,7 +199,11 @@ defmodule AttentionServer.Store.EngineTransitionTest do
       |> Map.update!(:resolved_messages_by_person, &ordered_rows/1)
       |> Map.update!(:conversations_by_item, &ordered_rows/1)
       |> Map.update!(:pending_messages_by_person, &ordered_rows/1)
-      |> Map.update!(:origin_replies_by_person, &ordered_rows/1)
+      |> Map.update!(:origin_replies_by_person, fn persons ->
+        Map.new(persons, fn {person, chats} ->
+          {person, Map.new(chats, fn {key, replies} -> {key, :gb_sets.to_list(replies)} end)}
+        end)
+      end)
       |> Map.update!(:sent_messages_by_agent, &ordered_rows/1)
       |> Map.update!(:agent_entry_pages, &ordered_rows/1)
       |> Map.update!(:messages_by_origin_session, fn origins ->
