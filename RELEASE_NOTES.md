@@ -1,3 +1,26 @@
+# Harklight Server v0.2.97
+
+- Lower memory during bursts of app writes. With sign-in on, each app write
+  that carries an Idempotency-Key (acknowledge, reply, answer, settings, shared
+  chat replies and answers, group changes) no longer copies the Server's whole
+  in-memory state into the database worker. When several apps reconnect and
+  write at once, peak memory on a production-sized store drops from about
+  800-980 MB to about 400-500 MB. Results, replay of a repeated
+  Idempotency-Key, commit order and recovery are unchanged.
+  `docs/relay-memory.md` describes the commit path.
+- Internal cleanup of server lifecycle, push and TLS handling, with no change
+  in behaviour.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.96 needs only the previous package; the
+0.2.93 rollback notes otherwise apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.96
 
 - Each new Progress report saves the plan step that was current. When a send
