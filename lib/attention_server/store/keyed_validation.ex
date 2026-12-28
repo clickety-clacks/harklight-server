@@ -158,9 +158,10 @@ defmodule AttentionServer.Store.KeyedValidation do
       old_high = get_in(old.origin_feeds, [scope, :high]) || 0
 
       case Map.get(next.origin_feeds, scope) do
-        %{high: high, entries: entries} ->
+        %{high: high, entries: entries} = feed ->
           Conversation.historical_origin?(next, person, origin) and
-            nonnegative_integer?(high) and is_map(entries) and map_size(entries) == high and
+            nonnegative_integer?(high) and is_map(entries) and
+            map_size(entries) + Map.get(feed, :parked, 0) == high and
             high == old_high + appended and
             ((Map.has_key?(old.origin_feeds, scope) and high == old_high) or
                MapSet.member?(touched, {:origin_feed, scope, :high}))

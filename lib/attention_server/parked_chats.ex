@@ -15,7 +15,7 @@ defmodule AttentionServer.ParkedChats do
   transition runs on the same records it would have had.
   """
 
-  alias AttentionServer.{BounceDecision, Engine, LargeData, RouteBIndex}
+  alias AttentionServer.{BounceDecision, Engine, LargeData, ParkedFeeds, RouteBIndex}
 
   @reader {__MODULE__, :reader}
   @loaded {__MODULE__, :loaded}
@@ -149,8 +149,14 @@ defmodule AttentionServer.ParkedChats do
 
   def chat(entries, nil), do: %{entries: entries, newest_reply: nil, reply_order: nil}
 
-  @doc "Brings a parked chat's entries back into memory, as they were."
-  def restore(%Engine{} = engine, {person, _, _} = key) do
+  @doc """
+  Brings a parked chat's entries back into memory, as they were, and with
+  them the item's parked agent-feed entries (AttentionServer.ParkedFeeds).
+  """
+  def restore(%Engine{} = engine, key),
+    do: engine |> restore_chat(key) |> ParkedFeeds.restore(key)
+
+  defp restore_chat(engine, {person, _, _} = key) do
     case chats(engine) do
       %{^key => _} ->
         %{events: events} = load(engine, key)
@@ -177,8 +183,13 @@ defmodule AttentionServer.ParkedChats do
     end
   end
 
-  def restore_all(%Engine{} = engine),
-    do: engine |> chats() |> Map.keys() |> Enum.reduce(engine, &restore(&2, &1))
+  def restore_all(%Engine{} = engine) do
+    engine
+    |> chats()
+    |> Map.keys()
+    |> Enum.reduce(engine, &restore(&2, &1))
+    |> ParkedFeeds.restore_all()
+  end
 
   @doc """
   `old` with the chats restored that `next` has restored. A transition that
@@ -186,22 +197,24 @@ defmodule AttentionServer.ParkedChats do
   two with that chat present in both.
   """
   def base(%Engine{} = old, %Engine{} = next) do
-    parked = chats(old)
-    still = chats(next)
+    restored(chats(old), chats(next))
+    |> Enum.concat(restored(ParkedFeeds.items(old), ParkedFeeds.items(next)))
+    |> Enum.uniq()
+    |> Enum.reduce(old, &restore(&2, &1))
+  end
 
-    if map_size(parked) == 0 or parked === still do
-      old
-    else
-      parked
-      |> Map.keys()
-      |> Enum.reject(&is_map_key(still, &1))
-      |> Enum.reduce(old, &restore(&2, &1))
-    end
+  # The keys parked in the old state that the next one has brought back.
+  defp restored(parked, still) do
+    if map_size(parked) == 0 or parked === still,
+      do: [],
+      else: parked |> Map.keys() |> Enum.reject(&is_map_key(still, &1))
   end
 
   @doc "The engine before a write to `field` at `key`, with the chat it belongs to in memory."
   def before_write(%Engine{} = engine, field, key, value \\ nil) do
-    if map_size(chats(engine)) == 0, do: engine, else: restore_for(engine, field, key, value)
+    if map_size(chats(engine)) == 0 and map_size(ParkedFeeds.items(engine)) == 0,
+      do: engine,
+      else: restore_for(engine, field, key, value)
   end
 
   defp restore_for(engine, field, key, _value) when field in [:messages, :chat_read_positions],
@@ -215,6 +228,11 @@ defmodule AttentionServer.ParkedChats do
       _ -> engine
     end
   end
+
+  # What an agent received or did is recorded against one feed entry.
+  defp restore_for(engine, field, {person, origin, seq}, _value)
+       when field in [:origin_receipts, :origin_actions],
+       do: ParkedFeeds.before_write(engine, {person, origin}, seq)
 
   defp restore_for(engine, _field, _key, _value), do: engine
 

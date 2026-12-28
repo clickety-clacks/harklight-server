@@ -1423,7 +1423,7 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
     with id when is_binary(id) <- event,
          {sequence, ""} <- Integer.parse(id),
          %{"kind" => "terminal", "terminal_seq" => ^seq} = entry <-
-           get_in(engine.origin_feeds, [{person, agent}, :entries, sequence]) do
+           AttentionServer.ParkedFeeds.entry(engine, {person, agent}, sequence) do
       # A receipt and a result follow a person's answer. Another author's
       # answer (a registered agent's) is an answer, so not_answered does not
       # apply; the operation is unsupported for it (contract addendum 8).

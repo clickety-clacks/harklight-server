@@ -1312,8 +1312,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     evidence =
       with acting when is_binary(acting) <- act["acting_event_id"],
            {seq, ""} <- Integer.parse(acting),
-           %{"kind" => kind} <-
-             get_in(engine.origin_feeds, [{person, record.origin}, :entries, seq]),
+           %{"kind" => kind} <- AttentionServer.ParkedFeeds.entry(engine, {person, record.origin}, seq),
            true <- kind in ["revision", "terminal"] do
         %{"acted" => true, "agent_acted" => true}
       else

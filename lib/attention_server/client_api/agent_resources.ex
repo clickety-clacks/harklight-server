@@ -242,7 +242,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
 
   defp delivery(engine, {person, agent}, event_id, files) when is_binary(event_id) do
     with {seq, ""} <- Integer.parse(event_id),
-         %{} = entry <- get_in(engine.origin_feeds, [{person, agent}, :entries, seq]) do
+         %{} = entry <- AttentionServer.ParkedFeeds.entry(engine, {person, agent}, seq) do
       ack1 = Engine.delivery_ack_fact(engine, person, agent, entry, :ack1)
       ack2 = Engine.delivery_ack_fact(engine, person, agent, entry, :ack2) || %{}
       receipt = Map.get(engine.origin_receipts, {person, agent, seq}, %{})
