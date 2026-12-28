@@ -11,7 +11,7 @@ defmodule AttentionServer.AgentAPI.FeedRenderer do
 
     entries =
       for %{resource: {:entry, position}} <- rows,
-          %{key: engine_key} <- [Map.get(engine.conversation_events, {person, position})],
+          %{key: engine_key} <- [AttentionServer.ParkedChats.event(engine, {person, position})],
           do: {engine_key, position}
 
     entries =

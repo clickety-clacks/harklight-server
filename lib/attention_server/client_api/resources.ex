@@ -144,7 +144,7 @@ defmodule AttentionServer.ClientAPI.Resources do
          {:ok, seq} <- parse_seq(seq),
          {:ok, index} <- parse_index(index),
          %{key: {^person, _, _}, payload: %{"kind" => kind} = payload} <-
-           Map.get(engine.conversation_events, {person, seq}),
+           AttentionServer.ParkedChats.event(engine, {person, seq}),
          true <- kind in ~w(discussion reply revision),
          %{} = file <- payload |> Map.get("files", []) |> Enum.at(index) do
       file_source_of(file)
@@ -1081,13 +1081,11 @@ defmodule AttentionServer.ClientAPI.Resources do
   """
   def entries(%Engine{} = engine, {person, _, _} = key, _view \\ nil) do
     facts =
-      engine.route_b_index.conversations_by_item
-      |> Map.get(key, :gb_trees.empty())
-      |> :gb_trees.values()
-      |> Enum.reverse()
+      engine
+      |> AttentionServer.ParkedChats.positions(key)
       |> Enum.map(fn seq ->
         Projection.run({:entry, entry_id(seq)}, fn ->
-          {seq, Map.fetch!(engine.conversation_events, {person, seq}).payload}
+          {seq, AttentionServer.ParkedChats.event!(engine, {person, seq}).payload}
         end)
       end)
 
@@ -1176,7 +1174,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     seqs
     |> Enum.uniq()
     |> Enum.group_by(fn seq ->
-      case Map.get(engine.conversation_events, {person, seq}) do
+      case AttentionServer.ParkedChats.event(engine, {person, seq}) do
         %{key: {^person, _, _} = key} -> if BounceDecision.person_visible?(engine.messages[key]), do: key
         _ -> nil
       end
@@ -1199,7 +1197,7 @@ defmodule AttentionServer.ClientAPI.Resources do
   of any entry (read positions and file reports).
   """
   def entry_for_fact(%Engine{} = engine, person, seq, view \\ nil) do
-    case Map.get(engine.conversation_events, {person, seq}) do
+    case AttentionServer.ParkedChats.event(engine, {person, seq}) do
       %{key: {^person, _, _} = key} ->
         if BounceDecision.person_visible?(engine.messages[key]),
           do: engine |> entries(key, view) |> Enum.find(&(seq in &1[@sources])),
@@ -1218,8 +1216,8 @@ defmodule AttentionServer.ClientAPI.Resources do
   end
 
   defp project_agent_entry(engine, {person, _, _} = key, record, position) do
-    with %{key: ^key, payload: payload} <- Map.get(engine.conversation_events, {person, position}) do
-      index = engine.route_b_index
+    with %{key: ^key, payload: payload} <- AttentionServer.ParkedChats.event(engine, {person, position}) do
+      index = AttentionServer.ParkedChats.index(engine, key)
       id = payload["in_reply_to"]
       related = AttentionServer.RouteBIndex.entry_position(index, key, id)
       by_event_id = if related, do: %{id => related}, else: %{}

@@ -230,7 +230,7 @@ defmodule AttentionServer.ChangeLog do
     entries =
       (entries ++ priority_entries ++ projected_entries)
       |> Enum.uniq()
-      |> Enum.filter(&Map.has_key?(next.conversation_events, &1))
+      |> Enum.reject(&is_nil(AttentionServer.ParkedChats.event(next, &1)))
       |> Enum.sort()
 
     %{
@@ -373,7 +373,7 @@ defmodule AttentionServer.ChangeLog do
     entries =
       (entries ++ priority_entries ++ projected_entries)
       |> Enum.uniq()
-      |> Enum.filter(&Map.has_key?(next.conversation_events, &1))
+      |> Enum.reject(&is_nil(AttentionServer.ParkedChats.event(next, &1)))
       |> Enum.sort()
 
     opened =
@@ -577,7 +577,7 @@ defmodule AttentionServer.ChangeLog do
 
     entries =
       for {person, seq} = key <- changed.entries,
-          not Map.has_key?(old.conversation_events, key),
+          is_nil(AttentionServer.ParkedChats.event(old, key)),
           do: {person, entry_resource(seq)}
 
     (items ++ entries)

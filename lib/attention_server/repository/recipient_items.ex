@@ -65,7 +65,7 @@ defmodule AttentionServer.Repository.RecipientItems do
 
   defp item_entry_seq(engine, person, message_key, entry_id) do
     with {:ok, seq} <- Resources.entry_seq(entry_id),
-         %{key: ^message_key} <- Map.get(engine.conversation_events, {person, seq}) do
+         %{key: ^message_key} <- AttentionServer.ParkedChats.event(engine, {person, seq}) do
       {:ok, seq}
     else
       _ -> {:error, :invalid_field, "entry_id"}
@@ -75,7 +75,7 @@ defmodule AttentionServer.Repository.RecipientItems do
   # Walks only this item's conversation, newest first, from the entry down to
   # the current position (the Route B index keeps each item's seqs in order).
   defp newest_origin_reply(engine, person, key, seq, current) do
-    case Map.get(engine.route_b_index.conversations_by_item, key) do
+    case Map.get(AttentionServer.ParkedChats.index(engine, key).conversations_by_item, key) do
       nil ->
         nil
 
@@ -90,7 +90,7 @@ defmodule AttentionServer.Repository.RecipientItems do
         nil
 
       {{_, seq}, _, next} ->
-        case Map.get(engine.conversation_events, {person, seq}) do
+        case AttentionServer.ParkedChats.event(engine, {person, seq}) do
           %{payload: %{"kind" => "reply", "author" => "origin"}} -> seq
           _ -> first_origin_reply(next, engine, person, current)
         end

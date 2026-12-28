@@ -49,7 +49,7 @@ defmodule AttentionServer.AgentAPI.Focus do
         base = Map.put(base, "item_id", item_id)
         id = client["visible_event_id"]
 
-        case RouteBIndex.entry_position(engine.route_b_index, key, id) do
+        case RouteBIndex.entry_position(AttentionServer.ParkedChats.index(engine, key), key, id) do
           position when is_integer(position) ->
             Map.put(base, "visible_entry_id", Resources.entry_id(position))
 

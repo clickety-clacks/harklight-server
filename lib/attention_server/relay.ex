@@ -1405,19 +1405,29 @@ defmodule AttentionServer.Relay do
   end
 
   def handle_call(request, from, state) do
-    Persistence.with_reads(state.store.engine, fn ->
-      case dispatch_call(request, from, state) do
-        {:reply, {:socket_write, socket, authority, frames, completion}, next} ->
-          next = rank_client_items(state, next)
-          {:noreply, enqueue_socket_write(next, socket, authority, frames, completion, from)}
+    with_parked_chats(state, fn ->
+      Persistence.with_reads(state.store.engine, fn ->
+        case dispatch_call(request, from, state) do
+          {:reply, {:socket_write, socket, authority, frames, completion}, next} ->
+            next = rank_client_items(state, next)
+            {:noreply, enqueue_socket_write(next, socket, authority, frames, completion, from)}
 
-        {:reply, reply, next} ->
-          {:reply, reply, finalize_server_step(state, next)}
+          {:reply, reply, next} ->
+            {:reply, reply, finalize_server_step(state, next)}
 
-        {:noreply, next} ->
-          {:noreply, finalize_server_step(state, next)}
-      end
+          {:noreply, next} ->
+            {:noreply, finalize_server_step(state, next)}
+        end
+      end)
     end)
+  end
+
+  # Reads of parked chats go to the saved store for the length of one step.
+  defp with_parked_chats(%{store: store}, step) do
+    AttentionServer.ParkedChats.with_reader(
+      AttentionServer.Store.ParkedChatReader.new(store.db, store.upload_dir),
+      step
+    )
   end
 
   defp dispatch_call(request, _from, state) when CommittedRead.supported?(request),
@@ -3713,9 +3723,11 @@ defmodule AttentionServer.Relay do
 
   @impl true
   def handle_info(message, state) do
-    Persistence.with_reads(state.store.engine, fn ->
-      {:noreply, next} = dispatch_info(message, state)
-      {:noreply, finalize_server_step(state, next)}
+    with_parked_chats(state, fn ->
+      Persistence.with_reads(state.store.engine, fn ->
+        {:noreply, next} = dispatch_info(message, state)
+        {:noreply, finalize_server_step(state, next)}
+      end)
     end)
   end
 
@@ -5447,6 +5459,9 @@ defmodule AttentionServer.Relay do
   # Deletes a person and everything of theirs in one commit. The files it names
   # for removal are unlinked afterwards by `hosted_person_cleanup/3`.
   defp delete_person(state, person, actor, action, activity_row \\ nil) do
+    # Deleting an account weighs every record against every other, so the
+    # parked chats come back into memory for it.
+    state = put_in(state.store.engine, AttentionServer.ParkedChats.restore_all(state.store.engine))
     engine = state.store.engine
     keys = for {key, %{person: ^person}} <- engine.devices, do: key
     agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
