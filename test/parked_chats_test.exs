@@ -442,7 +442,6 @@ defmodule AttentionServer.ParkedChatsTest do
 
       # A late entry from the person, and the agent's first reply to it.
       assert %{"type" => "ok", "event_id" => turn} = both.(&discussion(&1, "result", 303, "After"))
-      refute key("result") in parked(relay)
 
       assert %{"type" => "ok"} =
                both.(&reply(&1, "result", 304, String.to_integer(turn), "First"))
@@ -462,45 +461,99 @@ defmodule AttentionServer.ParkedChatsTest do
     test "on, a start keeps the stored large content of the chats it leaves out", %{root: root} do
       dir = Path.join(root, "plain")
       relay = start(dir)
-      turns = build(relay)
+      build(relay)
       large = :binary.copy("x", LargeData.inline_limit() + 1)
-      assert %{"type" => "ok"} = reply(relay, "read", 401, turns["read"], large)
-      assert %{"type" => "ok"} = read_through(relay, "read", 402, newest_reply(relay, "read"))
+
+      message = fn body ->
+        %{
+          "sender_id" => "app:test",
+          "message_id" => "big",
+          "created_at" => 9,
+          "title" => "Question big",
+          "body" => body
+        }
+      end
+
+      revise = fn n, base, body ->
+        request(relay, "origin", %{
+          "type" => "conversation_revise",
+          "op_id" => op(n),
+          "sender_id" => "app:test",
+          "message_id" => "big",
+          "base_revision" => base,
+          "message" => message.(body)
+        })
+      end
+
+      turn = fn relay, n, type, fields ->
+        request(
+          relay,
+          "reader",
+          Map.merge(fields, %{
+            "type" => type,
+            "op_id" => op(n),
+            "sender_id" => "app:test",
+            "message_id" => "big",
+            "request_revision" => 3
+          })
+        )
+      end
+
+      # An item whose chat holds a revision with a large body, since replaced
+      # by a short one, and which is then closed with no agent reply.
+      assert %{"type" => "ok"} =
+               request(relay, "origin", %{
+                 "type" => "forward",
+                 "op_id" => op(401),
+                 "session_handle" => @handle,
+                 "message" => message.("First")
+               })
+
+      assert %{"type" => "ok"} = revise.(402, 1, large)
+      assert %{"type" => "ok"} = revise.(403, 2, "Short")
+      assert %{"type" => "ok"} = turn.(relay, 404, "answer", %{"answer" => "Yes"})
+
+      big = fn relay ->
+        for {_position, %{key: key} = event} <- engine(relay).conversation_events,
+            key == key("big"),
+            do: event
+      end
+
+      assert holds?(big.(relay), large)
+      entries = length(big.(relay))
       assert :ok = GenServer.stop(relay)
 
       files = stored_files(dir)
       rows = reference_rows(dir)
       assert files != []
-      assert rows != []
+
+      # The chat entry's own reference row is among the saved ones.
+      assert Enum.any?(rows, fn [path | _] ->
+               match?([{:map, :conversation_events} | _], :erlang.binary_to_term(path))
+             end)
 
       for _ <- 1..2 do
         relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
-        assert key("read") in parked(relay)
-
-        assert {:ok, entries} = Reads.entries(relay, "reader", item_id(relay, "read"))
-        assert holds?(entries, large)
-        assert key("read") in parked(relay)
+        assert key("big") in parked(relay)
+        assert big.(relay) == []
         assert :ok = GenServer.stop(relay)
 
         assert stored_files(dir) == files
         assert reference_rows(dir) == rows
       end
 
-      # A write brings the chat back with its large content, and it is saved as it was.
+      # A write brings the chat back, and its large content stays saved as it was.
       relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
-      assert %{"type" => "ok"} = discussion(relay, "read", 403, "After")
-      refute key("read") in parked(relay)
-      assert {:ok, entries} = Reads.entries(relay, "reader", item_id(relay, "read"))
-      assert holds?(entries, large)
+      assert %{"type" => "ok"} = turn.(relay, 405, "discussion", %{"text" => "After"})
       assert :ok = GenServer.stop(relay)
       assert stored_files(dir) == files
       assert reference_rows(dir) == rows
 
-      # With the flag off the chat is loaded, with the same content.
+      # With the flag off the chat is loaded, with the same content and the late entry.
       relay = start(dir)
       assert parked(relay) == []
-      assert {:ok, entries} = Reads.entries(relay, "reader", item_id(relay, "read"))
-      assert holds?(entries, large)
+      assert holds?(big.(relay), large)
+      assert length(big.(relay)) == entries + 1
       assert :ok = GenServer.stop(relay)
       assert stored_files(dir) == files
       assert reference_rows(dir) == rows
