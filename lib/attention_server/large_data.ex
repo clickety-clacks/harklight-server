@@ -363,8 +363,20 @@ defmodule AttentionServer.LargeData do
   file. A release keeps the file of such a marker (`delete_released/3`), so
   the record that holds it has to be where a release looks.
   """
-  def unattached_marker?(term),
-    do: reduce_blob_ids(term, false, fn _id, kind, found -> found or kind == :marker end)
+  def unattached_marker?(term), do: stored(term) == :marker
+
+  @doc """
+  What `term` holds of stored large content: `:marker` if a marker in it is
+  not attached to its file, else `:reference` if it holds a reference, else
+  `:none`.
+  """
+  def stored(term) do
+    reduce_blob_ids(term, :none, fn
+      _id, :marker, _found -> :marker
+      _id, :reference, :marker -> :marker
+      _id, :reference, _found -> :reference
+    end)
+  end
 
   defp blob_id?(name), do: Regex.match?(~r/\A[0-9a-f]{64}\z/, name)
 

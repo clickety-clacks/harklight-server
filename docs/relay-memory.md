@@ -95,9 +95,9 @@ Only the comparison above finds such a record.
 A parked chat is the Chat of a closed item whose entries are kept in the saved
 store only: the item record stays in memory, its conversation events and the
 index entries made from them do not. The Relay remembers which chats are parked
-(`AttentionServer.ParkedChats`): for each, how many entries it has saved, and
-the position and order of its newest agent reply, which ranking reads without
-the chat. The comparison above leaves a parked chat's saved entries alone
+(`AttentionServer.ParkedChats`): for each, how many entries it has saved, the
+position and order of its newest agent reply, which ranking reads without the
+chat, and whether any entry holds stored large content. The comparison above leaves a parked chat's saved entries alone
 instead of removing them as `only_saved`, and the checks of a commit count them
 with the entries in memory.
 
@@ -105,7 +105,8 @@ A read of a parked chat goes to the saved store. The Relay reads the whole chat
 through the item's rows in `relay_entries`, uses it for that one step, and keeps
 nothing: the chat stays parked. The index entries of a parked chat are made
 only for a reader that looks an entry up through them; a catch-up reads the
-entries alone. Reading a chat costs the same however much history the store
+entries alone. The entries are searched for large-content markers to attach
+only if the chat holds stored large content. Reading a chat costs the same however much history the store
 holds.
 
 A write to a parked chat brings the whole chat back into memory first, so the

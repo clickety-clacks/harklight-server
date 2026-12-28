@@ -5,9 +5,10 @@ defmodule AttentionServer.ParkedChats do
   the index entries made from them do not. See docs/relay-memory.md.
 
   Which chats are parked is recorded in the route index, under
-  `parked_chats`, as `item key => %{entries, newest_reply, reply_order}`:
-  the number of entries left out of memory, and the position and free order
-  of the chat's newest agent reply, which ranking reads without the chat.
+  `parked_chats`, as `item key => %{entries, newest_reply, reply_order, large}`:
+  the number of entries left out of memory, the position and free order of
+  the chat's newest agent reply, which ranking reads without the chat, and
+  whether any entry holds stored large content, which a read has to attach.
 
   A read of a parked chat goes to the saved store through the reader the
   Relay installs for the request (`with_reader/2`), and changes nothing in
@@ -31,9 +32,9 @@ defmodule AttentionServer.ParkedChats do
   @doc """
   Runs `fun` with `reader` answering reads of parked chats. The reader takes
   `{:event, person, seq}` and returns that saved entry or nil, and takes
-  `{:chat, person, item}`, the item's accepted position, and returns the
-  chat's saved entries as `{seq, event}` in order. What it returns is kept
-  until `fun` returns.
+  `{:chat, person, item, large}`, the item's accepted position and whether
+  the chat holds stored large content, and returns the chat's saved entries
+  as `{seq, event}` in order. What it returns is kept until `fun` returns.
   """
   def with_reader(reader, fun) when is_function(reader, 1) do
     previous = {Process.put(@reader, reader), Process.put(@loaded, %{chats: %{}, events: %{}})}
@@ -71,10 +72,11 @@ defmodule AttentionServer.ParkedChats do
 
     positions = Enum.map(seqs, &{person, &1})
 
+    stored = Enum.map(positions, &LargeData.stored(engine.conversation_events[&1]))
+
     # A release of stored large content looks through memory for markers that
     # are not attached to their file, so a chat that holds one stays there.
-    if seqs == [] or parked?(engine, key) or
-         Enum.any?(positions, &LargeData.unattached_marker?(engine.conversation_events[&1])) do
+    if seqs == [] or parked?(engine, key) or :marker in stored do
       engine
     else
 
@@ -89,7 +91,7 @@ defmodule AttentionServer.ParkedChats do
         end)
 
       reply = with {seq, event} <- reply, do: {seq, Map.get(event, :free_order)}
-      %{newest_reply: newest} = chat = chat(length(seqs), reply)
+      %{newest_reply: newest} = chat = chat(length(seqs), reply, :reference in stored)
       forget(key)
 
       index =
@@ -143,11 +145,13 @@ defmodule AttentionServer.ParkedChats do
 
   @doc false
   # What is kept of a parked chat with `entries` entries whose newest agent
-  # reply is `{position, free order}`, or nil.
-  def chat(entries, {newest, order}),
-    do: %{entries: entries, newest_reply: newest, reply_order: order}
+  # reply is `{position, free order}`, or nil, and which holds stored large
+  # content or not.
+  def chat(entries, {newest, order}, large),
+    do: %{entries: entries, newest_reply: newest, reply_order: order, large: large}
 
-  def chat(entries, nil), do: %{entries: entries, newest_reply: nil, reply_order: nil}
+  def chat(entries, nil, large),
+    do: %{entries: entries, newest_reply: nil, reply_order: nil, large: large}
 
   @doc """
   Brings a parked chat's entries back into memory, as they were, and with
@@ -335,9 +339,9 @@ defmodule AttentionServer.ParkedChats do
         chat
 
       kept ->
-        %{entries: count} = Map.fetch!(chats(engine), key)
+        %{entries: count, large: large} = Map.fetch!(chats(engine), key)
         item = Map.fetch!(engine.messages, key).accepted_seq
-        events = reader().({:chat, person, item})
+        events = reader().({:chat, person, item, large})
         ^count = length(events)
 
         chat = %{events: events, by_seq: Map.new(events)}
