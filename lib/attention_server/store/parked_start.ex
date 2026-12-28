@@ -5,16 +5,28 @@ defmodule AttentionServer.Store.ParkedStart do
   # are saved (AttentionServer.ParkedChats). The chats the Relay's park step
   # would park straight after a full load are not loaded: their entries are
   # read once, checked as a load checks them, and summed up into what a
-  # parked chat keeps in memory.
+  # parked chat keeps in memory. Receipts are left out the same way
+  # (AttentionServer.ParkedReceipts), all but those of browser sessions, which
+  # a start goes through and removes.
   #
   # The records are read up to three times. The first reading takes
-  # everything but chat entries, which says which items have been closed long
-  # enough. The second takes the chat entries, keeping those of every other
-  # chat and summing up the rest. A closed chat that turns out to have an
-  # unread agent reply, or a large-content marker without its file, stays in
-  # memory, so a third reading brings those chats' entries in.
+  # everything but chat entries and the receipts left out, which says which
+  # items have been closed long enough. The second takes the chat entries,
+  # keeping those of every other chat and summing up the rest, and checks the
+  # receipts left out. A closed chat that turns out to have an unread agent
+  # reply, or a large-content marker without its file, stays in memory, so a
+  # third reading brings those chats' entries in.
 
-  alias AttentionServer.{BounceDecision, LargeData, ParkedChats, RouteBIndex}
+  alias AttentionServer.{
+    BounceDecision,
+    BrowserRecipient,
+    LargeData,
+    ParkedChats,
+    ParkedReceipts,
+    RouteBIndex,
+    Store
+  }
+
   alias AttentionServer.Store.{KeyedReference, RecordCodec, RecordTable, StoredTerms}
 
   @references "SELECT path, marker, id, size, sha256 FROM relay_large_data_refs"
@@ -29,25 +41,34 @@ defmodule AttentionServer.Store.ParkedStart do
            KeyedReference.attach(address, event, upload_dir, &Map.get(references, &1, []))
          end,
          closed = closed(engine, now_ms, after_ms),
-         {:ok, kept, sums} <- RecordTable.scan(db, &sum_entries(&1, engine, closed, attach)),
+         {:ok, kept, sums, receipts} <-
+           RecordTable.scan(db, &sum_entries(&1, engine, closed, attach)),
          {parked, back} = Enum.split_with(sums, fn {key, sum} -> parks?(engine, key, sum) end),
          {:ok, kept} <- bring_back(db, kept, Map.new(back, fn {key, _} -> {key, true} end)) do
-      {:ok, put_parked(%{engine | conversation_events: kept}, parked)}
+      engine = put_parked(%{engine | conversation_events: kept}, parked)
+      {:ok, if(receipts > 0, do: ParkedReceipts.left_out(engine), else: engine)}
     end
   rescue
     _ -> {:error, :invalid_state}
   end
 
-  defp load_others(rows), do: rows |> Stream.reject(&chat_entry?/1) |> RecordCodec.decode()
+  defp load_others(rows), do: rows |> Stream.reject(&left_out?/1) |> RecordCodec.decode()
 
-  defp chat_entry?({key, _payload, _checksum}) when is_binary(key),
-    do: match?({:ok, {:row, :conversation_events, _position}}, RecordCodec.decode_key(key))
+  # A chat entry, or a receipt that is not a browser session's.
+  defp left_out?({key, _payload, _checksum}) when is_binary(key) do
+    case RecordCodec.decode_key(key) do
+      {:ok, {:row, :conversation_events, _position}} -> true
+      {:ok, {:row, :receipts, {_person, actor, _operation}}} -> BrowserRecipient.person(actor) == :error
+      _ -> false
+    end
+  end
 
-  defp chat_entry?(_row), do: false
+  defp left_out?(_row), do: false
 
-  # A saved chat entry decoded, `:other` for any other record, or an error.
+  # A saved record that the first reading left out, decoded; `:other` for any
+  # other record; or an error.
   defp entry({key, _payload, _checksum} = row) when is_binary(key),
-    do: if(chat_entry?(row), do: RecordCodec.decode_row(row), else: :other)
+    do: if(left_out?(row), do: RecordCodec.decode_row(row), else: :other)
 
   defp entry(_row), do: {:error, :invalid_state}
 
@@ -59,22 +80,28 @@ defmodule AttentionServer.Store.ParkedStart do
   end
 
   defp sum_entries(rows, engine, closed, attach) do
-    Enum.reduce_while(rows, {:ok, %{}, %{}}, fn row, {:ok, kept, sums} ->
+    Enum.reduce_while(rows, {:ok, %{}, %{}, 0}, fn row, {:ok, kept, sums, receipts} ->
       case entry(row) do
         {:ok, {:row, :conversation_events, position} = address, %{key: key} = event}
         when is_map_key(closed, key) ->
           if sound?(engine, position, event) do
             sum = sum(Map.get(sums, key), position, attach.(address, event))
-            {:cont, {:ok, kept, Map.put(sums, key, sum)}}
+            {:cont, {:ok, kept, Map.put(sums, key, sum), receipts}}
           else
             {:halt, {:error, :invalid_state}}
           end
 
         {:ok, {:row, :conversation_events, position}, event} ->
-          {:cont, {:ok, Map.put(kept, position, event), sums}}
+          {:cont, {:ok, Map.put(kept, position, event), sums, receipts}}
+
+        # What a load checks of each receipt it holds in memory.
+        {:ok, {:row, :receipts, {person, actor, _operation}}, _receipt} ->
+          if Store.receipt_actor?(engine, person, actor),
+            do: {:cont, {:ok, kept, sums, receipts + 1}},
+            else: {:halt, {:error, :invalid_state}}
 
         :other ->
-          {:cont, {:ok, kept, sums}}
+          {:cont, {:ok, kept, sums, receipts}}
 
         _ ->
           {:halt, {:error, :invalid_state}}
@@ -135,8 +162,8 @@ defmodule AttentionServer.Store.ParkedStart do
           when is_map_key(back, key) ->
             {:cont, {:ok, Map.put(kept, position, event)}}
 
-          {:error, _} = error ->
-            {:halt, error}
+          {:error, _} ->
+            {:halt, {:error, :invalid_state}}
 
           _ ->
             {:cont, {:ok, kept}}

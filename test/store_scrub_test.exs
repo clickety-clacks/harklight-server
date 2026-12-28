@@ -375,6 +375,29 @@ defmodule AttentionServer.StoreScrubTest do
     :ok = Store.close(reopened)
   end
 
+  test "parked receipts are left alone, and one that cannot be read is reported",
+       %{tmp_dir: directory} do
+    store = Enum.reduce([:forward, :open], start(directory, "a"), &commit(&2, &1))
+    [receipt | _] = Map.keys(store.engine.receipts)
+    rows = saved_records(store)
+
+    parked = Store.park_receipts(store)
+    assert parked.engine.receipts == %{}
+    assert capture_log(fn -> assert scrub(parked) == parked end) == ""
+    assert saved_records(parked) == rows
+
+    key = RecordCodec.encode_key({:row, :receipts, receipt})
+
+    :ok =
+      RecordTable.run(parked.db, "UPDATE relay_records SET payload = x'00' WHERE key = ?", [
+        {:blob, key}
+      ])
+
+    log = capture_log(fn -> assert scrub(parked) == parked end)
+    assert log =~ ~r/record=receipts .*outcome=not_repaired/
+    :ok = Store.close(parked)
+  end
+
   defp assert_repaired(store, label) do
     memory = store.engine
     log = capture_log(fn -> send(self(), {:store, scrub(store)}) end)

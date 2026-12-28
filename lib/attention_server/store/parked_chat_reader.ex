@@ -1,8 +1,9 @@
 defmodule AttentionServer.Store.ParkedChatReader do
   @moduledoc false
 
-  # Reads the saved entries of parked chats (AttentionServer.ParkedChats), each
-  # as the Relay would hold it in memory.
+  # Reads the saved entries of parked chats (AttentionServer.ParkedChats) and
+  # saved receipts (AttentionServer.ParkedReceipts), each as the Relay would
+  # hold it in memory.
 
   alias AttentionServer.Store.{KeyedReference, RecordCodec, RecordTable}
 
@@ -21,6 +22,41 @@ defmodule AttentionServer.Store.ParkedChatReader do
     sql = "SELECT seq FROM relay_entries WHERE person = ? AND item = ? ORDER BY seq"
     {:ok, rows} = RecordTable.select(db, sql, [person, item])
     records(db, upload_dir, person, Enum.map(rows, &hd/1))
+  end
+
+  defp read(db, upload_dir, {:receipt, key}) do
+    address = {:row, :receipts, key}
+    sql = "SELECT key, payload, checksum FROM relay_records WHERE key = ?"
+
+    case RecordTable.select(db, sql, [{:blob, RecordCodec.encode_key(address)}]) do
+      {:ok, [[key, payload, checksum]]} ->
+        {:ok, ^address, value} = RecordCodec.decode_row({key, payload, checksum})
+        KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))
+
+      {:ok, []} ->
+        nil
+    end
+  end
+
+  # Every saved receipt, by its key.
+  defp read(db, upload_dir, :receipts) do
+    saved =
+      RecordTable.scan(db, fn rows ->
+        Enum.reduce(rows, [], fn {key, _payload, _checksum} = row, saved ->
+          case RecordCodec.decode_key(key) do
+            {:ok, {:row, :receipts, _} = address} ->
+              {:ok, ^address, value} = RecordCodec.decode_row(row)
+              [{address, value} | saved]
+
+            {:ok, _other} ->
+              saved
+          end
+        end)
+      end)
+
+    Map.new(saved, fn {{:row, :receipts, key} = address, value} ->
+      {key, KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))}
+    end)
   end
 
   defp records(db, upload_dir, person, seqs) do
