@@ -240,6 +240,46 @@ defmodule AttentionServer.ParkedChatsTest do
     :ok
   end
 
+  # A new item "filed" with a turn of the person's that has a file attached.
+  # Returns the turn's position in the agent's feed and the file's upload id.
+  defp file_turn(relay, root) do
+    assert %{"type" => "ok"} = forward(relay, "filed", 70)
+
+    bytes = "attached bytes"
+    hash = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    source = Path.join(root, "attached.bin")
+    File.write!(source, bytes)
+
+    attrs = %{
+      "op_id" => op(700),
+      "sender_id" => "app:test",
+      "message_id" => "filed",
+      "revision" => 1,
+      "name" => "attached.bin"
+    }
+
+    assert {:ok, lease} = Relay.upload_begin(relay, "reader", attrs, byte_size(bytes))
+
+    assert {:ok, %{"upload_id" => upload}} =
+             Relay.upload_file(relay, "reader", attrs, source, byte_size(bytes), hash, lease)
+
+    assert :ok = Relay.upload_end(relay, lease)
+    file = %{"name" => "attached.bin", "upload_id" => upload, "size" => byte_size(bytes), "sha256" => hash}
+
+    assert %{"type" => "ok", "event_id" => turn} =
+             request(relay, "reader", %{
+               "type" => "discussion",
+               "op_id" => op(700),
+               "sender_id" => "app:test",
+               "message_id" => "filed",
+               "request_revision" => 1,
+               "text" => "With a file",
+               "files" => [file]
+             })
+
+    {String.to_integer(turn), upload}
+  end
+
   # Every change a new baseline of the agent serves, page by page.
   defp baseline(relay) do
     capability = %{shared?: false, groups?: false, progress_kind?: false, continuation: nil}
@@ -713,41 +753,7 @@ defmodule AttentionServer.ParkedChatsTest do
     test "on, a file named only by a parked feed entry stays referenced", %{root: root} do
       relay = start(Path.join(root, "plain"), park_closed_chats: true, park_closed_chats_after_ms: 0)
       build(relay)
-      assert %{"type" => "ok"} = forward(relay, "filed", 70)
-
-      bytes = "attached bytes"
-      hash = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-      source = Path.join(root, "attached.bin")
-      File.write!(source, bytes)
-
-      attrs = %{
-        "op_id" => op(700),
-        "sender_id" => "app:test",
-        "message_id" => "filed",
-        "revision" => 1,
-        "name" => "attached.bin"
-      }
-
-      assert {:ok, lease} = Relay.upload_begin(relay, "reader", attrs, byte_size(bytes))
-
-      assert {:ok, %{"upload_id" => upload}} =
-               Relay.upload_file(relay, "reader", attrs, source, byte_size(bytes), hash, lease)
-
-      assert :ok = Relay.upload_end(relay, lease)
-      file = %{"name" => "attached.bin", "upload_id" => upload, "size" => byte_size(bytes), "sha256" => hash}
-
-      assert %{"type" => "ok", "event_id" => turn} =
-               request(relay, "reader", %{
-                 "type" => "discussion",
-                 "op_id" => op(700),
-                 "sender_id" => "app:test",
-                 "message_id" => "filed",
-                 "request_revision" => 1,
-                 "text" => "With a file",
-                 "files" => [file]
-               })
-
-      turn = String.to_integer(turn)
+      {turn, upload} = file_turn(relay, root)
       links = fn -> relay |> engine() |> KeyedValidation.upload_index() |> Map.get(upload) end
       address = {:origin_feed, {"A", "origin"}, {:entry, turn}}
       assert links.() == MapSet.new([address])
@@ -773,6 +779,53 @@ defmodule AttentionServer.ParkedChatsTest do
       assert links.() == MapSet.new([address])
       :sys.replace_state(relay, &Relay.refresh_shared_upload_index/1)
       assert {:ok, _file} = Reads.file(relay, "reader", "fu" <> upload)
+      assert :ok = GenServer.stop(relay)
+    end
+
+    test "on, a start takes a chat it leaves out whose turn has an agent's file report", %{root: root} do
+      dir = Path.join(root, "plain")
+      relay = start(dir)
+      build(relay)
+      {turn, _upload} = file_turn(relay, root)
+
+      # The agent takes its turns, and reports what it did with the file. That
+      # is kept on a receipt made from the turn's delivery acknowledgment,
+      # which is an entry of the item's chat.
+      assert {:ok, changes, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+      hand_over(relay, person_turns(changes), 710)
+
+      assert [{item, entry, file}] =
+               for %{"kind" => "entry", "data" => %{"files" => [%{"file_id" => file} | _]} = data} <-
+                     changes,
+                   do: {data["item_id"], data["entry_id"], file}
+
+      assert {:ok, 200, _, false} =
+               AgentAPIInProcess.write(
+                 relay,
+                 "A",
+                 "origin",
+                 :file_use,
+                 %{item_id: item, entry_id: entry},
+                 %{"file_id" => file, "use" => "used"},
+                 op(730)
+               )
+
+      receipt = engine(relay).origin_receipts[{"A", "origin", turn}]
+      assert %{implicit_ack: true} = receipt
+      assert %{"type" => "ok"} = answer(relay, "filed", 741)
+      assert :ok = GenServer.stop(relay)
+
+      # The item is closed with no agent reply, so a start leaves its chat out.
+      for _ <- 1..2 do
+        relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+        assert key("filed") in parked(relay)
+        assert engine(relay).origin_receipts[{"A", "origin", turn}] == receipt
+        assert :ok = GenServer.stop(relay)
+      end
+
+      relay = start(dir)
+      assert parked(relay) == []
+      assert engine(relay).origin_receipts[{"A", "origin", turn}] == receipt
       assert :ok = GenServer.stop(relay)
     end
 
