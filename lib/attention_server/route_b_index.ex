@@ -28,6 +28,7 @@ defmodule AttentionServer.RouteBIndex do
       parked_chats: %{},
       parked_receipts: false,
       parked_feeds: %{},
+      parked_feed_uploads: %{},
       unresolved_count_by_person: %{},
       progress_reminders: %{}
     }
@@ -44,6 +45,7 @@ defmodule AttentionServer.RouteBIndex do
         parked_chats: parked,
         parked_receipts: Map.get(engine.route_b_index, :parked_receipts, false),
         parked_feeds: Map.get(engine.route_b_index, :parked_feeds, %{}),
+        parked_feed_uploads: Map.get(engine.route_b_index, :parked_feed_uploads, %{}),
         conversation_summary_by_item:
           engine.route_b_index
           |> Map.get(:conversation_summary_by_item, %{})

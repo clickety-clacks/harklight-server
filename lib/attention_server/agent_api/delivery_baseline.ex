@@ -291,9 +291,10 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
 
   defp origin_changes(%{store: %{engine: engine}} = state, {person, origin} = scope, session, owners, page, stop) do
     entries = get_in(engine.origin_feeds, [scope, :entries]) || %{}
+    marked = AttentionServer.ParkedFeeds.marked(engine, scope, page.attempt, page.position, stop)
 
     Enum.reduce_while((page.position + 1)..stop//1, {:ok, []}, fn seq, {:ok, found} ->
-      with %{"session_handle" => handle, "sender_id" => owner} = entry <- Map.get(entries, seq),
+      with %{"session_handle" => handle, "sender_id" => owner} = entry <- walked(entries, marked, seq),
            true <- baseline_entry?(entry),
            true <- is_nil(session) or session == handle,
            true <- Owners.heard?(owners, owner),
@@ -446,10 +447,11 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
 
   defp page_changes(%{store: %{engine: engine}} = state, scope, session, page, stop) do
     entries = get_in(engine.origin_feeds, [scope, :entries]) || %{}
+    marked = AttentionServer.ParkedFeeds.marked(engine, scope, page.attempt, page.position, stop)
 
     Enum.reduce_while((page.position + 1)..stop//1, {:ok, [], []}, fn seq,
                                                                       {:ok, changes, targets} ->
-      with %{"session_handle" => handle} = entry <- Map.get(entries, seq),
+      with %{"session_handle" => handle} = entry <- walked(entries, marked, seq),
            true <- baseline_entry?(entry),
            true <- is_nil(session) or session == handle,
            true <- pending?(engine, scope, entry, page.attempt),
@@ -519,6 +521,38 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
        when author in ["person", "agent", "server"],
        do: true
   def baseline_entry?(_entry), do: false
+
+  @doc false
+  # Whether pending?/4 is false for this entry whatever the attempt, now and
+  # after: a person's entry that its agent has settled or confirmed. An
+  # answer that a baseline or the feed has served is pending only for a retry
+  # of that baseline's page, which finds it by its mark (marked/4).
+  def settled?(engine, {person, origin}, %{"author" => "person", "feed_seq" => seq} = entry) do
+    scope_key = {person, origin, seq}
+    receipt = Map.get(engine.origin_receipts, scope_key)
+
+    not baseline_entry?(entry) or
+      (not is_nil(receipt) and receipt[:implicit_ack] != true) or
+      Map.has_key?(engine.origin_actions, scope_key) or
+      case AttentionServer.ParkedFeeds.ack(engine, {person, origin}, seq) do
+        # The acknowledgment itself is read only for what the pair cannot tell.
+        %{ack1: _, ack2: _} ->
+          true
+
+        %{ack1: _} ->
+          Engine.delivery_ack_fact(engine, person, origin, entry, :ack1)["listener_received"] == true
+
+        _ ->
+          false
+      end
+  end
+
+  def settled?(_engine, _scope, entry),
+    do: not baseline_entry?(entry) or not is_nil(Conversation.answer_baseline_attempt(entry))
+
+  # The entry at `seq` for a page of `attempt`: the one in memory, or a
+  # parked answer that this attempt served before.
+  defp walked(entries, marked, seq), do: Map.get(entries, seq) || Map.get(marked, seq)
 
   defp pending?(
          engine,

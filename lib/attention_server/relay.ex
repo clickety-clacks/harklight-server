@@ -4003,17 +4003,18 @@ defmodule AttentionServer.Relay do
        when not is_nil(db) do
     schedule_park(@park_interval_ms)
 
-    due =
-      AttentionServer.ParkedChats.due(
-        store.engine,
-        state.clock.(),
-        state.park_closed_chats_after_ms
-      )
+    now = state.clock.()
+    after_ms = state.park_closed_chats_after_ms
+    due = AttentionServer.ParkedChats.due(store.engine, now, after_ms)
+    engine = Enum.reduce(due, store.engine, &AttentionServer.ParkedChats.park(&2, &1))
+    # An item's agent-feed entries follow its chat once its agents have
+    # nothing left to do on it (AttentionServer.ParkedFeeds.due/3).
+    feeds = AttentionServer.ParkedFeeds.due(engine, now, after_ms)
 
-    if due == [] and map_size(store.engine.receipts) == 0 do
+    if due == [] and feeds == [] and map_size(store.engine.receipts) == 0 do
       {:noreply, state}
     else
-      engine = Enum.reduce(due, store.engine, &AttentionServer.ParkedChats.park(&2, &1))
+      engine = AttentionServer.ParkedFeeds.park(engine, feeds)
       # Receipts of the writes saved since the last look leave memory too.
       store = Store.park_receipts(%{store | engine: engine})
       # This step still holds the engine it started with, so what was parked
@@ -7602,6 +7603,13 @@ defmodule AttentionServer.Relay do
           end)
 
         add_upload_references(index, person, ids)
+      end)
+
+    # Entries that are parked name their files in the route index.
+    references =
+      Enum.reduce(AttentionServer.ParkedFeeds.uploads(engine), references, fn
+        {{person, _origin}, _seq, %{"files" => files}}, index ->
+          add_upload_references(index, person, MapSet.new(files, & &1["upload_id"]))
       end)
 
     references =
