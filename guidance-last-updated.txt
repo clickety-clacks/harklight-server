@@ -21,4 +21,5 @@
 # Documented automatic Progress report step snapshots.
 # Checked for parked chats (closed chats read from the saved store): nothing agents see changes.
 # Checked for parked agent-feed entries (an agent's copy of a closed chat read from the saved store): nothing agents see changes.
+# Checked for a start that leaves parked agent-feed entries in the saved store: nothing agents see changes.
 2026-12-28

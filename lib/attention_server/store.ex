@@ -645,19 +645,28 @@ defmodule AttentionServer.Store do
     end
   end
 
-  # The large-content references of parked chats' entries are saved with the
-  # entries and are not in memory to be made from. These are their saved rows:
-  # the rows of chat entries that are not in memory.
+  # The large-content references of parked chats' entries, and of parked
+  # agent-feed entries, are saved with the entries and are not in memory to be
+  # made from. These are their saved rows: the rows of chat entries and feed
+  # entries that are not in memory.
   defp parked_reference_rows(engine, rows) do
-    if map_size(ParkedChats.chats(engine)) == 0,
+    if nothing_parked?(engine),
       do: [],
       else: Enum.filter(rows, &parked_reference_row?(engine, &1))
+  end
+
+  defp nothing_parked?(engine) do
+    map_size(ParkedChats.chats(engine)) == 0 and
+      map_size(AttentionServer.ParkedFeeds.items(engine)) == 0
   end
 
   defp parked_reference_row?(engine, [path | _]) when is_binary(path) do
     case :erlang.binary_to_term(path, [:safe]) do
       [{:map, :conversation_events}, {:map, position} | _] ->
         not is_map_key(engine.conversation_events, position)
+
+      [{:map, :origin_feeds}, {:map, scope}, {:map, :entries}, {:map, seq} | _] ->
+        AttentionServer.ParkedFeeds.parked_at?(engine, scope, seq)
 
       _ ->
         false
@@ -669,7 +678,7 @@ defmodule AttentionServer.Store do
   defp parked_reference_row?(_engine, _row), do: false
 
   defp parked_references(%__MODULE__{db: db, engine: engine, upload_dir: upload_dir}) do
-    if map_size(ParkedChats.chats(engine)) == 0 do
+    if nothing_parked?(engine) do
       {:ok, []}
     else
       with {:ok, rows} <- load_large_data_references(db),
@@ -3263,7 +3272,9 @@ defmodule AttentionServer.Store do
     end)
   end
 
-  defp valid_entry_uploads?(engine, person, entry) do
+  @doc false
+  # What a load checks of the files a feed entry names.
+  def valid_entry_uploads?(engine, person, entry) do
     Enum.all?(Map.get(entry, "files", []), fn file ->
       case file["tier"] do
         "inline" ->

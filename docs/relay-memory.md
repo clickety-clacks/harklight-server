@@ -168,9 +168,6 @@ The files that parked feed entries name stay known to the Relay
 (`parked_feed_uploads` in the route index), so both indexes of referenced
 files still count them when they are built from memory.
 
-A start loads every feed entry; the first look after it parks the ones that
-are due.
-
 A start with the flag on does not load the chats that look would park. It reads
 the saved records up to three times (`AttentionServer.Store.ParkedStart`). The
 first reading loads everything but chat entries, which tells which items have
@@ -178,10 +175,17 @@ been closed long enough. The second reads the chat entries: those of every other
 chat are loaded, and those of a closed chat are checked as a load checks them
 and summed up into what the Relay remembers of a parked chat. A closed chat that
 turns out to have an unread agent reply, or a large-content marker without its
-file, belongs in memory, so a third reading loads those. Start-up memory then
-follows the chats that are loaded, not the history saved. The large content of
-the chats left out is kept: their rows in `relay_large_data_refs` stay as saved,
-their files are verified, counted as owned and not pruned. Receipts are not
+file, belongs in memory, so a third reading loads those. An item's feed entries
+are read with the chat entries and treated the same way: those the look would
+park are checked as a load checks them (the entry, the files it names, and
+the acknowledgments, receipt and action recorded against it) and summed up
+into what the Relay remembers of them, and the third reading loads those of an
+item whose chat stays in memory, whose agent has not confirmed them all, or
+which hold a large-content marker without its file. Start-up memory then
+follows the chats and feed entries that are loaded, not the history saved. The large content of
+the chats and feed entries left out is kept: their rows in
+`relay_large_data_refs` stay as saved, their files are verified, counted as
+owned and not pruned. Receipts are not
 loaded either, apart from those of browser sessions, which a start goes through
 and removes; each receipt left out is checked to belong to a known actor, as a
 load checks it. A start with the flag off loads every chat and receipt, as
@@ -192,7 +196,10 @@ store, so no such check may need an entry of a chat that was left out. Two
 checks concern entries of an item's chat: the delivery acknowledgments of an
 agent's feed entry, and a receipt made from such an acknowledgment when an
 agent reports what it did with a file. For a parked chat both go by the feed's
-own record of the acknowledgment and leave the chat's entry unread.
+own record of the acknowledgment and leave the chat's entry unread. The same
+holds for feed entries: the check of everything in memory passes over a
+receipt or an action recorded against a parked feed entry, which was checked
+with its entry.
 
 ## Reproduce
 

@@ -21,7 +21,8 @@ defmodule AttentionServer.ParkedFeeds do
   baseline would serve any of them to its agent again (`due/3`), so an
   agent's baseline passes over parked entries. The uploaded files that parked
   entries name are kept under `parked_feed_uploads`, for the indexes of which
-  files are referenced.
+  files are referenced. A start leaves out the entries that `due/3` would
+  name (`leave_out/3`).
   """
 
   alias AttentionServer.{Engine, LargeData, ParkedChats}
@@ -113,12 +114,44 @@ defmodule AttentionServer.ParkedFeeds do
 
   defp put_uploads(uploads, found) do
     Enum.reduce(found, uploads, fn {key, _scope, origin, seq, entry}, uploads ->
-      case Enum.filter(Map.get(entry, "files", []), &is_binary(Map.get(&1, "upload_id"))) do
+      case uploaded(entry) do
         [] -> uploads
         files -> Map.update(uploads, key, [{origin, seq, files}], &[{origin, seq, files} | &1])
       end
     end)
   end
+
+  @doc false
+  # The files of a feed entry that are uploads.
+  def uploaded(entry),
+    do: Enum.filter(Map.get(entry, "files", []), &is_binary(Map.get(&1, "upload_id")))
+
+  @doc """
+  Records the feed entries a start left out of memory (Store.ParkedStart), as
+  `park/2` would have: `counts` is `item key => %{agent => entries}` and
+  `uploads` is `item key => [{agent, seq, files}]` for the entries that name
+  uploaded files.
+  """
+  def leave_out(%Engine{} = engine, counts, uploads) when map_size(counts) > 0 do
+    parked =
+      for {{person, _, _}, agents} <- counts, {origin, count} <- agents, reduce: %{} do
+        parked -> Map.update(parked, {person, origin}, count, &(&1 + count))
+      end
+
+    feeds =
+      Enum.reduce(parked, engine.origin_feeds, fn {scope, count}, feeds ->
+        Map.update!(feeds, scope, &Map.put(&1, :parked, count))
+      end)
+
+    index =
+      engine.route_b_index
+      |> Map.put(:parked_feeds, counts)
+      |> Map.put(:parked_feed_uploads, uploads)
+
+    %{engine | origin_feeds: feeds, route_b_index: index}
+  end
+
+  def leave_out(%Engine{} = engine, _counts, _uploads), do: engine
 
   @doc "The feed entry at `seq` of the feed `{person, agent}`, from memory or a parked one, or nil."
   def entry(%Engine{origin_feeds: feeds}, scope, seq) do

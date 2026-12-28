@@ -1203,7 +1203,9 @@ defmodule AttentionServer.BounceDecision do
     end)
   end
 
-  defp origin_entry_member(person, origin, entry) do
+  @doc false
+  # What an agent's feed entry adds to `bounce_origin_entries`, or nil.
+  def origin_entry_member(person, origin, entry) do
     if entry["kind"] == "revision" and entry["author"] == "origin" and
          is_binary(entry["session_handle"]) and is_binary(entry["sender_id"]) and
          is_binary(entry["message_id"]),

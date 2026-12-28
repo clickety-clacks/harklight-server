@@ -527,27 +527,40 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
   # after: a person's entry that its agent has settled or confirmed. An
   # answer that a baseline or the feed has served is pending only for a retry
   # of that baseline's page, which finds it by its mark (marked/4).
-  def settled?(engine, {person, origin}, %{"author" => "person", "feed_seq" => seq} = entry) do
+  def settled?(engine, {person, origin} = scope, entry) do
+    case settlement(engine, scope, entry) do
+      {:ack1, _position} ->
+        Engine.delivery_ack_fact(engine, person, origin, entry, :ack1)["listener_received"] == true
+
+      settled ->
+        settled
+    end
+  end
+
+  @doc false
+  # settled?/3 as far as the entry and what is recorded against it tell:
+  # true, false, or `{:ack1, position}` when it is settled only if a listener
+  # received it, which its first delivery acknowledgment, the chat entry at
+  # `position`, says.
+  def settlement(engine, {person, origin}, %{"author" => "person", "feed_seq" => seq} = entry) do
     scope_key = {person, origin, seq}
     receipt = Map.get(engine.origin_receipts, scope_key)
 
-    not baseline_entry?(entry) or
-      (not is_nil(receipt) and receipt[:implicit_ack] != true) or
-      Map.has_key?(engine.origin_actions, scope_key) or
+    if not baseline_entry?(entry) or
+         (not is_nil(receipt) and receipt[:implicit_ack] != true) or
+         Map.has_key?(engine.origin_actions, scope_key) do
+      true
+    else
       case AttentionServer.ParkedFeeds.ack(engine, {person, origin}, seq) do
         # The acknowledgment itself is read only for what the pair cannot tell.
-        %{ack1: _, ack2: _} ->
-          true
-
-        %{ack1: _} ->
-          Engine.delivery_ack_fact(engine, person, origin, entry, :ack1)["listener_received"] == true
-
-        _ ->
-          false
+        %{ack1: _, ack2: _} -> true
+        %{ack1: position} -> {:ack1, position}
+        _ -> false
       end
+    end
   end
 
-  def settled?(_engine, _scope, entry),
+  def settlement(_engine, _scope, entry),
     do: not baseline_entry?(entry) or not is_nil(Conversation.answer_baseline_attempt(entry))
 
   # The entry at `seq` for a page of `attempt`: the one in memory, or a
