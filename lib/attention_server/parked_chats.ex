@@ -255,8 +255,38 @@ defmodule AttentionServer.ParkedChats do
   """
   def index(%Engine{} = engine, key) do
     case chats(engine) do
-      %{^key => _} -> load(engine, key).index
+      %{^key => _} -> chat_index(engine, key)
       _ -> engine.route_b_index
+    end
+  end
+
+  # Made when a reader first asks for it, and kept with the chat for the
+  # reader's scope. Most reads of a parked chat want its entries only.
+  defp chat_index(engine, {person, _, _} = key) do
+    case load(engine, key) do
+      %{index: index} ->
+        index
+
+      %{events: events} = chat ->
+        # Agent replies are indexed whether or not the engine has keyed
+        # lookups on, so a parked chat's unread replies can always be split.
+        start = %{
+          RouteBIndex.new()
+          | agent_feed?: Map.get(engine.route_b_index, :agent_feed?, false),
+            request_keys_by_id: %{}
+        }
+
+        index =
+          Enum.reduce(events, start, fn {seq, event}, index ->
+            RouteBIndex.put_conversation_event(index, person, seq, key, event.payload)
+          end)
+
+        with %{chats: chats} = kept <- Process.get(@loaded) do
+          chat = Map.put(chat, :index, index)
+          Process.put(@loaded, %{kept | chats: Map.put(chats, key, chat)})
+        end
+
+        index
     end
   end
 
@@ -280,8 +310,7 @@ defmodule AttentionServer.ParkedChats do
     end
   end
 
-  # A parked chat's saved entries and the index made from them, read once for
-  # the reader's scope.
+  # A parked chat's saved entries, read once for the reader's scope.
   defp load(engine, {person, _, _} = key) do
     case Process.get(@loaded) do
       %{chats: %{^key => chat}} ->
@@ -293,20 +322,7 @@ defmodule AttentionServer.ParkedChats do
         events = reader().({:chat, person, item})
         ^count = length(events)
 
-        # Agent replies are indexed whether or not the engine has keyed
-        # lookups on, so a parked chat's unread replies can always be split.
-        start = %{
-          RouteBIndex.new()
-          | agent_feed?: Map.get(engine.route_b_index, :agent_feed?, false),
-            request_keys_by_id: %{}
-        }
-
-        index =
-          Enum.reduce(events, start, fn {seq, event}, index ->
-            RouteBIndex.put_conversation_event(index, person, seq, key, event.payload)
-          end)
-
-        chat = %{events: events, by_seq: Map.new(events), index: index}
+        chat = %{events: events, by_seq: Map.new(events)}
 
         with %{chats: chats, events: positions} <- kept do
           Process.put(@loaded, %{

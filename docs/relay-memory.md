@@ -103,8 +103,10 @@ with the entries in memory.
 
 A read of a parked chat goes to the saved store. The Relay reads the whole chat
 through the item's rows in `relay_entries`, uses it for that one step, and keeps
-nothing: the chat stays parked. Reading a chat costs the same however much
-history the store holds.
+nothing: the chat stays parked. The index entries of a parked chat are made
+only for a reader that looks an entry up through them; a catch-up reads the
+entries alone. Reading a chat costs the same however much history the store
+holds.
 
 A write to a parked chat brings the whole chat back into memory first, so the
 write runs on the records it would have had: a new entry, a change to an
