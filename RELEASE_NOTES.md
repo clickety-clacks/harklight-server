@@ -1,3 +1,29 @@
+# Harklight Server v0.2.98
+
+- Lower resting memory. The release now loads bundled library code the first
+  time it is used instead of all at start; the Server's own code still loads
+  at start. Each HTTP listener keeps ten idle connection acceptors instead of
+  one hundred, with the same connection ceiling. On a production-sized store,
+  resting memory drops from about 320 MB to about 240 MB. To restore the
+  previous loading, start with `RELEASE_MODE=embedded` in the environment. `docs/relay-memory.md`
+  describes memory outside the Relay.
+- Lower write cost. After a write, ranking reads each chat's agent replies
+  from its read position instead of every reply the person ever received.
+  Rankings, unread counts and reply ordering are unchanged. The cost still
+  grows with the number of chats and unread replies.
+- Assigned thread ids are formatted with less allocation; the ids are
+  unchanged.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.97 needs only the previous package; the
+0.2.93 rollback notes otherwise apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.97
 
 - Lower memory during bursts of app writes. With sign-in on, each app write
