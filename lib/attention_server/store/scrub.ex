@@ -177,8 +177,9 @@ defmodule AttentionServer.Store.Scrub do
     end
   end
 
-  # A parked chat's entries, and parked receipts, are saved and deliberately
-  # absent from memory. Saving memory over them would delete them.
+  # A parked chat's entries, its agent-feed entries, and parked receipts are
+  # saved and deliberately absent from memory. Saving memory over them would
+  # delete them.
   defp differs?(engine, address, saved) do
     case in_memory(engine, address) do
       ^saved -> false
@@ -193,6 +194,12 @@ defmodule AttentionServer.Store.Scrub do
   # A saved receipt that cannot be read is reported, parked or not.
   defp parked?(engine, {:row, :receipts, _}, {:ok, _}),
     do: AttentionServer.ParkedReceipts.parked?(engine)
+
+  # An item's agent-feed entries, and their delivery acknowledgments, leave
+  # memory with its chat.
+  defp parked?(engine, {:origin_feed, scope, {fact, seq}}, {:ok, _})
+       when fact in [:entry, :delivery_ack],
+       do: AttentionServer.ParkedFeeds.parked_at?(engine, scope, seq)
 
   defp parked?(_engine, _address, _saved), do: false
 

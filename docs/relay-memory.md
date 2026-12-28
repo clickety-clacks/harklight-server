@@ -139,6 +139,18 @@ actor's records are checked again (a person removed, a device or agent whose
 identity changed). The periodic comparison with the saved store leaves parked
 receipts alone, and still reports a saved receipt that cannot be read.
 
+An agent's feed holds a copy of each chat entry the agent was told or said,
+and the delivery acknowledgments recorded for it. An item's feed entries can be
+kept in the saved store only, like its chat (`AttentionServer.ParkedFeeds`): the
+Relay remembers per item how many entries of each agent's feed are out of
+memory, and each feed counts its own, so the two still add up to the feed's
+high position. A read of one such entry, or of its acknowledgments, goes to the
+saved store by its exact key. A write that concerns one (a new entry for the
+item, an acknowledgment, a receipt or an action recorded against an entry)
+brings the item's feed entries back first, together with its chat. Nothing
+moves feed entries out of memory yet: the look described above parks chats and
+receipts only.
+
 A start with the flag on does not load the chats that look would park. It reads
 the saved records up to three times (`AttentionServer.Store.ParkedStart`). The
 first reading loads everything but chat entries, which tells which items have

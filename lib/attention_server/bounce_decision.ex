@@ -1184,8 +1184,16 @@ defmodule AttentionServer.BounceDecision do
   def discussion_event?(event),
     do: event.payload["kind"] == "discussion" and event.payload["author"] == "person"
 
+  # The members made by parked feed entries are kept: their entries are not in
+  # memory to make them again (AttentionServer.ParkedFeeds).
   defp origin_entry_index(engine) do
-    Enum.reduce(engine.origin_feeds, MapSet.new(), fn {{person, origin}, feed}, acc ->
+    parked =
+      for {person, _origin, _session, sender, id} = member <- engine.bounce_origin_entries,
+          AttentionServer.ParkedFeeds.parked?(engine, {person, sender, id}),
+          into: MapSet.new(),
+          do: member
+
+    Enum.reduce(engine.origin_feeds, parked, fn {{person, origin}, feed}, acc ->
       Enum.reduce(feed.entries, acc, fn {_sequence, entry}, index ->
         case origin_entry_member(person, origin, entry) do
           nil -> index
