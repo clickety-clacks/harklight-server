@@ -62,6 +62,7 @@ defmodule AttentionServer.RouteBIndex do
       end)
 
     index
+    |> Map.put(:stress_reader, Map.get(engine.route_b_index, :stress_reader))
     |> put_parked_replies()
     |> index_advisories(engine.advisory_feeds)
     |> index_covered_sessions(engine.origin_sessions)

@@ -232,7 +232,7 @@ defmodule AttentionServer.ParkedChats do
         event
 
       _ ->
-        case reader().({:event, person, seq}) do
+        case reader(engine).({:event, person, seq}) do
           %{key: key} = event ->
             if parked?(engine, key), do: Map.fetch!(load(engine, key).by_seq, seq), else: event
 
@@ -252,7 +252,7 @@ defmodule AttentionServer.ParkedChats do
       kept ->
         %{entries: count} = Map.fetch!(chats(engine), key)
         item = Map.fetch!(engine.messages, key).accepted_seq
-        events = reader().({:chat, person, item})
+        events = reader(engine).({:chat, person, item})
         ^count = length(events)
 
         # Agent replies are indexed whether or not the engine has keyed
@@ -298,8 +298,8 @@ defmodule AttentionServer.ParkedChats do
     end
   end
 
-  defp reader do
-    Process.get(@reader) ||
+  defp reader(engine) do
+    Process.get(@reader) || Map.get(engine.route_b_index, :stress_reader) ||
       raise ArgumentError, "a parked chat was read where the saved store cannot be reached"
   end
 end
