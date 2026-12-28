@@ -217,19 +217,26 @@ defmodule AttentionServer.Store.ParkedStart do
   # they are checked as those of a parked chat are.
   defp sound_entry?(engine, {person, origin} = scope, seq, entry) do
     feed = Map.fetch!(engine.origin_feeds, scope)
-    stages = Map.get(Map.get(feed, :delivery_acks, %{}), seq)
-    receipt = Map.get(engine.origin_receipts, {person, origin, seq})
-    action = Map.get(engine.origin_actions, {person, origin, seq})
+    stages = Map.fetch(Map.get(feed, :delivery_acks, %{}), seq)
+    acknowledged? = fn -> match?({:ok, %{ack1: position}} when is_integer(position), stages) end
 
     Conversation.valid_origin_entry?(seq, feed.high, entry) and
       Store.valid_entry_uploads?(engine, person, entry) and
-      (is_nil(stages) or Conversation.acknowledged_entry?(entry, stages)) and
-      (is_nil(receipt) or
-         Conversation.valid_receipt?(entry, receipt, fn ->
-           match?(%{ack1: position} when is_integer(position), stages)
-         end)) and
-      (is_nil(action) or Conversation.valid_action?(entry, action))
+      recorded?(stages, &Conversation.acknowledged_entry?(entry, &1)) and
+      recorded?(
+        Map.fetch(engine.origin_receipts, {person, origin, seq}),
+        &Conversation.valid_receipt?(entry, &1, acknowledged?)
+      ) and
+      recorded?(
+        Map.fetch(engine.origin_actions, {person, origin, seq}),
+        &Conversation.valid_action?(entry, &1)
+      )
   end
+
+  # Nothing is recorded, or what is recorded passes the check. A record that
+  # is saved without a value is recorded, and no check passes it.
+  defp recorded?(:error, _check), do: true
+  defp recorded?({:ok, value}, check), do: is_map(value) and check.(value)
 
   # What is kept of an item's feed entries, and what says whether the park
   # step would park them (ParkedFeeds.due/3 and park/2).
