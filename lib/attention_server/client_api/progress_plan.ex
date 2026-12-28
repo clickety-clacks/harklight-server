@@ -16,7 +16,7 @@ defmodule AttentionServer.ClientAPI.ProgressPlan do
           {:error, "invalid_field", "progress_plan"}
 
         writable_progress?(message, previous) ->
-          current_plan = Map.merge(stored_plan, edits)
+          current_plan = Map.merge(stored_plan, sync_current(edits))
           current_plan = Map.reject(current_plan, fn {_key, value} -> is_nil(value) end)
 
           progress =
@@ -104,11 +104,28 @@ defmodule AttentionServer.ClientAPI.ProgressPlan do
   defp plan(%{"progress" => %{"plan" => plan}}) when is_map(plan), do: plan
   defp plan(_), do: %{}
 
+  # current_step and current_steps never drift apart. current_steps wins when
+  # both are sent and current_step becomes its first entry. A lone current_step
+  # drops any stored current_steps (absent reads as [current_step]); a null
+  # current_steps clears both unless current_step is also sent.
+  defp sync_current(%{"current_steps" => steps} = edits) when is_list(steps),
+    do: Map.put(edits, "current_step", List.first(steps))
+
+  defp sync_current(%{"current_steps" => nil} = edits),
+    do: Map.put_new(edits, "current_step", nil)
+
+  defp sync_current(%{"current_step" => _} = edits), do: Map.put(edits, "current_steps", nil)
+  defp sync_current(edits), do: edits
+
+  # Every plan member must be listed here: current_steps accepts nil or a list
+  # of strings, like done_steps. Unknown members are refused.
   defp valid_edits?(edits) when is_map(edits) do
     Enum.all?(edits, fn
       {"steps", nil} -> true
       {"steps", steps} when is_list(steps) -> Enum.all?(steps, &is_binary/1)
       {"current_step", step} -> is_nil(step) or is_binary(step)
+      {"current_steps", nil} -> true
+      {"current_steps", steps} when is_list(steps) -> Enum.all?(steps, &is_binary/1)
       {"done_steps", nil} -> true
       {"done_steps", steps} when is_list(steps) -> Enum.all?(steps, &is_binary/1)
       _ -> false

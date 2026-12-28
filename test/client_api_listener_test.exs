@@ -1917,6 +1917,43 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"revision" => %{"message" => %{"progress" => ^expected}}} = json(previous)
     end
 
+    test "Progress plan current_steps marks several active steps and stays in sync with current_step", ctx do
+      message = %{progress_message() | "progress" => %{"percent" => 20, "segments" => [%{"reported_percent" => 20}]}}
+      body = %{"sender" => "app:test", "session" => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "message" => message,
+        "progress_plan" => %{"steps" => ["A", "B", "C"], "current_steps" => ["B", "C"]}}
+      headers = [{"idempotency-key", progress_op()}, {"content-type", "application/json"}]
+      assert %{status: 200} = sent = progress_request(ctx, :agent, "POST", "/v2/agent/messages", headers, JSON.encode!(body))
+      id = json(sent)["message"]["item_id"]
+      plan = fn -> sent_message(ctx, id)["message"]["progress"]["plan"] end
+      edit = fn revision, fields ->
+        progress_write(ctx, "PUT", "/v2/agent/messages/#{id}", %{"progress_plan" => fields},
+          [{"if-match", Integer.to_string(revision)}])
+      end
+
+      assert plan.() == %{"steps" => ["A", "B", "C"], "current_steps" => ["B", "C"], "current_step" => "B"}
+      # A plan-only edit that omits both keeps them.
+      assert %{status: 200} = edit.(1, %{"done_steps" => ["A"]})
+      assert %{"current_steps" => ["B", "C"], "current_step" => "B"} = plan.()
+      # current_steps wins over current_step when both are sent.
+      assert %{status: 200} = edit.(2, %{"current_steps" => ["C", "A"], "current_step" => "B"})
+      assert %{"current_steps" => ["C", "A"], "current_step" => "C"} = plan.()
+      # A lone current_step replaces the set, so the two never drift.
+      assert %{status: 200} = edit.(3, %{"current_step" => "A"})
+      assert %{"current_step" => "A"} = p = plan.()
+      refute Map.has_key?(p, "current_steps")
+      assert %{status: 200} = edit.(4, %{"current_steps" => ["B", "C"]})
+      assert %{status: 200} = edit.(5, %{"current_steps" => []})
+      assert %{"current_steps" => []} = p = plan.()
+      refute Map.has_key?(p, "current_step")
+      assert %{status: 200} = edit.(6, %{"current_steps" => ["B"]})
+      assert %{status: 200} = edit.(7, %{"current_steps" => nil})
+      p = plan.()
+      refute Map.has_key?(p, "current_steps")
+      refute Map.has_key?(p, "current_step")
+      assert %{status: 400} = edit.(8, %{"current_steps" => ["B", 1]})
+    end
+
     test "Progress reports snapshot the merged step and preserve carried stamps", ctx do
       report = fn percent, visit ->
         %{"stage" => "Work", "width" => 1, "visit_at" => visit, "reported_percent" => percent}
