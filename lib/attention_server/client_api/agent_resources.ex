@@ -249,10 +249,12 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       uses = Map.get(receipt, :uses, %{})
       transfers = Map.get(receipt, :transfers, %{})
 
+      # A file is listed when the agent has reported on it at all: a transfer
+      # report, a use report, or both.
       reports =
         for file <- files,
-            use = Map.get(uses, file["name"]),
-            transfer = Map.get(transfers, file["name"]),
+            use <- [Map.get(uses, file["name"])],
+            transfer <- [Map.get(transfers, file["name"])],
             use || transfer do
           %{"file_id" => file["file_id"]}
           |> put("transfer", transfer && transfer["status"])
