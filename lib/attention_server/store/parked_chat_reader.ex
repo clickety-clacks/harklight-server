@@ -12,16 +12,18 @@ defmodule AttentionServer.Store.ParkedChatReader do
   def new(db, upload_dir), do: &read(db, upload_dir, &1)
 
   defp read(db, upload_dir, {:event, person, seq}) do
-    case records(db, upload_dir, person, [seq]) do
+    case records(db, upload_dir, person, [seq], true) do
       [{^seq, event}] -> event
       [] -> nil
     end
   end
 
-  defp read(db, upload_dir, {:chat, person, item}) do
+  # A chat that holds no stored large content has nothing to attach, so its
+  # entries are not searched for markers.
+  defp read(db, upload_dir, {:chat, person, item, large}) do
     sql = "SELECT seq FROM relay_entries WHERE person = ? AND item = ? ORDER BY seq"
     {:ok, rows} = RecordTable.select(db, sql, [person, item])
-    records(db, upload_dir, person, Enum.map(rows, &hd/1))
+    records(db, upload_dir, person, Enum.map(rows, &hd/1), large)
   end
 
   defp read(db, upload_dir, {:receipt, key}), do: record(db, upload_dir, {:row, :receipts, key})
@@ -82,7 +84,7 @@ defmodule AttentionServer.Store.ParkedChatReader do
     end
   end
 
-  defp records(db, upload_dir, person, seqs) do
+  defp records(db, upload_dir, person, seqs, attach) do
     seqs
     |> Enum.chunk_every(@range_size)
     |> Enum.flat_map(fn seqs ->
@@ -95,7 +97,9 @@ defmodule AttentionServer.Store.ParkedChatReader do
         {:ok, {:row, :conversation_events, {^person, seq}} = address, value} =
           RecordCodec.decode_row({key, payload, checksum})
 
-        {seq, KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))}
+        if attach,
+          do: {seq, KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))},
+          else: {seq, value}
       end)
     end)
     |> List.keysort(0)

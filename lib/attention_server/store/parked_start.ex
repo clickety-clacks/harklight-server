@@ -121,7 +121,7 @@ defmodule AttentionServer.Store.ParkedStart do
 
   defp sum(nil, position, event) do
     sum(
-      %{entries: 0, reply: nil, summary: nil, discussed: false, marker: false},
+      %{entries: 0, reply: nil, summary: nil, discussed: false, marker: false, large: false},
       position,
       event
     )
@@ -140,12 +140,15 @@ defmodule AttentionServer.Store.ParkedStart do
           sum.reply
       end
 
+    stored = LargeData.stored(event)
+
     %{
       entries: sum.entries + 1,
       reply: reply,
       summary: RouteBIndex.summarize(sum.summary, seq, payload),
       discussed: sum.discussed or BounceDecision.discussion_event?(event),
-      marker: sum.marker or LargeData.unattached_marker?(event)
+      marker: sum.marker or stored == :marker,
+      large: sum.large or stored == :reference
     }
   end
 
@@ -176,7 +179,7 @@ defmodule AttentionServer.Store.ParkedStart do
     index = %{
       RouteBIndex.new()
       | parked_chats:
-          Map.new(parked, fn {key, sum} -> {key, ParkedChats.chat(sum.entries, sum.reply)} end),
+          Map.new(parked, fn {key, sum} -> {key, ParkedChats.chat(sum.entries, sum.reply, sum.large)} end),
         conversation_summary_by_item: Map.new(parked, fn {key, sum} -> {key, sum.summary} end)
     }
 
