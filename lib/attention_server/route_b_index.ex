@@ -25,13 +25,19 @@ defmodule AttentionServer.RouteBIndex do
       origin_replies_by_person: %{},
       push_badges: %{},
       conversation_summary_by_item: %{},
+      parked_chats: %{},
       unresolved_count_by_person: %{},
       progress_reminders: %{}
     }
   end
 
   def rebuild(engine) do
-    index = %{new() | agent_feed?: Map.get(engine.route_b_index, :agent_feed?, false)}
+    # Which chats are parked is not something the records in memory can say.
+    index = %{
+      new()
+      | agent_feed?: Map.get(engine.route_b_index, :agent_feed?, false),
+        parked_chats: Map.get(engine.route_b_index, :parked_chats, %{})
+    }
 
     index =
       if is_map(engine.route_b_index[:request_keys_by_id]),

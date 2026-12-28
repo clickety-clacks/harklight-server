@@ -12,7 +12,7 @@ defmodule AttentionServer.Store.Scrub do
 
   require Logger
 
-  alias AttentionServer.{Diagnostics, Engine, LargeData, RouteBIndex, Store}
+  alias AttentionServer.{Diagnostics, Engine, LargeData, ParkedChats, RouteBIndex, Store}
   alias AttentionServer.Store.{KeyedReference, RecordCodec, RecordTable}
 
   @range_size 200
@@ -54,7 +54,7 @@ defmodule AttentionServer.Store.Scrub do
         for [key, payload, checksum] <- rows,
             {saved, address} = read_row(key, payload, checksum),
             not RecordCodec.retired?(address),
-            saved !== in_memory(store.engine, address),
+            differs?(store.engine, address, saved),
             do: address
 
       next =
@@ -173,10 +173,24 @@ defmodule AttentionServer.Store.Scrub do
   # The records among these that differ, with what is saved for each.
   defp differing(store, addresses) do
     with {:ok, saved} <- saved(store, addresses) do
-      {:ok,
-       Map.reject(saved, fn {address, saved} -> saved === in_memory(store.engine, address) end)}
+      {:ok, Map.filter(saved, fn {address, saved} -> differs?(store.engine, address, saved) end)}
     end
   end
+
+  # A parked chat's entries are saved and deliberately absent from memory.
+  # Saving memory over them would delete them.
+  defp differs?(engine, address, saved) do
+    case in_memory(engine, address) do
+      ^saved -> false
+      :error -> not parked?(engine, address, saved)
+      _ -> true
+    end
+  end
+
+  defp parked?(engine, {:row, :conversation_events, _}, {:ok, %{key: key}}),
+    do: ParkedChats.parked?(engine, key)
+
+  defp parked?(_engine, _address, _saved), do: false
 
   # An unreadable saved row can only be written again from memory.
   defp blocked?(store, {address, saved}),
