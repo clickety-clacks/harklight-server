@@ -36,13 +36,13 @@ defmodule AttentionServer.ReplyPriority do
           %{message: before} <- [Map.get(old.messages, key)],
           %{message: current} <- [Map.get(next.messages, key)],
           Message.effective_urgency(before) != Message.effective_urgency(current),
-          position <- RouteBIndex.origin_reply_positions(next.route_b_index, key),
+          position <- RouteBIndex.origin_reply_positions(AttentionServer.ParkedChats.index(next, key), key),
           do: {person, position}
 
     read_items =
       for entry_key <- entry_keys,
           %{key: key, payload: %{"kind" => "read_position"}} <- [
-            Map.get(next.conversation_events, entry_key)
+            AttentionServer.ParkedChats.event(next, entry_key)
           ],
           into: MapSet.new(),
           do: key

@@ -38,7 +38,7 @@ defmodule AttentionServer.Repository.AgentItems do
          %{
            key: ^key,
            payload: %{"kind" => "discussion", "event_id" => event, "request_revision" => revision}
-         } <- Map.get(engine.conversation_events, {person, position}),
+         } <- AttentionServer.ParkedChats.event(engine, {person, position}),
          {sequence, ""} when sequence > 0 <- Integer.parse(event) do
       {:ok, sequence, position, revision}
     else

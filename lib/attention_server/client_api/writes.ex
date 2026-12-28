@@ -2368,7 +2368,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   defp visible_event(engine, person, message_key, %{"visible_entry_id" => entry_id}) do
     with {:ok, seq} <- Resources.entry_seq(entry_id),
          %{key: ^message_key, payload: %{"event_id" => event_id}} when is_binary(event_id) <-
-           Map.get(engine.conversation_events, {person, seq}) do
+           AttentionServer.ParkedChats.event(engine, {person, seq}) do
       {:ok, event_id}
     else
       _ -> {:error, :invalid_field, "visible_entry_id"}

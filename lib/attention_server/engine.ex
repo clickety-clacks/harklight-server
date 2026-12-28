@@ -191,7 +191,10 @@ defmodule AttentionServer.Engine do
               get_in(next.events, [{person, high}, :key])
 
             {_, _, :conversation} ->
-              get_in(next.conversation_events, [{person, conversation_high}, :key])
+              case AttentionServer.ParkedChats.event(next, {person, conversation_high}) do
+                %{key: key} -> key
+                _ -> nil
+              end
 
             {_, _, :shared} -> nil
             {_, _, :badge} -> nil
@@ -2325,6 +2328,7 @@ defmodule AttentionServer.Engine do
 
   @doc false
   def put_row(%__MODULE__{} = engine, field, key, value) do
+    engine = AttentionServer.ParkedChats.before_write(engine, field, key, value)
     rows = Map.fetch!(engine, field)
     next = Map.replace!(engine, field, Map.put(rows, key, value))
 
@@ -2335,6 +2339,7 @@ defmodule AttentionServer.Engine do
 
   @doc false
   def delete_row(%__MODULE__{} = engine, field, key) do
+    engine = AttentionServer.ParkedChats.before_write(engine, field, key)
     rows = Map.fetch!(engine, field)
 
     if Map.has_key?(rows, key) do
@@ -2737,7 +2742,7 @@ defmodule AttentionServer.Engine do
   @doc false
   def agent_delivery_target(engine, person, origin, {:entry, position}) do
     with %{key: key, payload: %{"kind" => "discussion"} = entry} <-
-           Map.get(engine.conversation_events, {person, position}),
+           AttentionServer.ParkedChats.event(engine, {person, position}),
          %{origin: ^origin} <- Map.get(engine.messages, key) do
       entry
     else
@@ -2869,7 +2874,7 @@ defmodule AttentionServer.Engine do
   @doc false
   def confirm_agent_listener_received(engine, person, origin, item, position) do
     with %{key: ^item, payload: %{"kind" => "discussion"} = entry} <-
-           Map.get(engine.conversation_events, {person, position}),
+           AttentionServer.ParkedChats.event(engine, {person, position}),
          %{origin: ^origin, session_handle: session} <- Map.get(engine.messages, item),
          {seq, ""} <- Integer.parse(entry["event_id"]),
          %{ack1: ack_seq} <-
@@ -2881,7 +2886,7 @@ defmodule AttentionServer.Engine do
              "ack2_expected" => false
            }
          } =
-           ack <- Map.get(engine.conversation_events, {person, ack_seq}) do
+           ack <- AttentionServer.ParkedChats.event(engine, {person, ack_seq}) do
       updated = %{ack | payload: Map.put(ack.payload, "listener_received", true)}
       {:ok, put_row(engine, :conversation_events, {person, ack_seq}, updated), ack_seq}
     else
@@ -2898,7 +2903,7 @@ defmodule AttentionServer.Engine do
 
     case Map.get(stages, stage) do
       nil -> nil
-      seq -> Map.fetch!(engine.conversation_events, {person, seq}).payload
+      seq -> AttentionServer.ParkedChats.event!(engine, {person, seq}).payload
     end
   end
 
@@ -4777,7 +4782,7 @@ defmodule AttentionServer.Engine do
         failure("not_person")
 
       _record ->
-        case Map.get(engine.conversation_events, {person, position}) do
+        case AttentionServer.ParkedChats.event(engine, {person, position}) do
           %{key: ^key, payload: %{"kind" => "reply", "author" => "origin"}} ->
             current = Map.get(engine.chat_read_positions, key, 0)
 
@@ -5657,11 +5662,13 @@ defmodule AttentionServer.Engine do
   end
 
   defp put_reply_free_order(engine, person, seq, order) do
-    event = Map.fetch!(engine.conversation_events, {person, seq})
+    event = AttentionServer.ParkedChats.event!(engine, {person, seq})
     put_row(engine, :conversation_events, {person, seq}, Map.put(event, :free_order, order))
   end
 
   defp put_conversation_event(engine, person, seq, key, payload) do
+    # A parked chat comes back whole before it gains an entry.
+    engine = AttentionServer.ParkedChats.restore(engine, key)
     event = %{kind: :conversation, key: key, payload: payload}
 
     route_b_index =
@@ -5981,7 +5988,7 @@ defmodule AttentionServer.Engine do
       Map.new(engine.push_bindings, fn
         {{^person, _device} = key, %{active: true} = binding} ->
           reply? =
-            case Map.get(engine.conversation_events, {person, high}) do
+            case AttentionServer.ParkedChats.event(engine, {person, high}) do
               %{key: message_key, payload: %{"kind" => "reply", "author" => "origin"}} ->
                 engine.messages[message_key].origin != elem(key, 1)
 
@@ -6032,25 +6039,19 @@ defmodule AttentionServer.Engine do
     end
   end
 
+  # The newest agent reply in the binding's pending range, read by position so
+  # that one in a parked chat is found as well.
   defp push_chat_reply(engine, person, device, binding) do
-    engine.conversation_events
-    |> Enum.filter(fn
-      {{^person, seq}, %{payload: %{"kind" => "reply", "author" => "origin"}}} ->
-        seq > binding.accepted_conversation_high and seq <= binding.pending_conversation_high
-
-      _ ->
-        false
-    end)
-    |> Enum.sort_by(fn {{_, seq}, _} -> seq end, :desc)
-    |> Enum.find_value(fn {_, %{key: key, payload: payload}} ->
-      case Map.get(engine.messages, key) do
-        %{origin: origin, accepted_seq: seq} = record
-        when origin != device and is_integer(seq) and seq > 0 and
-               not is_map_key(record, "full_bounced_at_ms") ->
-          {key, record, payload}
-
-        _ ->
-          nil
+    binding.pending_conversation_high..(binding.accepted_conversation_high + 1)//-1
+    |> Enum.find_value(fn seq ->
+      with %{key: key, payload: %{"kind" => "reply", "author" => "origin"} = payload} <-
+             AttentionServer.ParkedChats.event(engine, {person, seq}),
+           %{origin: origin, accepted_seq: accepted} = record
+           when origin != device and is_integer(accepted) and accepted > 0 and
+                  not is_map_key(record, "full_bounced_at_ms") <- Map.get(engine.messages, key) do
+        {key, record, payload}
+      else
+        _ -> nil
       end
     end)
   end
@@ -6314,7 +6315,7 @@ defmodule AttentionServer.Engine do
   defp project_delivery_retraction(delivery, _record), do: delivery
 
   defp project_conversation_event(engine, person, device, seq) do
-    event = engine.conversation_events[{person, seq}]
+    event = AttentionServer.ParkedChats.event(engine, {person, seq})
     key = event.key
     record = engine.messages[key]
     {_, sender, id} = key

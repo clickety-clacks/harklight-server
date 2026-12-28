@@ -194,7 +194,7 @@ defmodule AttentionServer.Placement do
 
   defp unseen_reply_items(engine, {person, sender, id}, %{message: parent} = record, unseen) do
     Enum.map(unseen, fn seq ->
-      reply = Map.fetch!(engine.conversation_events, {person, seq}).payload
+      reply = AttentionServer.ParkedChats.event!(engine, {person, seq}).payload
 
       %{
         identity: {sender, id, seq},

@@ -1,7 +1,7 @@
 defmodule AttentionServer.FreeOrder do
   @moduledoc false
 
-  alias AttentionServer.{BounceDecision, Placement, RouteBIndex}
+  alias AttentionServer.{BounceDecision, ParkedChats, Placement, RouteBIndex}
 
   # Sort units, then flatten: reply rows never split a parent thread.
   def list_items(engine, person, replies, summaries) do
@@ -33,7 +33,7 @@ defmodule AttentionServer.FreeOrder do
     chats =
       Enum.map(replies, fn {{sender, id} = identity, row} ->
         seq = summaries[identity].newest
-        event = Map.get(engine.conversation_events, {person, seq}, %{})
+        event = newest_reply(engine, {person, sender, id}, seq)
         common = Map.get(event, :free_order)
 
         verified =
@@ -60,6 +60,18 @@ defmodule AttentionServer.FreeOrder do
     (parents ++ chats)
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.flat_map(&elem(&1, 1))
+  end
+
+  # A parked chat's newest reply is known without reading the chat.
+  defp newest_reply(engine, {person, _, _} = key, seq) do
+    case ParkedChats.chats(engine) do
+      %{^key => %{newest_reply: ^seq, reply_order: order}} when is_integer(seq) ->
+        event = %{key: key, payload: %{"kind" => "reply", "author" => "origin"}}
+        if order, do: Map.put(event, :free_order, order), else: event
+
+      _ ->
+        (is_integer(seq) && ParkedChats.event(engine, {person, seq})) || %{}
+    end
   end
 
   defp parent_order({{_, sender, id}, record}) do
