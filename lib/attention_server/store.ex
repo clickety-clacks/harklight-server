@@ -22,6 +22,7 @@ defmodule AttentionServer.Store do
     Engine,
     GuidedJoin,
     LargeData,
+    ParkedChats,
     SharedAnswers,
     SharedMessages
   }
@@ -3010,7 +3011,7 @@ defmodule AttentionServer.Store do
             event.kind == :conversation and elem(event.key, 0) == person and
             Map.has_key?(engine.messages, event.key)
         end) and
-        map_size(engine.conversation_events) ==
+        map_size(engine.conversation_events) + ParkedChats.entries(engine) ==
           Enum.reduce(engine.conversation_highs, 0, fn {_person, high}, sum -> sum + high end) and
         is_map(engine.chat_read_positions) and
         Enum.all?(engine.chat_read_positions, fn {key, position} ->
@@ -3203,11 +3204,14 @@ defmodule AttentionServer.Store do
       end)
   end
 
+  # A parked chat's entries are not in memory to look at; they were checked
+  # while they were.
   defp origin_reply_at?(engine, {person, _, _} = key, seq) do
-    match?(
-      %{key: ^key, payload: %{"kind" => "reply", "author" => "origin"}},
-      Map.get(engine.conversation_events, {person, seq})
-    )
+    ParkedChats.parked?(engine, key) or
+      match?(
+        %{key: ^key, payload: %{"kind" => "reply", "author" => "origin"}},
+        Map.get(engine.conversation_events, {person, seq})
+      )
   end
 
   defp valid_source_report_grant?(engine, {person, key, source}, grant) do

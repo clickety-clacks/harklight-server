@@ -475,27 +475,37 @@ defmodule AttentionServer.Conversation do
   end
 
   @doc false
-  def valid_delivery_ack?(engine, {person, origin} = scope, feed_seq) do
+  def valid_delivery_ack?(engine, {person, _origin} = scope, feed_seq) do
     feed = Map.fetch!(engine.origin_feeds, scope)
     entry = Map.fetch!(feed.entries, feed_seq)
     stages = Map.fetch!(feed.delivery_acks, feed_seq)
 
+    item = {person, entry["sender_id"], entry["message_id"]}
+
+    # The acknowledgment entries of a parked chat are not in memory to compare.
     entry["author"] == "person" and entry["kind"] in ~w(discussion terminal) and
       Map.has_key?(stages, :ack1) and
-      Enum.all?(stages, fn {stage, seq} ->
-        fact = Map.fetch!(engine.conversation_events, {person, seq})
-        payload = fact.payload
+      (AttentionServer.ParkedChats.parked?(engine, item) or
+         valid_ack_stages?(engine, scope, entry, stages))
+  rescue
+    _ -> false
+  end
 
-        stage in [:ack1, :ack2] and
-          fact.key == {person, entry["sender_id"], entry["message_id"]} and
-          engine.messages[fact.key].origin == origin and
-          payload["kind"] == "delivery_ack" and payload["stage"] == Atom.to_string(stage) and
-          payload["event_id"] == entry["event_id"] and
-          payload["request_revision"] == AttentionServer.Mementos.person_revision(engine.messages[fact.key], entry["request_revision"]) and
-          Map.get(payload, "agent_request_revision", payload["request_revision"]) == entry["request_revision"] and
-          payload["session_handle"] == entry["session_handle"] and
-          (stage == :ack1 or seq > stages.ack1)
-      end)
+  defp valid_ack_stages?(engine, {person, origin}, entry, stages) do
+    Enum.all?(stages, fn {stage, seq} ->
+      fact = Map.fetch!(engine.conversation_events, {person, seq})
+      payload = fact.payload
+
+      stage in [:ack1, :ack2] and
+        fact.key == {person, entry["sender_id"], entry["message_id"]} and
+        engine.messages[fact.key].origin == origin and
+        payload["kind"] == "delivery_ack" and payload["stage"] == Atom.to_string(stage) and
+        payload["event_id"] == entry["event_id"] and
+        payload["request_revision"] == AttentionServer.Mementos.person_revision(engine.messages[fact.key], entry["request_revision"]) and
+        Map.get(payload, "agent_request_revision", payload["request_revision"]) == entry["request_revision"] and
+        payload["session_handle"] == entry["session_handle"] and
+        (stage == :ack1 or seq > stages.ack1)
+    end)
   rescue
     _ -> false
   end

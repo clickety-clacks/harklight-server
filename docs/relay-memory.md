@@ -90,6 +90,20 @@ does not read the rows, so it cannot see a record left out of a collection in
 which another record is named. All feeds of a kind count as one collection.
 Only the comparison above finds such a record.
 
+### Parked chats
+
+A parked chat is the Chat of a closed item whose entries are kept in the saved
+store only: the item record stays in memory, its conversation events do not.
+The Relay remembers which chats are parked and how many entries each has saved
+(`AttentionServer.ParkedChats`). The comparison above leaves a parked chat's
+saved entries alone instead of removing them as `only_saved`, and the checks of
+a commit count them with the entries in memory. Opening the store loads every
+chat, so nothing is parked after a restart.
+
+Nothing parks a chat yet. This is the first slice of keeping only open and
+recently closed chats in memory; the slices that park chats and load them
+again when they are touched follow behind a feature flag.
+
 ## Reproduce
 
 Use a Linux development environment with Elixir 1.19.5 and OTP 27.3.4.21.

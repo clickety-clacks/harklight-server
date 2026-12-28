@@ -8,7 +8,7 @@ defmodule AttentionServer.StoreScrubTest do
   # nothing is named. It cannot see a record left out of a collection where
   # another is named, so Store.Scrub finds that one, logs it, and saves it.
 
-  alias AttentionServer.{BounceDecision, Engine, JSON, Message, Relay, Store}
+  alias AttentionServer.{BounceDecision, Engine, JSON, Message, ParkedChats, Relay, Store}
   alias AttentionServer.Store.{DerivedIndex, RecordCodec, RecordTable, Scrub}
   alias Exqlite.Sqlite3
 
@@ -323,6 +323,56 @@ defmodule AttentionServer.StoreScrubTest do
 
     assert capture_log(fn -> assert scrub(store) == store end) == ""
     :ok = Store.close(store)
+  end
+
+  test "a parked chat's saved entries are left alone", %{tmp_dir: directory} do
+    store =
+      Enum.reduce(
+        [:forward, :open, :discussion, :reply, :read],
+        start(directory, "a"),
+        &commit(&2, &1)
+      )
+
+    entries =
+      for {{_, seq} = key, %{key: @message}} <- store.engine.conversation_events,
+          do: {seq, saved(store, {:row, :conversation_events, key})}
+
+    parked = %{store | engine: ParkedChats.park(store.engine, @message)}
+    assert ParkedChats.parked?(parked.engine, @message)
+    assert ParkedChats.entries(parked.engine) == length(entries)
+    assert length(entries) > 0
+
+    refute Enum.any?(parked.engine.conversation_events, fn {_, event} ->
+             event.key == @message
+           end)
+
+    saved_entries = fn store ->
+      for {seq, _} <- entries,
+          do: {seq, saved(store, {:row, :conversation_events, {@person, seq}})}
+    end
+
+    # The comparison with the saved store neither reports nor removes them.
+    assert capture_log(fn -> assert scrub(parked) == parked end) == ""
+    assert saved_entries.(parked) == entries
+
+    # A save of another item passes every check with the chat parked, the
+    # whole-state ones included.
+    Application.put_env(:attention_server, :keyed_validation, :both)
+    next = commit(parked, :forward_fyi)
+    assert ParkedChats.parked?(next.engine, @message)
+    assert capture_log(fn -> assert scrub(next) == next end) == ""
+    assert saved_entries.(next) == entries
+
+    # Opening the store loads every chat.
+    path = path(next)
+    :ok = Store.close(next)
+    {:ok, reopened} = Store.open(path, :keyed)
+    assert ParkedChats.entries(reopened.engine) == 0
+
+    for {seq, {:ok, {:ok, value}}} <- entries,
+        do: assert(reopened.engine.conversation_events[{@person, seq}] == value)
+
+    :ok = Store.close(reopened)
   end
 
   defp assert_repaired(store, label) do

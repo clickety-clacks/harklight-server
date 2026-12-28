@@ -1164,8 +1164,16 @@ defmodule AttentionServer.BounceDecision do
     end)
   end
 
+  # A parked chat's entries are not in memory to read, so its membership is
+  # carried over from the index as it stands.
   defp discussed_message_index(engine) do
-    Enum.reduce(engine.conversation_events, MapSet.new(), fn {_event_key, event}, acc ->
+    parked =
+      for key <- engine.bounce_discussed_messages,
+          AttentionServer.ParkedChats.parked?(engine, key),
+          into: MapSet.new(),
+          do: key
+
+    Enum.reduce(engine.conversation_events, parked, fn {_event_key, event}, acc ->
       if discussion_event?(event),
         do: MapSet.put(acc, event.key),
         else: acc
