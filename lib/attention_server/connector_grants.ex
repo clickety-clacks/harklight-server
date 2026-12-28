@@ -221,7 +221,7 @@ defmodule AttentionServer.ConnectorGrants do
     with true <- Enum.all?(Map.keys(body), &(&1 in ~w(conversation after limit))),
          true <- is_integer(limit) and limit > 0 and limit <= @max_limit,
          {:ok, record} <- owned_item(engine, scope, conversation),
-         feed = Map.fetch!(engine.origin_feeds, origin_scope(scope)),
+         feed = item_feed(engine, scope, conversation),
          {:ok, after_seq} <- position(feed, scope, conversation, Map.fetch(body, "after")),
          true <- not Engine.delivery_stopped?(engine, person) || {:error, :account_paused} do
       {engine, {:page, feed, scope, conversation, Resources.item_id(record), after_seq, limit}}
@@ -248,7 +248,7 @@ defmodule AttentionServer.ConnectorGrants do
     with true <- (Message.uuid?(op) and String.trim(text) != "") || {:error, :invalid_request},
          {:ok, record} <- owned_item(engine, scope, conversation),
          true <- Resources.item_id(record) == item_id || {:error, :not_found},
-         feed = Map.fetch!(engine.origin_feeds, origin_scope(scope)),
+         feed = item_feed(engine, scope, conversation),
          {:ok, seq} <- position(feed, scope, conversation, {:ok, target}),
          %{"kind" => "discussion", "author" => "person", "request_revision" => revision} <-
            Map.get(feed.entries, seq) do
@@ -285,6 +285,11 @@ defmodule AttentionServer.ConnectorGrants do
   end
 
   defp origin_scope({person, origin, _sender}), do: {person, origin}
+
+  # The agent's feed with this conversation's entries in it, also when they
+  # are parked (AttentionServer.ParkedFeeds).
+  defp item_feed(engine, {person, _origin, sender} = scope, conversation),
+    do: AttentionServer.ParkedFeeds.feed(engine, origin_scope(scope), {person, sender, conversation})
 
   defp position(_feed, _scope, _conversation, :error), do: {:ok, 0}
 

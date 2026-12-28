@@ -1,0 +1,248 @@
+defmodule AttentionServer.ParkedFeeds do
+  @moduledoc """
+  The agent-feed copies of a closed item's chat, kept in the saved store only.
+
+  Every agent connected to a person has a feed (`origin_feeds`): a numbered
+  log of the entries it was told or said, and for each entry the delivery
+  acknowledgments recorded for it. An entry names its item, so an item's feed
+  entries can leave memory with its chat (AttentionServer.ParkedChats). See
+  docs/relay-memory.md.
+
+  Which items have feed entries out of memory is recorded in the route index,
+  under `parked_feeds`, as `item key => %{agent => entries}`. Each feed counts
+  its own under `parked`, a derived member like its per-session lookup, so the
+  entries in memory and the parked ones add up to the feed's high position.
+
+  A read of one parked entry, or of its acknowledgments, goes to the saved
+  store through the reader of the running request. A write that concerns a
+  parked entry brings the item's entries back first, with its chat.
+  """
+
+  alias AttentionServer.{Engine, LargeData, ParkedChats}
+
+  def items(%Engine{route_b_index: index}), do: Map.get(index, :parked_feeds, %{})
+
+  def parked?(%Engine{} = engine, key), do: is_map_key(items(engine), key)
+
+  @doc "How many feed entries are parked."
+  def entries(%Engine{} = engine) do
+    for {_key, counts} <- items(engine), {_origin, count} <- counts, reduce: 0 do
+      sum -> sum + count
+    end
+  end
+
+  @doc "The feed entry at `seq` of the feed `{person, agent}`, from memory or a parked one, or nil."
+  def entry(%Engine{origin_feeds: feeds}, scope, seq) do
+    case feeds do
+      %{^scope => %{entries: %{^seq => entry}}} ->
+        entry
+
+      %{^scope => %{high: high, parked: parked}}
+      when parked > 0 and is_integer(seq) and seq > 0 and seq <= high ->
+        ParkedChats.read({:feed_entry, scope, seq})
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc "The delivery acknowledgments recorded for the feed entry at `seq`, or nil."
+  def ack(%Engine{origin_feeds: feeds}, scope, seq) do
+    case feeds do
+      %{^scope => %{delivery_acks: %{^seq => stages}}} ->
+        stages
+
+      %{^scope => %{entries: %{^seq => _}}} ->
+        nil
+
+      %{^scope => %{high: high, parked: parked}}
+      when parked > 0 and is_integer(seq) and seq > 0 and seq <= high ->
+        ParkedChats.read({:feed_ack, scope, seq})
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc """
+  Moves the feed entries of these items out of memory, with their delivery
+  acknowledgments. They must already be saved, and each item, which says where
+  they are saved, must be in memory.
+  """
+  def park(%Engine{} = engine, keys) when is_list(keys) do
+    wanted = MapSet.new(keys)
+
+    found =
+      for {{person, origin} = scope, feed} <- engine.origin_feeds,
+          {seq, %{"sender_id" => sender, "message_id" => id} = entry} <- feed.entries,
+          key = {person, sender, id},
+          MapSet.member?(wanted, key),
+          do: {key, scope, origin, seq, entry}
+
+    # A release of stored large content looks through memory for markers that
+    # are not attached to their file, so an item that holds one stays there.
+    held =
+      for {key, _scope, _origin, _seq, entry} <- found,
+          not match?(%{accepted_seq: item} when is_integer(item), engine.messages[key]) or
+            LargeData.unattached_marker?(entry),
+          into: MapSet.new(),
+          do: key
+
+    found = Enum.reject(found, fn {key, _, _, _, _} -> MapSet.member?(held, key) end)
+
+    if found == [] do
+      engine
+    else
+      feeds =
+        found
+        |> Enum.group_by(&elem(&1, 1), &elem(&1, 3))
+        |> Enum.reduce(engine.origin_feeds, fn {scope, seqs}, feeds ->
+          Map.update!(feeds, scope, &drop(&1, seqs))
+        end)
+
+      parked =
+        Enum.reduce(found, items(engine), fn {key, _scope, origin, _seq, _entry}, parked ->
+          counts = Map.get(parked, key, %{})
+          Map.put(parked, key, Map.update(counts, origin, 1, &(&1 + 1)))
+        end)
+
+      %{
+        engine
+        | origin_feeds: feeds,
+          route_b_index: Map.put(engine.route_b_index, :parked_feeds, parked)
+      }
+    end
+  end
+
+  defp drop(feed, seqs) do
+    feed
+    |> unlist(seqs)
+    |> Map.put(:entries, Map.drop(feed.entries, seqs))
+    |> drop_acks(seqs)
+    |> Map.put(:parked, Map.get(feed, :parked, 0) + length(seqs))
+  end
+
+  defp drop_acks(%{delivery_acks: acks} = feed, seqs),
+    do: %{feed | delivery_acks: Map.drop(acks, seqs)}
+
+  defp drop_acks(feed, _seqs), do: feed
+
+  # Takes entries out of the per-session lookup (Conversation.index_origin_feeds/1).
+  defp unlist(%{entry_seqs_by_handle: by_handle} = feed, seqs) do
+    by_handle =
+      Enum.reduce(seqs, by_handle, fn seq, by_handle ->
+        handle = feed.entries[seq]["session_handle"]
+
+        case by_handle do
+          %{^handle => listed} ->
+            listed = MapSet.delete(listed, seq)
+
+            if MapSet.size(listed) == 0,
+              do: Map.delete(by_handle, handle),
+              else: Map.put(by_handle, handle, listed)
+
+          _ ->
+            by_handle
+        end
+      end)
+
+    %{feed | entry_seqs_by_handle: by_handle}
+  end
+
+  defp unlist(feed, _seqs), do: feed
+
+  @doc "Brings an item's parked feed entries back into memory, as they were."
+  def restore(%Engine{} = engine, {person, _, _} = key) do
+    case items(engine) do
+      %{^key => counts} ->
+        item = Map.fetch!(engine.messages, key).accepted_seq
+
+        rows =
+          for {scope, seq, entry, _ack} = row <- ParkedChats.read({:feed, person, item}),
+              not is_nil(entry),
+              not is_map_key(engine.origin_feeds[scope].entries, seq),
+              do: row
+
+        ^counts = Enum.frequencies_by(rows, fn {{_person, origin}, _, _, _} -> origin end)
+
+        feeds =
+          Enum.reduce(rows, engine.origin_feeds, fn {scope, seq, entry, ack}, feeds ->
+            Map.update!(feeds, scope, &put(&1, seq, entry, ack))
+          end)
+
+        %{
+          engine
+          | origin_feeds: feeds,
+            route_b_index:
+              Map.put(engine.route_b_index, :parked_feeds, Map.delete(items(engine), key))
+        }
+
+      _ ->
+        engine
+    end
+  end
+
+  defp put(feed, seq, entry, ack) do
+    feed
+    |> Map.put(:entries, Map.put(feed.entries, seq, entry))
+    |> list(seq, entry)
+    |> put_ack(seq, ack)
+    |> count_restored()
+  end
+
+  defp list(%{entry_seqs_by_handle: by_handle} = feed, seq, entry) do
+    listed = Map.update(by_handle, entry["session_handle"], MapSet.new([seq]), &MapSet.put(&1, seq))
+    %{feed | entry_seqs_by_handle: listed}
+  end
+
+  defp list(feed, _seq, _entry), do: feed
+
+  defp put_ack(feed, _seq, nil), do: feed
+
+  defp put_ack(feed, seq, stages),
+    do: Map.put(feed, :delivery_acks, Map.put(Map.get(feed, :delivery_acks, %{}), seq, stages))
+
+  defp count_restored(%{parked: 1} = feed), do: Map.delete(feed, :parked)
+  defp count_restored(%{parked: parked} = feed), do: %{feed | parked: parked - 1}
+
+  @doc """
+  The feed `scope` with the entries of item `key` in it, parked or not. The
+  engine is not changed.
+  """
+  def feed(%Engine{} = engine, scope, key) do
+    if parked?(engine, key),
+      do: Map.fetch!(restore(engine, key).origin_feeds, scope),
+      else: Map.fetch!(engine.origin_feeds, scope)
+  end
+
+  @doc "Brings back every parked feed entry."
+  def restore_all(%Engine{} = engine),
+    do: engine |> items() |> Map.keys() |> Enum.reduce(engine, &restore(&2, &1))
+
+  @doc "Brings back the parked entries of the feed `{person, agent}`."
+  def restore_feed(%Engine{} = engine, {person, origin}) do
+    for {{^person, _, _} = key, %{^origin => _}} <- items(engine), reduce: engine do
+      engine -> restore(engine, key)
+    end
+  end
+
+  @doc """
+  The engine before a write that concerns the feed entry at `seq` of `scope`,
+  with the entries and the chat of that entry's item in memory. `entry` is the
+  entry when the write carries it.
+  """
+  def before_write(%Engine{} = engine, {person, _origin} = scope, seq, entry \\ nil) do
+    if map_size(items(engine)) == 0 do
+      engine
+    else
+      case entry || entry(engine, scope, seq) do
+        %{"sender_id" => sender, "message_id" => id} ->
+          key = {person, sender, id}
+          if parked?(engine, key), do: ParkedChats.restore(engine, key), else: engine
+
+        _ ->
+          engine
+      end
+    end
+  end
+end

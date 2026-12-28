@@ -1,9 +1,9 @@
 defmodule AttentionServer.Store.ParkedChatReader do
   @moduledoc false
 
-  # Reads the saved entries of parked chats (AttentionServer.ParkedChats) and
-  # saved receipts (AttentionServer.ParkedReceipts), each as the Relay would
-  # hold it in memory.
+  # Reads the saved entries of parked chats (AttentionServer.ParkedChats), of
+  # their agent-feed copies (AttentionServer.ParkedFeeds) and saved receipts
+  # (AttentionServer.ParkedReceipts), each as the Relay would hold it in memory.
 
   alias AttentionServer.Store.{KeyedReference, RecordCodec, RecordTable}
 
@@ -24,17 +24,26 @@ defmodule AttentionServer.Store.ParkedChatReader do
     records(db, upload_dir, person, Enum.map(rows, &hd/1))
   end
 
-  defp read(db, upload_dir, {:receipt, key}) do
-    address = {:row, :receipts, key}
-    sql = "SELECT key, payload, checksum FROM relay_records WHERE key = ?"
+  defp read(db, upload_dir, {:receipt, key}), do: record(db, upload_dir, {:row, :receipts, key})
 
-    case RecordTable.select(db, sql, [{:blob, RecordCodec.encode_key(address)}]) do
-      {:ok, [[key, payload, checksum]]} ->
-        {:ok, ^address, value} = RecordCodec.decode_row({key, payload, checksum})
-        KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))
+  # One entry of an agent feed, and the delivery acknowledgments of one.
+  defp read(db, upload_dir, {:feed_entry, scope, seq}),
+    do: record(db, upload_dir, {:origin_feed, scope, {:entry, seq}})
 
-      {:ok, []} ->
-        nil
+  defp read(db, upload_dir, {:feed_ack, scope, seq}),
+    do: record(db, upload_dir, {:origin_feed, scope, {:delivery_ack, seq}})
+
+  # The agent-feed entries of the item at accepted position `item`, each as
+  # `{feed scope, seq, entry, delivery acknowledgments or nil}`.
+  defp read(db, upload_dir, {:feed, person, item}) do
+    sql = "SELECT origin, seq FROM relay_feed WHERE person = ? AND item = ? ORDER BY origin, seq"
+    {:ok, rows} = RecordTable.select(db, sql, [person, item])
+
+    for [origin, seq] <- rows do
+      scope = {person, origin}
+
+      {scope, seq, record(db, upload_dir, {:origin_feed, scope, {:entry, seq}}),
+       record(db, upload_dir, {:origin_feed, scope, {:delivery_ack, seq}})}
     end
   end
 
@@ -57,6 +66,20 @@ defmodule AttentionServer.Store.ParkedChatReader do
     Map.new(saved, fn {{:row, :receipts, key} = address, value} ->
       {key, KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))}
     end)
+  end
+
+  # The saved record at `address` as memory would hold it, or nil.
+  defp record(db, upload_dir, address) do
+    sql = "SELECT key, payload, checksum FROM relay_records WHERE key = ?"
+
+    case RecordTable.select(db, sql, [{:blob, RecordCodec.encode_key(address)}]) do
+      {:ok, [[key, payload, checksum]]} ->
+        {:ok, ^address, value} = RecordCodec.decode_row({key, payload, checksum})
+        KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))
+
+      {:ok, []} ->
+        nil
+    end
   end
 
   defp records(db, upload_dir, person, seqs) do

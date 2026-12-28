@@ -2415,6 +2415,7 @@ defmodule AttentionServer.Engine do
   # Feeds are saved as separate facts: the high position, each entry, and each
   # delivery acknowledgement or advisory receipt. A missing feed starts empty.
   def put_feed_fact(%__MODULE__{} = engine, {family, scope, fact} = address, value) do
+    engine = before_feed_write(engine, family, scope, fact, value)
     {field, empty} = feed_field(family)
     feeds = Map.fetch!(engine, field)
     feed = Map.get(feeds, scope, empty)
@@ -2423,9 +2424,24 @@ defmodule AttentionServer.Engine do
     touch_fact(next, address)
   end
 
+  # A write to a parked entry of an agent feed, or about one, first brings
+  # the entries of that entry's item back (AttentionServer.ParkedFeeds).
+  defp before_feed_write(engine, :origin_feed, scope, {:entry, seq}, entry),
+    do: AttentionServer.ParkedFeeds.before_write(engine, scope, seq, entry)
+
+  defp before_feed_write(engine, :origin_feed, scope, {:delivery_ack, seq}, _stages),
+    do: AttentionServer.ParkedFeeds.before_write(engine, scope, seq)
+
+  defp before_feed_write(engine, _family, _scope, _fact, _value), do: engine
+
   @doc false
   # Removes a whole feed. Facts are only ever removed with their feed.
   def delete_feed(%__MODULE__{} = engine, family, scope) do
+    engine =
+      if family == :origin_feed,
+        do: AttentionServer.ParkedFeeds.restore_feed(engine, scope),
+        else: engine
+
     {field, _empty} = feed_field(family)
 
     case Map.pop(Map.fetch!(engine, field), scope) do
@@ -2765,7 +2781,7 @@ defmodule AttentionServer.Engine do
            "message_id" => ^id,
            "terminal_seq" => ^seq
          } =
-           entry <- get_in(engine.origin_feeds, [{person, origin}, :entries, feed_seq]) do
+           entry <- AttentionServer.ParkedFeeds.entry(engine, {person, origin}, feed_seq) do
       entry
     else
       _ -> nil
@@ -2779,8 +2795,7 @@ defmodule AttentionServer.Engine do
     with {:ok, person} <- authorized_person(engine, key),
          true <- Message.uuid?(frame["op_id"]),
          true <- valid_delivery_ack2?(frame),
-         entry when not is_nil(entry) <-
-           get_in(engine.origin_feeds, [{person, key}, :entries, feed_seq]),
+         entry when not is_nil(entry) <- AttentionServer.ParkedFeeds.entry(engine, {person, key}, feed_seq),
          true <- delivery_ack_entry?(entry) do
       semantic =
         frame
@@ -2881,8 +2896,7 @@ defmodule AttentionServer.Engine do
            AttentionServer.ParkedChats.event(engine, {person, position}),
          %{origin: ^origin, session_handle: session} <- Map.get(engine.messages, item),
          {seq, ""} <- Integer.parse(entry["event_id"]),
-         %{ack1: ack_seq} <-
-           get_in(engine.origin_feeds, [{person, origin}, :delivery_acks, seq]),
+         %{ack1: ack_seq} <- AttentionServer.ParkedFeeds.ack(engine, {person, origin}, seq),
          %{
            payload: %{
              "session_handle" => ^session,
@@ -2902,8 +2916,8 @@ defmodule AttentionServer.Engine do
   # Store.commit persists both the pointer and fact in the same SQLite transaction.
   @doc false
   def delivery_ack_fact(engine, person, origin, entry, stage) do
-    feed = Map.fetch!(engine.origin_feeds, {person, origin})
-    stages = Map.get(Map.get(feed, :delivery_acks, %{}), entry["feed_seq"], %{})
+    _feed = Map.fetch!(engine.origin_feeds, {person, origin})
+    stages = AttentionServer.ParkedFeeds.ack(engine, {person, origin}, entry["feed_seq"]) || %{}
 
     case Map.get(stages, stage) do
       nil -> nil
@@ -2915,9 +2929,8 @@ defmodule AttentionServer.Engine do
     key = {person, entry["sender_id"], entry["message_id"]}
     {next, seq} = append_conversation_fact(engine, person, key, fact)
     feed_key = {person, origin}
-    feed = Map.fetch!(next.origin_feeds, feed_key)
-    acks = Map.get(feed, :delivery_acks, %{})
-    stages = Map.put(Map.get(acks, entry["feed_seq"], %{}), stage, seq)
+    _feed = Map.fetch!(next.origin_feeds, feed_key)
+    stages = Map.put(AttentionServer.ParkedFeeds.ack(next, feed_key, entry["feed_seq"]) || %{}, stage, seq)
 
     put_feed_fact(next, {:origin_feed, feed_key, {:delivery_ack, entry["feed_seq"]}}, stages)
   end
@@ -2958,7 +2971,7 @@ defmodule AttentionServer.Engine do
       if next == engine do
         {:ok, next, reply}
       else
-        entry = next.origin_feeds[{person, key}].entries[seq]
+        entry = AttentionServer.ParkedFeeds.entry(next, {person, key}, seq)
         message_key = {person, entry["sender_id"], entry["message_id"]}
 
         payload = %{
@@ -5279,7 +5292,7 @@ defmodule AttentionServer.Engine do
                   next =
                     if is_integer(frame["in_reply_to"]) do
                       acted_turn =
-                        engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
+                        AttentionServer.ParkedFeeds.entry(engine, {person, actor}, frame["in_reply_to"])
 
                       append_acted_fact(
                         next,
@@ -5497,7 +5510,7 @@ defmodule AttentionServer.Engine do
                ) do
             {:ok, next, fields} ->
               if is_integer(frame["in_reply_to"]) do
-                acted_turn = engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
+                acted_turn = AttentionServer.ParkedFeeds.entry(engine, {person, actor}, frame["in_reply_to"])
                 feed = next.origin_feeds[{person, actor}]
                 acting_turn = feed.entries[feed.high]
                 revision = next.messages[key].revision
@@ -5613,7 +5626,7 @@ defmodule AttentionServer.Engine do
                 next =
                   if is_nil(prior) do
                     acted_turn =
-                      engine.origin_feeds[{person, actor}].entries[frame["in_reply_to"]]
+                      AttentionServer.ParkedFeeds.entry(engine, {person, actor}, frame["in_reply_to"])
 
                     append_acted_fact(
                       next,
@@ -5655,7 +5668,7 @@ defmodule AttentionServer.Engine do
     do: Conversation.act(engine, person, origin, frame["in_reply_to"], frame["op_id"])
 
   defp terminal_entry_relay_seq(engine, person, origin, feed_seq) do
-    engine.origin_feeds[{person, origin}].entries[feed_seq]["terminal_seq"]
+    AttentionServer.ParkedFeeds.entry(engine, {person, origin}, feed_seq)["terminal_seq"]
   end
 
   # Only first acceptance calls this allocator; migration and replay never do.

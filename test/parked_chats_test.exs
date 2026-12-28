@@ -5,7 +5,15 @@ defmodule AttentionServer.ParkedChatsTest do
   # other never does. Whatever is then read from or written to them must come
   # out the same, and so must what each has saved at the end.
 
-  alias AttentionServer.{AgentAPIInProcess, JSON, LargeData, ParkedChats, Relay, Store}
+  alias AttentionServer.{
+    AgentAPIInProcess,
+    JSON,
+    LargeData,
+    ParkedChats,
+    ParkedFeeds,
+    Relay,
+    Store
+  }
   alias AttentionServer.ClientAPI.{FeedStep, Reads, Writes}
   alias Exqlite.Sqlite3
 
@@ -155,6 +163,51 @@ defmodule AttentionServer.ParkedChatsTest do
   end
 
   defp parked(relay), do: relay |> engine() |> ParkedChats.chats() |> Map.keys() |> Enum.sort()
+
+  # Moves every item's agent-feed entries out of memory as well.
+  defp park_every_feed(relay) do
+    :sys.replace_state(relay, fn state ->
+      engine = state.store.engine
+      put_in(state.store.engine, ParkedFeeds.park(engine, Map.keys(engine.messages)))
+    end)
+
+    :ok
+  end
+
+  defp feed_parked(relay),
+    do: relay |> engine() |> ParkedFeeds.items() |> Map.keys() |> Enum.sort()
+
+  defp feed_entries(relay) do
+    for {_scope, feed} <- engine(relay).origin_feeds, reduce: 0 do
+      sum -> sum + map_size(feed.entries)
+    end
+  end
+
+  # The person's entries among an agent's changes.
+  defp person_turns(changes) do
+    for %{"kind" => "entry", "data" => %{"author" => "person"} = entry} <- changes,
+        do: Map.take(entry, ["item_id", "entry_id"])
+  end
+
+  # The agent reports each of these entries as handed over.
+  defp hand_over(relay, turns, n) do
+    for {%{"item_id" => item, "entry_id" => entry}, index} <- Enum.with_index(turns) do
+      target = %{item_id: item, entry_id: entry}
+
+      assert {:ok, 200, %{"status" => "recorded"}, false} =
+               AgentAPIInProcess.write(
+                 relay,
+                 "A",
+                 "origin",
+                 :chat_receipt,
+                 target,
+                 %{"outcome" => "handed"},
+                 op(n + index)
+               )
+    end
+
+    turns
+  end
 
   # The engine after a full load and one park step with no waiting time.
   defp parked_after_load(relay) do
@@ -344,6 +397,102 @@ defmodule AttentionServer.ParkedChatsTest do
     assert parked(again) == []
     assert :ok = GenServer.stop(again)
   end
+  test "an item's parked agent-feed entries read, and take writes, as they did in memory",
+       %{root: root} do
+    plain_dir = Path.join(root, "plain")
+    parked_dir = Path.join(root, "parked")
+
+    first = start(plain_dir)
+    turns = build(first)
+
+    # The agent takes what waits for it and hands it over, so no feed entry is
+    # still owed to it.
+    assert {:ok, changes, false, _} = AgentAPIInProcess.changes(first, "A", "origin", 0)
+    assert [_ | _] = handed = hand_over(first, person_turns(changes), 200)
+    assert :ok = GenServer.stop(first)
+    File.cp_r!(plain_dir, parked_dir)
+
+    plain = start(plain_dir)
+    relay = start(parked_dir)
+    on_exit(fn -> for pid <- [plain, relay], Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    park = fn ->
+      assert :ok = park_every_chat(relay)
+      assert :ok = park_every_feed(relay)
+    end
+
+    park.()
+    assert Enum.all?(@chats ++ ["quiet"], &(key(&1) in feed_parked(relay)))
+    assert feed_parked(plain) == []
+    assert feed_entries(relay) == 0
+    assert ParkedFeeds.entries(engine(relay)) == feed_entries(plain)
+
+    # Reads go through to the saved store and leave the entries parked.
+    assert views(relay) == views(plain)
+    assert feed_entries(relay) == 0
+
+    both = fn step ->
+      there = step.(relay)
+      here = step.(plain)
+      assert timeless(there) == timeless(here)
+      assert views(relay) == views(plain)
+      here
+    end
+
+    # A late agent reply to a parked turn brings that item's entries back, and
+    # no other item's.
+    assert %{"type" => "ok"} = both.(&reply(&1, "read", 101, turns["read"], "Late reply"))
+    refute key("read") in feed_parked(relay)
+    assert key("unread") in feed_parked(relay)
+    assert %{"type" => "ok"} = both.(&reply(&1, "read", 101, turns["read"], "Late reply"))
+
+    # A report on a parked turn that was already handed over answers as before.
+    park.()
+    [%{"item_id" => item, "entry_id" => entry} | _] = handed
+
+    both.(fn each ->
+      AgentAPIInProcess.write(
+        each,
+        "A",
+        "origin",
+        :chat_receipt,
+        %{item_id: item, entry_id: entry},
+        %{"outcome" => "handed"},
+        op(200)
+      )
+    end)
+
+    # A late entry from the person, which the agent then reads and hands over.
+    park.()
+    assert %{"type" => "ok"} = both.(&discussion(&1, "unread", 103, "After"))
+    refute key("unread") in feed_parked(relay)
+    park.()
+
+    assert {:ok, late, _more, _position} =
+             both.(&AgentAPIInProcess.changes(&1, "A", "origin", 0))
+
+    assert [_] = new = person_turns(late) -- handed
+    park.()
+    both.(&hand_over(&1, new, 300))
+
+    # Closing an open item whose entries are parked.
+    park.()
+    assert %{"type" => "ok"} = both.(&answer(&1, "open", 105))
+
+    park.()
+    assert views(relay) == views(plain)
+    assert feed_entries(relay) == 0
+
+    assert :ok = GenServer.stop(relay)
+    assert :ok = GenServer.stop(plain)
+    assert saved(parked_dir) == saved(plain_dir)
+
+    # A Relay that starts again holds every feed entry in memory.
+    again = start(parked_dir)
+    assert feed_parked(again) == []
+    assert :ok = GenServer.stop(again)
+  end
+
   describe "ATTENTION_SERVER_PARK_CLOSED_CHATS" do
     test "off, nothing is parked", %{root: root} do
       relay = start(Path.join(root, "plain"), park_closed_chats_after_ms: 0)

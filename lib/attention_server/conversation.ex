@@ -167,7 +167,7 @@ defmodule AttentionServer.Conversation do
   @doc false
   def file_report(engine, person, origin, feed_seq, name, report) do
     key = {person, origin, feed_seq}
-    entry = get_in(engine.origin_feeds, [{person, origin}, :entries, feed_seq])
+    entry = AttentionServer.ParkedFeeds.entry(engine, {person, origin}, feed_seq)
 
     with %{} = entry <- entry,
          true <- Enum.any?(Map.get(entry, "files", []), &(&1["name"] == name)),
@@ -221,9 +221,8 @@ defmodule AttentionServer.Conversation do
   def actionable?(_), do: false
 
   def person_entry(engine, person, origin, seq, {_, sender, message_id}) do
-    with %{entries: entries} <- Map.get(engine.origin_feeds, {person, origin}),
-         %{"sender_id" => ^sender, "message_id" => ^message_id} = entry <-
-           Map.get(entries, seq),
+    with %{"sender_id" => ^sender, "message_id" => ^message_id} = entry <-
+           AttentionServer.ParkedFeeds.entry(engine, {person, origin}, seq),
          true <- actionable?(entry) do
       record = Map.fetch!(engine.messages, {person, sender, message_id})
       {:ok, Map.update(entry, "request_revision", nil, &AttentionServer.Mementos.person_revision(record, &1))}
@@ -555,7 +554,7 @@ defmodule AttentionServer.Conversation do
 
   @doc false
   def valid_origin_action?(engine, {person, origin, seq}, action) when is_map(action) do
-    actionable?(get_in(engine.origin_feeds, [{person, origin}, :entries, seq])) and
+    actionable?(AttentionServer.ParkedFeeds.entry(engine, {person, origin}, seq)) and
       Message.uuid?(Map.get(action, :op_id)) and is_integer(Map.get(action, :at))
   end
 
@@ -565,7 +564,7 @@ defmodule AttentionServer.Conversation do
     Enum.all?(engine.origin_feeds, fn {{person, origin}, feed} ->
       historical_origin?(engine, person, origin) and
         is_integer(feed.high) and feed.high >= 0 and
-        map_size(feed.entries) == feed.high and
+        map_size(feed.entries) + Map.get(feed, :parked, 0) == feed.high and
         valid_delivery_acks?(engine, person, origin, feed) and
         Enum.all?(feed.entries, fn {seq, entry} -> valid_origin_entry?(seq, feed.high, entry) end)
     end) and
@@ -601,7 +600,7 @@ defmodule AttentionServer.Conversation do
 
   @doc false
   def valid_origin_receipt?(engine, {person, origin, seq}, receipt) do
-    entry = get_in(engine.origin_feeds, [{person, origin}, :entries, seq])
+    entry = AttentionServer.ParkedFeeds.entry(engine, {person, origin}, seq)
 
     actionable?(entry) and is_integer(receipt.delivered_at) and receipt.delivered_at > 0 and
       valid_receipt_transfers?(engine, person, origin, entry, receipt) and
