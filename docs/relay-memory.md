@@ -187,6 +187,13 @@ and removes; each receipt left out is checked to belong to a known actor, as a
 load checks it. A start with the flag off loads every chat and receipt, as
 before.
 
+A start checks every loaded record before anything can be read from the saved
+store, so no such check may need an entry of a chat that was left out. Two
+checks concern entries of an item's chat: the delivery acknowledgments of an
+agent's feed entry, and a receipt made from such an acknowledgment when an
+agent reports what it did with a file. For a parked chat both go by the feed's
+own record of the acknowledgment and leave the chat's entry unread.
+
 ## Reproduce
 
 Use a Linux development environment with Elixir 1.19.5 and OTP 27.3.4.21.
