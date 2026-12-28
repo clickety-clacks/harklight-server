@@ -148,9 +148,28 @@ memory, and each feed counts its own, so the two still add up to the feed's
 high position. A read of one such entry, or of its acknowledgments, goes to the
 saved store by its exact key. A write that concerns one (a new entry for the
 item, an acknowledgment, a receipt or an action recorded against an entry)
-brings the item's feed entries back first, together with its chat. Nothing
-moves feed entries out of memory yet: the look described above parks chats and
-receipts only.
+brings the item's feed entries back first, together with its chat.
+
+The look described above parks an item's feed entries once the item has been
+closed for the same time, its chat is out of memory, and no new baseline would
+serve any of its entries to the agent again. That is so for a person's turn or
+answer once the agent has confirmed it (a receipt, an action on it, or
+delivery to a listener), and for an answer given by another agent or by
+default once a baseline or the feed has served it. Until then the entries stay
+in memory, while the chat itself is parked as before. An agent's baseline
+therefore passes over parked entries without reading them. The one reader that
+still needs them is a retry of the baseline page that served such an answer:
+it finds the parked entries that its own attempt marked through `relay_feed`
+and serves them again. The stored status of an agent session
+(`Conversation.status/5`) counts the entries in memory only; the Server uses
+its availability, which does not depend on entries.
+
+The files that parked feed entries name stay known to the Relay
+(`parked_feed_uploads` in the route index), so both indexes of referenced
+files still count them when they are built from memory.
+
+A start loads every feed entry; the first look after it parks the ones that
+are due.
 
 A start with the flag on does not load the chats that look would park. It reads
 the saved records up to three times (`AttentionServer.Store.ParkedStart`). The

@@ -16,9 +16,16 @@ defmodule AttentionServer.ParkedFeeds do
   A read of one parked entry, or of its acknowledgments, goes to the saved
   store through the reader of the running request. A write that concerns a
   parked entry brings the item's entries back first, with its chat.
+
+  An item's entries are parked once its chat is out of memory and no new
+  baseline would serve any of them to its agent again (`due/3`), so an
+  agent's baseline passes over parked entries. The uploaded files that parked
+  entries name are kept under `parked_feed_uploads`, for the indexes of which
+  files are referenced.
   """
 
   alias AttentionServer.{Engine, LargeData, ParkedChats}
+  alias AttentionServer.AgentAPI.DeliveryBaseline
 
   def items(%Engine{route_b_index: index}), do: Map.get(index, :parked_feeds, %{})
 
@@ -38,6 +45,79 @@ defmodule AttentionServer.ParkedFeeds do
       %{^scope => %{high: high, parked: parked}} -> parked > 0 and seq in 1..high//1
       _ -> false
     end
+  end
+
+  @doc """
+  The items whose feed entries can be parked at `now_ms`: the item closed at
+  least `after_ms` ago, its chat is not in memory, and no new baseline would
+  serve any entry of it to its agent again (DeliveryBaseline.settled?/3).
+  """
+  def due(%Engine{} = engine, now_ms, after_ms) do
+    chats = engine.route_b_index.conversations_by_item
+
+    verdicts =
+      for {{person, _origin} = scope, feed} <- engine.origin_feeds,
+          {_seq, %{"sender_id" => sender, "message_id" => id} = entry} <- feed.entries,
+          reduce: %{} do
+        verdicts ->
+          key = {person, sender, id}
+
+          case verdicts do
+            %{^key => false} ->
+              verdicts
+
+            %{^key => true} ->
+              if DeliveryBaseline.settled?(engine, scope, entry),
+                do: verdicts,
+                else: %{verdicts | key => false}
+
+            _ ->
+              due? =
+                not is_map_key(chats, key) and ParkedChats.closed?(engine, key, now_ms, after_ms) and
+                  DeliveryBaseline.settled?(engine, scope, entry)
+
+              Map.put(verdicts, key, due?)
+          end
+      end
+
+    for {key, true} <- verdicts, do: key
+  end
+
+  @doc """
+  The parked entries of the feed `{person, agent}` after `position` and up to
+  `stop` that the baseline `attempt` has served, by position. A retry of that
+  baseline's page serves them again.
+  """
+  def marked(%Engine{origin_feeds: feeds} = engine, scope, attempt, position, stop) do
+    case feeds do
+      %{^scope => %{parked: parked}} when parked > 0 and stop > position ->
+        for seq <- ParkedChats.read({:feed_marked, scope, attempt, position, stop}),
+            parked_at?(engine, scope, seq),
+            into: %{},
+            do: {seq, ParkedChats.read({:feed_entry, scope, seq})}
+
+      _ ->
+        %{}
+    end
+  end
+
+  @doc """
+  The parked entries that name uploaded files, as `{feed scope, seq, entry}`
+  with only the entry's files in it.
+  """
+  def uploads(%Engine{route_b_index: index}) do
+    for {{person, _, _}, entries} <- Map.get(index, :parked_feed_uploads, %{}),
+        {origin, seq, files} <- entries,
+        do: {{person, origin}, seq, %{"files" => files}}
+  end
+
+  defp put_uploads(uploads, found) do
+    Enum.reduce(found, uploads, fn {key, _scope, origin, seq, entry}, uploads ->
+      case Enum.filter(Map.get(entry, "files", []), &is_binary(Map.get(&1, "upload_id"))) do
+        [] -> uploads
+        files -> Map.update(uploads, key, [{origin, seq, files}], &[{origin, seq, files} | &1])
+      end
+    end)
   end
 
   @doc "The feed entry at `seq` of the feed `{person, agent}`, from memory or a parked one, or nil."
@@ -115,11 +195,12 @@ defmodule AttentionServer.ParkedFeeds do
           Map.put(parked, key, Map.update(counts, origin, 1, &(&1 + 1)))
         end)
 
-      %{
-        engine
-        | origin_feeds: feeds,
-          route_b_index: Map.put(engine.route_b_index, :parked_feeds, parked)
-      }
+      index =
+        engine.route_b_index
+        |> Map.put(:parked_feeds, parked)
+        |> Map.update(:parked_feed_uploads, put_uploads(%{}, found), &put_uploads(&1, found))
+
+      %{engine | origin_feeds: feeds, route_b_index: index}
     end
   end
 
@@ -179,12 +260,12 @@ defmodule AttentionServer.ParkedFeeds do
             Map.update!(feeds, scope, &put(&1, seq, entry, ack))
           end)
 
-        %{
-          engine
-          | origin_feeds: feeds,
-            route_b_index:
-              Map.put(engine.route_b_index, :parked_feeds, Map.delete(items(engine), key))
-        }
+        index =
+          engine.route_b_index
+          |> Map.put(:parked_feeds, Map.delete(items(engine), key))
+          |> Map.update(:parked_feed_uploads, %{}, &Map.delete(&1, key))
+
+        %{engine | origin_feeds: feeds, route_b_index: index}
 
       _ ->
         engine

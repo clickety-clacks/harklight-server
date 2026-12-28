@@ -14,7 +14,9 @@ defmodule AttentionServer.ParkedChatsTest do
     Relay,
     Store
   }
+  alias AttentionServer.AgentAPI.DeliveryBaseline
   alias AttentionServer.ClientAPI.{FeedStep, Reads, Writes}
+  alias AttentionServer.Store.KeyedValidation
   alias Exqlite.Sqlite3
 
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -207,6 +209,73 @@ defmodule AttentionServer.ParkedChatsTest do
     end
 
     turns
+  end
+
+  # The agent has a closed item's answer and reports it applied.
+  defp settle_answer(relay, id, n) do
+    target = %{item_id: item_id(relay, id)}
+
+    assert {:ok, 200, %{"status" => "recorded"}, false} =
+             AgentAPIInProcess.write(
+               relay,
+               "A",
+               "origin",
+               :answer_receipt,
+               target,
+               %{"outcome" => "handed"},
+               op(n)
+             )
+
+    assert {:ok, 200, %{"entry" => %{"kind" => "result"}}, false} =
+             AgentAPIInProcess.write(
+               relay,
+               "A",
+               "origin",
+               :result,
+               target,
+               %{"status" => "applied"},
+               op(n + 1)
+             )
+
+    :ok
+  end
+
+  # Every change a new baseline of the agent serves, page by page.
+  defp baseline(relay) do
+    capability = %{shared?: false, groups?: false, progress_kind?: false, continuation: nil}
+
+    call = fn page ->
+      request = {:baseline, nil, nil, page, 100, capability}
+      principal = %{kind: :device, person: "A", key: "origin"}
+      GenServer.call(relay, {:client_api, DeliveryBaseline, {principal, request}}, :infinity)
+    end
+
+    assert {:ok, %{"next_page" => page}} = call.(nil)
+    baseline_pages(call, page, [])
+  end
+
+  defp baseline_pages(call, page, served) do
+    assert {:ok, %{"changes" => changes} = body} = call.(page)
+
+    case body do
+      %{"next_page" => next} -> baseline_pages(call, next, served ++ changes)
+      _ -> served ++ changes
+    end
+  end
+
+  # What is known of each feed entry in memory, for a failed expectation.
+  defp feed_facts(relay) do
+    engine = engine(relay)
+
+    for {{person, origin}, feed} <- engine.origin_feeds, {seq, entry} <- Enum.sort(feed.entries) do
+      facts = {person, origin, seq}
+
+      {entry["message_id"], seq, entry["kind"], entry["author"],
+       receipt: Map.get(engine.origin_receipts, facts),
+       acted: is_map_key(engine.origin_actions, facts),
+       acks: Map.keys(Map.get(Map.get(feed, :delivery_acks, %{}), seq, %{})),
+       mark: AttentionServer.Conversation.answer_baseline_attempt(entry)}
+    end
   end
 
   # The engine after a full load and one park step with no waiting time.
@@ -547,6 +616,163 @@ defmodule AttentionServer.ParkedChatsTest do
       # With the flag off again, every chat is loaded.
       relay = start(dir)
       assert parked(relay) == []
+      assert :ok = GenServer.stop(relay)
+    end
+
+    test "on, an item's agent-feed entries follow its chat once the agent has confirmed them",
+         %{root: root} do
+      plain_dir = Path.join(root, "plain")
+      parked_dir = Path.join(root, "parked")
+
+      first = start(plain_dir)
+      build(first)
+      assert :ok = GenServer.stop(first)
+      File.cp_r!(plain_dir, parked_dir)
+
+      plain = start(plain_dir)
+      relay = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      on_exit(fn -> for pid <- [plain, relay], Process.alive?(pid), do: GenServer.stop(pid) end)
+
+      # Each step runs on both, the park step follows on the one, and whatever
+      # can be read from the two stays the same.
+      both = fn step ->
+        there = step.(relay)
+        here = step.(plain)
+        assert timeless(there) == timeless(here)
+        assert :ok = park_step(relay)
+        assert views(relay) == views(plain)
+        here
+      end
+
+      # The chats that are closed and read are parked. Their feed entries
+      # stay: the agent has confirmed nothing yet.
+      assert :ok = park_step(relay)
+      assert key("read") in parked(relay)
+      assert feed_parked(relay) == []
+
+      # The agent takes its turns and confirms each one. Every closed item
+      # still has an answer that it has not confirmed.
+      assert {:ok, changes, false, _} = both.(&AgentAPIInProcess.changes(&1, "A", "origin", 0))
+      assert [_ | _] = handed = person_turns(changes)
+      both.(&hand_over(&1, handed, 200))
+      assert feed_parked(relay) == []
+
+      # It confirms the answers of all but "result" and reports them applied.
+      # A baseline would serve the answer of "result" again, and the chat of
+      # "unread" is in memory for its unread reply, so those two stay.
+      for {id, n} <- Enum.with_index(~w(read unread quiet)) do
+        both.(&settle_answer(&1, id, 300 + 2 * n))
+      end
+
+      assert feed_parked(relay) == [key("quiet"), key("read")],
+             inspect(feed_facts(relay), pretty: true, limit: :infinity)
+
+      assert feed_entries(relay) < feed_entries(plain)
+
+      # A new baseline passes over the parked entries and serves what it
+      # would have served with them in memory.
+      both.(&baseline/1)
+      assert feed_parked(relay) == [key("quiet"), key("read")]
+
+      # A late entry from the person brings the item's entries back, and they
+      # stay while the agent owes it something. A baseline serves the entry.
+      assert %{"type" => "ok", "event_id" => late} = both.(&discussion(&1, "read", 400, "After"))
+      refute key("read") in feed_parked(relay)
+      assert [_] = new = person_turns(both.(&baseline/1))
+      refute key("read") in feed_parked(relay)
+
+      # Confirmed and replied to, and the reply read, they are parked again.
+      both.(&hand_over(&1, new, 500))
+      late = String.to_integer(late)
+      assert %{"type" => "ok"} = both.(&reply(&1, "read", 401, late, "Late reply"))
+      refute key("read") in parked(relay)
+      newest = newest_reply(plain, "read")
+      assert %{"type" => "ok"} = both.(&read_through(&1, "read", 402, newest))
+      assert key("read") in parked(relay)
+
+      assert key("read") in feed_parked(relay),
+             inspect(feed_facts(relay), pretty: true, limit: :infinity)
+
+      assert :ok = GenServer.stop(relay)
+      assert :ok = GenServer.stop(plain)
+
+      # A start loads every feed entry, and the next look parks them again.
+      again = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      assert :ok = park_step(again)
+      assert key("read") in feed_parked(again)
+      assert key("quiet") in feed_parked(again)
+      assert :ok = GenServer.stop(again)
+
+      # With the flag off, nothing is parked.
+      again = start(parked_dir)
+      assert :ok = park_step(again)
+      assert feed_parked(again) == []
+      assert :ok = GenServer.stop(again)
+    end
+
+    test "on, a file named only by a parked feed entry stays referenced", %{root: root} do
+      relay = start(Path.join(root, "plain"), park_closed_chats: true, park_closed_chats_after_ms: 0)
+      build(relay)
+      assert %{"type" => "ok"} = forward(relay, "filed", 70)
+
+      bytes = "attached bytes"
+      hash = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+      source = Path.join(root, "attached.bin")
+      File.write!(source, bytes)
+
+      attrs = %{
+        "op_id" => op(700),
+        "sender_id" => "app:test",
+        "message_id" => "filed",
+        "revision" => 1,
+        "name" => "attached.bin"
+      }
+
+      assert {:ok, lease} = Relay.upload_begin(relay, "reader", attrs, byte_size(bytes))
+
+      assert {:ok, %{"upload_id" => upload}} =
+               Relay.upload_file(relay, "reader", attrs, source, byte_size(bytes), hash, lease)
+
+      assert :ok = Relay.upload_end(relay, lease)
+      file = %{"name" => "attached.bin", "upload_id" => upload, "size" => byte_size(bytes), "sha256" => hash}
+
+      assert %{"type" => "ok", "event_id" => turn} =
+               request(relay, "reader", %{
+                 "type" => "discussion",
+                 "op_id" => op(700),
+                 "sender_id" => "app:test",
+                 "message_id" => "filed",
+                 "request_revision" => 1,
+                 "text" => "With a file",
+                 "files" => [file]
+               })
+
+      turn = String.to_integer(turn)
+      links = fn -> relay |> engine() |> KeyedValidation.upload_index() |> Map.get(upload) end
+      address = {:origin_feed, {"A", "origin"}, {:entry, turn}}
+      assert links.() == MapSet.new([address])
+
+      # The agent takes the turn, replies, and applies the answer; the person
+      # reads the reply. Nothing is left to do on the item.
+      assert {:ok, changes, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+      hand_over(relay, person_turns(changes), 710)
+      assert %{"type" => "ok"} = reply(relay, "filed", 740, turn, "Got it")
+      assert %{"type" => "ok"} = answer(relay, "filed", 741)
+      assert %{"type" => "ok"} = read_through(relay, "filed", 742, newest_reply(relay, "filed"))
+      assert {:ok, _, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+      assert :ok = settle_answer(relay, "filed", 750)
+      assert :ok = park_step(relay)
+
+      assert key("filed") in feed_parked(relay),
+             inspect(feed_facts(relay), pretty: true, limit: :infinity)
+
+      refute is_map_key(engine(relay).origin_feeds[{"A", "origin"}].entries, turn)
+
+      # Both indexes of referenced files still name it, also when the Relay
+      # builds its own again from memory, and the file is served.
+      assert links.() == MapSet.new([address])
+      :sys.replace_state(relay, &Relay.refresh_shared_upload_index/1)
+      assert {:ok, _file} = Reads.file(relay, "reader", "fu" <> upload)
       assert :ok = GenServer.stop(relay)
     end
 
