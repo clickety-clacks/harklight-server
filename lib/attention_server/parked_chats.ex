@@ -15,7 +15,7 @@ defmodule AttentionServer.ParkedChats do
   transition runs on the same records it would have had.
   """
 
-  alias AttentionServer.{Engine, RouteBIndex}
+  alias AttentionServer.{BounceDecision, Engine, LargeData, RouteBIndex}
 
   @reader {__MODULE__, :reader}
   @loaded {__MODULE__, :loaded}
@@ -69,10 +69,14 @@ defmodule AttentionServer.ParkedChats do
       |> :gb_trees.values()
       |> Enum.sort()
 
-    if seqs == [] or parked?(engine, key) do
+    positions = Enum.map(seqs, &{person, &1})
+
+    # A release of stored large content looks through memory for markers that
+    # are not attached to their file, so a chat that holds one stays there.
+    if seqs == [] or parked?(engine, key) or
+         Enum.any?(positions, &LargeData.unattached_marker?(engine.conversation_events[&1])) do
       engine
     else
-      positions = Enum.map(seqs, &{person, &1})
 
       reply =
         seqs
@@ -109,6 +113,23 @@ defmodule AttentionServer.ParkedChats do
           route_b_index: index
       }
     end
+  end
+
+  @doc """
+  The chats in memory that can be parked at `now_ms`: the item closed at least
+  `after_ms` ago, every agent reply in the chat has been read, and no bounce
+  choice is waiting on it.
+  """
+  def due(%Engine{} = engine, now_ms, after_ms) do
+    index = engine.route_b_index
+
+    for {key, _} <- index.conversations_by_item,
+        %{terminal: %{at: at}} <- [Map.get(engine.messages, key)],
+        is_integer(at) and at + after_ms <= now_ms,
+        newest = get_in(index.conversation_summary_by_item, [key, :latest_origin_reply_seq]) || 0,
+        newest <= Map.get(engine.chat_read_positions, key, 0),
+        not BounceDecision.pending_selection?(Map.get(engine.bounce_revisions, key)),
+        do: key
   end
 
   @doc "Brings a parked chat's entries back into memory, as they were."

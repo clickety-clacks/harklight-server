@@ -711,6 +711,13 @@ defmodule AttentionServer.Relay do
   def browser_push(server, principal, operation),
     do: GenServer.call(server, {:browser_push, principal, operation}, :infinity)
 
+  # Closed chats leave memory a day after their item closed unless the start-up
+  # option says otherwise. The first step runs soon after start, because a
+  # start loads every chat.
+  @park_after_ms 86_400_000
+  @park_first_ms 1_000
+  @park_interval_ms 60_000
+
   @impl true
   def init(opts) do
     case startup_store_with_cutoff(opts) do
@@ -753,6 +760,10 @@ defmodule AttentionServer.Relay do
               shared_messages: Keyword.get(opts, :shared_messages, false) == true,
               groups: Keyword.get(opts, :groups, false) == true,
               progress_seen: Keyword.get(opts, :progress_seen, false) == true,
+              # Temporary flag (docs/feature-flags.md): closed chats leave memory.
+              park_closed_chats: Keyword.get(opts, :park_closed_chats, false) == true,
+              park_closed_chats_after_ms:
+                Keyword.get(opts, :park_closed_chats_after_ms) || @park_after_ms,
               feature_flags_warned: false,
               clock: clock,
               company_recovery_owner_person: Keyword.get(opts, :company_recovery_owner_person),
@@ -818,6 +829,7 @@ defmodule AttentionServer.Relay do
             if opts[:browser_push], do: send(self(), :browser_push_dispatch)
             schedule_change_log_prune(0)
             schedule_scrub()
+            if state.park_closed_chats, do: schedule_park(@park_first_ms)
             {:ok, AttentionServer.AgentAPI.FeedActivity.reset(state)}
 
           error ->
@@ -911,6 +923,8 @@ defmodule AttentionServer.Relay do
   @scrub_interval_ms 1_000
 
   defp schedule_scrub, do: Process.send_after(self(), :scrub, @scrub_interval_ms)
+
+  defp schedule_park(after_ms), do: Process.send_after(self(), :park_closed_chats, after_ms)
 
   defp schedule_change_log_prune(delay_ms),
     do: Process.send_after(self(), :change_log_prune, delay_ms)
@@ -3961,6 +3975,41 @@ defmodule AttentionServer.Relay do
       Map.reject(state.agent_show_receipts, fn {_, receipt} -> receipt.at_ms < before_ms end)
 
     {:noreply, prune_browser_sessions(%{state | agent_show_receipts: receipts})}
+  end
+
+  # Parks the chats that are due (AttentionServer.ParkedChats.due/3). The
+  # engine in the state is the committed one, so their entries are saved.
+  defp dispatch_info(
+         :park_closed_chats,
+         %{park_closed_chats: true, store: %{mode: :keyed, db: db} = store} = state
+       )
+       when not is_nil(db) do
+    schedule_park(@park_interval_ms)
+
+    case AttentionServer.ParkedChats.due(
+           store.engine,
+           state.clock.(),
+           state.park_closed_chats_after_ms
+         ) do
+      [] ->
+        {:noreply, state}
+
+      due ->
+        engine = Enum.reduce(due, store.engine, &AttentionServer.ParkedChats.park(&2, &1))
+        # This step still holds the engine it started with, so the parked
+        # entries are collected in a step of their own.
+        send(self(), :collect_parked_chats)
+        {:noreply, %{state | store: %{store | engine: engine}}}
+    end
+  end
+
+  defp dispatch_info(:park_closed_chats, state), do: {:noreply, state}
+
+  # Parked entries sit in the old part of the Relay's heap, which is otherwise
+  # collected only when it has to grow.
+  defp dispatch_info(:collect_parked_chats, state) do
+    :erlang.garbage_collect()
+    {:noreply, state}
   end
 
   defp dispatch_info(:scrub, state) do

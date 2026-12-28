@@ -18,9 +18,18 @@ defmodule AttentionServer.ParkedChatsTest do
     %{root: root}
   end
 
-  defp start(dir) do
-    assert {:ok, relay} = Relay.start_link(store_path: Path.join(dir, "state.sqlite3"))
+  defp start(dir, options \\ []) do
+    assert {:ok, relay} =
+             Relay.start_link([store_path: Path.join(dir, "state.sqlite3")] ++ options)
+
     relay
+  end
+
+  # Runs the Relay's park step now and waits for it.
+  defp park_step(relay) do
+    send(relay, :park_closed_chats)
+    _ = :sys.get_state(relay)
+    :ok
   end
 
   defp op(n), do: "00000000-0000-4000-8000-#{String.pad_leading(Integer.to_string(n), 12, "0")}"
@@ -290,5 +299,60 @@ defmodule AttentionServer.ParkedChatsTest do
     again = start(parked_dir)
     assert parked(again) == []
     assert :ok = GenServer.stop(again)
+  end
+  describe "ATTENTION_SERVER_PARK_CLOSED_CHATS" do
+    test "off, nothing is parked", %{root: root} do
+      relay = start(Path.join(root, "plain"), park_closed_chats_after_ms: 0)
+      build(relay)
+      assert :ok = park_step(relay)
+      assert parked(relay) == []
+      assert :ok = GenServer.stop(relay)
+    end
+
+    test "on, a chat is parked once its item has been closed for the given time", %{root: root} do
+      dir = Path.join(root, "plain")
+      relay = start(dir, park_closed_chats: true)
+      turns = build(relay)
+
+      # Closed moments ago: the default keeps a closed chat for a day.
+      assert :ok = park_step(relay)
+      assert parked(relay) == []
+      assert :ok = GenServer.stop(relay)
+
+      relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      before = views(relay)
+      assert :ok = park_step(relay)
+
+      # Closed and read through, or closed with no agent reply.
+      assert key("read") in parked(relay)
+      assert key("result") in parked(relay)
+      # Closed with an unread agent reply, and still open.
+      refute key("unread") in parked(relay)
+      refute key("open") in parked(relay)
+      assert views(relay) == before
+
+      # A late reply brings the chat back, and it stays while the reply is unread.
+      assert %{"type" => "ok"} = reply(relay, "read", 201, turns["read"], "Late")
+      refute key("read") in parked(relay)
+      assert :ok = park_step(relay)
+      refute key("read") in parked(relay)
+
+      # Read through again, it is parked at the next step.
+      assert %{"type" => "ok"} = read_through(relay, "read", 202, newest_reply(relay, "read"))
+      assert :ok = park_step(relay)
+      assert key("read") in parked(relay)
+
+      # A restart loads every chat, and the Relay parks them again by itself
+      # a second after it starts.
+      assert :ok = GenServer.stop(relay)
+      relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      assert parked(relay) == []
+      before = views(relay)
+      Process.sleep(1_500)
+      assert key("read") in parked(relay)
+      assert key("result") in parked(relay)
+      assert views(relay) == before
+      assert :ok = GenServer.stop(relay)
+    end
   end
 end

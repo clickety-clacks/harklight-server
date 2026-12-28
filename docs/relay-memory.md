@@ -115,8 +115,17 @@ chat already had are not saved again and add no change-log rows. Deleting an
 account brings every parked chat back first, because that commit weighs every
 record against every other.
 
-Nothing parks a chat yet. The slice that parks closed chats, behind a feature
-flag that is off by default, follows.
+Chats are parked only while the temporary flag
+`ATTENTION_SERVER_PARK_CLOSED_CHATS=1` is set
+([feature-flags.md](feature-flags.md)); it is off by default. With it on, the
+Relay looks once a minute, and first a second after it starts, for chats in
+memory that are due: the item closed at least a day ago
+(`ATTENTION_SERVER_PARK_CLOSED_CHATS_AFTER_MS` sets another time, in
+milliseconds), every agent reply in the chat has been read, and no bounce choice
+is waiting on the item. It parks those and collects the memory they held. A chat
+that a write brought back is parked again at the next look, once it is due
+again. A start still loads every chat before the first look, so start-up memory
+is not lower yet.
 
 ## Reproduce
 
