@@ -646,14 +646,22 @@ defmodule AttentionServer.RouteBIndex do
     index = put_agent_entry(index, key, seq, payload)
     index = put_origin_reply(index, person, seq, key, payload)
 
-    summary =
-      Map.get(index.conversation_summary_by_item, key, %{
-        latest_seq: 0,
-        latest_origin_reply_seq: nil,
-        chat_started: false,
-        availability: nil
-      })
+    summary = summarize(Map.get(index.conversation_summary_by_item, key), seq, payload)
+    put_in(index, [:conversation_summary_by_item, key], summary)
+  end
 
+  @doc false
+  # A chat's summary with the entry at `seq` counted in. The order the entries
+  # come in does not matter.
+  def summarize(nil, seq, payload) do
+    summarize(
+      %{latest_seq: 0, latest_origin_reply_seq: nil, chat_started: false, availability: nil},
+      seq,
+      payload
+    )
+  end
+
+  def summarize(summary, seq, payload) do
     summary = %{summary | latest_seq: max(summary.latest_seq, seq)}
 
     summary =
@@ -670,17 +678,14 @@ defmodule AttentionServer.RouteBIndex do
         summary
       end
 
-    summary =
-      if payload["kind"] == "availability" do
-        case summary.availability do
-          %{seq: previous_seq} when previous_seq >= seq -> summary
-          _ -> %{summary | availability: %{seq: seq, payload: payload}}
-        end
-      else
-        summary
+    if payload["kind"] == "availability" do
+      case summary.availability do
+        %{seq: previous_seq} when previous_seq >= seq -> summary
+        _ -> %{summary | availability: %{seq: seq, payload: payload}}
       end
-
-    put_in(index, [:conversation_summary_by_item, key], summary)
+    else
+      summary
+    end
   end
 
   defp put_origin_reply(

@@ -277,6 +277,13 @@ defmodule AttentionServer.LargeData do
   end
 
   @doc false
+  # The references that saved reference rows stand for.
+  def references(rows, directory) when is_list(rows) and is_binary(directory) do
+    with {:ok, references} <- references_by_path(rows, directory),
+         do: {:ok, for({_path, {_marker, ref}} <- references, do: ref)}
+  end
+
+  @doc false
   def refs(term) do
     collect_refs(term, %{})
   end

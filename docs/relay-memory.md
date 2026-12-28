@@ -99,8 +99,7 @@ index entries made from them do not. The Relay remembers which chats are parked
 the position and order of its newest agent reply, which ranking reads without
 the chat. The comparison above leaves a parked chat's saved entries alone
 instead of removing them as `only_saved`, and the checks of a commit count them
-with the entries in memory. Opening the store loads every chat, so nothing is
-parked after a restart.
+with the entries in memory.
 
 A read of a parked chat goes to the saved store. The Relay reads the whole chat
 through the item's rows in `relay_entries`, uses it for that one step, and keeps
@@ -124,8 +123,20 @@ memory that are due: the item closed at least a day ago
 milliseconds), every agent reply in the chat has been read, and no bounce choice
 is waiting on the item. It parks those and collects the memory they held. A chat
 that a write brought back is parked again at the next look, once it is due
-again. A start still loads every chat before the first look, so start-up memory
-is not lower yet.
+again.
+
+A start with the flag on does not load the chats that look would park. It reads
+the saved records up to three times (`AttentionServer.Store.ParkedStart`). The
+first reading loads everything but chat entries, which tells which items have
+been closed long enough. The second reads the chat entries: those of every other
+chat are loaded, and those of a closed chat are checked as a load checks them
+and summed up into what the Relay remembers of a parked chat. A closed chat that
+turns out to have an unread agent reply, or a large-content marker without its
+file, belongs in memory, so a third reading loads those. Start-up memory then
+follows the chats that are loaded, not the history saved. The large content of
+the chats left out is kept: their rows in `relay_large_data_refs` stay as saved,
+their files are verified, counted as owned and not pruned. A start with the flag
+off loads every chat, as before.
 
 ## Reproduce
 

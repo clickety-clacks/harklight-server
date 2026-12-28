@@ -722,125 +722,130 @@ defmodule AttentionServer.Relay do
   def init(opts) do
     case startup_store_with_cutoff(opts) do
       {:ok, store, cutoff} ->
-        clock = Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0)
-
-        # A browser push configuration whose key cannot be used leaves the
-        # feature off, exactly as when it is not configured.
-        opts =
-          case AttentionServer.BrowserPush.Transport.configure(opts[:browser_push]) do
-            :ok ->
-              opts
-
-            {:error, _} ->
-              Logger.warning(
-                "event=harklight_optional_feature_disabled feature=browser_push reason=invalid_configuration"
-              )
-
-              Keyword.put(opts, :browser_push, nil)
-          end
-
-        initialized =
-          with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
-               {:ok, restored} <- restore_ended_origin_sessions(cleaned),
-               {:ok, marked} <- backfill_agent_connections(restored),
-               :ok <- AttentionServer.BrowserPush.initialize(marked, opts[:browser_push]),
-               {:ok, affiliated} <- initialize_shared_affiliation(marked, opts),
-               {:ok, switched_on} <- ImportanceFeedback.load(affiliated.db),
-               do: {:ok, affiliated, switched_on}
-
-        case initialized do
-          {:ok, store, switched_on} ->
-            state = %{
-              importance_feedback: switched_on,
-              store: %{store | browser_push: not is_nil(opts[:browser_push])},
-              browser_push: opts[:browser_push],
-              browser_push_worker: nil,
-              hosted_jev_connection: hosted_jev_connection(opts),
-              feature_flags_path: Keyword.get(opts, :feature_flags_path),
-              shared_messages: Keyword.get(opts, :shared_messages, false) == true,
-              groups: Keyword.get(opts, :groups, false) == true,
-              progress_seen: Keyword.get(opts, :progress_seen, false) == true,
-              # Temporary flag (docs/feature-flags.md): closed chats leave memory.
-              park_closed_chats: Keyword.get(opts, :park_closed_chats, false) == true,
-              park_closed_chats_after_ms:
-                Keyword.get(opts, :park_closed_chats_after_ms) || @park_after_ms,
-              feature_flags_warned: false,
-              clock: clock,
-              company_recovery_owner_person: Keyword.get(opts, :company_recovery_owner_person),
-              default_index: Engine.default_index(store.engine),
-              default_timer: nil,
-              default_timer_generation: 0,
-              bounce_deadline_timer: nil,
-              bounce_deadline_generation: 0,
-              upload_index: build_upload_index(store.engine),
-              active_uploads: %{},
-              socket_writes: %{},
-              focus_clients: %{},
-              focus_clients_by_person: %{},
-              held_shows: %{},
-              agent_show_receipts: %{},
-              focus_streams: %{},
-              focus_streams_by_person: %{},
-              applied_score_record:
-                AppliedScoreRecord.start(
-                  Keyword.get(opts, :deployment_mode, :self_hosted),
-                  Keyword.get(opts, :jev_score_record_path)
-                ),
-              client_rank_cache: %{},
-              client_rank_retry: nil,
-              scrub: AttentionServer.Store.Scrub.new(),
-              priority_views: %{},
-              priority_recorded_scores: %{},
-              priority_generations: %{},
-              priority_timers: %{},
-              priority_jobs: %{},
-              priority_queued: %{},
-              priority_sequences: %{},
-              priority_evaluator: Keyword.get(opts, :priority_evaluator, &JevClient.evaluate/1),
-              priority_caches: %{},
-              priority_cache_epochs: %{},
-              priority_failures: %{},
-              priority_retry_timers: %{},
-              priority_deadline_timers: %{},
-              agent_fixture_mode: Keyword.get(opts, :agent_fixture_mode, false) == true,
-              source_fixture_mode: Keyword.get(opts, :source_fixture_mode, false) == true,
-              enrollment_fixture_mode: Keyword.get(opts, :enrollment_fixture_mode, false) == true,
-              push_enabled: Keyword.get(opts, :push_enabled, false) == true,
-              sender_names: Keyword.get(opts, :sender_names, %{}),
-              join_configuration: Keyword.get(opts, :join_configuration),
-              dashboard_origin: Keyword.get(opts, :dashboard_origin),
-              hosted_agent_connect_origin: Keyword.get(opts, :hosted_agent_connect_origin),
-              hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
-              hosted_phone_links: %{},
-              request_address: nil,
-              native_passkeys: Keyword.get(opts, :native_passkeys, false),
-              hosted_sign_in_methods:
-                Keyword.get(opts, :hosted_sign_in_methods) || ~w(google apple email_code),
-              first_agent_socket: Keyword.get(opts, :first_agent_socket),
-              hosted_test_account: Keyword.get(opts, :hosted_test_account),
-              deployment_mode: Keyword.get(opts, :deployment_mode, :self_hosted),
-              upload_cap: Keyword.get(opts, :upload_cap, :none)
-            }
-
-            state = initialize_priority_views(state)
-            state = initialize_client_ranks(state)
-            state = reschedule_default_sweep(state, state.default_index)
-            state = reschedule_bounce_sweep(state)
-            if opts[:browser_push], do: send(self(), :browser_push_dispatch)
-            schedule_change_log_prune(0)
-            schedule_scrub()
-            if state.park_closed_chats, do: schedule_park(@park_first_ms)
-            {:ok, AttentionServer.AgentAPI.FeedActivity.reset(state)}
-
-          error ->
-            Store.close(store)
-
-            {:stop,
-             startup_reason(opts, :store_initialization_failed, {:storage_unavailable, error})}
-        end
+        with_parked_chats(%{store: store}, fn -> start(store, cutoff, opts) end)
 
       {:error, reason} ->
         {:stop, reason}
+    end
+  end
+
+  # Start-up steps read parked chats from the saved store, as requests do.
+  defp start(store, cutoff, opts) do
+    clock = Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0)
+
+    # A browser push configuration whose key cannot be used leaves the
+    # feature off, exactly as when it is not configured.
+    opts =
+      case AttentionServer.BrowserPush.Transport.configure(opts[:browser_push]) do
+        :ok ->
+          opts
+
+        {:error, _} ->
+          Logger.warning(
+            "event=harklight_optional_feature_disabled feature=browser_push reason=invalid_configuration"
+          )
+
+          Keyword.put(opts, :browser_push, nil)
+      end
+
+    initialized =
+      with {:ok, cleaned} <- startup_cleanup(store, clock.(), cutoff),
+           {:ok, restored} <- restore_ended_origin_sessions(cleaned),
+           {:ok, marked} <- backfill_agent_connections(restored),
+           :ok <- AttentionServer.BrowserPush.initialize(marked, opts[:browser_push]),
+           {:ok, affiliated} <- initialize_shared_affiliation(marked, opts),
+           {:ok, switched_on} <- ImportanceFeedback.load(affiliated.db),
+           do: {:ok, affiliated, switched_on}
+
+    case initialized do
+      {:ok, store, switched_on} ->
+        state = %{
+          importance_feedback: switched_on,
+          store: %{store | browser_push: not is_nil(opts[:browser_push])},
+          browser_push: opts[:browser_push],
+          browser_push_worker: nil,
+          hosted_jev_connection: hosted_jev_connection(opts),
+          feature_flags_path: Keyword.get(opts, :feature_flags_path),
+          shared_messages: Keyword.get(opts, :shared_messages, false) == true,
+          groups: Keyword.get(opts, :groups, false) == true,
+          progress_seen: Keyword.get(opts, :progress_seen, false) == true,
+          # Temporary flag (docs/feature-flags.md): closed chats leave memory.
+          park_closed_chats: Keyword.get(opts, :park_closed_chats, false) == true,
+          park_closed_chats_after_ms:
+            Keyword.get(opts, :park_closed_chats_after_ms) || @park_after_ms,
+          feature_flags_warned: false,
+          clock: clock,
+          company_recovery_owner_person: Keyword.get(opts, :company_recovery_owner_person),
+          default_index: Engine.default_index(store.engine),
+          default_timer: nil,
+          default_timer_generation: 0,
+          bounce_deadline_timer: nil,
+          bounce_deadline_generation: 0,
+          upload_index: build_upload_index(store.engine),
+          active_uploads: %{},
+          socket_writes: %{},
+          focus_clients: %{},
+          focus_clients_by_person: %{},
+          held_shows: %{},
+          agent_show_receipts: %{},
+          focus_streams: %{},
+          focus_streams_by_person: %{},
+          applied_score_record:
+            AppliedScoreRecord.start(
+              Keyword.get(opts, :deployment_mode, :self_hosted),
+              Keyword.get(opts, :jev_score_record_path)
+            ),
+          client_rank_cache: %{},
+          client_rank_retry: nil,
+          scrub: AttentionServer.Store.Scrub.new(),
+          priority_views: %{},
+          priority_recorded_scores: %{},
+          priority_generations: %{},
+          priority_timers: %{},
+          priority_jobs: %{},
+          priority_queued: %{},
+          priority_sequences: %{},
+          priority_evaluator: Keyword.get(opts, :priority_evaluator, &JevClient.evaluate/1),
+          priority_caches: %{},
+          priority_cache_epochs: %{},
+          priority_failures: %{},
+          priority_retry_timers: %{},
+          priority_deadline_timers: %{},
+          agent_fixture_mode: Keyword.get(opts, :agent_fixture_mode, false) == true,
+          source_fixture_mode: Keyword.get(opts, :source_fixture_mode, false) == true,
+          enrollment_fixture_mode: Keyword.get(opts, :enrollment_fixture_mode, false) == true,
+          push_enabled: Keyword.get(opts, :push_enabled, false) == true,
+          sender_names: Keyword.get(opts, :sender_names, %{}),
+          join_configuration: Keyword.get(opts, :join_configuration),
+          dashboard_origin: Keyword.get(opts, :dashboard_origin),
+          hosted_agent_connect_origin: Keyword.get(opts, :hosted_agent_connect_origin),
+          hosted_phone_configure: Keyword.get(opts, :hosted_phone_configure, false),
+          hosted_phone_links: %{},
+          request_address: nil,
+          native_passkeys: Keyword.get(opts, :native_passkeys, false),
+          hosted_sign_in_methods:
+            Keyword.get(opts, :hosted_sign_in_methods) || ~w(google apple email_code),
+          first_agent_socket: Keyword.get(opts, :first_agent_socket),
+          hosted_test_account: Keyword.get(opts, :hosted_test_account),
+          deployment_mode: Keyword.get(opts, :deployment_mode, :self_hosted),
+          upload_cap: Keyword.get(opts, :upload_cap, :none)
+        }
+
+        state = initialize_priority_views(state)
+        state = initialize_client_ranks(state)
+        state = reschedule_default_sweep(state, state.default_index)
+        state = reschedule_bounce_sweep(state)
+        if opts[:browser_push], do: send(self(), :browser_push_dispatch)
+        schedule_change_log_prune(0)
+        schedule_scrub()
+        if state.park_closed_chats, do: schedule_park(@park_first_ms)
+        {:ok, AttentionServer.AgentAPI.FeedActivity.reset(state)}
+
+      error ->
+        Store.close(store)
+
+        {:stop,
+         startup_reason(opts, :store_initialization_failed, {:storage_unavailable, error})}
     end
   end
 
@@ -930,9 +935,21 @@ defmodule AttentionServer.Relay do
     do: Process.send_after(self(), :change_log_prune, delay_ms)
 
   defp open_startup_store(opts) do
-    case Store.open_relay(Keyword.get(opts, :store_path)) do
-      {:ok, store} -> initialize_store(Store.track_relay_writes(store), opts)
-      {:error, reason} -> {:error, startup_reason(opts, :store_open_failed, reason)}
+    case Store.open_relay(Keyword.get(opts, :store_path), startup_park(opts)) do
+      {:ok, store} ->
+        store = Store.track_relay_writes(store)
+        with_parked_chats(%{store: store}, fn -> initialize_store(store, opts) end)
+
+      {:error, reason} ->
+        {:error, startup_reason(opts, :store_open_failed, reason)}
+    end
+  end
+
+  # With the flag on, the chats the park step would park are not loaded at all.
+  defp startup_park(opts) do
+    if Keyword.get(opts, :park_closed_chats, false) == true do
+      clock = Keyword.get(opts, :clock, &AttentionServer.Clock.now_ms/0)
+      {clock.(), Keyword.get(opts, :park_closed_chats_after_ms) || @park_after_ms}
     end
   end
 

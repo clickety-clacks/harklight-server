@@ -5,8 +5,9 @@ defmodule AttentionServer.ParkedChatsTest do
   # other never does. Whatever is then read from or written to them must come
   # out the same, and so must what each has saved at the end.
 
-  alias AttentionServer.{AgentAPIInProcess, JSON, ParkedChats, Relay, Store}
+  alias AttentionServer.{AgentAPIInProcess, JSON, LargeData, ParkedChats, Relay, Store}
   alias AttentionServer.ClientAPI.{FeedStep, Reads, Writes}
+  alias Exqlite.Sqlite3
 
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   @chats ~w(read unread open result)
@@ -154,6 +155,48 @@ defmodule AttentionServer.ParkedChatsTest do
   end
 
   defp parked(relay), do: relay |> engine() |> ParkedChats.chats() |> Map.keys() |> Enum.sort()
+
+  # The engine after a full load and one park step with no waiting time.
+  defp parked_after_load(relay) do
+    loaded = engine(relay)
+
+    loaded
+    |> ParkedChats.due(AttentionServer.Clock.now_ms(), 0)
+    |> Enum.reduce(loaded, &ParkedChats.park(&2, &1))
+  end
+
+  # What a start that leaves chats parked has to arrive at without their entries.
+  defp parked_state(engine) do
+    {ParkedChats.chats(engine), engine.conversation_events,
+     engine.route_b_index.conversation_summary_by_item, engine.bounce_discussed_messages}
+  end
+
+  defp stored_files(dir),
+    do: dir |> Path.join("state.sqlite3.uploads") |> File.ls!() |> Enum.sort()
+
+  defp reference_rows(dir) do
+    assert {:ok, db} = Sqlite3.open(Path.join(dir, "state.sqlite3"))
+
+    assert {:ok, stmt} =
+             Sqlite3.prepare(
+               db,
+               "SELECT path, marker, id, size, sha256 FROM relay_large_data_refs ORDER BY path"
+             )
+
+    assert {:ok, rows} = Sqlite3.fetch_all(db, stmt)
+    assert :ok = Sqlite3.release(db, stmt)
+    assert :ok = Sqlite3.close(db)
+    rows
+  end
+
+  defp holds?(%LargeData.Ref{} = ref, text), do: LargeData.read!(ref) == text
+
+  defp holds?(%{} = map, text) when not is_struct(map),
+    do: Enum.any?(Map.values(map), &holds?(&1, text))
+
+  defp holds?(list, text) when is_list(list), do: Enum.any?(list, &holds?(&1, text))
+  defp holds?(tuple, text) when is_tuple(tuple), do: holds?(Tuple.to_list(tuple), text)
+  defp holds?(value, text), do: value == text
 
   defp key(id), do: {"A", "app:test", id}
 
@@ -342,17 +385,125 @@ defmodule AttentionServer.ParkedChatsTest do
       assert :ok = park_step(relay)
       assert key("read") in parked(relay)
 
-      # A restart loads every chat, and the Relay parks them again by itself
-      # a second after it starts.
+      # A restart does not load the chats the park step would park.
       assert :ok = GenServer.stop(relay)
       relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
-      assert parked(relay) == []
-      before = views(relay)
-      Process.sleep(1_500)
       assert key("read") in parked(relay)
       assert key("result") in parked(relay)
-      assert views(relay) == before
+      refute key("unread") in parked(relay)
+      refute key("open") in parked(relay)
       assert :ok = GenServer.stop(relay)
+
+      # With the flag off again, every chat is loaded.
+      relay = start(dir)
+      assert parked(relay) == []
+      assert :ok = GenServer.stop(relay)
+    end
+
+    test "on, a start leaves out the chats it would park and nothing else changes", %{root: root} do
+      plain_dir = Path.join(root, "plain")
+      parked_dir = Path.join(root, "parked")
+
+      first = start(plain_dir)
+      turns = build(first)
+      assert :ok = GenServer.stop(first)
+      File.cp_r!(plain_dir, parked_dir)
+
+      plain = start(plain_dir)
+      relay = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      on_exit(fn -> for pid <- [plain, relay], Process.alive?(pid), do: GenServer.stop(pid) end)
+
+      # Closed and read through, or closed with no agent reply: never loaded.
+      assert key("read") in parked(relay)
+      assert key("result") in parked(relay)
+      # Closed with an unread agent reply, and still open: loaded.
+      refute key("unread") in parked(relay)
+      refute key("open") in parked(relay)
+
+      # The start arrives where a full load followed by a park step does.
+      assert parked_state(engine(relay)) == parked_state(parked_after_load(plain))
+      assert views(relay) == views(plain)
+      assert key("read") in parked(relay)
+
+      both = fn step ->
+        there = step.(relay)
+        here = step.(plain)
+        assert timeless(there) == timeless(here)
+        assert views(relay) == views(plain)
+        here
+      end
+
+      # A late agent reply, then a read position, in a chat that was never loaded.
+      assert %{"type" => "ok"} = both.(&reply(&1, "read", 301, turns["read"], "Late reply"))
+      refute key("read") in parked(relay)
+
+      assert %{"type" => "ok"} =
+               both.(&read_through(&1, "read", 302, newest_reply(plain, "read")))
+
+      # A late entry from the person, and the agent's first reply to it.
+      assert %{"type" => "ok", "event_id" => turn} = both.(&discussion(&1, "result", 303, "After"))
+      refute key("result") in parked(relay)
+
+      assert %{"type" => "ok"} =
+               both.(&reply(&1, "result", 304, String.to_integer(turn), "First"))
+
+      assert :ok = GenServer.stop(relay)
+      assert :ok = GenServer.stop(plain)
+      assert saved(parked_dir) == saved(plain_dir)
+
+      # Started again, it leaves out the chats that are closed and read now.
+      again = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      assert key("read") in parked(again)
+      refute key("result") in parked(again)
+      assert :ok = GenServer.stop(again)
+      assert saved(parked_dir) == saved(plain_dir)
+    end
+
+    test "on, a start keeps the stored large content of the chats it leaves out", %{root: root} do
+      dir = Path.join(root, "plain")
+      relay = start(dir)
+      turns = build(relay)
+      large = :binary.copy("x", LargeData.inline_limit() + 1)
+      assert %{"type" => "ok"} = reply(relay, "read", 401, turns["read"], large)
+      assert %{"type" => "ok"} = read_through(relay, "read", 402, newest_reply(relay, "read"))
+      assert :ok = GenServer.stop(relay)
+
+      files = stored_files(dir)
+      rows = reference_rows(dir)
+      assert files != []
+      assert rows != []
+
+      for _ <- 1..2 do
+        relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+        assert key("read") in parked(relay)
+
+        assert {:ok, entries} = Reads.entries(relay, "reader", item_id(relay, "read"))
+        assert holds?(entries, large)
+        assert key("read") in parked(relay)
+        assert :ok = GenServer.stop(relay)
+
+        assert stored_files(dir) == files
+        assert reference_rows(dir) == rows
+      end
+
+      # A write brings the chat back with its large content, and it is saved as it was.
+      relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      assert %{"type" => "ok"} = discussion(relay, "read", 403, "After")
+      refute key("read") in parked(relay)
+      assert {:ok, entries} = Reads.entries(relay, "reader", item_id(relay, "read"))
+      assert holds?(entries, large)
+      assert :ok = GenServer.stop(relay)
+      assert stored_files(dir) == files
+      assert reference_rows(dir) == rows
+
+      # With the flag off the chat is loaded, with the same content.
+      relay = start(dir)
+      assert parked(relay) == []
+      assert {:ok, entries} = Reads.entries(relay, "reader", item_id(relay, "read"))
+      assert holds?(entries, large)
+      assert :ok = GenServer.stop(relay)
+      assert stored_files(dir) == files
+      assert reference_rows(dir) == rows
     end
   end
 end

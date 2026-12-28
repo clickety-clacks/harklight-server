@@ -88,13 +88,8 @@ defmodule AttentionServer.ParkedChats do
           end
         end)
 
-      {newest, order} =
-        case reply do
-          {seq, event} -> {seq, Map.get(event, :free_order)}
-          nil -> {nil, nil}
-        end
-
-      chat = %{entries: length(seqs), newest_reply: newest, reply_order: order}
+      reply = with {seq, event} <- reply, do: {seq, Map.get(event, :free_order)}
+      %{newest_reply: newest} = chat = chat(length(seqs), reply)
       forget(key)
 
       index =
@@ -124,13 +119,35 @@ defmodule AttentionServer.ParkedChats do
     index = engine.route_b_index
 
     for {key, _} <- index.conversations_by_item,
-        %{terminal: %{at: at}} <- [Map.get(engine.messages, key)],
-        is_integer(at) and at + after_ms <= now_ms,
-        newest = get_in(index.conversation_summary_by_item, [key, :latest_origin_reply_seq]) || 0,
-        newest <= Map.get(engine.chat_read_positions, key, 0),
-        not BounceDecision.pending_selection?(Map.get(engine.bounce_revisions, key)),
+        closed?(engine, key, now_ms, after_ms),
+        read?(engine, key, get_in(index.conversation_summary_by_item, [key, :latest_origin_reply_seq])),
         do: key
   end
+
+  @doc false
+  # The item closed at least `after_ms` ago and no bounce choice is waiting on it.
+  def closed?(%Engine{} = engine, key, now_ms, after_ms) do
+    case Map.get(engine.messages, key) do
+      %{terminal: %{at: at}} when is_integer(at) and at + after_ms <= now_ms ->
+        not BounceDecision.pending_selection?(Map.get(engine.bounce_revisions, key))
+
+      _ ->
+        false
+    end
+  end
+
+  @doc false
+  # The chat's newest agent reply, at `newest` if it has one, has been read.
+  def read?(%Engine{} = engine, key, newest),
+    do: (newest || 0) <= Map.get(engine.chat_read_positions, key, 0)
+
+  @doc false
+  # What is kept of a parked chat with `entries` entries whose newest agent
+  # reply is `{position, free order}`, or nil.
+  def chat(entries, {newest, order}),
+    do: %{entries: entries, newest_reply: newest, reply_order: order}
+
+  def chat(entries, nil), do: %{entries: entries, newest_reply: nil, reply_order: nil}
 
   @doc "Brings a parked chat's entries back into memory, as they were."
   def restore(%Engine{} = engine, {person, _, _} = key) do
