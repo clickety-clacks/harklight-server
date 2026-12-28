@@ -1918,7 +1918,7 @@ defmodule AttentionServer.ClientAPIListenerTest do
     end
 
     test "Progress plan current_steps marks several active steps and stays in sync with current_step", ctx do
-      message = progress_message()
+      message = %{progress_message() | "progress" => %{"percent" => 20, "segments" => [%{"reported_percent" => 20}]}}
       body = %{"sender" => "app:test", "session" => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "message" => message,
         "progress_plan" => %{"steps" => ["A", "B", "C"], "current_steps" => ["B", "C"]}}
