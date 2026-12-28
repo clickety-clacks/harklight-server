@@ -263,6 +263,19 @@ defmodule AttentionServer.Store do
 
   def open_relay(path), do: open(path)
 
+  @doc """
+  Opens the Relay's store without loading the chats whose items had been
+  closed for `after_ms` at `now_ms`: they start parked
+  (`AttentionServer.ParkedChats`). With no times every chat is loaded.
+  """
+  def open_relay(path, {now_ms, after_ms} = park)
+      when is_binary(path) and path not in ["", ":memory:"] and is_integer(now_ms) and
+             is_integer(after_ms) do
+    with {:ok, store} <- open_store(path, :relay, park), do: finish_open(store)
+  end
+
+  def open_relay(path, _park), do: open_relay(path)
+
   def track_relay_writes(%__MODULE__{mode: :keyed} = store) do
     put_in(store.engine.touched_keys, MapSet.new())
   end
@@ -343,14 +356,14 @@ defmodule AttentionServer.Store do
     end
   end
 
-  defp open_store(path, mode) do
+  defp open_store(path, mode, park \\ nil) do
     upload_dir = Path.expand(path) <> ".uploads"
 
     case Sqlite3.open(path) do
       {:ok, db} ->
         initialized =
           with {:ok, auth_schema} <- AuthSchema.read(db),
-               {:ok, engine, version} <- initialize(db, upload_dir, mode) do
+               {:ok, engine, version} <- initialize(db, upload_dir, mode, park) do
             {:ok, auth_schema, engine, version}
           end
 
@@ -549,10 +562,13 @@ defmodule AttentionServer.Store do
     engine = rebuild_open_indexes(engine)
 
     with {:ok, reference_rows} <- load_large_data_references(db),
+         parked_rows = parked_reference_rows(engine, reference_rows),
+         {:ok, parked_references} <- LargeData.references(parked_rows, upload_dir),
          :ok <- File.mkdir_p(upload_dir),
          :ok <- File.chmod(upload_dir, 0o700),
          {:ok, engine} <- LargeData.attach_paths(engine, upload_dir, reference_rows),
          :ok <- LargeData.verify_all(engine),
+         :ok <- LargeData.verify_all(parked_references),
          store = %__MODULE__{
            db: db,
            engine: engine,
@@ -561,10 +577,52 @@ defmodule AttentionServer.Store do
            mode: mode
          },
          {:ok, store} <- finalize_mode(store),
-         :ok <- sync_large_data_references(store, LargeData.persisted_references(engine)) do
+         store = count_parked_blob_owners(store, parked_references),
+         :ok <-
+           sync_large_data_references(
+             store,
+             LargeData.persisted_references(engine) ++ parked_rows
+           ) do
       {:ok, store}
     end
   end
+
+  # The large-content references of parked chats' entries are saved with the
+  # entries and are not in memory to be made from. These are their saved rows:
+  # the rows of chat entries that are not in memory.
+  defp parked_reference_rows(engine, rows) do
+    if map_size(ParkedChats.chats(engine)) == 0,
+      do: [],
+      else: Enum.filter(rows, &parked_reference_row?(engine, &1))
+  end
+
+  defp parked_reference_row?(engine, [path | _]) when is_binary(path) do
+    case :erlang.binary_to_term(path, [:safe]) do
+      [{:map, :conversation_events}, {:map, position} | _] ->
+        not is_map_key(engine.conversation_events, position)
+
+      _ ->
+        false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
+  defp parked_reference_row?(_engine, _row), do: false
+
+  defp parked_references(%__MODULE__{db: db, engine: engine, upload_dir: upload_dir}) do
+    if map_size(ParkedChats.chats(engine)) == 0 do
+      {:ok, []}
+    else
+      with {:ok, rows} <- load_large_data_references(db),
+           do: LargeData.references(parked_reference_rows(engine, rows), upload_dir)
+    end
+  end
+
+  defp count_parked_blob_owners(store, []), do: store
+
+  defp count_parked_blob_owners(%__MODULE__{blob_owners: owners} = store, references),
+    do: %{store | blob_owners: LargeData.count_blob_owners(references, owners)}
 
   defp finish_open(store) do
     # Registry refresh and conversion can still refuse the open. Reacquire the
@@ -574,7 +632,8 @@ defmodule AttentionServer.Store do
       RecordTable.transaction(store.db, fn ->
         with :ok <- check_open_generation(store),
              :ok <- prune_untracked_uploads(store),
-             :ok <- LargeData.prune(store.upload_dir, store.engine) do
+             {:ok, parked} <- parked_references(store),
+             :ok <- LargeData.prune(store.upload_dir, with_references(store.engine, parked)) do
           {:ok, :pruned}
         end
       end)
@@ -592,6 +651,10 @@ defmodule AttentionServer.Store do
         {:ok, store}
     end
   end
+
+  # What holds stored large content: the engine, and parked chats' references.
+  defp with_references(engine, []), do: engine
+  defp with_references(engine, references), do: {engine, references}
 
   defp check_open_generation(%__MODULE__{mode: :keyed, db: db, version: version}) do
     case RecordTable.generation(db) do
@@ -1086,6 +1149,16 @@ defmodule AttentionServer.Store do
     discard_inbox_snapshots_matching(db, "device_id LIKE 'browser:%'", [])
   end
 
+  defp initialize(db, upload_dir, mode, nil), do: initialize(db, upload_dir, mode)
+
+  # A Relay's start that leaves parked chats in the saved store.
+  defp initialize(db, upload_dir, :relay, park) do
+    case relay_layout(db) do
+      {:ok, :rows} -> initialize_keyed(db, &KeyedMigration.load_unparked(&1, upload_dir, park))
+      _ -> initialize(db, upload_dir, :relay)
+    end
+  end
+
   defp initialize(db, upload_dir, :snapshot) do
     with :ok <- set_durability(db),
          :ok <- Sqlite3.execute(db, @schema) do
@@ -1103,8 +1176,10 @@ defmodule AttentionServer.Store do
     end
   end
 
-  defp initialize(db, _upload_dir, :keyed) do
-    with {:ok, engine, generation} <- KeyedMigration.load(db),
+  defp initialize(db, _upload_dir, :keyed), do: initialize_keyed(db, &KeyedMigration.load/1)
+
+  defp initialize_keyed(db, load) do
+    with {:ok, engine, generation} <- load.(db),
          {:ok, engine} <- validate_keyed_engine(engine),
          :ok <- set_durability(db),
          :ok <- DerivedIndex.ensure(db, generation) do

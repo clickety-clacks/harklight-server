@@ -2,7 +2,7 @@ defmodule AttentionServer.Store.KeyedMigration do
   @moduledoc false
 
   alias AttentionServer.{LargeData, Store}
-  alias AttentionServer.Store.{DerivedIndex, RecordCodec, RecordTable}
+  alias AttentionServer.Store.{DerivedIndex, ParkedStart, RecordCodec, RecordTable}
   alias Exqlite.Sqlite3
 
   @previous_format 31
@@ -101,11 +101,20 @@ defmodule AttentionServer.Store.KeyedMigration do
     end
   end
 
-  def load(db), do: load(db, [@format])
+  def load(db), do: load(db, [@format], &read_records/1)
 
-  def load_preview(db), do: load(db, [30, @previous_format, @format])
+  # A load that leaves out the chats closed for `after_ms` at `now_ms`
+  # (Store.ParkedStart).
+  def load_unparked(db, upload_dir, {_now_ms, _after_ms} = park) do
+    load(db, [@format], fn db ->
+      ensure_schema_modules()
+      ParkedStart.load(db, upload_dir, park)
+    end)
+  end
 
-  defp load(db, formats) do
+  def load_preview(db), do: load(db, [30, @previous_format, @format], &read_records/1)
+
+  defp load(db, formats, read) do
     # Load the codec's identity atom before decoding the anchor with :safe.
     supported_identity = RecordCodec.identity()
 
@@ -116,7 +125,7 @@ defmodule AttentionServer.Store.KeyedMigration do
          :ok <- check_identity(identity, supported_identity),
          {:ok, generation} <- RecordTable.generation(db),
          true <- generation >= version,
-         {:ok, engine} <- read_records(db) do
+         {:ok, engine} <- read.(db) do
       {:ok, engine, generation}
     else
       false -> {:error, :invalid_state}
@@ -144,10 +153,14 @@ defmodule AttentionServer.Store.KeyedMigration do
   defp check_identity(_, _), do: {:error, :unsupported_record_codec}
 
   defp read_records(db) do
-    # Safe term decoding requires the modules that define the persisted schema.
+    ensure_schema_modules()
+    RecordTable.scan(db, &RecordCodec.decode/1)
+  end
+
+  # Safe term decoding requires the modules that define the persisted schema.
+  defp ensure_schema_modules do
     Enum.each([AttentionServer.Groups, AttentionServer.SharedMessages, AttentionServer.SharedAnswers, AttentionServer.SharedPush, AttentionServer.SharedReminders],
       &Code.ensure_loaded!/1)
-    RecordTable.scan(db, &RecordCodec.decode/1)
   end
 
   defp verify_records(db, expected, count) do

@@ -1180,7 +1180,8 @@ defmodule AttentionServer.BounceDecision do
     end)
   end
 
-  defp discussion_event?(event),
+  @doc false
+  def discussion_event?(event),
     do: event.payload["kind"] == "discussion" and event.payload["author"] == "person"
 
   defp origin_entry_index(engine) do
