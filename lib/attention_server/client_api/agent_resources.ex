@@ -70,7 +70,8 @@ defmodule AttentionServer.ClientAPI.AgentResources do
 
     with {:ok, record} <- AgentItems.owned_record(engine, scope, key) do
       entries =
-        engine.route_b_index
+        engine
+        |> AttentionServer.ParkedChats.index(key)
         |> RouteBIndex.entry_page(key)
         |> :gb_trees.values()
         |> Enum.reverse()
@@ -98,7 +99,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
 
   def entry_page(state, scope, key, before, limit) do
     engine = state.store.engine
-    tree = RouteBIndex.entry_page(engine.route_b_index, key)
+    tree = RouteBIndex.entry_page(AttentionServer.ParkedChats.index(engine, key), key)
 
     with {:ok, record} <- AgentItems.owned_record(engine, scope, key),
          {:ok, iterator} <- entry_iterator(tree, before) do
@@ -186,7 +187,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
          engine,
          {person, _} = scope
        ) do
-    event = engine.conversation_events[{person, raw["position"]}]
+    event = AttentionServer.ParkedChats.event(engine, {person, raw["position"]})
     delivery = delivery(engine, scope, event.payload["event_id"], raw["files"] || [])
     Map.update!(raw, "delivery", &Map.merge(&1, delivery))
   end
@@ -198,7 +199,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
   defp put_chat_window(%{"author" => "person", "kind" => "reply"} = entry, engine, {person, _}, record) do
     record =
       record ||
-        case engine.conversation_events[{person, entry["position"]}] do
+        case AttentionServer.ParkedChats.event(engine, {person, entry["position"]}) do
           %{key: key} -> Map.get(engine.messages, key)
           _ -> nil
         end

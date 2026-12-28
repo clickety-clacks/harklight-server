@@ -1217,6 +1217,10 @@ defmodule AttentionServer.Store do
         projected_entries
       ) do
     projected_entries = if store.change_log, do: projected_entries, else: []
+    # A transition that wrote to a parked chat brought it back into memory
+    # first. The same chat is brought back in the state it is compared with,
+    # so the entries it already had are not taken for new ones.
+    store = %{store | engine: ParkedChats.base(store.engine, next)}
 
     cond do
       MapSet.size(touched) > 0 or projected_entries != [] or

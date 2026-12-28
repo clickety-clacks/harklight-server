@@ -93,16 +93,30 @@ Only the comparison above finds such a record.
 ### Parked chats
 
 A parked chat is the Chat of a closed item whose entries are kept in the saved
-store only: the item record stays in memory, its conversation events do not.
-The Relay remembers which chats are parked and how many entries each has saved
-(`AttentionServer.ParkedChats`). The comparison above leaves a parked chat's
-saved entries alone instead of removing them as `only_saved`, and the checks of
-a commit count them with the entries in memory. Opening the store loads every
-chat, so nothing is parked after a restart.
+store only: the item record stays in memory, its conversation events and the
+index entries made from them do not. The Relay remembers which chats are parked
+(`AttentionServer.ParkedChats`): for each, how many entries it has saved, and
+the position and order of its newest agent reply, which ranking reads without
+the chat. The comparison above leaves a parked chat's saved entries alone
+instead of removing them as `only_saved`, and the checks of a commit count them
+with the entries in memory. Opening the store loads every chat, so nothing is
+parked after a restart.
 
-Nothing parks a chat yet. This is the first slice of keeping only open and
-recently closed chats in memory; the slices that park chats and load them
-again when they are touched follow behind a feature flag.
+A read of a parked chat goes to the saved store. The Relay reads the whole chat
+through the item's rows in `relay_entries`, uses it for that one step, and keeps
+nothing: the chat stays parked. Reading a chat costs the same however much
+history the store holds.
+
+A write to a parked chat brings the whole chat back into memory first, so the
+write runs on the records it would have had: a new entry, a change to an
+existing one, a read position, or a change to the item itself. The commit then
+compares against a state with the same chat brought back, so the entries the
+chat already had are not saved again and add no change-log rows. Deleting an
+account brings every parked chat back first, because that commit weighs every
+record against every other.
+
+Nothing parks a chat yet. The slice that parks closed chats, behind a feature
+flag that is off by default, follows.
 
 ## Reproduce
 

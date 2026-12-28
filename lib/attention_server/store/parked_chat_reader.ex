@@ -1,0 +1,50 @@
+defmodule AttentionServer.Store.ParkedChatReader do
+  @moduledoc false
+
+  # Reads the saved entries of parked chats (AttentionServer.ParkedChats), each
+  # as the Relay would hold it in memory.
+
+  alias AttentionServer.Store.{KeyedReference, RecordCodec, RecordTable}
+
+  @range_size 200
+
+  def new(db, upload_dir), do: &read(db, upload_dir, &1)
+
+  defp read(db, upload_dir, {:event, person, seq}) do
+    case records(db, upload_dir, person, [seq]) do
+      [{^seq, event}] -> event
+      [] -> nil
+    end
+  end
+
+  defp read(db, upload_dir, {:chat, person, item}) do
+    sql = "SELECT seq FROM relay_entries WHERE person = ? AND item = ? ORDER BY seq"
+    {:ok, rows} = RecordTable.select(db, sql, [person, item])
+    records(db, upload_dir, person, Enum.map(rows, &hd/1))
+  end
+
+  defp records(db, upload_dir, person, seqs) do
+    seqs
+    |> Enum.chunk_every(@range_size)
+    |> Enum.flat_map(fn seqs ->
+      keys = Enum.map(seqs, &RecordCodec.encode_key({:row, :conversation_events, {person, &1}}))
+      places = Enum.map_join(keys, ", ", fn _ -> "?" end)
+      sql = "SELECT key, payload, checksum FROM relay_records WHERE key IN (#{places})"
+      {:ok, rows} = RecordTable.select(db, sql, Enum.map(keys, &{:blob, &1}))
+
+      Enum.map(rows, fn [key, payload, checksum] ->
+        {:ok, {:row, :conversation_events, {^person, seq}} = address, value} =
+          RecordCodec.decode_row({key, payload, checksum})
+
+        {seq, KeyedReference.attach(address, value, upload_dir, &reference_rows(db, &1))}
+      end)
+    end)
+    |> List.keysort(0)
+  end
+
+  defp reference_rows(db, path) do
+    sql = "SELECT path, marker, id, size, sha256 FROM relay_large_data_refs WHERE path = ?"
+    {:ok, rows} = RecordTable.select(db, sql, [{:blob, path}])
+    rows
+  end
+end

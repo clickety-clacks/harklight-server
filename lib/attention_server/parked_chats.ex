@@ -1,50 +1,305 @@
 defmodule AttentionServer.ParkedChats do
   @moduledoc """
-  A parked chat is the Chat of a closed item whose entries are kept in SQLite
-  only. Its item record stays in memory; its `conversation_events` rows do
-  not. The Engine remembers which chats are parked and how many entries each
-  has saved, so everything that compares memory with the saved store can tell
-  an entry that was parked from one that was lost.
+  A parked chat is a closed item's chat that is kept in the saved store
+  only. Its item record stays in memory; its `conversation_events` rows and
+  the index entries made from them do not. See docs/relay-memory.md.
 
-  Nothing parks a chat yet. This module defines what parked means for the
-  checks that must not mistake it for damage: the periodic comparison with the
-  saved store (`Store.Scrub`) and the validators of a commit and of an open.
+  Which chats are parked is recorded in the route index, under
+  `parked_chats`, as `item key => %{entries, newest_reply, reply_order}`:
+  the number of entries left out of memory, and the position and free order
+  of the chat's newest agent reply, which ranking reads without the chat.
+
+  A read of a parked chat goes to the saved store through the reader the
+  Relay installs for the request (`with_reader/2`), and changes nothing in
+  memory. A write brings the whole chat back first (`restore/2`), so the
+  transition runs on the same records it would have had.
   """
 
-  alias AttentionServer.Engine
+  alias AttentionServer.{Engine, RouteBIndex}
 
-  @doc "The parked chats, as `%{item key => number of saved entries}`."
+  @reader {__MODULE__, :reader}
+  @loaded {__MODULE__, :loaded}
+
   def chats(%Engine{route_b_index: index}), do: Map.get(index, :parked_chats, %{})
 
-  @doc "Whether the item's Chat is parked."
   def parked?(%Engine{} = engine, key), do: is_map_key(chats(engine), key)
 
-  @doc "How many entries are saved for parked chats and absent from memory."
-  def entries(%Engine{} = engine), do: engine |> chats() |> Map.values() |> Enum.sum()
+  @doc "How many chat entries are parked."
+  def entries(%Engine{} = engine),
+    do: engine |> chats() |> Enum.reduce(0, fn {_, chat}, sum -> sum + chat.entries end)
 
   @doc """
-  Parks the item's Chat: its entries leave memory and stay saved. An item
-  with no entries is left as it is.
+  Runs `fun` with `reader` answering reads of parked chats. The reader takes
+  `{:event, person, seq}` and returns that saved entry or nil, and takes
+  `{:chat, person, item}`, the item's accepted position, and returns the
+  chat's saved entries as `{seq, event}` in order. What it returns is kept
+  until `fun` returns.
   """
-  def park(%Engine{} = engine, {person, _, _} = key) do
+  def with_reader(reader, fun) when is_function(reader, 1) do
+    previous = {Process.put(@reader, reader), Process.put(@loaded, %{chats: %{}, events: %{}})}
+
+    try do
+      fun.()
+    after
+      put_or_delete(@reader, elem(previous, 0))
+      put_or_delete(@loaded, elem(previous, 1))
+    end
+  end
+
+  defp put_or_delete(name, nil), do: Process.delete(name)
+  defp put_or_delete(name, value), do: Process.put(name, value)
+
+  @doc """
+  Moves a chat's entries out of memory. They must already be saved, and the
+  chat's item, which says where they are saved, must be in memory.
+  """
+  def park(%Engine{} = engine, key) do
+    case engine.messages do
+      %{^key => %{accepted_seq: item}} when is_integer(item) -> park_chat(engine, key)
+      _ -> engine
+    end
+  end
+
+  defp park_chat(engine, {person, _, _} = key) do
+    index = engine.route_b_index
+
     seqs =
-      engine.route_b_index.conversations_by_item
+      index.conversations_by_item
       |> Map.get(key, :gb_trees.empty())
       |> :gb_trees.values()
+      |> Enum.sort()
 
-    case seqs do
-      [] ->
+    if seqs == [] or parked?(engine, key) do
+      engine
+    else
+      positions = Enum.map(seqs, &{person, &1})
+
+      reply =
+        seqs
+        |> Enum.reverse()
+        |> Enum.find_value(fn seq ->
+          case engine.conversation_events[{person, seq}] do
+            %{payload: %{"kind" => "reply", "author" => "origin"}} = event -> {seq, event}
+            _ -> nil
+          end
+        end)
+
+      {newest, order} =
+        case reply do
+          {seq, event} -> {seq, Map.get(event, :free_order)}
+          nil -> {nil, nil}
+        end
+
+      chat = %{entries: length(seqs), newest_reply: newest, reply_order: order}
+      forget(key)
+
+      index =
+        engine.conversation_events
+        |> Map.take(positions)
+        |> Enum.reduce(index, fn {_, event}, index ->
+          RouteBIndex.drop_entry_position(index, key, event.payload)
+        end)
+        |> RouteBIndex.drop_chat(key)
+        |> Map.put(:parked_chats, Map.put(chats(engine), key, chat))
+        |> RouteBIndex.put_parked_reply(key, newest)
+
+      %{
         engine
-
-      seqs ->
-        events = Map.drop(engine.conversation_events, Enum.map(seqs, &{person, &1}))
-        parked = Map.put(chats(engine), key, length(seqs))
-
-        %{
-          engine
-          | conversation_events: events,
-            route_b_index: Map.put(engine.route_b_index, :parked_chats, parked)
-        }
+        | conversation_events: Map.drop(engine.conversation_events, positions),
+          route_b_index: index
+      }
     end
+  end
+
+  @doc "Brings a parked chat's entries back into memory, as they were."
+  def restore(%Engine{} = engine, {person, _, _} = key) do
+    case chats(engine) do
+      %{^key => _} ->
+        %{events: events} = load(engine, key)
+
+        index =
+          engine.route_b_index
+          |> Map.put(:parked_chats, Map.delete(chats(engine), key))
+          |> RouteBIndex.drop_chat(key)
+
+        index =
+          Enum.reduce(events, index, fn {seq, event}, index ->
+            RouteBIndex.put_conversation_event(index, person, seq, key, event.payload)
+          end)
+
+        rows =
+          Enum.reduce(events, engine.conversation_events, fn {seq, event}, rows ->
+            Map.put(rows, {person, seq}, event)
+          end)
+
+        %{engine | conversation_events: rows, route_b_index: index}
+
+      _ ->
+        engine
+    end
+  end
+
+  def restore_all(%Engine{} = engine),
+    do: engine |> chats() |> Map.keys() |> Enum.reduce(engine, &restore(&2, &1))
+
+  @doc """
+  `old` with the chats restored that `next` has restored. A transition that
+  wrote to a parked chat restored it on the way, so the commit compares the
+  two with that chat present in both.
+  """
+  def base(%Engine{} = old, %Engine{} = next) do
+    parked = chats(old)
+    still = chats(next)
+
+    if map_size(parked) == 0 or parked === still do
+      old
+    else
+      parked
+      |> Map.keys()
+      |> Enum.reject(&is_map_key(still, &1))
+      |> Enum.reduce(old, &restore(&2, &1))
+    end
+  end
+
+  @doc "The engine before a write to `field` at `key`, with the chat it belongs to in memory."
+  def before_write(%Engine{} = engine, field, key, value \\ nil) do
+    if map_size(chats(engine)) == 0, do: engine, else: restore_for(engine, field, key, value)
+  end
+
+  defp restore_for(engine, field, key, _value) when field in [:messages, :chat_read_positions],
+    do: restore(engine, key)
+
+  defp restore_for(engine, :conversation_events, _position, %{key: key}), do: restore(engine, key)
+
+  defp restore_for(engine, :conversation_events, position, _value) do
+    case event(engine, position) do
+      %{key: key} -> restore(engine, key)
+      _ -> engine
+    end
+  end
+
+  defp restore_for(engine, _field, _key, _value), do: engine
+
+  @doc "The chat entry at `{person, seq}`, from memory or from a parked chat, or nil."
+  def event(%Engine{conversation_events: events} = engine, {person, seq} = position) do
+    case events do
+      %{^position => event} ->
+        event
+
+      _ ->
+        if is_integer(seq) and seq > 0 and map_size(chats(engine)) > 0 and
+             seq <= Map.get(engine.conversation_highs, person, 0),
+           do: parked_event(engine, position)
+    end
+  end
+
+  def event!(%Engine{} = engine, position) do
+    case event(engine, position) do
+      nil -> raise KeyError, key: position, term: :conversation_events
+      event -> event
+    end
+  end
+
+  @doc "A chat's entry positions, oldest first."
+  def positions(%Engine{} = engine, key) do
+    case chats(engine) do
+      %{^key => _} -> Enum.map(load(engine, key).events, &elem(&1, 0))
+      _ -> engine.route_b_index.conversations_by_item |> Map.get(key) |> positions()
+    end
+  end
+
+  defp positions(nil), do: []
+  defp positions(tree), do: tree |> :gb_trees.values() |> Enum.reverse()
+
+  @doc """
+  The route index to read chat `key`'s entries from: the engine's own, or for
+  a parked chat one made from its saved entries.
+  """
+  def index(%Engine{} = engine, key) do
+    case chats(engine) do
+      %{^key => _} -> load(engine, key).index
+      _ -> engine.route_b_index
+    end
+  end
+
+  @doc "A parked chat's entries as `conversation_events` rows."
+  def rows(%Engine{} = engine, {person, _, _} = key),
+    do: Map.new(load(engine, key).events, fn {seq, event} -> {{person, seq}, event} end)
+
+  defp parked_event(engine, {person, seq} = position) do
+    case Process.get(@loaded) do
+      %{events: %{^position => event}} ->
+        event
+
+      _ ->
+        case reader().({:event, person, seq}) do
+          %{key: key} = event ->
+            if parked?(engine, key), do: Map.fetch!(load(engine, key).by_seq, seq), else: event
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  # A parked chat's saved entries and the index made from them, read once for
+  # the reader's scope.
+  defp load(engine, {person, _, _} = key) do
+    case Process.get(@loaded) do
+      %{chats: %{^key => chat}} ->
+        chat
+
+      kept ->
+        %{entries: count} = Map.fetch!(chats(engine), key)
+        item = Map.fetch!(engine.messages, key).accepted_seq
+        events = reader().({:chat, person, item})
+        ^count = length(events)
+
+        # Agent replies are indexed whether or not the engine has keyed
+        # lookups on, so a parked chat's unread replies can always be split.
+        start = %{
+          RouteBIndex.new()
+          | agent_feed?: Map.get(engine.route_b_index, :agent_feed?, false),
+            request_keys_by_id: %{}
+        }
+
+        index =
+          Enum.reduce(events, start, fn {seq, event}, index ->
+            RouteBIndex.put_conversation_event(index, person, seq, key, event.payload)
+          end)
+
+        chat = %{events: events, by_seq: Map.new(events), index: index}
+
+        with %{chats: chats, events: positions} <- kept do
+          Process.put(@loaded, %{
+            chats: Map.put(chats, key, chat),
+            events:
+              Enum.reduce(events, positions, fn {seq, event}, acc ->
+                Map.put(acc, {person, seq}, event)
+              end)
+          })
+        end
+
+        chat
+    end
+  end
+
+  # What was read of a chat before it was parked again may since have changed.
+  defp forget({person, _, _} = key) do
+    case Process.get(@loaded) do
+      %{chats: %{^key => %{events: events}} = kept, events: positions} ->
+        Process.put(@loaded, %{
+          chats: Map.delete(kept, key),
+          events: Map.drop(positions, Enum.map(events, fn {seq, _} -> {person, seq} end))
+        })
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp reader do
+    Process.get(@reader) ||
+      raise ArgumentError, "a parked chat was read where the saved store cannot be reached"
   end
 end

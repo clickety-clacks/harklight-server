@@ -92,7 +92,7 @@ defmodule AttentionServer.AgentAPI.Owners do
   def of(_engine, _person, {:advisory, {{_, sender, _}, _}}, _agent, _session), do: sender
 
   def of(engine, person, {:entry, position}, _agent, _session) do
-    case Map.get(engine.conversation_events, {person, position}) do
+    case AttentionServer.ParkedChats.event(engine, {person, position}) do
       %{key: {_, sender, _}} -> sender
       _ -> nil
     end

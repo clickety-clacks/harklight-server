@@ -108,7 +108,7 @@ defmodule AttentionServer.AgentChangeLog do
 
     entries =
       for {_, seq} = event <- changed.entries,
-          %{key: key, payload: payload} <- [Map.fetch!(next.conversation_events, event)],
+          %{key: key, payload: payload} <- [AttentionServer.ParkedChats.event!(next, event)],
           not listener_confirmation_only?(old, event, payload),
           do: {seq, key, payload}
 
@@ -219,7 +219,7 @@ defmodule AttentionServer.AgentChangeLog do
 
   # This evidence is person-facing. The agent's Delivered record already exists.
   defp listener_confirmation_only?(old, event, %{"listener_received" => true} = payload) do
-    case Map.get(old.conversation_events, event) do
+    case AttentionServer.ParkedChats.event(old, event) do
       %{payload: prior} -> prior == Map.delete(payload, "listener_received")
       _ -> false
     end
@@ -243,7 +243,7 @@ defmodule AttentionServer.AgentChangeLog do
 
   defp entry_position(engine, key, _seq, %{"kind" => kind, "event_id" => id})
        when kind in ~w(receipt delivery_ack acted file_transfer file_use),
-       do: RouteBIndex.entry_position(engine.route_b_index, key, id)
+       do: RouteBIndex.entry_position(AttentionServer.ParkedChats.index(engine, key), key, id)
 
   defp entry_position(_engine, _key, _seq, _payload), do: nil
 

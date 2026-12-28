@@ -1,7 +1,7 @@
 defmodule AttentionServer.RouteBIndex do
   @moduledoc false
 
-  alias AttentionServer.BounceDecision
+  alias AttentionServer.{BounceDecision, ParkedChats}
 
   def new do
     %{
@@ -32,11 +32,18 @@ defmodule AttentionServer.RouteBIndex do
   end
 
   def rebuild(engine) do
-    # Which chats are parked is not something the records in memory can say.
+    # Which chats are parked, and what their entries summed up to, is not
+    # something the records in memory can say.
+    parked = Map.get(engine.route_b_index, :parked_chats, %{})
+
     index = %{
       new()
       | agent_feed?: Map.get(engine.route_b_index, :agent_feed?, false),
-        parked_chats: Map.get(engine.route_b_index, :parked_chats, %{})
+        parked_chats: parked,
+        conversation_summary_by_item:
+          engine.route_b_index
+          |> Map.get(:conversation_summary_by_item, %{})
+          |> Map.take(Map.keys(parked))
     }
 
     index =
@@ -55,6 +62,7 @@ defmodule AttentionServer.RouteBIndex do
       end)
 
     index
+    |> put_parked_replies()
     |> index_advisories(engine.advisory_feeds)
     |> index_covered_sessions(engine.origin_sessions)
     |> index_push_bindings(engine)
@@ -87,6 +95,7 @@ defmodule AttentionServer.RouteBIndex do
 
     index =
       index
+      |> put_parked_replies()
       |> index_covered_sessions(engine.origin_sessions)
       |> index_push_bindings(engine)
       |> index_source_bindings(engine)
@@ -328,9 +337,15 @@ defmodule AttentionServer.RouteBIndex do
       do: Map.get(index.origin_replies_by_person, person, %{})
 
   def origin_reply_chats(engine, person) do
+    parked =
+      for {{^person, _, _} = key, %{newest_reply: newest}} <- ParkedChats.chats(engine),
+          is_integer(newest),
+          into: %{},
+          do: {key, {:parked, newest}}
+
     for {{^person, seq}, %{key: key, payload: %{"kind" => "reply", "author" => "origin"}}} <-
           engine.conversation_events,
-        reduce: %{} do
+        reduce: parked do
       chats ->
         Map.update(chats, key, :gb_sets.singleton(-seq), &:gb_sets.add_element(-seq, &1))
     end
@@ -344,6 +359,26 @@ defmodule AttentionServer.RouteBIndex do
   """
   def split_origin_replies(engine, key, read_through),
     do: split_origin_replies(engine, key, chat_origin_replies(engine, key), read_through)
+
+  # A parked chat is read through, so its newest reply answers without the chat.
+  def split_origin_replies(_engine, _key, {:parked, newest}, read_through)
+      when newest <= read_through,
+      do: {[], newest}
+
+  def split_origin_replies(engine, {person, _, _} = key, {:parked, _newest}, read_through) do
+    replies =
+      ParkedChats.index(engine, key).origin_replies_by_person
+      |> Map.get(person, %{})
+      |> Map.get(key, :gb_sets.empty())
+
+    split_replies(
+      :gb_sets.iterator(replies),
+      ParkedChats.rows(engine, key),
+      person,
+      read_through,
+      []
+    )
+  end
 
   def split_origin_replies(engine, {person, _, _}, replies, read_through) do
     split_replies(
@@ -384,6 +419,14 @@ defmodule AttentionServer.RouteBIndex do
     index.origin_replies_by_person |> Map.get(person, %{}) |> Map.get(key, :gb_sets.empty())
   end
 
+  defp chat_origin_replies(%{route_b_index: %{parked_chats: parked}}, key)
+       when is_map_key(parked, key) do
+    case parked do
+      %{^key => %{newest_reply: newest}} when is_integer(newest) -> {:parked, newest}
+      _ -> :gb_sets.empty()
+    end
+  end
+
   defp chat_origin_replies(engine, {person, _, _} = key) do
     engine.route_b_index.conversations_by_item
     |> Map.get(key, :gb_trees.empty())
@@ -396,6 +439,50 @@ defmodule AttentionServer.RouteBIndex do
     end)
     |> Enum.map(&(-&1))
     |> :gb_sets.from_ordset()
+  end
+
+  @doc false
+  # Removes what the index holds per entry for one chat. Its summary stays.
+  def drop_chat(index, {person, _, _} = key) do
+    chats = index.origin_replies_by_person |> Map.get(person, %{}) |> Map.delete(key)
+
+    replies =
+      if map_size(chats) == 0,
+        do: Map.delete(index.origin_replies_by_person, person),
+        else: Map.put(index.origin_replies_by_person, person, chats)
+
+    %{
+      index
+      | conversations_by_item: Map.delete(index.conversations_by_item, key),
+        agent_entry_pages: Map.delete(index.agent_entry_pages, key),
+        agent_results: Map.delete(index.agent_results, key),
+        origin_reply_positions: Map.delete(index.origin_reply_positions, key),
+        origin_replies_by_person: replies
+    }
+  end
+
+  @doc false
+  def drop_entry_position(index, key, %{"kind" => kind, "event_id" => id})
+      when kind in ["discussion", "reply", "revision"] and is_binary(id),
+      do: %{index | entry_positions: Map.delete(index.entry_positions, {key, id})}
+
+  def drop_entry_position(index, _key, _payload), do: index
+
+  @doc false
+  # A parked chat stays among its person's chats with agent replies, as the
+  # position of its newest one.
+  def put_parked_reply(%{request_keys_by_id: lookup} = index, {person, _, _} = key, newest)
+      when is_map(lookup) and is_integer(newest) do
+    chats = Map.get(index.origin_replies_by_person, person, %{})
+    put_in(index.origin_replies_by_person[person], Map.put(chats, key, {:parked, newest}))
+  end
+
+  def put_parked_reply(index, _key, _newest), do: index
+
+  defp put_parked_replies(index) do
+    Enum.reduce(index.parked_chats, index, fn {key, chat}, index ->
+      put_parked_reply(index, key, chat.newest_reply)
+    end)
   end
 
   def push_badge(index, person), do: Map.get(index.push_badges, person, 0)

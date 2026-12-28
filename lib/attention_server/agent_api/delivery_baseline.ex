@@ -565,7 +565,7 @@ defmodule AttentionServer.AgentAPI.DeliveryBaseline do
     key = {person, sender, id}
 
     with position when is_integer(position) <-
-           RouteBIndex.entry_position(engine.route_b_index, key, turn),
+           RouteBIndex.entry_position(AttentionServer.ParkedChats.index(engine, key), key, turn),
          {:ok, entry} <- AgentResources.entry(state, scope, key, position) do
       {:ok, change("entry", entry), {:entry, position}}
     end
