@@ -620,7 +620,7 @@ defmodule AttentionServer.Conversation do
        ) do
     files = MapSet.new(Map.get(entry, "files", []), & &1["name"])
 
-    is_map(AttentionServer.Engine.delivery_ack_fact(engine, person, origin, entry, :ack1)) and
+    acknowledged?(engine, person, origin, entry) and
       Enum.all?(receipt.transfers, fn {name, report} ->
         MapSet.member?(files, name) and ConversationFiles.valid_transfer_report?(name, report)
       end)
@@ -628,4 +628,16 @@ defmodule AttentionServer.Conversation do
 
   defp valid_receipt_transfers?(_engine, _person, _origin, entry, receipt),
     do: ConversationFiles.valid_transfer_state?(entry, Map.get(receipt, :transfers, %{}))
+
+  # Whether the entry's first delivery acknowledgment is recorded. It is an
+  # entry of the item's chat, and a parked chat's entries are not in memory to
+  # look at (valid_delivery_ack?/3), so for one the feed's own record of it
+  # answers. A start checks every record before the saved store can be read.
+  defp acknowledged?(engine, person, origin, entry) do
+    if AttentionServer.ParkedChats.parked?(engine, {person, entry["sender_id"], entry["message_id"]}) do
+      match?(%{ack1: _}, AttentionServer.ParkedFeeds.ack(engine, {person, origin}, entry["feed_seq"]))
+    else
+      is_map(AttentionServer.Engine.delivery_ack_fact(engine, person, origin, entry, :ack1))
+    end
+  end
 end
