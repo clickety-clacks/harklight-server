@@ -117,6 +117,8 @@ defmodule AttentionServer.ClientAPI.ProgressPlan do
   defp sync_current(%{"current_step" => _} = edits), do: Map.put(edits, "current_steps", nil)
   defp sync_current(edits), do: edits
 
+  # Every plan member must be listed here: current_steps accepts nil or a list
+  # of strings, like done_steps. Unknown members are refused.
   defp valid_edits?(edits) when is_map(edits) do
     Enum.all?(edits, fn
       {"steps", nil} -> true
