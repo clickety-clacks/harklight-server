@@ -45,6 +45,28 @@ An explicitly supplied deadline follows the existing update rule. A normal
 Progress replacement still sets the deadline afresh, defaulting to one day
 if omitted, and clears blocked status if it omits `message.progress.blocked`.
 
+## Several active steps
+
+`current_steps` is an optional array of strings naming the steps being worked
+on now, in any order, for parallel tracks. It follows the same member rules as
+`done_steps`: omit it to leave it unchanged, send `null` to clear it. It stays
+in step with `current_step`, so older readers that look only at `current_step`
+still see an active step:
+
+- `current_steps: ["A","B"]` stores the array and sets `current_step` to its
+  first entry (`null`/absent when the array is empty).
+- `current_step: "X"` alone behaves as before and replaces any stored
+  `current_steps`; it is not stored, so an absent `current_steps` means
+  `[current_step]` (or none when `current_step` is absent).
+- If both are sent, `current_steps` wins and `current_step` becomes its first
+  entry.
+- `current_steps: null` clears both unless `current_step` is also sent.
+- A plan edit that sends neither leaves both unchanged.
+
+Senders discover support from `GET /v2/me`
+`features.progress_plan_current_steps: true`. Clients with several entries show
+each as active; an entry also in `done_steps` reads as done.
+
 ## Reads and compatibility
 
 Read `message.progress.plan` on Item and SentMessage, including the existing
@@ -62,3 +84,25 @@ Senders discover write support from `GET /v2/me`
 member. Senders should report unsupported explicit plan edits and continue to
 send ordinary Progress. Older readers can ignore the optional plan object, so
 there is no dated API version change.
+
+## Step snapshots on reports
+
+When a save appends a linked report to `message.progress.segments`, the Server
+adds `step` (the merged plan's `current_step`, verbatim; with `current_steps` this is its
+first entry, since a report carries a single step label) and `plan_revision`
+(the integer item revision created by that save) to the new segment. Both
+members are present together or absent. This applies to personal, shared and
+group Progress sends and report updates; no extra Agent flags are needed.
+
+Earlier segments retain their snapshots even when a replacement carries them
+without those members. A plan-only edit stamps nothing. Older segments, reports
+with no current step, and segments the Server cannot link have no snapshot;
+absence means unknown. There is no backfill. A saved label can outlive a rename
+in `plan.steps`; readers leave labels outside the current list unassigned.
+These optional read fields require no API version change or store migration.
+
+For compatibility with released Agents, a send acknowledgment (including an
+idempotent retry) echoes the submitted segment shape without adding these two
+members. The saved revision already has its snapshot: subsequent Item,
+SentMessage, feed and history reads include it. Report-update responses keep
+their existing read projection.
