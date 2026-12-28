@@ -4,9 +4,8 @@
   time it is used instead of all at start; the Server's own code still loads
   at start. Each HTTP listener keeps ten idle connection acceptors instead of
   one hundred, with the same connection ceiling. On a production-sized store,
-  resting memory drops from about 320 MB to about 240 MB and startup is
-  faster. To restore the previous loading, start with
-  `RELEASE_MODE=embedded` in the environment. `docs/relay-memory.md`
+  resting memory drops from about 320 MB to about 240 MB. To restore the
+  previous loading, start with `RELEASE_MODE=embedded` in the environment. `docs/relay-memory.md`
   describes memory outside the Relay.
 - Lower write cost. After a write, ranking reads each chat's agent replies
   from its read position instead of every reply the person ever received.
