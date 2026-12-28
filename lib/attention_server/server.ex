@@ -127,6 +127,8 @@ defmodule AttentionServer.Server do
         shared_messages: Keyword.get(opts, :shared_messages, false),
         groups: Keyword.get(opts, :groups, false),
         progress_seen: Keyword.get(opts, :progress_seen, false),
+        park_closed_chats: Keyword.get(opts, :park_closed_chats, false),
+        park_closed_chats_after_ms: Keyword.get(opts, :park_closed_chats_after_ms),
         agent_fixture_mode: Keyword.get(opts, :agent_fixture_mode, false),
         upload_cap: upload_cap
       ]
