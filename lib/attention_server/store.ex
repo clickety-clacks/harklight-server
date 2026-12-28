@@ -23,6 +23,7 @@ defmodule AttentionServer.Store do
     GuidedJoin,
     LargeData,
     ParkedChats,
+    ParkedReceipts,
     SharedAnswers,
     SharedMessages
   }
@@ -275,6 +276,63 @@ defmodule AttentionServer.Store do
   end
 
   def open_relay(path, _park), do: open_relay(path)
+
+  @doc false
+  # Moves the receipts out of memory (AttentionServer.ParkedReceipts), and out
+  # of the index of who owns each record, which names records in memory.
+  def park_receipts(%__MODULE__{mode: :keyed, engine: engine} = store)
+      when map_size(engine.receipts) > 0 do
+    addresses = for {key, _receipt} <- engine.receipts, do: {:row, :receipts, key}
+
+    %{
+      store
+      | engine: ParkedReceipts.park(engine),
+        authority_index:
+          KeyedValidation.edit_authority(store.authority_index, engine, addresses, :remove)
+    }
+  end
+
+  def park_receipts(%__MODULE__{} = store), do: store
+
+  @doc false
+  # Brings the receipts that were left out of memory back, with their place
+  # in that index.
+  def restore_receipts(%__MODULE__{engine: engine} = store),
+    do: put_receipts(store, ParkedReceipts.saved(engine))
+
+  defp put_receipts(%__MODULE__{engine: engine} = store, rows) do
+    engine = ParkedReceipts.put(engine, rows)
+    addresses = for {key, _receipt} <- rows, do: {:row, :receipts, key}
+
+    %{
+      store
+      | engine: engine,
+        authority_index:
+          KeyedValidation.edit_authority(store.authority_index, engine, addresses, :add)
+    }
+  end
+
+  # A commit compares two states that hold the same receipts. A transition
+  # that brought the receipts back has them in `next` only. A change that
+  # checks a person's or an actor's rows again has to find their receipts, so
+  # it brings them back in both; the transition did not see them, and what it
+  # did to the receipts in memory stands.
+  defp with_receipts(%__MODULE__{engine: old} = store, next, touched) do
+    cond do
+      not ParkedReceipts.parked?(old) ->
+        {store, next}
+
+      not ParkedReceipts.parked?(next) ->
+        {restore_receipts(store), next}
+
+      KeyedValidation.changed_owners(old, next, touched) == [] ->
+        {store, next}
+
+      true ->
+        rows = ParkedReceipts.saved(old)
+        {put_receipts(store, rows), ParkedReceipts.put(next, rows)}
+    end
+  end
 
   def track_relay_writes(%__MODULE__{mode: :keyed} = store) do
     put_in(store.engine.touched_keys, MapSet.new())
@@ -1296,6 +1354,7 @@ defmodule AttentionServer.Store do
     # first. The same chat is brought back in the state it is compared with,
     # so the entries it already had are not taken for new ones.
     store = %{store | engine: ParkedChats.base(store.engine, next)}
+    {store, next} = with_receipts(store, next, touched)
 
     cond do
       MapSet.size(touched) > 0 or projected_entries != [] or
@@ -3844,7 +3903,8 @@ defmodule AttentionServer.Store do
       key == AttentionServer.Message.hosted_notice_sender() and
         Map.has_key?(engine.persons, person)
 
-  defp receipt_actor?(engine, person, key),
+  @doc false
+  def receipt_actor?(engine, person, key),
     do:
       system_notice_actor?(engine, person, key) or actor_owns?(engine, person, key) or
         AttentionServer.ConnectorGrants.historical_origin?(engine, person, key)

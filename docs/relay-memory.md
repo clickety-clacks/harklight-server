@@ -125,6 +125,17 @@ is waiting on the item. It parks those and collects the memory they held. A chat
 that a write brought back is parked again at the next look, once it is due
 again.
 
+Receipts are parked with the chats (`AttentionServer.ParkedReceipts`). A
+receipt records that a write with a given operation id was taken, and what it
+answered; it is asked for by its exact key when a write arrives. With the flag
+on, the same look moves the receipts saved since the last one out of memory, and
+out of the index of who owns each record, which names records in memory. A write
+whose receipt is not in memory reads it from the saved store by that key. A
+change that needs every receipt brings them all back first: an account
+deletion, a test-account reset, and any change after which a person's or an
+actor's records are checked again (a person removed, a device or agent whose
+identity changed).
+
 A start with the flag on does not load the chats that look would park. It reads
 the saved records up to three times (`AttentionServer.Store.ParkedStart`). The
 first reading loads everything but chat entries, which tells which items have
@@ -135,8 +146,11 @@ turns out to have an unread agent reply, or a large-content marker without its
 file, belongs in memory, so a third reading loads those. Start-up memory then
 follows the chats that are loaded, not the history saved. The large content of
 the chats left out is kept: their rows in `relay_large_data_refs` stay as saved,
-their files are verified, counted as owned and not pruned. A start with the flag
-off loads every chat, as before.
+their files are verified, counted as owned and not pruned. Receipts are not
+loaded either, apart from those of browser sessions, which a start goes through
+and removes; each receipt left out is checked to belong to a known actor, as a
+load checks it. A start with the flag off loads every chat and receipt, as
+before.
 
 ## Reproduce
 

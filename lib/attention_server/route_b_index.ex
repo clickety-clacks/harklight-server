@@ -26,6 +26,7 @@ defmodule AttentionServer.RouteBIndex do
       push_badges: %{},
       conversation_summary_by_item: %{},
       parked_chats: %{},
+      parked_receipts: false,
       unresolved_count_by_person: %{},
       progress_reminders: %{}
     }
@@ -40,6 +41,7 @@ defmodule AttentionServer.RouteBIndex do
       new()
       | agent_feed?: Map.get(engine.route_b_index, :agent_feed?, false),
         parked_chats: parked,
+        parked_receipts: Map.get(engine.route_b_index, :parked_receipts, false),
         conversation_summary_by_item:
           engine.route_b_index
           |> Map.get(:conversation_summary_by_item, %{})

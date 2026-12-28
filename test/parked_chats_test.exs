@@ -251,7 +251,8 @@ defmodule AttentionServer.ParkedChatsTest do
         :events,
         :free_order_highs,
         :reply_group_history,
-        :origin_feeds
+        :origin_feeds,
+        :receipts
       ])
     )
   end
@@ -455,6 +456,71 @@ defmodule AttentionServer.ParkedChatsTest do
       assert key("read") in parked(again)
       refute key("result") in parked(again)
       assert :ok = GenServer.stop(again)
+      assert saved(parked_dir) == saved(plain_dir)
+    end
+
+    test "on, receipts leave memory and a repeated write is answered from the saved store",
+         %{root: root} do
+      plain_dir = Path.join(root, "plain")
+      parked_dir = Path.join(root, "parked")
+
+      first = start(plain_dir)
+      turns = build(first)
+      assert :ok = GenServer.stop(first)
+      File.cp_r!(plain_dir, parked_dir)
+
+      plain = start(plain_dir)
+      relay = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      on_exit(fn -> for pid <- [plain, relay], Process.alive?(pid), do: GenServer.stop(pid) end)
+
+      # A start with the flag on loads no receipt; without it, all of them.
+      assert engine(relay).receipts == %{}
+      assert map_size(engine(plain).receipts) > 0
+
+      both = fn step ->
+        there = step.(relay)
+        here = step.(plain)
+        assert timeless(there) == timeless(here)
+        here
+      end
+
+      # A write sent again is answered as the duplicate it is.
+      assert %{"type" => "ok", "duplicate" => true} = both.(&forward(&1, "read", 1))
+      assert %{"type" => "ok", "duplicate" => true} = both.(&answer(&1, "read", 51))
+
+      assert %{"type" => "ok", "duplicate" => true} =
+               both.(&reply(&1, "open", 31, turns["open"], "First reply"))
+
+      # The same operation id with other content is refused as it was.
+      other = fn each ->
+        frame = %{
+          "v" => 1,
+          "type" => "conversation_reply",
+          "op_id" => op(31),
+          "sender_id" => "app:test",
+          "message_id" => "open",
+          "in_reply_to" => turns["open"],
+          "request_revision" => 1,
+          "text" => "Something else"
+        }
+
+        Relay.request_line(each, "origin", JSON.encode!(frame) <> "\n")
+      end
+
+      refused = other.(plain)
+      refute match?({:ok, _}, refused) and elem(refused, 1) =~ ~s("type":"ok")
+      assert other.(relay) == refused
+
+      # A new write is saved with its receipt, which leaves memory at the next
+      # look and still answers the same write sent again.
+      assert %{"type" => "ok"} = both.(&discussion(&1, "open", 501, "More"))
+      assert :ok = park_step(relay)
+      assert engine(relay).receipts == %{}
+      assert %{"type" => "ok", "duplicate" => true} = both.(&discussion(&1, "open", 501, "More"))
+      assert views(relay) == views(plain)
+
+      assert :ok = GenServer.stop(relay)
+      assert :ok = GenServer.stop(plain)
       assert saved(parked_dir) == saved(plain_dir)
     end
 

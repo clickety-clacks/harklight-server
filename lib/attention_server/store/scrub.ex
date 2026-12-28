@@ -177,8 +177,8 @@ defmodule AttentionServer.Store.Scrub do
     end
   end
 
-  # A parked chat's entries are saved and deliberately absent from memory.
-  # Saving memory over them would delete them.
+  # A parked chat's entries, and parked receipts, are saved and deliberately
+  # absent from memory. Saving memory over them would delete them.
   defp differs?(engine, address, saved) do
     case in_memory(engine, address) do
       ^saved -> false
@@ -189,6 +189,9 @@ defmodule AttentionServer.Store.Scrub do
 
   defp parked?(engine, {:row, :conversation_events, _}, {:ok, %{key: key}}),
     do: ParkedChats.parked?(engine, key)
+
+  defp parked?(engine, {:row, :receipts, _}, _saved),
+    do: AttentionServer.ParkedReceipts.parked?(engine)
 
   defp parked?(_engine, _address, _saved), do: false
 

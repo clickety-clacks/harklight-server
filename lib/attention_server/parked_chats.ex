@@ -336,6 +336,10 @@ defmodule AttentionServer.ParkedChats do
     end
   end
 
+  @doc false
+  # Asks the reader of the running request for something saved.
+  def read(request), do: reader().(request)
+
   defp reader do
     Process.get(@reader) ||
       raise ArgumentError, "a parked chat was read where the saved store cannot be reached"

@@ -1243,6 +1243,10 @@ defmodule AttentionServer.Engine do
   def hosted_test_reset(%__MODULE__{} = engine, person) do
     case hosted_account(engine, person) do
       %{test: true} ->
+        # The reset removes the receipts of the person's devices, so the ones
+        # left out of memory come back for it.
+        engine = AttentionServer.ParkedReceipts.restore_all(engine)
+
         keys =
           engine.devices
           |> Enum.filter(fn {_key, device} -> device.person == person end)
@@ -5812,7 +5816,7 @@ defmodule AttentionServer.Engine do
 
 
   defp receipt(engine, person, device, op, semantic) do
-    case Map.get(engine.receipts, {person, device, op}) do
+    case AttentionServer.ParkedReceipts.get(engine, {person, device, op}) do
       nil ->
         :missing
 

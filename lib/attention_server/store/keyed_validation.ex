@@ -282,28 +282,13 @@ defmodule AttentionServer.Store.KeyedValidation do
         |> edit_authority_index(next, address, :add)
       end)
 
+    owned =
+      Enum.reduce(changed_owners(old, next, touched), MapSet.new(), fn owner, keys ->
+        MapSet.union(keys, Map.get(updated, owner, MapSet.new()))
+      end)
+
     affected =
-      Enum.reduce(touched, MapSet.new(), fn
-        {:row, :persons, person}, keys ->
-          if Map.has_key?(old.persons, person) != Map.has_key?(next.persons, person) or
-               Map.get(next.persons, person, 0) < Map.get(old.persons, person, 0),
-             do: MapSet.union(keys, Map.get(updated, {:person, person}, MapSet.new())),
-             else: keys
-
-        {:row, :conversation_highs, person}, keys ->
-          if Map.get(next.conversation_highs, person, 0) <
-               Map.get(old.conversation_highs, person, 0),
-             do: MapSet.union(keys, Map.get(updated, {:person, person}, MapSet.new())),
-             else: keys
-
-        {:row, field, actor}, keys when field in [:devices, :agents] ->
-          before = owner_identity(Map.get(Map.fetch!(old, field), actor))
-          after_identity = owner_identity(Map.get(Map.fetch!(next, field), actor))
-
-          if before == after_identity,
-            do: keys,
-            else: MapSet.union(keys, Map.get(updated, {:actor, actor}, MapSet.new()))
-
+      Enum.reduce(touched, owned, fn
         {:row, field, code}, keys when field in [:pending_enrollments, :pending_history] ->
           MapSet.union(keys, scoped_rows(updated, :invitation_code, code))
 
@@ -313,6 +298,36 @@ defmodule AttentionServer.Store.KeyedValidation do
 
     {updated, affected}
   end
+
+  # The people and actors whose rows a change checks again: a person removed
+  # or lowered, and a device or agent whose identity changed.
+  def changed_owners(old, next, touched) do
+    Enum.flat_map(touched, fn
+      {:row, :persons, person} ->
+        if Map.has_key?(old.persons, person) != Map.has_key?(next.persons, person) or
+             Map.get(next.persons, person, 0) < Map.get(old.persons, person, 0),
+           do: [{:person, person}],
+           else: []
+
+      {:row, :conversation_highs, person} ->
+        if Map.get(next.conversation_highs, person, 0) <
+             Map.get(old.conversation_highs, person, 0),
+           do: [{:person, person}],
+           else: []
+
+      {:row, field, actor} when field in [:devices, :agents] ->
+        before = owner_identity(Map.get(Map.fetch!(old, field), actor))
+        after_identity = owner_identity(Map.get(Map.fetch!(next, field), actor))
+        if before == after_identity, do: [], else: [{:actor, actor}]
+
+      _ ->
+        []
+    end)
+  end
+
+  # The index with the rows at `addresses`, as `engine` holds them, added or removed.
+  def edit_authority(index, engine, addresses, operation) when operation in [:add, :remove],
+    do: Enum.reduce(addresses, index, &edit_authority_index(&2, engine, &1, operation))
 
   defp owner_identity(nil), do: nil
   defp owner_identity(record), do: Map.take(record, [:person, :id])

@@ -4003,20 +4003,23 @@ defmodule AttentionServer.Relay do
        when not is_nil(db) do
     schedule_park(@park_interval_ms)
 
-    case AttentionServer.ParkedChats.due(
-           store.engine,
-           state.clock.(),
-           state.park_closed_chats_after_ms
-         ) do
-      [] ->
-        {:noreply, state}
+    due =
+      AttentionServer.ParkedChats.due(
+        store.engine,
+        state.clock.(),
+        state.park_closed_chats_after_ms
+      )
 
-      due ->
-        engine = Enum.reduce(due, store.engine, &AttentionServer.ParkedChats.park(&2, &1))
-        # This step still holds the engine it started with, so the parked
-        # entries are collected in a step of their own.
-        send(self(), :collect_parked_chats)
-        {:noreply, %{state | store: %{store | engine: engine}}}
+    if due == [] and map_size(store.engine.receipts) == 0 do
+      {:noreply, state}
+    else
+      engine = Enum.reduce(due, store.engine, &AttentionServer.ParkedChats.park(&2, &1))
+      # Receipts of the writes saved since the last look leave memory too.
+      store = Store.park_receipts(%{store | engine: engine})
+      # This step still holds the engine it started with, so what was parked
+      # is collected in a step of its own.
+      send(self(), :collect_parked_chats)
+      {:noreply, %{state | store: store}}
     end
   end
 
@@ -5526,8 +5529,9 @@ defmodule AttentionServer.Relay do
   # for removal are unlinked afterwards by `hosted_person_cleanup/3`.
   defp delete_person(state, person, actor, action, activity_row \\ nil) do
     # Deleting an account weighs every record against every other, so the
-    # parked chats come back into memory for it.
+    # parked chats and receipts come back into memory for it.
     state = put_in(state.store.engine, AttentionServer.ParkedChats.restore_all(state.store.engine))
+    state = %{state | store: Store.restore_receipts(state.store)}
     engine = state.store.engine
     keys = for {key, %{person: ^person}} <- engine.devices, do: key
     agent_keys = for {key, %{person: ^person}} <- engine.agents, do: key
