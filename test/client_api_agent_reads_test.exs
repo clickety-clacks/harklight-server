@@ -1066,6 +1066,12 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
     end
   end
 
+  # The file reports the agent reads back on the turn `entry` of the item at `item`.
+  defp agent_file_uses(ctx, item, entry) do
+    assert %{"entries" => entries} = decode_response(get(ctx, "a1", item <> "/entries"))
+    entries |> Enum.find(&(&1["entry_id"] == entry)) |> get_in(["delivery", "file_uses"])
+  end
+
   defp person_file_uses(changes, entry) do
     changes
     |> Enum.filter(&match?(%{"kind" => "entry", "data" => %{"entry_id" => ^entry}}, &1))
@@ -2508,6 +2514,19 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       assert %{"file_id" => ^file, "transfer" => "not_transferred"} =
                decode_response(response)
 
+      # The agent's read of the turn lists a transfer report that has no use
+      # report beside it, as the person's read below does.
+      only_transfer = %{
+        "file_id" => file,
+        "transfer" => "not_transferred",
+        "transfer_reason" => "Fixture"
+      }
+
+      assert %{"entry" => %{"delivery" => %{"file_uses" => [^only_transfer]}}} =
+               decode_response(response)
+
+      assert [^only_transfer] = agent_file_uses(ctx, item, entry)
+
       assert %{"duplicate" => true} =
                decode_response(request(ctx, "a1", "POST", path, failed, 6))
 
@@ -2549,6 +2568,44 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
 
       conflict = %{"file_id" => file, "transfer" => "transferred", "use" => "used"}
       assert_error(request(ctx, "a1", "POST", path, conflict, 8), 409, "already_closed")
+
+      # A report of use alone, on a later turn, is listed on both reads too.
+      handle = contract(ctx, "FileCreated", upload(ctx, "a2", 9, "second attachment"))["file_id"]
+
+      reply =
+        request(
+          ctx,
+          "a2",
+          "POST",
+          "/v2/items/" <> item_id <> "/replies",
+          %{"text" => "Another file", "file_ids" => [handle]},
+          10
+        )
+
+      assert %{"entry" => %{"entry_id" => later, "files" => [%{"file_id" => second}]}} =
+               contract(ctx, "WriteResult", reply)
+
+      turn = item <> "/entries/" <> later
+
+      assert request(ctx, "a1", "POST", turn <> "/receipt", %{"outcome" => "handed"}, 11).status ==
+               200
+
+      alone =
+        request(ctx, "a1", "POST", turn <> "/file-use", %{"file_id" => second, "use" => "used"}, 12)
+
+      assert alone.status == 200
+      only_use = %{"file_id" => second, "use" => "used"}
+
+      assert %{"use" => "used", "entry" => %{"delivery" => %{"file_uses" => [^only_use]}}} =
+               decode_response(alone)
+
+      assert [^only_use] = agent_file_uses(ctx, item, later)
+
+      assert %{"entries" => entries} =
+               decode_response(get(ctx, "a2", "/v2/items/" <> item_id <> "/entries"))
+
+      assert %{"delivery" => %{"file_uses" => [^only_use]}} =
+               Enum.find(entries, &(&1["entry_id"] == later))
     end
 
     test "the uploader can delete an unattached upload, including idempotent retry", ctx do
