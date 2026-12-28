@@ -53,8 +53,7 @@ defmodule AttentionServer.ParkedFeeds do
   serve any entry of it to its agent again (DeliveryBaseline.settled?/3).
   """
   def due(%Engine{} = engine, now_ms, after_ms) do
-    chats = engine.route_b_index.conversations_by_item
-
+    # STRESS RUN ONLY: the chat may be in memory.
     verdicts =
       for {{person, _origin} = scope, feed} <- engine.origin_feeds,
           {_seq, %{"sender_id" => sender, "message_id" => id} = entry} <- feed.entries,
@@ -73,7 +72,7 @@ defmodule AttentionServer.ParkedFeeds do
 
             _ ->
               due? =
-                not is_map_key(chats, key) and ParkedChats.closed?(engine, key, now_ms, after_ms) and
+                ParkedChats.closed?(engine, key, now_ms, after_ms) and
                   DeliveryBaseline.settled?(engine, scope, entry)
 
               Map.put(verdicts, key, due?)
@@ -91,10 +90,10 @@ defmodule AttentionServer.ParkedFeeds do
   def marked(%Engine{origin_feeds: feeds} = engine, scope, attempt, position, stop) do
     case feeds do
       %{^scope => %{parked: parked}} when parked > 0 and stop > position ->
-        for seq <- ParkedChats.read({:feed_marked, scope, attempt, position, stop}),
+        for seq <- ParkedChats.read(engine, {:feed_marked, scope, attempt, position, stop}),
             parked_at?(engine, scope, seq),
             into: %{},
-            do: {seq, ParkedChats.read({:feed_entry, scope, seq})}
+            do: {seq, ParkedChats.read(engine, {:feed_entry, scope, seq})}
 
       _ ->
         %{}
@@ -121,14 +120,14 @@ defmodule AttentionServer.ParkedFeeds do
   end
 
   @doc "The feed entry at `seq` of the feed `{person, agent}`, from memory or a parked one, or nil."
-  def entry(%Engine{origin_feeds: feeds}, scope, seq) do
+  def entry(%Engine{origin_feeds: feeds} = engine, scope, seq) do
     case feeds do
       %{^scope => %{entries: %{^seq => entry}}} ->
         entry
 
       %{^scope => %{high: high, parked: parked}}
       when parked > 0 and is_integer(seq) and seq > 0 and seq <= high ->
-        ParkedChats.read({:feed_entry, scope, seq})
+        ParkedChats.read(engine, {:feed_entry, scope, seq})
 
       _ ->
         nil
@@ -136,7 +135,7 @@ defmodule AttentionServer.ParkedFeeds do
   end
 
   @doc "The delivery acknowledgments recorded for the feed entry at `seq`, or nil."
-  def ack(%Engine{origin_feeds: feeds}, scope, seq) do
+  def ack(%Engine{origin_feeds: feeds} = engine, scope, seq) do
     case feeds do
       %{^scope => %{delivery_acks: %{^seq => stages}}} ->
         stages
@@ -146,7 +145,7 @@ defmodule AttentionServer.ParkedFeeds do
 
       %{^scope => %{high: high, parked: parked}}
       when parked > 0 and is_integer(seq) and seq > 0 and seq <= high ->
-        ParkedChats.read({:feed_ack, scope, seq})
+        ParkedChats.read(engine, {:feed_ack, scope, seq})
 
       _ ->
         nil
@@ -248,7 +247,7 @@ defmodule AttentionServer.ParkedFeeds do
         item = Map.fetch!(engine.messages, key).accepted_seq
 
         rows =
-          for {scope, seq, entry, _ack} = row <- ParkedChats.read({:feed, person, item}),
+          for {scope, seq, entry, _ack} = row <- ParkedChats.read(engine, {:feed, person, item}),
               not is_nil(entry),
               not is_map_key(engine.origin_feeds[scope].entries, seq),
               do: row

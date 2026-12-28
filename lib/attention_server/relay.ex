@@ -1440,7 +1440,7 @@ defmodule AttentionServer.Relay do
       Persistence.with_reads(state.store.engine, fn ->
         case dispatch_call(request, from, state) do
           {:reply, {:socket_write, socket, authority, frames, completion}, next} ->
-            next = rank_client_items(state, next)
+            next = state |> rank_client_items(next) |> park_every_feed()
             {:noreply, enqueue_socket_write(next, socket, authority, frames, completion, from)}
 
           {:reply, reply, next} ->
@@ -3777,8 +3777,25 @@ defmodule AttentionServer.Relay do
         next
       end
 
-    fence_socket_writes(rank_client_items(before, next))
+    before |> rank_client_items(next) |> fence_socket_writes() |> park_every_feed()
   end
+
+  # STRESS RUN ONLY, NOT FOR MERGE: every item's agent-feed entries are parked
+  # after every step, so the whole suite reads and writes through parked feed
+  # entries. The reader rides in the index so that a test reading the Relay's
+  # engine itself can follow.
+  defp park_every_feed(
+         %{store: %{db: db, mode: :keyed, engine: %Engine{} = engine} = store} = state
+       )
+       when not is_nil(db) do
+    reader = AttentionServer.Store.ParkedChatReader.new(db, store.upload_dir)
+    due = AttentionServer.ParkedFeeds.due(engine, state.clock.(), 0)
+    parked = AttentionServer.ParkedFeeds.park(engine, due)
+    parked = put_in(parked.route_b_index[:stress_reader], reader)
+    %{state | store: %{store | engine: parked}}
+  end
+
+  defp park_every_feed(state), do: state
 
   defp initialize_client_ranks(state) do
     persist_client_ranks(state, Map.keys(state.store.engine.persons))

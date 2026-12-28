@@ -374,6 +374,10 @@ defmodule AttentionServer.ParkedChats do
   # Asks the reader of the running request for something saved.
   def read(request), do: reader().(request)
 
+  # STRESS RUN ONLY: the reader that rides in the index.
+  def read(%Engine{} = engine, request),
+    do: (Process.get(@reader) || Map.get(engine.route_b_index, :stress_reader) || reader()).(request)
+
   defp reader do
     Process.get(@reader) ||
       raise ArgumentError, "a parked chat was read where the saved store cannot be reached"
