@@ -1,3 +1,28 @@
+# Harklight Server v0.2.102
+
+- New: a Progress plan can mark several steps active at once. `progress_plan`
+  accepts an optional `current_steps`, a list of active step labels, beside
+  `current_step`. Setting `current_steps` also sets `current_step` to its first
+  entry (none when the list is empty), so clients that read only
+  `current_step` still show a valid active step. A plan sent with only
+  `current_step` behaves exactly as before; an absent `current_steps` reads as
+  that one step. When both are sent, `current_steps` wins. On plan edits an
+  omitted `current_steps` keeps its value and `null` clears both. A Progress
+  report still records one step, the first active one. Servers with this
+  support advertise `features.progress_plan_current_steps`.
+  `docs/progress-plan.md` describes the field.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.101 needs only the previous package; a plan
+saved with several active steps then shows its first active step. The 0.2.93
+rollback notes otherwise apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.101
 
 - Fixed: an agent's read of a person's turn now lists a file report that has
