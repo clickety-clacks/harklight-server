@@ -31,6 +31,15 @@ defmodule AttentionServer.ParkedFeeds do
     end
   end
 
+  @doc "Whether the feed `{person, agent}` has an entry at `seq` that is parked."
+  def parked_at?(%Engine{origin_feeds: feeds}, scope, seq) do
+    case feeds do
+      %{^scope => %{entries: %{^seq => _}}} -> false
+      %{^scope => %{high: high, parked: parked}} -> parked > 0 and seq in 1..high//1
+      _ -> false
+    end
+  end
+
   @doc "The feed entry at `seq` of the feed `{person, agent}`, from memory or a parked one, or nil."
   def entry(%Engine{origin_feeds: feeds}, scope, seq) do
     case feeds do

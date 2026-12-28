@@ -8,7 +8,7 @@ defmodule AttentionServer.StoreScrubTest do
   # nothing is named. It cannot see a record left out of a collection where
   # another is named, so Store.Scrub finds that one, logs it, and saves it.
 
-  alias AttentionServer.{BounceDecision, Engine, JSON, Message, ParkedChats, Relay, Store}
+  alias AttentionServer.{BounceDecision, Engine, JSON, Message, ParkedChats, ParkedFeeds, Relay, Store}
   alias AttentionServer.Store.{DerivedIndex, RecordCodec, RecordTable, Scrub}
   alias Exqlite.Sqlite3
 
@@ -395,6 +395,33 @@ defmodule AttentionServer.StoreScrubTest do
 
     log = capture_log(fn -> assert scrub(parked) == parked end)
     assert log =~ ~r/record=receipts .*outcome=not_repaired/
+    :ok = Store.close(parked)
+  end
+
+  test "an item's parked agent-feed entries are left alone, and one that cannot be read is reported",
+       %{tmp_dir: directory} do
+    store =
+      Enum.reduce([:forward, :open, :discussion, :reply], start(directory, "a"), &commit(&2, &1))
+
+    scope = {@person, @origin}
+    [seq | _] = seqs = Map.keys(store.engine.origin_feeds[scope].entries)
+    rows = saved_records(store)
+
+    parked = %{store | engine: ParkedFeeds.park(store.engine, [@message])}
+    assert ParkedFeeds.entries(parked.engine) == length(seqs)
+    assert parked.engine.origin_feeds[scope].entries == %{}
+    assert capture_log(fn -> assert scrub(parked) == parked end) == ""
+    assert saved_records(parked) == rows
+
+    key = RecordCodec.encode_key({:origin_feed, scope, {:entry, seq}})
+
+    :ok =
+      RecordTable.run(parked.db, "UPDATE relay_records SET payload = x'00' WHERE key = ?", [
+        {:blob, key}
+      ])
+
+    log = capture_log(fn -> assert scrub(parked) == parked end)
+    assert log =~ ~r/record=origin_feed_entry .*outcome=not_repaired/
     :ok = Store.close(parked)
   end
 
