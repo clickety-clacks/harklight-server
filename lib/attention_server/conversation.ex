@@ -635,7 +635,10 @@ defmodule AttentionServer.Conversation do
   # answers. A start checks every record before the saved store can be read.
   defp acknowledged?(engine, person, origin, entry) do
     if AttentionServer.ParkedChats.parked?(engine, {person, entry["sender_id"], entry["message_id"]}) do
-      match?(%{ack1: _}, AttentionServer.ParkedFeeds.ack(engine, {person, origin}, entry["feed_seq"]))
+      match?(
+        %{ack1: seq} when is_integer(seq),
+        AttentionServer.ParkedFeeds.ack(engine, {person, origin}, entry["feed_seq"])
+      )
     else
       is_map(AttentionServer.Engine.delivery_ack_fact(engine, person, origin, entry, :ack1))
     end

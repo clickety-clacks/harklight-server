@@ -7,6 +7,7 @@ defmodule AttentionServer.ParkedChatsTest do
 
   alias AttentionServer.{
     AgentAPIInProcess,
+    Conversation,
     JSON,
     LargeData,
     ParkedChats,
@@ -819,7 +820,20 @@ defmodule AttentionServer.ParkedChatsTest do
       for _ <- 1..2 do
         relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
         assert key("filed") in parked(relay)
-        assert engine(relay).origin_receipts[{"A", "origin", turn}] == receipt
+        loaded = engine(relay)
+        assert loaded.origin_receipts[{"A", "origin", turn}] == receipt
+
+        # The receipt stands on the turn's delivery acknowledgment. With none
+        # recorded for the turn it is refused, also while the chat is parked.
+        check = &Conversation.valid_origin_receipt?(&1, {"A", "origin", turn}, receipt)
+        assert check.(loaded)
+
+        for stages <- [%{ack1: nil}, %{}] do
+          refute check.(put_in(loaded.origin_feeds[{"A", "origin"}].delivery_acks[turn], stages))
+        end
+
+        {_stages, without} = pop_in(loaded.origin_feeds[{"A", "origin"}].delivery_acks[turn])
+        refute check.(without)
         assert :ok = GenServer.stop(relay)
       end
 
