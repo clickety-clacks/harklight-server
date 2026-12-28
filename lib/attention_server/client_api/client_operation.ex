@@ -24,7 +24,11 @@ defmodule AttentionServer.ClientAPI.ClientOperation do
 
   defp binding(%{"entry_id" => id}, engine, person) do
     with {:ok, seq} <- Resources.entry_seq(id) do
-      get_in(engine.conversation_events, [{person, seq}, "client_operation"])
+      # A closed chat's entries may be parked out of memory (ParkedChats).
+      case AttentionServer.ParkedChats.event(engine, {person, seq}) do
+        %{} = event -> Map.get(event, "client_operation")
+        _ -> nil
+      end
     end
   end
 

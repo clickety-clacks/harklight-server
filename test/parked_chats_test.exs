@@ -599,6 +599,37 @@ defmodule AttentionServer.ParkedChatsTest do
     assert parked(again) == []
     assert :ok = GenServer.stop(again)
   end
+  test "a parked chat's person reply keeps its client operation for the originating client",
+       %{root: root} do
+    relay = start(Path.join(root, "plain"))
+    on_exit(fn -> if Process.alive?(relay), do: GenServer.stop(relay) end)
+
+    assert :ok = Relay.setup_person(relay, "A")
+    assert :ok = Relay.setup_device(relay, "A", "origin")
+    assert :ok = Relay.setup_device(relay, "A", "reader")
+    assert :ok = Relay.setup_device(relay, "A", "other")
+    assert :ok = Relay.setup_sender(relay, "origin", "app:test")
+    assert %{"type" => "ok"} = forward(relay, "read", 1)
+
+    item = item_id(relay, "read")
+    operation = op(2)
+
+    assert {:ok, 200, %{"entry" => %{"client_operation_id" => ^operation}}, false} =
+             Writes.reply(relay, "reader", item, "Before", operation)
+
+    assert %{"type" => "ok"} = answer(relay, "read", 3)
+    assert {:ok, %{"entries" => in_memory}} = Reads.entries(relay, "reader", item)
+    assert {:ok, %{"entries" => elsewhere}} = Reads.entries(relay, "other", item)
+
+    assert :ok = park_every_chat(relay)
+    assert key("read") in parked(relay)
+
+    assert {:ok, %{"entries" => ^in_memory}} = Reads.entries(relay, "reader", item)
+    assert {:ok, %{"entries" => ^elsewhere}} = Reads.entries(relay, "other", item)
+    assert Enum.any?(in_memory, &(&1["client_operation_id"] == operation))
+    refute Enum.any?(elsewhere, &Map.has_key?(&1, "client_operation_id"))
+  end
+
   test "an item's parked agent-feed entries read, and take writes, as they did in memory",
        %{root: root} do
     plain_dir = Path.join(root, "plain")
