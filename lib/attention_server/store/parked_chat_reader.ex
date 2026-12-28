@@ -35,6 +35,19 @@ defmodule AttentionServer.Store.ParkedChatReader do
   defp read(db, upload_dir, {:feed_ack, scope, seq}),
     do: record(db, upload_dir, {:origin_feed, scope, {:delivery_ack, seq}})
 
+  # The positions after `position` and up to `stop` of the entries of a feed
+  # that the baseline `attempt` has marked. A page covers a bounded run of
+  # positions, which are the table's own order.
+  defp read(db, _upload_dir, {:feed_marked, {person, origin}, attempt, position, stop}) do
+    sql = """
+    SELECT seq FROM relay_feed
+    WHERE person = ? AND origin = ? AND seq > ? AND seq <= ? AND baseline_attempt = ? ORDER BY seq
+    """
+
+    {:ok, rows} = RecordTable.select(db, sql, [person, origin, position, stop, attempt])
+    Enum.map(rows, &hd/1)
+  end
+
   # The agent-feed entries of the item at accepted position `item`, each as
   # `{feed scope, seq, entry, delivery acknowledgments or nil}`.
   defp read(db, upload_dir, {:feed, person, item}) do

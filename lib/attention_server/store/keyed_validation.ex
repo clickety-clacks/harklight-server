@@ -552,6 +552,11 @@ defmodule AttentionServer.Store.KeyedValidation do
       end
 
     index =
+      Enum.reduce(AttentionServer.ParkedFeeds.uploads(engine), index, fn {scope, seq, entry}, index ->
+        add_upload_links(index, {:origin_feed, scope, {:entry, seq}}, entry_upload_ids(entry))
+      end)
+
+    index =
       Enum.reduce(engine.messages, index, fn {key, record}, index ->
         add_upload_links(index, {:row, :messages, key}, revision_upload_ids(record))
       end)

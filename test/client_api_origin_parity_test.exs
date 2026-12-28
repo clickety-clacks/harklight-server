@@ -345,6 +345,18 @@ defmodule AttentionServer.ClientAPIOriginParityTest do
       assert %{"changes" => []} = decode(get(ctx, @origin, path <> "&page=" <> fresh))
     end
 
+    # With every feed entry kept in the saved store only, the page that served
+    # the answers still replays them, and a new baseline still has none.
+    :sys.replace_state(ctx.relay, fn state ->
+      engine = state.store.engine
+      put_in(state.store.engine, AttentionServer.ParkedFeeds.park(engine, Map.keys(engine.messages)))
+    end)
+
+    assert AttentionServer.ParkedFeeds.entries(:sys.get_state(ctx.relay).store.engine) >= length(ids)
+    assert decode(get(ctx, @origin, page_path)) == page
+    assert %{"rev" => ^rev, "next_page" => fresh} = decode(get(ctx, @origin, path))
+    assert %{"changes" => []} = decode(get(ctx, @origin, path <> "&page=" <> fresh))
+
     assert :ok = stop_supervised(Server)
     restarted = start_supervised!({Server, ctx.server_opts})
     ctx = %{ctx | relay: Server.relay(restarted), port: Server.port(restarted)}

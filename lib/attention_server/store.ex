@@ -1916,7 +1916,7 @@ defmodule AttentionServer.Store do
   end
 
   defp keyed_address_valid?(engine, {:origin_feed, {person, _origin} = scope, {:entry, seq}}) do
-    case get_in(engine.origin_feeds, [scope, :entries, seq]) do
+    case AttentionServer.ParkedFeeds.entry(engine, scope, seq) do
       nil -> true
       entry -> valid_entry_uploads?(engine, person, entry)
     end
