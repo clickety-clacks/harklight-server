@@ -17,7 +17,7 @@ defmodule AttentionServer.ParkedChatsTest do
   }
   alias AttentionServer.AgentAPI.DeliveryBaseline
   alias AttentionServer.ClientAPI.{FeedStep, Reads, Writes}
-  alias AttentionServer.Store.KeyedValidation
+  alias AttentionServer.Store.{KeyedValidation, RecordCodec, RecordTable}
   alias Exqlite.Sqlite3
 
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -297,6 +297,43 @@ defmodule AttentionServer.ParkedChatsTest do
       %{"file_id" => file, "use" => "used"},
       op(n)
     )
+  end
+
+  # Builds the items with "filed" and has the agent take every turn. It
+  # reports the file of "filed"'s turn, replies to that turn, and applies the
+  # answers of all items but "result". Returns the turn's position in the
+  # agent's feed and the agent's changes.
+  defp confirm_all(relay, root) do
+    build(relay)
+    {turn, _upload} = file_turn(relay, root)
+    assert {:ok, changes, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+    hand_over(relay, person_turns(changes), 200)
+    assert {:ok, 200, _, false} = use_file(relay, changes, 730)
+    assert %{"type" => "ok"} = reply(relay, "filed", 740, turn, "Got it")
+    assert %{"type" => "ok"} = answer(relay, "filed", 741)
+    assert %{"type" => "ok"} = read_through(relay, "filed", 742, newest_reply(relay, "filed"))
+    assert {:ok, _, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+
+    for {id, n} <- Enum.with_index(~w(read unread quiet filed)) do
+      assert :ok = settle_answer(relay, id, 300 + 2 * n)
+    end
+
+    {turn, changes}
+  end
+
+  # Saves `value` as the record at `address` of the stopped Server in `dir`.
+  defp save_record(dir, address, value) do
+    assert {:ok, db} = Sqlite3.open(Path.join(dir, "state.sqlite3"))
+    {key, payload, checksum} = RecordCodec.encode_row(address, value)
+
+    assert :ok =
+             RecordTable.run(
+               db,
+               "INSERT OR REPLACE INTO relay_records (key, payload, checksum, account) VALUES (?, ?, ?, 0)",
+               [{:blob, key}, {:blob, payload}, {:blob, checksum}]
+             )
+
+    assert :ok = Sqlite3.close(db)
   end
 
   # Every change a new baseline of the agent serves, page by page.
@@ -949,20 +986,7 @@ defmodule AttentionServer.ParkedChatsTest do
       # The agent has taken every turn. It has reported a file of one, replied
       # to it, and applied the answers of all items but "result".
       first = start(plain_dir)
-      build(first)
-      {turn, _upload} = file_turn(first, root)
-      assert {:ok, changes, false, _} = AgentAPIInProcess.changes(first, "A", "origin", 0)
-      hand_over(first, person_turns(changes), 200)
-      assert {:ok, 200, _, false} = use_file(first, changes, 730)
-      assert %{"type" => "ok"} = reply(first, "filed", 740, turn, "Got it")
-      assert %{"type" => "ok"} = answer(first, "filed", 741)
-      assert %{"type" => "ok"} = read_through(first, "filed", 742, newest_reply(first, "filed"))
-      assert {:ok, _, false, _} = AgentAPIInProcess.changes(first, "A", "origin", 0)
-
-      for {id, n} <- Enum.with_index(~w(read unread quiet filed)) do
-        assert :ok = settle_answer(first, id, 300 + 2 * n)
-      end
-
+      {turn, changes} = confirm_all(first, root)
       assert %{implicit_ack: true} = engine(first).origin_receipts[{"A", "origin", turn}]
       assert is_map_key(engine(first).origin_actions, {"A", "origin", turn})
       assert :ok = GenServer.stop(first)
@@ -1093,6 +1117,55 @@ defmodule AttentionServer.ParkedChatsTest do
       assert :ok = GenServer.stop(relay)
       assert :ok = GenServer.stop(plain)
       assert saved(parked_dir) == saved(plain_dir)
+    end
+
+    test "on, a start refuses a record saved without a value against an entry it would leave out",
+         %{root: root} do
+      dir = Path.join(root, "plain")
+      path = Path.join(dir, "state.sqlite3")
+      first = start(dir)
+      {turn, _changes} = confirm_all(first, root)
+      recorded = engine(first)
+      assert :ok = GenServer.stop(first)
+
+      # The turn of "filed" has delivery acknowledgments, a receipt and an
+      # action recorded against it.
+      scope = {"A", "origin"}
+      at = {"A", "origin", turn}
+
+      records = [
+        {{:origin_feed, scope, {:delivery_ack, turn}}, recorded.origin_feeds[scope].delivery_acks[turn]},
+        {{:row, :origin_receipts, at}, recorded.origin_receipts[at]},
+        {{:row, :origin_actions, at}, recorded.origin_actions[at]}
+      ]
+
+      on = [park_closed_chats: true, park_closed_chats_after_ms: 0]
+
+      for {address, value} <- records do
+        assert is_map(value)
+
+        # Saved again as it was, the record changes nothing: a start leaves the
+        # turn out with the rest of its item.
+        save_record(dir, address, value)
+        relay = start(dir, on)
+        assert key("filed") in feed_parked(relay)
+        assert :ok = GenServer.stop(relay)
+
+        # Saved without a value, it is refused with the flag on as it is with
+        # the flag off.
+        save_record(dir, address, nil)
+
+        for options <- [[], on] do
+          assert {:error, {:storage_unavailable, _}} =
+                   GenServer.start(Relay, [store_path: path] ++ options)
+        end
+
+        save_record(dir, address, value)
+      end
+
+      relay = start(dir, on)
+      assert key("filed") in feed_parked(relay)
+      assert :ok = GenServer.stop(relay)
     end
 
     test "on, a start keeps the stored large content of the chats it leaves out", %{root: root} do
