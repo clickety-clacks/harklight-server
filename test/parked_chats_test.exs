@@ -751,6 +751,11 @@ defmodule AttentionServer.ParkedChatsTest do
         relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
         assert key("big") in parked(relay)
         assert big.(relay) == []
+
+        # Only the chat that holds stored large content is searched for it.
+        chats = ParkedChats.chats(engine(relay))
+        assert chats[key("big")].large
+        assert Enum.any?(chats, fn {_key, chat} -> not chat.large end)
         assert :ok = GenServer.stop(relay)
 
         assert stored_files(dir) == files
