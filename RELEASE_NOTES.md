@@ -1,3 +1,28 @@
+# Harklight Server v0.2.101
+
+- Fixed: an agent's read of a person's turn now lists a file report that has
+  only a use or only a transfer, as the person's read already did. Before, such
+  a report was recorded but missing from `delivery.file_uses` on the agent's
+  side.
+- With `ATTENTION_SERVER_PARK_CLOSED_CHATS=1`, a start no longer loads the
+  agent-feed entries that would leave memory anyway; it arrives at the same
+  state as a full load followed by parking. On a production-sized store the
+  start-up peak with parking on drops from about 290 MiB to about 220 MiB, and
+  on a test store with three times production history from about 420 MiB to
+  about 285 MiB.
+- With parking off, nothing else changes.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration, and parking removes nothing from the saved store. Rollback
+to 0.2.100 needs only the previous package; the 0.2.93 rollback notes otherwise
+apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.100
 
 - Fixed: with `ATTENTION_SERVER_PARK_CLOSED_CHATS=1` on 0.2.99, a start could
