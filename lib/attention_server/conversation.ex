@@ -482,12 +482,18 @@ defmodule AttentionServer.Conversation do
     item = {person, entry["sender_id"], entry["message_id"]}
 
     # The acknowledgment entries of a parked chat are not in memory to compare.
-    entry["author"] == "person" and entry["kind"] in ~w(discussion terminal) and
-      Map.has_key?(stages, :ack1) and
+    acknowledged_entry?(entry, stages) and
       (AttentionServer.ParkedChats.parked?(engine, item) or
          valid_ack_stages?(engine, scope, entry, stages))
   rescue
     _ -> false
+  end
+
+  @doc false
+  # What is checked of a feed entry's delivery acknowledgments without its chat.
+  def acknowledged_entry?(entry, stages) do
+    entry["author"] == "person" and entry["kind"] in ~w(discussion terminal) and
+      Map.has_key?(stages, :ack1)
   end
 
   defp valid_ack_stages?(engine, {person, origin}, entry, stages) do
@@ -553,12 +559,17 @@ defmodule AttentionServer.Conversation do
   def valid_origin_entry?(_, _, _), do: false
 
   @doc false
-  def valid_origin_action?(engine, {person, origin, seq}, action) when is_map(action) do
-    actionable?(AttentionServer.ParkedFeeds.entry(engine, {person, origin}, seq)) and
-      Message.uuid?(Map.get(action, :op_id)) and is_integer(Map.get(action, :at))
-  end
+  def valid_origin_action?(engine, {person, origin, seq}, action) when is_map(action),
+    do: valid_action?(AttentionServer.ParkedFeeds.entry(engine, {person, origin}, seq), action)
 
   def valid_origin_action?(_, _, _), do: false
+
+  @doc false
+  # An action recorded against the feed entry `entry`.
+  def valid_action?(entry, action) do
+    actionable?(entry) and is_map(action) and Message.uuid?(Map.get(action, :op_id)) and
+      is_integer(Map.get(action, :at))
+  end
 
   def valid_state?(engine) do
     Enum.all?(engine.origin_feeds, fn {{person, origin}, feed} ->
@@ -572,14 +583,21 @@ defmodule AttentionServer.Conversation do
         valid_origin_session?(engine, key, session)
       end) and
       Enum.all?(engine.origin_receipts, fn {key, receipt} ->
-        valid_origin_receipt?(engine, key, receipt)
+        parked_entry?(engine, key) or valid_origin_receipt?(engine, key, receipt)
       end) and
       Enum.all?(engine.origin_actions, fn {key, action} ->
-        valid_origin_action?(engine, key, action)
+        parked_entry?(engine, key) or valid_origin_action?(engine, key, action)
       end)
   rescue
     _ -> false
   end
+
+  # A parked feed entry is not in memory to look at. What is recorded against
+  # it was checked with it: a write that concerns the entry brings it back
+  # first, and a start checks both as it leaves the entry out
+  # (Store.ParkedStart).
+  defp parked_entry?(engine, {person, origin, seq}),
+    do: AttentionServer.ParkedFeeds.parked_at?(engine, {person, origin}, seq)
 
   @doc false
   def valid_origin_session?(engine, {person, origin, handle}, session) do
@@ -601,9 +619,16 @@ defmodule AttentionServer.Conversation do
   @doc false
   def valid_origin_receipt?(engine, {person, origin, seq}, receipt) do
     entry = AttentionServer.ParkedFeeds.entry(engine, {person, origin}, seq)
+    valid_receipt?(entry, receipt, fn -> acknowledged?(engine, person, origin, entry) end)
+  end
 
+  @doc false
+  # A receipt recorded against the feed entry `entry`. `acknowledged?` says
+  # whether the entry's first delivery acknowledgment is recorded, which a
+  # receipt made from that acknowledgment needs.
+  def valid_receipt?(entry, receipt, acknowledged?) do
     actionable?(entry) and is_integer(receipt.delivered_at) and receipt.delivered_at > 0 and
-      valid_receipt_transfers?(engine, person, origin, entry, receipt) and
+      valid_receipt_transfers?(entry, receipt, acknowledged?) and
       is_map(Map.get(receipt, :uses, %{})) and
       Enum.all?(Map.get(receipt, :uses, %{}), fn {name, outcome} ->
         Enum.any?(Map.get(entry, "files", []), &(&1["name"] == name)) and
@@ -611,22 +636,16 @@ defmodule AttentionServer.Conversation do
       end)
   end
 
-  defp valid_receipt_transfers?(
-         engine,
-         person,
-         origin,
-         entry,
-         %{implicit_ack: true, transfers: %{}} = receipt
-       ) do
+  defp valid_receipt_transfers?(entry, %{implicit_ack: true, transfers: %{}} = receipt, acknowledged?) do
     files = MapSet.new(Map.get(entry, "files", []), & &1["name"])
 
-    acknowledged?(engine, person, origin, entry) and
+    acknowledged?.() and
       Enum.all?(receipt.transfers, fn {name, report} ->
         MapSet.member?(files, name) and ConversationFiles.valid_transfer_report?(name, report)
       end)
   end
 
-  defp valid_receipt_transfers?(_engine, _person, _origin, entry, receipt),
+  defp valid_receipt_transfers?(entry, receipt, _acknowledged?),
     do: ConversationFiles.valid_transfer_state?(entry, Map.get(receipt, :transfers, %{}))
 
   # Whether the entry's first delivery acknowledgment is recorded. It is an

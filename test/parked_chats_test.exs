@@ -17,7 +17,7 @@ defmodule AttentionServer.ParkedChatsTest do
   }
   alias AttentionServer.AgentAPI.DeliveryBaseline
   alias AttentionServer.ClientAPI.{FeedStep, Reads, Writes}
-  alias AttentionServer.Store.KeyedValidation
+  alias AttentionServer.Store.{KeyedValidation, RecordCodec, RecordTable}
   alias Exqlite.Sqlite3
 
   @handle "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -281,6 +281,61 @@ defmodule AttentionServer.ParkedChatsTest do
     {String.to_integer(turn), upload}
   end
 
+  # The agent reports that it used the file of the person's turn that has one.
+  defp use_file(relay, changes, n) do
+    assert [{item, entry, file}] =
+             for %{"kind" => "entry", "data" => %{"files" => [%{"file_id" => file} | _]} = data} <-
+                   changes,
+                 do: {data["item_id"], data["entry_id"], file}
+
+    AgentAPIInProcess.write(
+      relay,
+      "A",
+      "origin",
+      :file_use,
+      %{item_id: item, entry_id: entry},
+      %{"file_id" => file, "use" => "used"},
+      op(n)
+    )
+  end
+
+  # Builds the items with "filed" and has the agent take every turn. It
+  # reports the file of "filed"'s turn, replies to that turn, and applies the
+  # answers of all items but "result". Returns the turn's position in the
+  # agent's feed and the agent's changes.
+  defp confirm_all(relay, root) do
+    build(relay)
+    {turn, _upload} = file_turn(relay, root)
+    assert {:ok, changes, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+    hand_over(relay, person_turns(changes), 200)
+    assert {:ok, 200, _, false} = use_file(relay, changes, 730)
+    assert %{"type" => "ok"} = reply(relay, "filed", 740, turn, "Got it")
+    assert %{"type" => "ok"} = answer(relay, "filed", 741)
+    assert %{"type" => "ok"} = read_through(relay, "filed", 742, newest_reply(relay, "filed"))
+    assert {:ok, _, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+
+    for {id, n} <- Enum.with_index(~w(read unread quiet filed)) do
+      assert :ok = settle_answer(relay, id, 300 + 2 * n)
+    end
+
+    {turn, changes}
+  end
+
+  # Saves `value` as the record at `address` of the stopped Server in `dir`.
+  defp save_record(dir, address, value) do
+    assert {:ok, db} = Sqlite3.open(Path.join(dir, "state.sqlite3"))
+    {key, payload, checksum} = RecordCodec.encode_row(address, value)
+
+    assert :ok =
+             RecordTable.run(
+               db,
+               "INSERT OR REPLACE INTO relay_records (key, payload, checksum, account) VALUES (?, ?, ?, 0)",
+               [{:blob, key}, {:blob, payload}, {:blob, checksum}]
+             )
+
+    assert :ok = Sqlite3.close(db)
+  end
+
   # Every change a new baseline of the agent serves, page by page.
   defp baseline(relay) do
     capability = %{shared?: false, groups?: false, progress_kind?: false, continuation: nil}
@@ -326,6 +381,43 @@ defmodule AttentionServer.ParkedChatsTest do
     loaded
     |> ParkedChats.due(AttentionServer.Clock.now_ms(), 0)
     |> Enum.reduce(loaded, &ParkedChats.park(&2, &1))
+  end
+
+  # The engine after a full load and one park step with no waiting time, with
+  # the feed entries that step parks out of memory as well.
+  defp feeds_parked_after_load(relay) do
+    loaded = engine(relay)
+
+    engine =
+      loaded
+      |> ParkedChats.due(AttentionServer.Clock.now_ms(), 0)
+      |> Enum.reduce(loaded, &ParkedChats.park(&2, &1))
+
+    # The step reads a parked chat's entry from the saved store when it has to
+    # know whether a listener received a turn. Here the loaded engine answers.
+    reader = fn
+      {:event, person, seq} ->
+        loaded.conversation_events[{person, seq}]
+
+      {:chat, person, item, _large} ->
+        Enum.sort(
+          for {{^person, seq}, %{key: key} = event} <- loaded.conversation_events,
+              loaded.messages[key].accepted_seq == item,
+              do: {seq, event}
+        )
+    end
+
+    ParkedChats.with_reader(reader, fn ->
+      ParkedFeeds.park(engine, ParkedFeeds.due(engine, AttentionServer.Clock.now_ms(), 0))
+    end)
+  end
+
+  # What a start that leaves feed entries out has to arrive at without them.
+  defp feed_state(engine) do
+    uploads =
+      Map.new(engine.route_b_index.parked_feed_uploads, fn {key, files} -> {key, Enum.sort(files)} end)
+
+    {ParkedFeeds.items(engine), uploads, engine.origin_feeds, engine.bounce_origin_entries}
   end
 
   # What a start that leaves chats parked has to arrive at without their entries.
@@ -737,9 +829,8 @@ defmodule AttentionServer.ParkedChatsTest do
       assert :ok = GenServer.stop(relay)
       assert :ok = GenServer.stop(plain)
 
-      # A start loads every feed entry, and the next look parks them again.
+      # A start leaves the same entries out.
       again = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
-      assert :ok = park_step(again)
       assert key("read") in feed_parked(again)
       assert key("quiet") in feed_parked(again)
       assert :ok = GenServer.stop(again)
@@ -795,21 +886,7 @@ defmodule AttentionServer.ParkedChatsTest do
       assert {:ok, changes, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
       hand_over(relay, person_turns(changes), 710)
 
-      assert [{item, entry, file}] =
-               for %{"kind" => "entry", "data" => %{"files" => [%{"file_id" => file} | _]} = data} <-
-                     changes,
-                   do: {data["item_id"], data["entry_id"], file}
-
-      assert {:ok, 200, _, false} =
-               AgentAPIInProcess.write(
-                 relay,
-                 "A",
-                 "origin",
-                 :file_use,
-                 %{item_id: item, entry_id: entry},
-                 %{"file_id" => file, "use" => "used"},
-                 op(730)
-               )
+      assert {:ok, 200, _, false} = use_file(relay, changes, 730)
 
       receipt = engine(relay).origin_receipts[{"A", "origin", turn}]
       assert %{implicit_ack: true} = receipt
@@ -901,6 +978,82 @@ defmodule AttentionServer.ParkedChatsTest do
       assert saved(parked_dir) == saved(plain_dir)
     end
 
+    test "on, a start leaves out the feed entries it would park and nothing else changes",
+         %{root: root} do
+      plain_dir = Path.join(root, "plain")
+      parked_dir = Path.join(root, "parked")
+
+      # The agent has taken every turn. It has reported a file of one, replied
+      # to it, and applied the answers of all items but "result".
+      first = start(plain_dir)
+      {turn, changes} = confirm_all(first, root)
+      assert %{implicit_ack: true} = engine(first).origin_receipts[{"A", "origin", turn}]
+      assert is_map_key(engine(first).origin_actions, {"A", "origin", turn})
+      assert :ok = GenServer.stop(first)
+      File.cp_r!(plain_dir, parked_dir)
+
+      plain = start(plain_dir)
+      relay = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      on_exit(fn -> for pid <- [plain, relay], Process.alive?(pid), do: GenServer.stop(pid) end)
+
+      # Left out: the entries of the closed items whose chat is left out and
+      # whose agent has confirmed everything. Loaded: those of "result", whose
+      # answer the agent has not confirmed, of "unread", whose chat is loaded
+      # for its unread reply, and of "open".
+      left = Enum.sort([key("filed"), key("quiet"), key("read")])
+      assert feed_parked(relay) == left
+      assert feed_entries(relay) < feed_entries(plain)
+
+      # The start arrives where a full load followed by a park step does.
+      assert feed_state(engine(relay)) == feed_state(feeds_parked_after_load(plain))
+      assert parked_state(engine(relay)) == parked_state(parked_after_load(plain))
+      assert views(relay) == views(plain)
+      assert feed_parked(relay) == left
+
+      both = fn step ->
+        there = step.(relay)
+        here = step.(plain)
+        assert timeless(there) == timeless(here)
+        assert :ok = park_step(relay)
+        assert views(relay) == views(plain)
+        here
+      end
+
+      # A new baseline passes over the entries that were never loaded.
+      both.(&baseline/1)
+      assert feed_parked(relay) == left
+
+      # The agent reports the file again, against an entry that was never
+      # loaded, and is answered as it would have been.
+      assert {:ok, 200, _, false} = both.(&use_file(&1, changes, 731))
+
+      # A late entry from the person brings an item's entries in.
+      assert %{"type" => "ok"} = both.(&discussion(&1, "read", 400, "After"))
+      refute key("read") in feed_parked(relay)
+
+      assert :ok = GenServer.stop(relay)
+      assert :ok = GenServer.stop(plain)
+      assert saved(parked_dir) == saved(plain_dir)
+
+      # Started again, the entries of "read" are loaded: the agent has not
+      # confirmed the late entry. Its chat is left out all the same.
+      again = start(parked_dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+      assert key("read") in parked(again)
+      refute key("read") in feed_parked(again)
+      assert key("quiet") in feed_parked(again)
+      assert :ok = GenServer.stop(again)
+      assert saved(parked_dir) == saved(plain_dir)
+
+      # With the flag off every feed entry is loaded.
+      again = start(parked_dir)
+      assert feed_parked(again) == []
+      loaded = feed_entries(again)
+      assert :ok = GenServer.stop(again)
+      plain = start(plain_dir)
+      assert feed_entries(plain) == loaded
+      assert :ok = GenServer.stop(plain)
+    end
+
     test "on, receipts leave memory and a repeated write is answered from the saved store",
          %{root: root} do
       plain_dir = Path.join(root, "plain")
@@ -966,6 +1119,55 @@ defmodule AttentionServer.ParkedChatsTest do
       assert saved(parked_dir) == saved(plain_dir)
     end
 
+    test "on, a start refuses a record saved without a value against an entry it would leave out",
+         %{root: root} do
+      dir = Path.join(root, "plain")
+      path = Path.join(dir, "state.sqlite3")
+      first = start(dir)
+      {turn, _changes} = confirm_all(first, root)
+      recorded = engine(first)
+      assert :ok = GenServer.stop(first)
+
+      # The turn of "filed" has delivery acknowledgments, a receipt and an
+      # action recorded against it.
+      scope = {"A", "origin"}
+      at = {"A", "origin", turn}
+
+      records = [
+        {{:origin_feed, scope, {:delivery_ack, turn}}, recorded.origin_feeds[scope].delivery_acks[turn]},
+        {{:row, :origin_receipts, at}, recorded.origin_receipts[at]},
+        {{:row, :origin_actions, at}, recorded.origin_actions[at]}
+      ]
+
+      on = [park_closed_chats: true, park_closed_chats_after_ms: 0]
+
+      for {address, value} <- records do
+        assert is_map(value)
+
+        # Saved again as it was, the record changes nothing: a start leaves the
+        # turn out with the rest of its item.
+        save_record(dir, address, value)
+        relay = start(dir, on)
+        assert key("filed") in feed_parked(relay)
+        assert :ok = GenServer.stop(relay)
+
+        # Saved without a value, it is refused with the flag on as it is with
+        # the flag off.
+        save_record(dir, address, nil)
+
+        for options <- [[], on] do
+          assert {:error, {:storage_unavailable, _}} =
+                   GenServer.start(Relay, [store_path: path] ++ options)
+        end
+
+        save_record(dir, address, value)
+      end
+
+      relay = start(dir, on)
+      assert key("filed") in feed_parked(relay)
+      assert :ok = GenServer.stop(relay)
+    end
+
     test "on, a start keeps the stored large content of the chats it leaves out", %{root: root} do
       dir = Path.join(root, "plain")
       relay = start(dir)
@@ -1028,7 +1230,6 @@ defmodule AttentionServer.ParkedChatsTest do
       end
 
       assert holds?(big.(relay), large)
-      entries = length(big.(relay))
       assert :ok = GenServer.stop(relay)
 
       files = stored_files(dir)
@@ -1055,9 +1256,44 @@ defmodule AttentionServer.ParkedChatsTest do
         assert reference_rows(dir) == rows
       end
 
+      # The item's feed entries hold the large body as well, and stayed in
+      # memory: the agent had not confirmed the answer. It does now.
+      assert Enum.any?(rows, fn [path | _] ->
+               match?([{:map, :origin_feeds} | _], :erlang.binary_to_term(path))
+             end)
+
+      relay = start(dir)
+      assert {:ok, _, false, _} = AgentAPIInProcess.changes(relay, "A", "origin", 0)
+      assert :ok = settle_answer(relay, "big", 410)
+      entries = length(big.(relay))
+      assert :ok = GenServer.stop(relay)
+      assert stored_files(dir) == files
+      assert reference_rows(dir) == rows
+
+      # A start then leaves them out with the chat, and keeps what they hold.
+      for _ <- 1..2 do
+        relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
+        assert key("big") in parked(relay)
+        assert key("big") in feed_parked(relay)
+
+        refute Enum.any?(engine(relay).origin_feeds[{"A", "origin"}].entries, fn {_seq, entry} ->
+                 entry["message_id"] == "big"
+               end)
+
+        assert :ok = GenServer.stop(relay)
+        assert stored_files(dir) == files
+        assert reference_rows(dir) == rows
+      end
+
       # A write brings the chat back, and its large content stays saved as it was.
       relay = start(dir, park_closed_chats: true, park_closed_chats_after_ms: 0)
       assert %{"type" => "ok"} = turn.(relay, 405, "discussion", %{"text" => "After"})
+      refute key("big") in feed_parked(relay)
+
+      assert Enum.any?(engine(relay).origin_feeds[{"A", "origin"}].entries, fn {_seq, entry} ->
+               entry["message_id"] == "big" and holds?(entry, large)
+             end)
+
       assert :ok = GenServer.stop(relay)
       assert stored_files(dir) == files
       assert reference_rows(dir) == rows
