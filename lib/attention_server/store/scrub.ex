@@ -190,7 +190,8 @@ defmodule AttentionServer.Store.Scrub do
   defp parked?(engine, {:row, :conversation_events, _}, {:ok, %{key: key}}),
     do: ParkedChats.parked?(engine, key)
 
-  defp parked?(engine, {:row, :receipts, _}, _saved),
+  # A saved receipt that cannot be read is reported, parked or not.
+  defp parked?(engine, {:row, :receipts, _}, {:ok, _}),
     do: AttentionServer.ParkedReceipts.parked?(engine)
 
   defp parked?(_engine, _address, _saved), do: false

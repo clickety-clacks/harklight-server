@@ -134,7 +134,8 @@ whose receipt is not in memory reads it from the saved store by that key. A
 change that needs every receipt brings them all back first: an account
 deletion, a test-account reset, and any change after which a person's or an
 actor's records are checked again (a person removed, a device or agent whose
-identity changed).
+identity changed). The periodic comparison with the saved store leaves parked
+receipts alone, and still reports a saved receipt that cannot be read.
 
 A start with the flag on does not load the chats that look would park. It reads
 the saved records up to three times (`AttentionServer.Store.ParkedStart`). The
