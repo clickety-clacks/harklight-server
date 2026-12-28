@@ -1,3 +1,34 @@
+# Harklight Server v0.2.100
+
+- Fixed: with `ATTENTION_SERVER_PARK_CLOSED_CHATS=1` on 0.2.99, a start could
+  refuse the store when an agent had reported what it did with a file attached
+  to a chat turn whose chat the start leaves in the saved store. The start now
+  comes up. Nothing was lost; with parking off nothing was affected.
+- With parking on, an item's agent-feed entries now leave memory too, once its
+  chat has left memory and its agent has confirmed every turn and answer it was
+  given. They are read from the saved store when needed, and entries an agent
+  still has to act on stay in memory. On a test store with three times
+  production history whose agent confirms everything, the Relay's state drops
+  from about 193 MB to about 36 MB, the start-up peak from about 1,000 MiB to
+  about 420 MiB, and resting memory from about 455 MiB to about 245 MiB. A
+  catch-up in which several devices fetch all history from the beginning still
+  costs more CPU with parking on.
+- With parking on, reads of a parked chat skip the search for stored large
+  content when the chat holds none.
+- With parking off, nothing changes.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration, and parking removes nothing from the saved store. Rollback
+to 0.2.99 or 0.2.98 needs only the previous package (on 0.2.99, start without
+`ATTENTION_SERVER_PARK_CLOSED_CHATS`); the 0.2.93 rollback notes otherwise
+apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.99
 
 - New, off by default: closed chats can leave memory. With
