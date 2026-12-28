@@ -1917,8 +1917,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"revision" => %{"message" => %{"progress" => ^expected}}} = json(previous)
     end
 
-<<<<<<< HEAD
-=======
     test "Progress plan current_steps marks several active steps and stays in sync with current_step", ctx do
       message = progress_message()
       body = %{"sender" => "app:test", "session" => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -2003,7 +2001,6 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert json(history)["revision"]["message"]["progress"]["segments"] == [snapshot]
     end
 
->>>>>>> b9e572ae (Add progress_plan.current_steps for several active steps)
     test "a restarted Server sends overdue reminders, then keeps 24-hour spacing", ctx do
       t0 = @progress_t0
       at_clock(ctx, t0)
