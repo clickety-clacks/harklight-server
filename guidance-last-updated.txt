@@ -19,4 +19,5 @@
 # Documented showing a message's thread (show --thread, MCP show thread).
 # A send without a thread gets a new one, returned in the send result.
 # Documented automatic Progress report step snapshots.
-2026-12-25
+# Checked for parked chats (closed chats read from the saved store): nothing agents see changes.
+2026-12-28
