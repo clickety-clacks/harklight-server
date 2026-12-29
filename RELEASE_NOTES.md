@@ -28,10 +28,15 @@
 **Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
 adds no migration; HTML and answer file references are kept inside the stored
 records. Rollback to 0.2.102 needs only the previous package; stored HTML
-stays in the message and clients fall back to the body. Rolling back keeps all
-answer files, but 0.2.102 does not show them, and a file attached to a shared
-Request answer is deleted if the answering person's device is removed while on
-0.2.102. The 0.2.93 rollback notes otherwise apply unchanged.
+stays in the message and clients fall back to the body. Rolling back alone keeps
+answer files, but 0.2.102 does not show them. On 0.2.102, removing the device
+that submitted an answer can delete that answer's files when the answer is on a
+shared message or on a message sent without an agent session. The 0.2.93
+rollback notes otherwise apply unchanged.
+
+**Known issue.** On this release too, removing the device that submitted an
+answer can delete that answer's files when the message was sent without an
+agent session. A fix follows in the next release.
 
 **Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
 versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
