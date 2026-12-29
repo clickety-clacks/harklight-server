@@ -19,6 +19,14 @@
   behaves exactly as before. Answering with files does not depend on whether
   Chat is still open. `docs/client-api-v2.md` and
   `docs/shared-messaging-v2.md` describe the field.
+- New: a Chat reply's committed entry tells the client that sent it which send
+  it was. When an ordinary or shared Chat reply commits, the Server keeps the
+  `Idempotency-Key` the reply was sent with, bound to the signed-in person and
+  device or browser. Person entry reads, live and replayed changes and the POST
+  result then carry it as optional `Entry.client_operation_id`, for that client
+  only; other devices, other people and agents never see it. Apps use it to
+  match a sent message's card with its entry when the feed delivers the entry
+  before the POST response. It also survives closed chats being parked.
 - Self-hosted web: the Server serves `/app/inline-frame.html` with its own
   content security policy (inline script and style allowed, no network) and
   lets the web client embed it (`frame-src 'self'`). The frame document itself
@@ -33,10 +41,6 @@ answer files, but 0.2.102 does not show them. On 0.2.102, removing the device
 that submitted an answer can delete that answer's files when the answer is on a
 shared message or on a message sent without an agent session. The 0.2.93
 rollback notes otherwise apply unchanged.
-
-**Known issue.** On this release too, removing the device that submitted an
-answer can delete that answer's files when the message was sent without an
-agent session. A fix follows in the next release.
 
 **Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
 versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
