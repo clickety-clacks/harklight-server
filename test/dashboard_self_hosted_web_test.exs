@@ -4,9 +4,9 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   alias AttentionServer.{DashboardReadHTTP, JSON}
 
   @origin "https://server.example.test:9443"
-  @web_commit "6e2c52a54d5f26f2da8ca1794ce4ad7b757fc171"
-  @web_archive "harklight-web-6e2c52a54d5f26f2da8ca1794ce4ad7b757fc171.tar.gz"
-  @web_archive_sha256 "276cd59776aed41e0132947742cfc207ed91d19176cb7d57b1f7c706a53cef90"
+  @web_commit "3bb88451c2a5d3ee38c2fe27a309656545bb8b77"
+  @web_archive "harklight-web-3bb88451c2a5d3ee38c2fe27a309656545bb8b77.tar.gz"
+  @web_archive_sha256 "bf310f5ebfa4b6c75de919e0f8b7a3fcd77e4026f56ea4fedac57df63e5cabcc"
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
 
   @inline_frame_csp "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
@@ -85,14 +85,14 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
               "source_commit" => @web_commit,
               "archive" => @web_archive,
               "archive_sha256" => @web_archive_sha256,
-              "api_version" => "2026-12-13"
+              "api_version" => "2026-12-23"
             }} = manifest
 
     assert {:ok, entries} = :erl_tar.extract({:binary, archive}, [:compressed, :memory])
 
     assert Enum.any?(entries, fn {path, bytes} ->
              Path.extname(archive_path(path)) == ".js" and
-               is_binary(bytes) and String.contains?(bytes, "2026-12-13")
+               is_binary(bytes) and String.contains?(bytes, "2026-12-23")
            end)
 
     entries
@@ -114,6 +114,8 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
 
   test "the inline HTML frame gets its own script-capable CSP", %{opts: opts} do
     response = get("/app/inline-frame.html", "active", opts)
+    assert response.status == 200
+    assert response.resp_body == File.read!(priv_file("static/app/inline-frame.html"))
     assert Plug.Conn.get_resp_header(response, "content-security-policy") == [@inline_frame_csp]
   end
 

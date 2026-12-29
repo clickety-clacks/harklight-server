@@ -1,8 +1,8 @@
 # Harklight Server self-hosted installation
 
 Version: **0.2.103**. Package target: **Linux x86_64, glibc 2.39 or newer**, with OpenSSL 3 shared libraries and libstdc++6 (built on Ubuntu 24.04). The package bundles
-Erlang/OTP and Elixir bytecode; users need no Mix, Hex, source checkout or
-Erlang installation. It needs Bash, OpenSSL CLI, tar and the platform libraries
+Erlang/OTP, Elixir bytecode and Harklight Web 0.2.95 (client API `2026-12-23`).
+Users need no Mix, Hex, source checkout or Erlang installation. It needs Bash, OpenSSL CLI, tar and the platform libraries
 listed in BUILD_INFO. This is a single-process self-hosted server cut.
 
 This package includes the scripted sender/reply path, owner-approved guided

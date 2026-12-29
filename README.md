@@ -26,8 +26,8 @@ tar -xzf harklight-server-0.2.84-linux-x86_64.tar.gz
 
 Follow [SELF_HOST.md](SELF_HOST.md) for a fresh installation, tailnet routing,
 owner approval, start/stop and state-preserving upgrades. The package bundles
-Erlang/OTP; the server box needs no Mix, Hex or source checkout. Its supported
-target is Linux x86_64 with glibc 2.39 or newer and the libraries in `BUILD_INFO`.
+Erlang/OTP and Harklight Web 0.2.95 (client API `2026-12-23`); the server box
+needs no Mix, Hex or source checkout. Its supported target is Linux x86_64 with glibc 2.39 or newer and the libraries in `BUILD_INFO`.
 The package does not install a service, configure the tailnet or expose ports.
 Release publication does not install the server; installation is a separate
 manual action.

@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+  :root { color-scheme: dark; color: #FAF6E9; font: 16px/1.6 system-ui, sans-serif; }
+  @media (prefers-color-scheme: light) { :root { color-scheme: light; color: #351F37; } }
+  body { margin: 0; display: flow-root; overflow-wrap: anywhere; }
+</style>
+<script>
+  (() => {
+    function reportHeight() {
+      let queued = false;
+      function measure() {
+        queued = false;
+        if (document.body) parent.postMessage({ type: 'harklight:inline-height', height: Math.ceil(Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight)) }, '*');
+      }
+      function schedule() {
+        if (!queued) { queued = true; requestAnimationFrame(measure); }
+      }
+      addEventListener('DOMContentLoaded', () => {
+        new ResizeObserver(schedule).observe(document.body);
+        new MutationObserver(schedule).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+        schedule();
+      });
+      addEventListener('load', schedule);
+      addEventListener('resize', schedule);
+    }
+    const policy = document.querySelector('meta[http-equiv]').outerHTML;
+    const style = document.querySelector('style').outerHTML;
+    addEventListener('message', (event) => {
+      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== 'harklight:inline-content' || typeof event.data.html !== 'string') return;
+      // Parser insertion supports scripts in both complete documents and fragments.
+      // Keep the CSP before all sender-provided markup in the replacement document.
+      document.open();
+      document.write('<!doctype html><html><head><meta charset="utf-8">' + policy + style +
+        '<script>(' + reportHeight.toString() + ')();</scr' + 'ipt></head><body>' + event.data.html + '</body></html>');
+      document.close();
+    });
+    parent.postMessage({ type: 'harklight:inline-ready' }, '*');
+  })();
+</script></head><body></body></html>
