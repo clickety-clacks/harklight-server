@@ -151,7 +151,8 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     result =
       with :ok <- room_authority(state.store.engine, chat, record, recipient),
-           :ok <- SharedMessages.replyable(state.store.engine, record, chat.now),
+           :ok <- if(chat.operation == :reply,
+             do: SharedMessages.replyable(state.store.engine, record, chat.now), else: :ok),
            :ok <- SharedAttachments.validate_ids(body["file_ids"]),
            {:ok, prepared} <- SharedAttachments.prepare(state.store, {chat.person, chat.actor}, body["file_ids"], attrs) do
         {:ok, state.store.upload_dir, prepared}

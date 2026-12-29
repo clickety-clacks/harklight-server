@@ -626,7 +626,7 @@ defmodule AttentionServer.Store.KeyedValidation do
   def record_uploads({:row, :shared_messages, _}, record),
     do: AttentionServer.ClientAPI.SharedAttachments.upload_ids(record)
   def record_uploads({:row, :shared_answers, _}, answer),
-    do: entry_upload_ids(answer)
+    do: Enum.map(Map.get(answer || %{}, "files", []), & &1["upload_id"])
   def record_uploads({:row, :shared_entries, _}, entry),
     do: AttentionServer.ClientAPI.SharedAttachments.entry_upload_ids(entry)
 
