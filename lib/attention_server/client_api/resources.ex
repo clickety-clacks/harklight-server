@@ -258,6 +258,7 @@ defmodule AttentionServer.ClientAPI.Resources do
 
     facts = %{
       files: item_file_refs(record, engine.uploads),
+      answer_files: if(record.terminal, do: answer_files(engine, record.terminal)),
       acknowledged: acknowledged?(engine, key, record),
       chat: chat(engine, key, record, summary, rank["_reply"]),
       availability: AttentionServer.AgentAPI.FeedActivity.item_availability(engine, key),
@@ -284,7 +285,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "files" => facts.files,
       "acknowledged" => facts.acknowledged,
       "chat" => chat_window(facts.chat, record),
-      "terminal" => terminal(engine, person, record),
+      "terminal" => terminal(person, record, Map.get(facts, :answer_files)),
       "rank" => rank,
       @viewer => %{"origin" => record.origin} |> put_present("thread", assigned_thread(key, record, thread))
     }
@@ -489,9 +490,9 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   defp availability(_), do: nil
 
-  defp terminal(_engine, _person, %{terminal: nil}), do: nil
+  defp terminal(_person, %{terminal: nil}, _files), do: nil
 
-  defp terminal(engine, person, %{terminal: %{state: state, at: at} = terminal} = record) do
+  defp terminal(person, %{terminal: %{state: state, at: at} = terminal} = record, files) do
     %{
       "state" => state,
       "at_ms" => at,
@@ -500,7 +501,7 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_present("answer", answer_outcome(record, terminal))
     |> put_present("answer_author", answer_author(terminal))
     |> put_present("answer_input", answer_input(terminal))
-    |> put_present("files", answer_files(engine, terminal))
+    |> put_present("files", files)
     |> put_present("selections", Map.get(terminal, "selections"))
     |> put_present("retracted_by", Conversation.retracted_by(person, terminal))
   end
