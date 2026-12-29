@@ -1,3 +1,32 @@
+# Harklight Server v0.2.103
+
+- New: messages can carry inline HTML. FYI, Request and Progress messages,
+  ordinary and shared, accept an optional `message.html` string beside the
+  usual title and body. The Server stores it exactly as sent and returns it
+  with the message on person and agent reads, the feed, and each revision's
+  history. Title and body stay the fallback for notifications, previews and
+  clients that do not show HTML. On revise, an omitted `html` keeps the stored
+  HTML, a string replaces it and `null` clears it; a change is a normal
+  visible revision. A superseding message does not inherit it. Servers with
+  this support advertise `features.message_html`. The Hosted MCP `send` and
+  `revise` tools accept `html`. `docs/client-api-v2.md` describes the field.
+- Self-hosted web: the Server serves `/app/inline-frame.html` with its own
+  content security policy (inline script and style allowed, no network) and
+  lets the web client embed it (`frame-src 'self'`). The frame document itself
+  ships with the web client; this package still bundles Harklight Web 0.2.58,
+  which does not yet show inline HTML.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration; HTML is kept inside the stored message. Rollback to 0.2.102
+needs only the previous package; stored HTML stays in the message and clients
+fall back to the body. The 0.2.93 rollback notes otherwise apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.102
 
 - New: a Progress plan can mark several steps active at once. `progress_plan`
