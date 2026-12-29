@@ -93,7 +93,7 @@ defmodule AttentionServer.DashboardReadHTTP do
         Plug.Static.init(
           at: "/app",
           from: {:attention_server, "priv/static/app"},
-          only: ~w(index.html push-worker.js assets),
+          only: ~w(index.html inline-frame.html push-worker.js assets),
           content_types: web_asset_content_types(),
           cache_control_for_vsn_requests: "no-store",
           cache_control_for_etags: "no-store"

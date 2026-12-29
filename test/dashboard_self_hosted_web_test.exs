@@ -114,6 +114,8 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
 
   test "the inline HTML frame gets its own script-capable CSP", %{opts: opts} do
     response = get("/app/inline-frame.html", "active", opts)
+    assert response.status == 200
+    assert response.resp_body == File.read!(priv_file("static/app/inline-frame.html"))
     assert Plug.Conn.get_resp_header(response, "content-security-policy") == [@inline_frame_csp]
   end
 
