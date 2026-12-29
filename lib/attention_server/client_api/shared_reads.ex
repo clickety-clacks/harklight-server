@@ -103,9 +103,11 @@ defmodule AttentionServer.ClientAPI.SharedReads do
 
           page_entries(entries, params, head, fn entry ->
             case ChangeLog.rev(store, person, ChangeLog.shared_entry_resource(entry.id)) do
-              {:ok, entry_rev} -> {:ok, SharedMessages.person_entry(recipient, person, entry, entry_rev, via)}
+              {:ok, entry_rev} ->
+                {:ok, person_entry(recipient, entry, entry_rev, via, store.engine, principal)}
+
               {:error, :not_found} when is_map_key(message, :group_id) ->
-                {:ok, SharedMessages.person_entry(recipient, person, entry, rev, via)}
+                {:ok, person_entry(recipient, entry, rev, via, store.engine, principal)}
               error -> error
             end
           end, &SharedMessages.recipient_entry_id(&1.id, person))
@@ -166,6 +168,12 @@ defmodule AttentionServer.ClientAPI.SharedReads do
       resource = if agent?, do: resource, else: Map.update!(resource, "message", &AttentionServer.Message.for_person/1)
       {:ok, %{"rev" => head, "revision" => resource}}
     end
+  end
+
+  defp person_entry(recipient, entry, rev, via, engine, principal) do
+    recipient
+    |> SharedMessages.person_entry(principal.person, entry, rev, via)
+    |> AttentionServer.ClientAPI.ClientOperation.project(engine, principal)
   end
 
   defp page_entries(entries, params, head, render, id_of) do

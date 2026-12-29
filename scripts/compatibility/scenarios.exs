@@ -263,11 +263,27 @@ defmodule AttentionServer.CompatibilityScenarios do
     check!(length(catchup["changes"]) > 0, "saved cursor catches up on another device")
 
     resumed =
-      get(ctx, :phone, "/v2/changes?after=0&limit=1000", [
+      get(ctx, :tablet, "/v2/changes?after=0&limit=1000", [
         {"last-event-id", to_string(saved_cursor)}
       ])
 
     check!(resumed == catchup, "Last-Event-ID resumes the saved cursor")
+
+    phone_catchup = get(ctx, :phone, "/v2/changes?after=#{saved_cursor}&limit=1000")
+    phone_turn = Enum.find(phone_catchup["changes"], &(get_in(&1, ["data", "entry_id"]) == entry))
+    operation = person_reply["entry"]["client_operation_id"]
+    check!(is_nil(operation) or operation == op(21), "reply key matches the original POST")
+    check!(is_map(phone_turn) and get_in(phone_turn, ["data", "client_operation_id"]) == operation,
+      "the originating device resumes with its own reply key")
+
+    check!(Enum.all?(catchup["changes"], fn change ->
+      not Map.has_key?(change["data"], "client_operation_id")
+    end), "the tablet sees no other device's reply key")
+
+    neutral = update_in(phone_catchup["changes"], fn changes ->
+      Enum.map(changes, &update_in(&1["data"], fn data -> Map.delete(data, "client_operation_id") end))
+    end)
+    check!(neutral == catchup, "both devices see the same remaining change data")
 
     future =
       request(ctx, :phone, :get, "/v2/changes?after=#{final["rev"] + 1}", "", []) |> body!(410)
@@ -291,6 +307,7 @@ defmodule AttentionServer.CompatibilityScenarios do
             {:tablet, "/v2/inbox?limit=200", []},
             {:phone, "/v2/items/#{item}", []},
             {:phone, "/v2/items/#{item}/entries", []},
+            {:tablet, "/v2/items/#{item}/entries", []},
             {:agent, "/v2/agent/messages/#{item}", []},
             {:phone, "/v2/items/#{item}/revisions/1", []},
             {:tablet, "/v2/changes?after=#{saved_cursor}&limit=1000", []}
@@ -381,7 +398,7 @@ defmodule AttentionServer.CompatibilityScenarios do
     check!(ordered == manifest["baseline_final"]["items"], "candidate paginated baseline differs")
 
     resumed =
-      get(ctx, :phone, "/v2/changes?after=0&limit=1000", [
+      get(ctx, :tablet, "/v2/changes?after=0&limit=1000", [
         {"last-event-id", to_string(manifest["saved_cursor"])}
       ])
 

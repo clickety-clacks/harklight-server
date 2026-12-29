@@ -292,6 +292,26 @@ defmodule AttentionServer.ClientAPIWritesTest do
       GenServer.stop(relay)
     end
 
+    test "browser reply correlation follows the original session, including on replay", %{path: path} do
+      relay = scripted_relay(path)
+      browser = with_owner(relay)
+      other = %{browser | session_id: "s2"}
+      item = item_id(relay, "one")
+      operation = key()
+
+      assert {:ok, 200, %{"entry" => %{"client_operation_id" => ^operation} = entry}, false} =
+               Writes.reply(relay, browser, item, "Browser reply", operation)
+
+      assert {:ok, 200, %{"entry" => replay}, true} =
+               Writes.reply(relay, other, item, "Browser reply", operation)
+      assert replay == Map.delete(entry, "client_operation_id")
+
+      assert {:ok, %{"entries" => [^entry]}} = Reads.entries(relay, browser, item)
+      assert {:ok, %{"entries" => [^replay]}} = Reads.entries(relay, other, item)
+      assert {:ok, %{"entries" => [^replay]}} = Reads.entries(relay, "reader", item)
+      GenServer.stop(relay)
+    end
+
     test "replies are accepted in every item state within the Chat window, to an agent that is not listening",
          %{path: path} do
       relay = scripted_relay(path)
@@ -1329,7 +1349,16 @@ defmodule AttentionServer.ClientAPIWritesTest do
       state
     end)
 
-    assert {200, original, _} = post(relay, route, body, marked)
+    assert {200, %{"entry" => %{"client_operation_id" => ^idempotency_key}} = original, _} =
+             post(relay, route, body, marked)
+    assert {:ok, %{body: cached}} =
+             AttentionServer.ClientAPI.Idempotency.lookup_retained(:sys.get_state(relay).store.db, "A", idempotency_key)
+    assert {:ok, cached_body} = JSON.decode_line(cached <> "\n")
+    refute Map.has_key?(cached_body["entry"], "client_operation_id")
+
+    assert {:ok, 200, other, true} =
+             Writes.reply(relay, "origin", item, "Same reply", [file], idempotency_key)
+    assert other["entry"] == Map.delete(original["entry"], "client_operation_id")
     assert {:ok, 200, _, false} = Writes.reply(relay, "reader", item, "Later reply", key())
     assert {200, ^original, replay} = post(relay, route, body, marked)
     assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
