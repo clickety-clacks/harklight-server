@@ -1052,6 +1052,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.put("progress_plan", true)
         |> Map.put("progress_plan_done_steps", true)
         |> Map.put("progress_plan_current_steps", true)
+        |> Map.put("message_html", true)
         |> Map.put("ui1_selections", true)
         |> Map.put("progress_kind", true)
         |> Map.put("progress_blocked", true),

@@ -9,7 +9,8 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
   @web_archive_sha256 "276cd59776aed41e0132947742cfc207ed91d19176cb7d57b1f7c706a53cef90"
   @dashboard_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'"
 
-  @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+  @inline_frame_csp "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; manifest-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 
   defmodule Backend do
     def resolve_session(state, "active") do
@@ -104,10 +105,16 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
 
       assert response.status == 200
       assert response.resp_body == bytes
-      assert Plug.Conn.get_resp_header(response, "content-security-policy") == [@web_client_csp]
+      expected = if relative_path == "inline-frame.html", do: @inline_frame_csp, else: @web_client_csp
+      assert Plug.Conn.get_resp_header(response, "content-security-policy") == [expected]
       assert Plug.Conn.get_resp_header(response, "content-type") == [content_type(relative_path)]
       assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store"]
     end)
+  end
+
+  test "the inline HTML frame gets its own script-capable CSP", %{opts: opts} do
+    response = get("/app/inline-frame.html", "active", opts)
+    assert Plug.Conn.get_resp_header(response, "content-security-policy") == [@inline_frame_csp]
   end
 
   test "inbox, settings and app root serve the bundled client with the scoped CSP", %{opts: opts} do
@@ -155,7 +162,7 @@ defmodule AttentionServer.DashboardSelfHostedWebTest do
     assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store"]
 
     assert Plug.Conn.get_resp_header(response, "content-security-policy") == [
-             "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+             "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; manifest-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'"
            ]
 
     assert JSON.decode_line(response.resp_body <> "\n") ==

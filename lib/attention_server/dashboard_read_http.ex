@@ -44,7 +44,11 @@ defmodule AttentionServer.DashboardReadHTTP do
   @signed_out_path "/sign-in?signed_out=1"
   @web_client_csp "default-src 'none'; script-src 'self'; connect-src 'self'; " <>
                     "style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; " <>
-                    "manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+                    "manifest-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+  # The static frame that renders a message's inline HTML in a sandboxed
+  # iframe. It runs the message's own scripts but can reach nothing else.
+  @inline_frame_path "/app/inline-frame.html"
+  @inline_frame_csp "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
   @web_content_types %{
     ".html" => "text/html",
     ".js" => "text/javascript",
@@ -518,6 +522,9 @@ defmodule AttentionServer.DashboardReadHTTP do
   end
 
   # The web client uses same-origin fetch and server-sent events only.
+  defp content_security_policy(%{request_path: @inline_frame_path}, %{hosted: false}),
+    do: @inline_frame_csp
+
   defp content_security_policy(conn, %{hosted: false}) do
     if web_client_response?(conn.request_path),
       do: @web_client_csp,

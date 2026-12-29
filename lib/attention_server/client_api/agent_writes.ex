@@ -1489,7 +1489,8 @@ defmodule AttentionServer.ClientAPI.AgentWrites do
 
   defp revision_content(record, body) do
     with {:ok, message} <- content(body),
-         message = Map.merge(Map.take(record.message, ["mementos"]), message),
+         message = Map.merge(Map.take(record.message, ["mementos", "html"]), message),
+         message = (if Map.get(message, "html", false) == nil, do: Map.delete(message, "html"), else: message),
          do: ProgressPlan.apply(message, record.message, body, record.revision + 1)
   end
 
