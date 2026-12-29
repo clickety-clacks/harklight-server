@@ -782,6 +782,43 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert :sys.get_state(relay).store.engine.shared_messages == %{}
   end
 
+  test "shared answer attachments survive replay, agent events, download and restart", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+    for {n, fields} <- [{400, %{"comment" => "Written reply"}},
+                       {410, %{"choice" => "yes", "comment" => "With a file in the note"}}] do
+      screen = %{"schema" => "attention-client.actions/1", "actions" => [
+        %{"id" => "yes", "label" => "Yes", "kind" => "value", "value" => %{"ok" => true}},
+        %{"id" => "reply", "label" => "Reply", "kind" => "text"}]}
+      content = body([first]) |> Map.put("answer_policy", %{"kind" => "first"})
+        |> Map.put("message", %{"title" => "Attachments", "created_at" => n, "message_type" => "request", "answer_ui" => screen})
+      assert {200, %{"message" => %{"item_id" => id}}, _} = send_request(ctx, server, op_key(n), content, true)
+      {person_path, _} = recipient_paths(relay, id, first, first)
+      bytes = "file bytes #{n}"
+      staged = stage_attachment(ctx, server, "a2", n + 1, "answer.txt", bytes)
+      answer = fields |> Map.put("request_revision", 1) |> Map.put("file_ids", [staged])
+      assert {200, %{"item" => %{"terminal" => terminal}} = result, _} =
+        write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(n + 2), answer, headers)
+      assert [%{"file_id" => file, "name" => "answer.txt"}] = terminal["files"]
+      assert {200, ^result, _} = write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(n + 2), answer, headers)
+      assert {200, %{"message" => %{"terminal" => %{"files" => [%{"file_id" => ^file}]}}}, _} =
+        get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
+      assert {200, %{"changes" => changes}, _} = get_request(ctx, server, "a1", "/v2/agent/changes?since=0", headers)
+      event = Enum.find(changes, &(&1["kind"] == "answer" and &1["data"]["item_id"] == id))
+      assert event["data"]["terminal"]["files"] == terminal["files"]
+      assert %{status: 200, body: ^bytes} = raw_request(ctx, server, "a1", "GET", "/v2/files/" <> file, headers, nil)
+    end
+    files = :sys.get_state(relay).store.engine.shared_answers |> Map.values() |> Enum.flat_map(& &1["files"])
+    stop_supervised!(Server)
+    restarted = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    for file <- files do
+      assert %{status: 200} = raw_request(ctx, restarted, "a1", "GET", "/v2/files/" <> file["file_id"], headers, nil)
+    end
+  end
+
   test "shared attachments have one durable copy and retain the frozen recipient access", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)

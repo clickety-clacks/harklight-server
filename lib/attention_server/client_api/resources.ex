@@ -149,11 +149,23 @@ defmodule AttentionServer.ClientAPI.Resources do
          %{} = file <- payload |> Map.get("files", []) |> Enum.at(index) do
       file_source_of(file)
     else
-      _ -> {:error, :not_found}
+      _ -> answer_file_source(engine, person, rest)
     end
   end
 
   def file_source(_engine, _person, _file_id), do: {:error, :not_found}
+
+  defp answer_file_source(%Engine{} = engine, person, rest) when is_binary(person) do
+    with [seq, index] <- String.split(rest, "."),
+         {:ok, seq} <- parse_seq(seq), {:ok, index} <- parse_index(index),
+         %{key: key} <- engine.events[{person, seq}],
+         %{terminal: %{seq: ^seq} = terminal} <- engine.messages[key],
+         %{} = file <- Enum.at(Map.get(terminal, "files", []), index) do
+      file_source_of(file)
+    else
+      _ -> {:error, :not_found}
+    end
+  end
 
   defp file_source_of(%{"tier" => "upload", "upload_id" => id}), do: {:ok, {:upload, id}}
   defp file_source_of(%{"tier" => "inline"} = file), do: {:ok, {:inline, file}}
@@ -272,7 +284,7 @@ defmodule AttentionServer.ClientAPI.Resources do
       "files" => facts.files,
       "acknowledged" => facts.acknowledged,
       "chat" => chat_window(facts.chat, record),
-      "terminal" => terminal(person, record),
+      "terminal" => terminal(engine, person, record),
       "rank" => rank,
       @viewer => %{"origin" => record.origin} |> put_present("thread", assigned_thread(key, record, thread))
     }
@@ -477,9 +489,9 @@ defmodule AttentionServer.ClientAPI.Resources do
 
   defp availability(_), do: nil
 
-  defp terminal(_person, %{terminal: nil}), do: nil
+  defp terminal(_engine, _person, %{terminal: nil}), do: nil
 
-  defp terminal(person, %{terminal: %{state: state, at: at} = terminal} = record) do
+  defp terminal(engine, person, %{terminal: %{state: state, at: at} = terminal} = record) do
     %{
       "state" => state,
       "at_ms" => at,
@@ -488,8 +500,16 @@ defmodule AttentionServer.ClientAPI.Resources do
     |> put_present("answer", answer_outcome(record, terminal))
     |> put_present("answer_author", answer_author(terminal))
     |> put_present("answer_input", answer_input(terminal))
+    |> put_present("files", answer_files(engine, terminal))
     |> put_present("selections", Map.get(terminal, "selections"))
     |> put_present("retracted_by", Conversation.retracted_by(person, terminal))
+  end
+
+  def answer_files(engine, terminal) do
+    case Map.get(terminal, "files", []) do
+      [] -> nil
+      files -> typed_files(engine, file_refs(files, "fe#{terminal.seq}."))
+    end
   end
 
   def answer_author(%{state: "answered"} = terminal),

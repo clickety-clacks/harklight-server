@@ -4,7 +4,7 @@ defmodule AttentionServer.SharedAnswers do
   alias AttentionServer.{ChoiceGroups, Engine, Message}
   alias AttentionServer.ClientAPI.PeopleProfiles
 
-  def answer(engine, record, recipient, person, revision, value, at) do
+  def answer(engine, record, recipient, person, revision, value, at, files \\ []) do
     with :ok <- answer_precondition(engine, record, recipient, person, revision),
          {:ok, raw, outcome} <- format_answer(record.message, value) do
       id = answer_id(record.id, person, revision)
@@ -14,6 +14,7 @@ defmodule AttentionServer.SharedAnswers do
           id: id, shared_id: record.id, person: person, request_revision: revision,
           at_ms: at, speaker: PeopleProfiles.speaker(engine, person), raw: raw, outcome: outcome
         }
+        |> AttentionServer.ConversationFiles.put_entry(files)
         |> put_selections(value)
         |> AttentionServer.AnswerInput.put(AttentionServer.AnswerInput.from_value(value))
 
@@ -170,6 +171,7 @@ defmodule AttentionServer.SharedAnswers do
     |> Map.put("answer_author", Map.get(answer, "answer_author", "unknown"))
     |> AttentionServer.AnswerInput.put(Map.get(answer, "answer_input"))
     |> with_selections(answer)
+    |> with_files(answer)
   end
 
   # UI/1 selections (features.ui1_selections), under a string key so an older
@@ -178,6 +180,9 @@ defmodule AttentionServer.SharedAnswers do
     do: Map.put(answer, "selections", selections)
 
   defp put_selections(answer, _value), do: answer
+
+  defp with_files(terminal, answer), do: AttentionServer.ConversationFiles.put_entry(terminal,
+    AttentionServer.ClientAPI.SharedAttachments.wire(Map.get(answer, "files", [])))
 
   defp with_selections(terminal, %{"selections" => selections}),
     do: Map.put(terminal, "selections", selections)
@@ -193,6 +198,7 @@ defmodule AttentionServer.SharedAnswers do
     |> Map.put("answer_author", Map.get(answer, "answer_author", "unknown"))
     |> AttentionServer.AnswerInput.put(Map.get(answer, "answer_input"))
     |> with_selections(answer)
+    |> with_files(answer)
 
     case answer.raw do
       :absent -> result
@@ -259,7 +265,7 @@ defmodule AttentionServer.SharedAnswers do
   defp valid_speaker?(%{"kind" => "server"}, _person), do: true
   defp valid_speaker?(_, _), do: false
 
-  defp answer_id(shared_id, person, revision) do
+  def answer_id(shared_id, person, revision) do
     hash = :crypto.hash(:sha256, :erlang.term_to_binary({shared_id, person, revision}))
     "answer_" <> Base.url_encode64(hash, padding: false)
   end

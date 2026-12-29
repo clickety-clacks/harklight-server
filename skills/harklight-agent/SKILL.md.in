@@ -142,3 +142,8 @@ submits an answer object (at most one of `choice`, `comment` or `result`, or
 `{}` for no comment) to a message already stored by the server, saving its exact
 body and `Idempotency-Key` before sending. Use the separate `harklight-agent` CLI
 to send new messages, read replies, and record handoff receipts.
+
+Answers can include optional terminal-level `files`, accompanying written
+replies or choice notes without changing the answer value. Fetch their opaque
+file IDs through the existing Server `GET /v2/files/{file_id}` route, as for
+Chat reply files. Answer events retain files on their terminal.

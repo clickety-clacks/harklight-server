@@ -412,9 +412,10 @@ defmodule AttentionServer.ClientAPI.Writes do
   def post_answer(conn, %Context{params: %{item_id: "shared_" <> _}} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
-         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections", "groups"]),
+         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections", "groups", "file_ids"]),
          {:ok, _revision} <- request_revision(body),
-         {:ok, _value} <- answer_value(body) do
+         {:ok, _value} <- answer_value(body),
+         {:ok, _files} <- file_ids(body) do
       SharedChat.respond(conn, ctx, :person, :answer, body, key)
     else
       {:error, token, field, response} -> Errors.send_error(response, token, field: field)
@@ -425,10 +426,11 @@ defmodule AttentionServer.ClientAPI.Writes do
   def post_answer(conn, %Context{} = ctx) do
     with {:ok, key} <- required_key(conn),
          {:ok, body, conn} <- json_body(conn),
-         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections", "groups"]),
+         :ok <- only_members(body, ["request_revision", "choice", "comment", "result", "selections", "groups", "file_ids"]),
          {:ok, revision} <- request_revision(body),
-         {:ok, value} <- answer_value(body) do
-      respond(conn, answer(ctx.relay, ctx.principal, ctx.params.item_id, revision, value, key))
+         {:ok, value} <- answer_value(body),
+         {:ok, files} <- file_ids(body) do
+      respond(conn, answer(ctx.relay, ctx.principal, ctx.params.item_id, revision, value, files, key))
     else
       {:error, token, field, conn} -> Errors.send_error(conn, token, field: field)
       {:error, token, field} -> Errors.send_error(conn, token, field: field)
@@ -781,7 +783,7 @@ defmodule AttentionServer.ClientAPI.Writes do
   `request_revision`. `value` is `{:choice, action_id}`, `{:choice, action_id,
   note}`, `{:comment, text}`, `{:result, map}` or `:no_comment`. The first answer settles the request.
   """
-  def answer(relay, who, item_id, request_revision, value, idempotency_key) do
+  def answer(relay, who, item_id, request_revision, value, file_ids \\ [], idempotency_key) do
     body =
       case value do
         {:choice, id} -> %{"choice" => id}
@@ -793,7 +795,10 @@ defmodule AttentionServer.ClientAPI.Writes do
         :no_comment -> %{}
       end
 
-    write(relay, who, idempotency_key, {:answer, item_id, request_revision, value}, %{
+    body = if file_ids == [], do: body, else: Map.put(body, "file_ids", file_ids)
+    operation = if file_ids == [], do: {:answer, item_id, request_revision, value},
+      else: {:answer_files, item_id, request_revision, value, file_ids}
+    write(relay, who, idempotency_key, operation, %{
       method: "POST",
       path: ["items", item_id, "answer"],
       body: Map.put(body, "request_revision", request_revision)
@@ -1568,6 +1573,9 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   defp receipt({:acknowledge, item_id}, _reply, _result), do: %{"item_id" => item_id}
   defp receipt({:read_position, item_id, _}, _reply, _result), do: %{"item_id" => item_id}
+  defp receipt({:answer_files, item, revision, value, _}, reply, result),
+    do: receipt({:answer, item, revision, value}, reply, result)
+
   defp receipt({:answer, item_id, _, _}, _reply, _result), do: %{"item_id" => item_id}
   defp receipt({:file, _meta, _tmp}, _reply, {:ok, _status, body}), do: %{"file" => body}
   defp receipt(_settings_write, _reply, _result), do: %{"settings" => true}
@@ -1626,6 +1634,9 @@ defmodule AttentionServer.ClientAPI.Writes do
 
   defp render({:read_position, item_id, _entry_id}, who, _person, _reply, from, state),
     do: render_item(item_id, who, from, state)
+
+  defp render({:answer_files, item, revision, value, _}, who, person, reply, from, state),
+    do: render({:answer, item, revision, value}, who, person, reply, from, state)
 
   defp render({:answer, item_id, _revision, _value}, who, _person, _reply, from, state),
     do: render_item(item_id, who, from, state)
@@ -1819,6 +1830,9 @@ defmodule AttentionServer.ClientAPI.Writes do
   # frame, which keeps the first-answer-settles, stale-revision and
   # retraction rules. A settled item goes straight to the engine, so its
   # refusal is today's.
+  defp frame(engine, principal, key, {:answer_files, item, revision, value, _}),
+    do: frame(engine, principal, key, {:answer, item, revision, value})
+
   defp frame(engine, principal, key, {:answer, item_id, revision, value}) do
     with {:ok, {_person, sender, message_id}, record} <-
            RecipientItems.fetch(engine, principal.person, item_id) do
@@ -2020,6 +2034,9 @@ defmodule AttentionServer.ClientAPI.Writes do
   end
 
   # The staged files a reply names, resolved for its person.
+  defp staged_files(state, principal, {:answer_files, item, _revision, _value, ids}),
+    do: staged_files(state, principal, {:reply, item, nil, ids})
+
   defp staged_files(state, principal, {:reply, _item_id, _text, file_ids}) do
     Enum.reduce_while(file_ids, {:ok, []}, fn file_id, {:ok, acc} ->
       case Uploads.fetch(state.store, principal.person, file_id) do

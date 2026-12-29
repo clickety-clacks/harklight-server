@@ -206,6 +206,7 @@ Schemas use JSON Schema 2020-12. `$ref`s point into the `$defs` below.
         "answer_input": { "enum": ["selection", "written"], "description": "How the answer was given: `selection` when the person picked (a choice, with or without a note, every group of a grouped request, or only UI/1 selection controls), `written` when it was free text (a plain comment, every group answered with Other text, or only UI/1 text inputs). Absent when picks and text are mixed or the input cannot be told. Present on answered terminals on supporting Servers, in every API version. Absent on answers recorded before it existed and on answers with no recorded input, such as automatic defaults." },
         "answer": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Optional answer attachments, using the same file references as Chat replies; absent when none." },
         "by_this_person": { "type": "boolean", "description": "Settled by any client of this person, not only this device" },
         "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" }
       }
@@ -895,7 +896,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
 | `POST /v2/items/dismiss` | `{"items": [{"item_id": OpaqueId, "request_revision": int}]}` (features.bulk_progress_dismissal; answers `{"results": [...]}`) |
 | `PUT /v2/items/{item_id}/read-position` | `{"entry_id": OpaqueId}` |
 | `POST /v2/items/{item_id}/replies` | `{"text": string, "file_ids"?: [OpaqueId]}` |
-| `POST /v2/items/{item_id}/answer` | `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections). On a grouped request, `"groups"` alone (features.choice_groups) |
+| `POST /v2/items/{item_id}/answer` | Optional `"file_ids": [string]` as on Chat replies, plus `{"request_revision": int}` plus at most one of `"choice": string`, `"comment": string`, `"result": any JSON value`; or `"choice"` with `"comment"` as its note. With `result`, an optional `"selections"` array (features.ui1_selections). On a grouped request, `"groups"` alone (features.choice_groups) |
 | `PUT /v2/settings/priority-levels` | `{"levels": [PriorityLevel]}` with `If-Match` |
 | `PUT /v2/settings/alerts` | `{"alerts": "important" \| "all"}` with `If-Match` |
 | `PUT /v2/devices/me/push` | `{"token": string, "environment": "production" \| "sandbox", "revision": int}`. Pushes to the device are shaped for the version this request declared: from `2026-12-12` the badge counts unseen items (progress-seen.md "Badges and counts") |
@@ -944,6 +945,7 @@ Every write that succeeds answers `200`, or `201` for `POST /v2/files`, with a
       "required": ["request_revision"],
       "properties": {
         "request_revision": { "type": "integer", "minimum": 1 },
+        "file_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional staged uploads accompanying the answer or note, as on Chat replies" },
         "choice": { "type": "string", "minLength": 1 },
         "comment": { "type": "string", "description": "Alone: the plain-text answer. With choice: that choice's optional note (features.choice_notes)" },
         "result": { "description": "Any JSON value, null included; presence selects a structured answer" },
@@ -1622,6 +1624,7 @@ agents with existing data. Clients apply newer versions of each resource.
         "answer": { "description": "The raw stored answer, including an explicit null. Present exactly when an answer value was stored." },
         "outcome": { "$ref": "#/$defs/AnswerOutcome" },
         "selections": { "$ref": "#/$defs/UI1Selections" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/FileRef" }, "description": "Optional answer attachments, using the same file references as Chat replies; absent when none." },
         "delivery": { "$ref": "#/$defs/AgentDelivery" },
         "retracted_by": { "type": "string", "description": "Opaque account-local identifier of the authenticated retracting principal, when known" }
       }
@@ -3025,3 +3028,27 @@ Uploads, file commits, authorization, retention, IDs and authenticated downloads
 use the existing APIs. Self-hosted upload limits keep their operator setting and
 uncapped default; Hosted retains its existing 25 MiB per-file cap. Clients should
 keep their normal attachment view when the capability is absent or false.
+
+### Files attached to answers and notes
+
+Stage files with `POST /v2/files` and include the returned handles in optional
+top-level `file_ids` on `POST /v2/items/{item_id}/answer`. For example:
+
+```json
+{"request_revision":1,"choice":"approve","comment":"See image","file_ids":["<staged file_id>"]}
+```
+
+A written Other/Reply answer uses `comment` without `choice`. UI/1 results,
+selections and grouped answers retain their existing shapes. Attachments belong
+to the whole answer, independent of its schema-defined value. Item and agent
+terminals return optional `files`, using the same FileRef shape and
+`GET /v2/files/{file_id}` download as Chat replies. Answer events wrapping a
+terminal include its files there. Shared answers use the same shared-file IDs
+and current/frozen answer visibility as shared Chat. The v1 answer/lifecycle
+frames and origin terminal feed retain normalized `files` alongside the raw
+answer, as for conversation files.
+
+Omitted or empty `file_ids` preserve the previous behavior and emit no answer
+files field. The raw answer value, note, outcome and existing answer schemas
+remain unchanged, so older clients including App Store 1.0 continue to submit
+and read their existing fields. Existing file validation and replay rules apply.

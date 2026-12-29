@@ -141,7 +141,7 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
            %{} = record <- engine.shared_messages[message_id],
            true <- SharedCapability.visible?(record, capability) || {:error, :not_found},
            {:ok, high, cutoff} <- allowed_history(engine, principal, record),
-           true <- visible_upload?(engine, record, upload, high, cutoff) || {:error, :not_found},
+           true <- answer_visible?(engine, principal, record, upload) and visible_upload?(engine, record, upload, high, cutoff) || {:error, :not_found},
            {:ok, path} <- Store.get_upload(state.store, upload_id) do
         {:ok, %{path: path, size: upload.size, sha256: upload.sha256,
                 name: upload.name, content_type: upload.content_type}}
@@ -168,6 +168,28 @@ defmodule AttentionServer.ClientAPI.SharedAttachments do
   end
 
   defp allowed_history(_engine, _principal, _record), do: {:error, :not_found}
+
+  defp answer_visible?(engine, principal, record, %{"shared_answer_id" => id}) do
+    alias AttentionServer.SharedAnswers
+    projection = if record.sender_person == principal.person and record.sender_key == principal.key do
+      SharedAnswers.sender_projection(engine, record)
+    else
+      recipient = engine.shared_recipients[{record.id, principal.person}]
+      SharedAnswers.person_projection(engine, record, recipient, principal.person)
+    end
+    terminals = [projection.terminal | Enum.map(projection.answers, & &1["terminal"])]
+    Enum.any?(terminals, &(is_map(&1) and &1["answer_id"] == id))
+  end
+  defp answer_visible?(_engine, _principal, _record, _upload), do: true
+
+  defp visible_upload?(engine, record, %{"shared_answer_id" => id} = upload, high, _cutoff) do
+    case engine.shared_answers[id] do
+      %{shared_id: shared_id, request_revision: revision} = answer
+      when shared_id == record.id and revision <= high ->
+        retained?(Map.get(answer, "files", []), upload.id)
+      _ -> false
+    end
+  end
 
   defp visible_upload?(engine, record, %{shared_entry_id: entry_id} = upload, high, cutoff) do
     case engine.shared_entries[entry_id] do

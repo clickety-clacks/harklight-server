@@ -1560,6 +1560,38 @@ defmodule AttentionServer.ClientAPIWritesTest do
     GenServer.stop(relay)
   end
 
+  test "answer files accompany written text and choice notes through reads and restart", %{path: path} do
+    relay = scripted_relay(path)
+    forward_message(relay, 300, %{"message_id" => "note-files", "message_type" => "request", "answer_ui" => @choices})
+    cases = [{"one", %{"comment" => "Written answer"}, "Written answer"},
+             {"note-files", %{"choice" => "yes", "comment" => "Image in note"}, %{"pick" => "yes"}}]
+    ids = Enum.map(cases, fn {id, fields, raw} ->
+      bytes = "attachment for " <> id
+      assert {201, %{"file_id" => staged}, _} = send_file(relay, bytes, [{"idempotency-key", key()}])
+      item = item_id(relay, id)
+      body = fields |> Map.put("request_revision", 1) |> Map.put("file_ids", [staged]) |> JSON.encode!()
+      headers = [{"idempotency-key", key()}]
+      route = ["items", item, "answer"]
+      assert {200, %{"item" => %{"terminal" => terminal}} = result, _} = post(relay, route, body, headers)
+      assert Schema.errors(Schema.contract_defs(@contract), "WriteResult", result) == []
+      assert [%{"file_id" => file, "name" => "café plan.png", "content_type" => "image/png"}] = terminal["files"]
+      assert stored_terminal(relay, id).answer == raw
+      if id == "note-files", do: assert(terminal["answer"]["note"] == "Image in note")
+      assert {200, ^result, replay} = post(relay, route, body, headers)
+      assert Plug.Conn.get_resp_header(replay, "idempotent-replayed") == ["true"]
+      assert {:ok, %{path: file_path}} = Reads.file(relay, "origin", file)
+      assert File.read!(file_path) == bytes
+      {file, bytes}
+    end)
+    GenServer.stop(relay)
+    relay = start(path)
+    for {file, bytes} <- ids do
+      assert {:ok, %{path: file_path}} = Reads.file(relay, "reader", file)
+      assert File.read!(file_path) == bytes
+    end
+    GenServer.stop(relay)
+  end
+
   test "a reply names staged files; they arrive as the entry's files, readable by GET",
        %{path: path} do
     relay = scripted_relay(path)

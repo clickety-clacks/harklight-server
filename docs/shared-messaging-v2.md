@@ -505,3 +505,9 @@ Focus or Show behavior. Membership grants no screen authority.
   migration and rollback on an isolated representative FORMAT31 copy,
   including rejection by the old loader and documented loss of later writes.
   Production enablement and installation are separate from this contract.
+
+Request answers and notes accept optional top-level `file_ids` staged through
+`POST /v2/files`, just like Chat replies. Answer terminals expose optional
+`files` with the shared Chat file reference shape; download each returned ID
+through `GET /v2/files/{file_id}`. The answer value and outcome are unchanged.
+See [answer attachments](client-api-v2.md#files-attached-to-answers-and-notes).
