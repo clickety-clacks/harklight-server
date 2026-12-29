@@ -4550,7 +4550,7 @@ defmodule AttentionServer.Relay do
 
           next_state =
             if action == "answer",
-              do: %{next_state | upload_index: build_upload_index(store.engine)},
+              do: record_answer_upload_references(next_state, audit.person, original),
               else: next_state
 
           next_state =
@@ -6980,6 +6980,25 @@ defmodule AttentionServer.Relay do
   end
 
   defp record_origin_feed_change(state, _old_engine, _next_engine, _target), do: state
+
+  defp record_answer_upload_references(state, person, raw) when is_binary(raw) do
+    case JSON.decode_line(raw) do
+      {:ok, frame} -> record_answer_upload_references(state, person, frame)
+      _ -> state
+    end
+  end
+
+  defp record_answer_upload_references(state, person, %{"sender_id" => sender, "message_id" => id}) do
+    case Map.get(state.store.engine.messages, {person, sender, id}) do
+      %{terminal: %{"files" => files}} ->
+        ids = for %{"tier" => "upload", "upload_id" => upload} <- files, into: MapSet.new(), do: upload
+        %{state | upload_index: add_upload_references(state.upload_index, person, ids)}
+
+      _ -> state
+    end
+  end
+
+  defp record_answer_upload_references(state, _person, _request), do: state
 
   defp add_upload_references(index, person, ids) do
     if MapSet.size(ids) == 0 do
