@@ -1589,6 +1589,38 @@ defmodule AttentionServer.ClientAPIWritesTest do
     GenServer.stop(relay)
   end
 
+  test "sessionless answer files survive submitting-device removal before and after restart", %{path: path} do
+    for restart_first? <- [false, true] do
+      store_path = path <> if(restart_first?, do: ".restart", else: ".immediate")
+      relay = scripted_relay(store_path)
+      assert %{"type" => "ok"} = request(relay, "origin", %{
+        "type" => "forward", "op_id" => op(300),
+        "message" => %{"sender_id" => "app:test", "message_id" => "sessionless",
+          "created_at" => 300, "title" => "Sessionless request",
+          "message_type" => "request", "answer_ui" => @choices}
+      })
+      assert :sys.get_state(relay).store.engine.messages[{"A", "app:test", "sessionless"}].session_handle == nil
+      bytes = "a retained answer attachment"
+      assert {201, %{"file_id" => staged}, _} = send_file(relay, bytes, [{"idempotency-key", key()}])
+      body = JSON.encode!(%{"request_revision" => 1, "comment" => "See attachment", "file_ids" => [staged]})
+      item = item_id(relay, "sessionless")
+      assert {200, %{"item" => %{"terminal" => %{"files" => [%{"file_id" => file}]}}}, _} =
+        post(relay, ["items", item, "answer"], body, [{"idempotency-key", key()}])
+      relay = if restart_first? do
+        GenServer.stop(relay)
+        start(store_path)
+      else
+        relay
+      end
+      assert :ok = Relay.revoke_device(relay, "reader")
+      assert {:ok, %{path: retained_path}} = Reads.file(relay, "origin", file)
+      assert File.read!(retained_path) == bytes
+      assert {:ok, %{"item" => %{"terminal" => %{"files" => [%{"file_id" => ^file}]}}}} =
+        Reads.item(relay, "origin", item)
+      GenServer.stop(relay)
+    end
+  end
+
   test "answer files accompany written text and choice notes through reads and restart", %{path: path} do
     relay = scripted_relay(path)
     forward_message(relay, 300, %{"message_id" => "note-files", "message_type" => "request", "answer_ui" => @choices})

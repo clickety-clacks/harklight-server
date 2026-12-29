@@ -4549,6 +4549,11 @@ defmodule AttentionServer.Relay do
           next_state = %{state | store: store}
 
           next_state =
+            if action == "answer",
+              do: record_answer_upload_references(next_state, audit.person, original),
+              else: next_state
+
+          next_state =
             case Engine.authorized_person(next_engine, key) do
               {:ok, person} ->
                 notify_coverage_change(
@@ -6976,6 +6981,25 @@ defmodule AttentionServer.Relay do
 
   defp record_origin_feed_change(state, _old_engine, _next_engine, _target), do: state
 
+  defp record_answer_upload_references(state, person, raw) when is_binary(raw) do
+    case JSON.decode_line(raw) do
+      {:ok, frame} -> record_answer_upload_references(state, person, frame)
+      _ -> state
+    end
+  end
+
+  defp record_answer_upload_references(state, person, %{"sender_id" => sender, "message_id" => id}) do
+    case Map.get(state.store.engine.messages, {person, sender, id}) do
+      %{terminal: %{"files" => files}} ->
+        ids = for %{"tier" => "upload", "upload_id" => upload} <- files, into: MapSet.new(), do: upload
+        %{state | upload_index: add_upload_references(state.upload_index, person, ids)}
+
+      _ -> state
+    end
+  end
+
+  defp record_answer_upload_references(state, _person, _request), do: state
+
   defp add_upload_references(index, person, ids) do
     if MapSet.size(ids) == 0 do
       index
@@ -7602,6 +7626,13 @@ defmodule AttentionServer.Relay do
             end)
           end)
 
+        add_upload_references(index, person, ids)
+      end)
+
+    references =
+      Enum.reduce(engine.messages, references, fn {{person, _, _}, record}, index ->
+        files = Map.get(Map.get(record, :terminal) || %{}, "files", [])
+        ids = for %{"tier" => "upload", "upload_id" => id} <- files, into: MapSet.new(), do: id
         add_upload_references(index, person, ids)
       end)
 
