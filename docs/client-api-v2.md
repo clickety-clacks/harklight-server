@@ -1875,6 +1875,26 @@ Any agent connection on the account can read and search other senders' mementos.
 need no new dated API version. Older Servers may silently drop the member and
 ignore or refuse the filter; clients must check support before memento search.
 
+## Inline HTML
+
+Every message type, ordinary or shared, accepts optional `message.html`, a
+string holding a self-contained HTML/CSS/JS rendering of the message. `title`
+and `body` stay as the fallback for pushes, previews, search and clients that
+ignore it. The Server stores the string verbatim and never parses or sanitizes
+it, and adds no size limit beyond the existing request limits. Clients render
+it in a sandboxed container.
+
+Revise, including Progress updates: omit `html` to keep it, send a string to
+replace it, send `null` to clear it. Changing it is a visible-content change
+and follows the normal revision behavior. A superseding message does not
+inherit it. A value that is neither a string nor (on revise) `null` refuses with
+`invalid_field`, field `message.html`.
+
+`Item.message`, `RevisionResponse.revision.message` (that revision's HTML) and
+`SentMessage.message` include `html` when set and omit it otherwise. Chat
+entries do not carry it. `features.message_html: true` advertises support;
+older Servers drop the member. No schema change or API version is needed.
+
 Writes return 200 unless the table says otherwise. Each response schema requires the resources listed for its route.
 
 With shared sign-in active, the successful send and single-message read may
@@ -1899,6 +1919,7 @@ send replay. It leaves the acceptance of the write and the Agent reply
         "created_at": { "type": "integer" },
         "body": { "type": "string" },
         "mementos": { "type": "array", "items": { "type": "string" } },
+        "html": { "type": ["string", "null"], "description": "Optional inline HTML/CSS/JS rendering of the message. Revising without it keeps it; null clears it (revise only)." },
         "thread": { "type": "string", "minLength": 1, "description": "Marks the messages about one idea or piece of work. Reads return it as Item.thread and SentMessage.thread. Revising without it keeps it" },
         "ask": { "type": "string", "description": "The user request that led to this message, in a few plain words. Kept through revise, Progress updates, answers and close unless replaced. A superseding message keeps its own ask, else inherits it." },
         "alarm": { "type": "boolean" },

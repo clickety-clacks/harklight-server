@@ -1531,6 +1531,53 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       end
     end
 
+    test "message html is stored verbatim, kept, replaced and cleared on revise, and read back", ctx do
+      path = "/v2/agent/messages"
+      html = "<h1 onclick=\"x()\">Hi</h1><script>1<2</script>"
+      original = %{"title" => "Rich", "body" => "plain fallback", "created_at" => 1, "html" => html}
+      body = %{"sender" => "app:test", "session" => @first_session, "message" => original}
+      assert %{"features" => %{"message_html" => true}} = decode_response(get(ctx, "a1", "/v2/me"))
+
+      for {bad, n} <- [{1, 30}, {["x"], 31}, {nil, 32}] do
+        response = request(ctx, "a1", "POST", path, put_in(body["message"]["html"], bad), n)
+        assert_error(response, 400, "invalid_field")
+        assert decode_response(response)["field"] == "message.html"
+      end
+
+      sent = request(ctx, "a1", "POST", path, body, 33)
+      assert sent.status == 200, sent.body
+      id = decode_response(sent)["message"]["item_id"]
+      assert get_in(decode_response(sent), ["message", "message", "html"]) == html
+      read = fn -> get_in(decode_response(get(ctx, "a1", path <> "/" <> id)), ["message", "message"]) end
+      assert read.()["html"] == html
+
+      revise = fn fields, revision, n ->
+        message = Map.merge(%{"title" => "Rich", "body" => "plain fallback", "created_at" => 1}, fields)
+        response = request(ctx, "a1", "PUT", path <> "/" <> id, %{"message" => message}, n, [{"if-match", ~s("#{revision}")}])
+        assert response.status == 200, response.body
+        get_in(decode_response(response), ["message", "message"])
+      end
+
+      assert revise.(%{}, 1, 34)["html"] == html
+      assert revise.(%{"html" => "<p>new</p>"}, 2, 35)["html"] == "<p>new</p>"
+      assert %{"html" => ""} = revise.(%{"html" => ""}, 3, 36)
+      refute Map.has_key?(revise.(%{"html" => nil}, 4, 37), "html")
+      refute Map.has_key?(read.(), "html")
+      bad = request(ctx, "a1", "PUT", path <> "/" <> id,
+        %{"message" => Map.put(original, "html", 5)}, 38, [{"if-match", ~s("5")}])
+      assert_error(bad, 400, "invalid_field")
+      assert decode_response(bad)["field"] == "message.html"
+
+      # The first revision keeps its own HTML in history, for agents and people.
+      assert get_in(decode_response(get(ctx, "a1", path <> "/" <> id <> "/revisions/1")),
+                    ["revision", "message", "html"]) == html
+      :sys.replace_state(ctx.relay, fn state ->
+        update_in(state.store.engine.devices[ctx.keys["a2"]], &Map.delete(&1, "agent_connection"))
+      end)
+      assert get_in(decode_response(get(ctx, "a2", "/v2/items/" <> id <> "/revisions/1")),
+                    ["revision", "message", "html"]) == html
+    end
+
     test "mementos survive agent writes, revisions, feeds and account search but never person reads", ctx do
       path = "/v2/agent/messages"
       original = %{"title" => "Tracked", "created_at" => 1, "mementos" => ["topline:7", "", "topline:7"]}

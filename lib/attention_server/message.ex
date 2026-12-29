@@ -75,6 +75,7 @@ defmodule AttentionServer.Message do
 
     optional = [
       {"body", &(is_binary(&1) or AttentionServer.LargeData.ref?(&1))},
+      {"html", &is_binary/1},
       {"mementos", &(is_list(&1) and Enum.all?(&1, fn value -> is_binary(value) end))},
       {"answer_ui", &plain_object?/1},
       {"callback", &plain_object?/1},
@@ -94,7 +95,7 @@ defmodule AttentionServer.Message do
         Enum.find_value(optional, :ok, fn {field, valid?} ->
           if not Map.has_key?(message, field) or valid?.(Map.fetch!(message, field)),
             do: false,
-            else: {:error, field}
+            else: {:error, if(field == "html", do: "message.html", else: field)}
         end)
 
       error ->

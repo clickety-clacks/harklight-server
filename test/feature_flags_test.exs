@@ -112,6 +112,7 @@ defmodule AttentionServer.FeatureFlagsTest do
       "progress_plan" => true,
       "progress_plan_done_steps" => true,
       "progress_plan_current_steps" => true,
+      "message_html" => true,
       "progress_kind" => true,
       "alarm" => true,
       "mementos" => true,

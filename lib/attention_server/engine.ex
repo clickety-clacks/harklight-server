@@ -5337,7 +5337,7 @@ defmodule AttentionServer.Engine do
   end
 
   defp effective_revised_message(stored, revised) do
-    revised = Map.merge(Map.take(stored, ["mementos", "thread", "ask"]), revised)
+    revised = Map.merge(Map.take(stored, ["mementos", "thread", "ask", "html"]), revised)
     revised =
       if Message.alarm?(stored), do: Map.put_new(revised, "alarm", true), else: revised
 
