@@ -1895,6 +1895,14 @@ inherit it. A value that is neither a string nor (on revise) `null` refuses with
 entries do not carry it. `features.message_html: true` advertises support;
 older Servers drop the member. No schema change or API version is needed.
 
+On a self-hosted Server the bundled web client renders `html` in a sandboxed
+iframe loaded from `/app/inline-frame.html`. That one response carries its own
+Content-Security-Policy that allows inline scripts and styles (and `data:` and
+`blob:` images, `data:` fonts, `data:` and `blob:` media) and nothing else
+(`connect-src`, `frame-src`, `object-src`, `base-uri` and `form-action` are
+`'none'`), so message scripts cannot reach the network or Harklight. The web
+client's own policy gains `frame-src 'self'` and keeps `script-src 'self'`.
+
 Writes return 200 unless the table says otherwise. Each response schema requires the resources listed for its route.
 
 With shared sign-in active, the successful send and single-message read may
