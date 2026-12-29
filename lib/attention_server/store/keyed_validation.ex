@@ -561,7 +561,7 @@ defmodule AttentionServer.Store.KeyedValidation do
         add_upload_links(index, {:row, :messages, key}, revision_upload_ids(record))
       end)
 
-    [:shared_messages, :shared_entries]
+    [:shared_messages, :shared_entries, :shared_answers]
     |> Enum.reduce(index, fn field, index ->
       Enum.reduce(Map.fetch!(engine, field), index, fn {key, record}, index ->
         address = {:row, field, key}
@@ -588,7 +588,7 @@ defmodule AttentionServer.Store.KeyedValidation do
            MapSet.put(changed, address), uploads}
 
         {:row, field, key} = address, {index, changed, uploads}
-        when field in [:shared_messages, :shared_entries] ->
+        when field in [:shared_messages, :shared_entries, :shared_answers] ->
           before_ids = record_uploads(address, get_in(old, [Access.key(field), key]))
           after_ids = record_uploads(address, get_in(next, [Access.key(field), key]))
           {update_upload_links(index, address, before_ids, after_ids),
@@ -625,6 +625,8 @@ defmodule AttentionServer.Store.KeyedValidation do
   def record_uploads({:row, :messages, _}, record), do: revision_upload_ids(record)
   def record_uploads({:row, :shared_messages, _}, record),
     do: AttentionServer.ClientAPI.SharedAttachments.upload_ids(record)
+  def record_uploads({:row, :shared_answers, _}, answer),
+    do: Enum.map(Map.get(answer || %{}, "files", []), & &1["upload_id"])
   def record_uploads({:row, :shared_entries, _}, entry),
     do: AttentionServer.ClientAPI.SharedAttachments.entry_upload_ids(entry)
 

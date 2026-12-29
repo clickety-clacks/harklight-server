@@ -4337,7 +4337,9 @@ defmodule AttentionServer.Engine do
   defp terminal(engine, %{person: person, key: actor, kind: kind} = principal, frame, answer?) do
     with :ok <- valid_op(frame),
          :ok <- valid_global_id(frame),
-         :ok <- valid_terminal_fields(frame, answer?) do
+         :ok <- valid_terminal_fields(frame, answer?),
+         {:ok, files} <- ConversationFiles.normalize(frame, engine, person, actor) do
+      frame = ConversationFiles.put_entry(frame, files)
       semantic =
         terminal_semantic(frame, answer?)
         |> then(fn value ->
@@ -4465,6 +4467,7 @@ defmodule AttentionServer.Engine do
       |> AttentionServer.AnswerInput.put(AttentionServer.AnswerInput.from_frame(frame))
       |> put_selections(frame["answer_selections"])
       |> put_answer_groups(frame["answer_groups"])
+      |> ConversationFiles.put_entry(Map.get(frame, "files", []))
     else
       terminal
     end
@@ -5812,7 +5815,7 @@ defmodule AttentionServer.Engine do
       "message_id" => frame["message_id"],
       "answer" => frame["answer"]
     }
-    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note answer_selections answer_groups)))
+    |> Map.merge(Map.take(frame, ~w(request_revision answer_path answer_note answer_selections answer_groups files)))
   end
 
   def terminal_semantic(frame, false) do
@@ -6445,6 +6448,8 @@ defmodule AttentionServer.Engine do
       if terminal.answer_present and device == record.origin,
         do: Map.put(frame, "answer", terminal.answer),
         else: frame
+
+    frame = ConversationFiles.put_entry(frame, Map.get(terminal, "files", []))
 
     if terminal.answer_present and device == record.origin and
          is_binary(Map.get(terminal, :answer_note)),

@@ -782,6 +782,100 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     assert :sys.get_state(relay).store.engine.shared_messages == %{}
   end
 
+  test "answer files remain independent of explicit and expired Chat closure", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+    screen = %{"schema" => "attention-client.actions/1", "actions" => [
+      %{"id" => "reply", "label" => "Reply", "kind" => "text"}]}
+    content = body([first, second]) |> Map.put("answer_policy", %{"kind" => "first"})
+      |> Map.put("message", %{"title" => "Open request", "created_at" => 1,
+                               "message_type" => "request", "answer_ui" => screen})
+
+    # Explicit Chat closure does not close an unanswered Request, with or without files.
+    for {n, with_files?} <- [{450, true}, {460, false}] do
+      assert {200, %{"message" => %{"item_id" => id}}, _} =
+        send_request(ctx, server, op_key(n), content, true)
+      {person_path, _} = recipient_paths(relay, id, first, second)
+      assert {200, _, _} = write_request(ctx, server, "a1", "POST",
+        "/v2/agent/messages/" <> id <> "/chat/close", op_key(n + 1), %{}, headers)
+      answer = %{"request_revision" => 1, "comment" => "Still answering the Request"}
+      answer = if with_files? do
+        staged = stage_attachment(ctx, server, "a2", n + 2, "note.txt", "answer note")
+        Map.put(answer, "file_ids", [staged])
+      else
+        answer
+      end
+      assert {200, %{"item" => %{"terminal" => terminal}}, _} =
+        write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(n + 3), answer, headers)
+      assert terminal["answer"]["text"] == answer["comment"]
+      assert Map.has_key?(terminal, "files") == with_files?
+    end
+
+    # After a first-policy answer's Chat window expires, conflicts still return the winner.
+    assert {200, %{"message" => %{"item_id" => id}}, _} =
+      send_request(ctx, server, op_key(470), content, true)
+    {first_path, second_path} = recipient_paths(relay, id, first, second)
+    winner_file = stage_attachment(ctx, server, "a2", 471, "winner.txt", "winning attachment")
+    winner = %{"request_revision" => 1, "comment" => "Winning answer", "file_ids" => [winner_file]}
+    assert {200, %{"item" => %{"terminal" => terminal}}, _} =
+      write_request(ctx, server, "a2", "POST", first_path <> "/answer", op_key(472), winner, headers)
+    later = terminal["at_ms"] + AttentionServer.ChatWindow.window_ms() + 1
+    :sys.replace_state(relay, &%{&1 | clock: fn -> later end})
+    losing_file = stage_attachment(ctx, server, "b1", 473, "later.txt", "later attachment")
+    base = %{"request_revision" => 1, "comment" => "Later answer"}
+    winner_id = terminal["answer_id"]
+    assert {409, %{"error" => "already_answered", "terminal" => conflict}, _} =
+      write_request(ctx, server, "b1", "POST", second_path <> "/answer", op_key(474),
+        Map.put(base, "file_ids", [losing_file]), headers)
+    assert conflict["answer_id"] == winner_id
+    assert conflict["files"] == terminal["files"]
+    assert {409, %{"error" => "already_answered", "terminal" => ^conflict}, _} =
+      write_request(ctx, server, "b1", "POST", second_path <> "/answer", op_key(475), base, headers)
+  end
+
+  test "shared answer attachments survive replay, agent events, download and restart", ctx do
+    server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    relay = Server.relay(server)
+    {sender, first, second} = people(ctx, relay)
+    assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
+    headers = [{"harklight-features", "shared_messages"}]
+    assert {200, %{"rev" => baseline, "continuation" => continuation}, _} =
+      get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
+    for {n, fields} <- [{400, %{"comment" => "Written reply"}},
+                       {410, %{"choice" => "yes", "comment" => "With a file in the note"}}] do
+      screen = %{"schema" => "attention-client.actions/1", "actions" => [
+        %{"id" => "yes", "label" => "Yes", "kind" => "value", "value" => %{"ok" => true}},
+        %{"id" => "reply", "label" => "Reply", "kind" => "text"}]}
+      content = body([first]) |> Map.put("answer_policy", %{"kind" => "first"})
+        |> Map.put("message", %{"title" => "Attachments", "created_at" => n, "message_type" => "request", "answer_ui" => screen})
+      assert {200, %{"message" => %{"item_id" => id}}, _} = send_request(ctx, server, op_key(n), content, true)
+      {person_path, _} = recipient_paths(relay, id, first, first)
+      bytes = "file bytes #{n}"
+      staged = stage_attachment(ctx, server, "a2", n + 1, "answer.txt", bytes)
+      answer = fields |> Map.put("request_revision", 1) |> Map.put("file_ids", [staged])
+      assert {200, %{"item" => %{"terminal" => terminal}} = result, _} =
+        write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(n + 2), answer, headers)
+      assert [%{"file_id" => file, "name" => "answer.txt"}] = terminal["files"]
+      assert {200, ^result, _} = write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(n + 2), answer, headers)
+      assert {200, %{"message" => %{"terminal" => %{"files" => [%{"file_id" => ^file}]}}}, _} =
+        get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
+      assert {200, %{"changes" => changes}, _} = get_request(ctx, server, "a1", "/v2/agent/changes?after=#{baseline}",
+        [{"harklight-continuation", continuation} | headers])
+      event = Enum.find(changes, &(&1["kind"] == "answer" and &1["data"]["item_id"] == id))
+      assert event["data"]["terminal"]["files"] == terminal["files"]
+      assert %{status: 200, body: ^bytes} = raw_request(ctx, server, "a1", "GET", "/v2/files/" <> file, headers, nil)
+    end
+    files = :sys.get_state(relay).store.engine.shared_answers |> Map.values() |> Enum.flat_map(& &1["files"])
+    stop_supervised!(Server)
+    restarted = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
+    for file <- files do
+      assert %{status: 200} = raw_request(ctx, restarted, "a1", "GET", "/v2/files/" <> file["file_id"], headers, nil)
+    end
+  end
+
   test "shared attachments have one durable copy and retain the frozen recipient access", ctx do
     server = start_supervised!({Server, [shared_messages: true] ++ ctx.server_opts})
     relay = Server.relay(server)

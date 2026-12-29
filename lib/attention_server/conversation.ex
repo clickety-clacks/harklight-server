@@ -147,6 +147,8 @@ defmodule AttentionServer.Conversation do
       "has_answer" => terminal.answer_present
     }
 
+    entry = ConversationFiles.put_entry(entry, Map.get(terminal, "files", []))
+    entry = if Map.has_key?(entry, "files"), do: Map.put(entry, "op_id", terminal.op_id), else: entry
     entry = if terminal.by == "default", do: Map.put(entry, "by", "default"), else: entry
 
     entry =

@@ -24,7 +24,8 @@ defmodule AttentionServer.ClientAPI.SharedChat do
     end
   end
 
-  defp execute(relay, {_, _, _, :reply, %{"file_ids" => [_ | _]}, _, _, _} = request) do
+  defp execute(relay, {_, _, _, operation, %{"file_ids" => [_ | _]}, _, _, _} = request)
+       when operation in [:reply, :answer] do
     case call(relay, {:prepare, request}) do
       {:ok, dir, files} ->
         case SharedAttachments.stage_and_apply(dir, files, &call(relay, {:apply, request, &1})) do
@@ -150,7 +151,8 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
     result =
       with :ok <- room_authority(state.store.engine, chat, record, recipient),
-           :ok <- SharedMessages.replyable(state.store.engine, record, chat.now),
+           :ok <- if(chat.operation == :reply,
+             do: SharedMessages.replyable(state.store.engine, record, chat.now), else: :ok),
            :ok <- SharedAttachments.validate_ids(body["file_ids"]),
            {:ok, prepared} <- SharedAttachments.prepare(state.store, {chat.person, chat.actor}, body["file_ids"], attrs) do
         {:ok, state.store.upload_dir, prepared}
@@ -164,7 +166,10 @@ defmodule AttentionServer.ClientAPI.SharedChat do
   defp apply_chat(state, record, recipient, params, body, chat, staged) do
     engine = state.store.engine
     staged = Enum.map(staged, fn {metadata, path} ->
-      {Map.merge(metadata, %{revision: record.revision, shared_entry_id: entry_id(chat)}), path}
+      metadata = Map.put(metadata, :revision, record.revision)
+      metadata = if chat.operation == :answer, do: Map.put(metadata, "shared_answer_id", SharedAnswers.answer_id(record.id, chat.person, record.revision)),
+        else: Map.put(metadata, :shared_entry_id, entry_id(chat))
+      {metadata, path}
     end)
     chat = if staged == [], do: chat, else: Map.put(chat, :files, SharedAttachments.references(staged))
 
@@ -223,9 +228,10 @@ defmodule AttentionServer.ClientAPI.SharedChat do
 
   defp transition(engine, record, recipient, _params, %{"request_revision" => revision} = body,
          %{operation: :answer} = chat) do
-    with {:ok, value} <- Writes.answer_value(body),
+    with :ok <- SharedAttachments.validate_ids(Map.get(body, "file_ids", [])),
+         {:ok, value} <- Writes.answer_value(body),
          {:ok, next, answer_id} <-
-           SharedAnswers.answer(engine, record, recipient, chat.person, revision, value, chat.now) do
+           SharedAnswers.answer(engine, record, recipient, chat.person, revision, value, chat.now, Map.get(chat, :files, [])) do
       {:ok, next, Map.put(chat, :answer_id, answer_id)}
     end
   end

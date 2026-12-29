@@ -7628,6 +7628,11 @@ defmodule AttentionServer.Relay do
         end)
       end)
 
+    references = Enum.reduce(engine.shared_answers, references, fn {_id, answer}, index ->
+      ids = MapSet.new(Map.get(answer, "files", []), & &1["upload_id"])
+      add_upload_references(index, answer.person, ids)
+    end)
+
     Enum.reduce(engine.uploads, references, fn {_id, upload}, index ->
       add_upload_to_index(index, upload, engine)
     end)

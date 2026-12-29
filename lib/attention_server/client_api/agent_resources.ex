@@ -222,6 +222,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
       |> put("outcome", Resources.answer_outcome(record, terminal))
       |> put("answer_author", Resources.answer_author(terminal))
       |> put("answer_input", Resources.answer_input(terminal))
+      |> put("files", Resources.answer_files(engine, terminal))
       |> put("selections", Map.get(terminal, "selections"))
       |> put("retracted_by", Conversation.retracted_by(person, terminal))
 
@@ -231,7 +232,7 @@ defmodule AttentionServer.ClientAPI.AgentResources do
     if terminal.state == "answered" and Conversation.terminal_author(record, terminal) == "person" do
       event_id = get_in(engine.events, [{person, terminal.seq}, :payload, "event_id"])
 
-      case delivery(engine, scope, event_id, []) do
+      case delivery(engine, scope, event_id, Map.get(terminal, "files", [])) do
         %{} = details when map_size(details) > 0 -> Map.put(base, "delivery", details)
         _ -> base
       end
