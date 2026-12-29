@@ -1,3 +1,53 @@
+# Harklight Server v0.2.103
+
+- New: messages can carry inline HTML. FYI, Request and Progress messages,
+  ordinary and shared, accept an optional `message.html` string beside the
+  usual title and body. The Server stores it exactly as sent and returns it
+  with the message on person and agent reads, the feed, and each revision's
+  history. Title and body stay the fallback for notifications, previews and
+  clients that do not show HTML. On revise, an omitted `html` keeps the stored
+  HTML, a string replaces it and `null` clears it; a change is a normal
+  visible revision. A superseding message does not inherit it. Servers with
+  this support advertise `features.message_html`. The Hosted MCP `send` and
+  `revise` tools accept `html`. `docs/client-api-v2.md` describes the field.
+- New: Request answers can carry files. A written reply or a choice note can
+  include images and other files, staged with the existing upload endpoint and
+  sent as optional `file_ids` with the answer, on ordinary and shared
+  messages. The item's terminal, agent reads and answer events return the same
+  file references as Chat replies, downloadable through the existing endpoint.
+  Answer values and answer schemas are unchanged, and an answer without files
+  behaves exactly as before. Answering with files does not depend on whether
+  Chat is still open. `docs/client-api-v2.md` and
+  `docs/shared-messaging-v2.md` describe the field.
+- New: a Chat reply's committed entry tells the client that sent it which send
+  it was. When an ordinary or shared Chat reply commits, the Server keeps the
+  `Idempotency-Key` the reply was sent with, bound to the signed-in person and
+  device or browser. Person entry reads, live and replayed changes and the POST
+  result then carry it as optional `Entry.client_operation_id`, for that client
+  only; other devices, other people and agents never see it. Apps use it to
+  match a sent message's card with its entry when the feed delivers the entry
+  before the POST response. It also survives closed chats being parked.
+- Self-hosted web: the Server serves `/app/inline-frame.html` with its own
+  content security policy (inline script and style allowed, no network) and
+  lets the web client embed it (`frame-src 'self'`). The frame document itself
+  ships with the web client; this package still bundles Harklight Web 0.2.58,
+  which does not yet show inline HTML.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration; HTML and answer file references are kept inside the stored
+records. Rollback to 0.2.102 needs only the previous package; stored HTML
+stays in the message and clients fall back to the body. Rolling back alone keeps
+answer files, but 0.2.102 does not show them. On 0.2.102, removing the device
+that submitted an answer can delete that answer's files when the answer is on a
+shared message or on a message sent without an agent session. The 0.2.93
+rollback notes otherwise apply unchanged.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.58. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.102
 
 - New: a Progress plan can mark several steps active at once. `progress_plan`
