@@ -4549,6 +4549,11 @@ defmodule AttentionServer.Relay do
           next_state = %{state | store: store}
 
           next_state =
+            if action == "answer",
+              do: %{next_state | upload_index: build_upload_index(store.engine)},
+              else: next_state
+
+          next_state =
             case Engine.authorized_person(next_engine, key) do
               {:ok, person} ->
                 notify_coverage_change(
@@ -7602,6 +7607,13 @@ defmodule AttentionServer.Relay do
             end)
           end)
 
+        add_upload_references(index, person, ids)
+      end)
+
+    references =
+      Enum.reduce(engine.messages, references, fn {{person, _, _}, record}, index ->
+        files = Map.get(Map.get(record, :terminal) || %{}, "files", [])
+        ids = for %{"tier" => "upload", "upload_id" => id} <- files, into: MapSet.new(), do: id
         add_upload_references(index, person, ids)
       end)
 

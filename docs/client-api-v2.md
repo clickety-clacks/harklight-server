@@ -3081,3 +3081,8 @@ Omitted or empty `file_ids` preserve the previous behavior and emit no answer
 files field. The raw answer value, note, outcome and existing answer schemas
 remain unchanged, so older clients including App Store 1.0 continue to submit
 and read their existing fields. Existing file validation and replay rules apply.
+
+Files attached to an ordinary answer remain referenced by the answer itself,
+including items without a conversation session. Removing the submitting device
+does not remove these files while the answer exists; other devices of the person
+can still fetch them through the existing file endpoint.

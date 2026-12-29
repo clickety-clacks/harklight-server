@@ -558,7 +558,7 @@ defmodule AttentionServer.Store.KeyedValidation do
 
     index =
       Enum.reduce(engine.messages, index, fn {key, record}, index ->
-        add_upload_links(index, {:row, :messages, key}, revision_upload_ids(record))
+        add_upload_links(index, {:row, :messages, key}, message_upload_ids(record))
       end)
 
     [:shared_messages, :shared_entries, :shared_answers]
@@ -581,8 +581,8 @@ defmodule AttentionServer.Store.KeyedValidation do
            MapSet.put(changed, address), uploads}
 
         {:row, :messages, key} = address, {index, changed, uploads} ->
-          before_ids = revision_upload_ids(Map.get(old.messages, key))
-          after_ids = revision_upload_ids(Map.get(next.messages, key))
+          before_ids = message_upload_ids(Map.get(old.messages, key))
+          after_ids = message_upload_ids(Map.get(next.messages, key))
 
           {update_upload_links(index, address, before_ids, after_ids),
            MapSet.put(changed, address), uploads}
@@ -622,7 +622,7 @@ defmodule AttentionServer.Store.KeyedValidation do
   end
 
   def record_uploads({:origin_feed, _, {:entry, _}}, entry), do: entry_upload_ids(entry)
-  def record_uploads({:row, :messages, _}, record), do: revision_upload_ids(record)
+  def record_uploads({:row, :messages, _}, record), do: message_upload_ids(record)
   def record_uploads({:row, :shared_messages, _}, record),
     do: AttentionServer.ClientAPI.SharedAttachments.upload_ids(record)
   def record_uploads({:row, :shared_answers, _}, answer),
@@ -638,13 +638,16 @@ defmodule AttentionServer.Store.KeyedValidation do
     for %{"tier" => "upload", "upload_id" => id} <- Map.get(entry, "files", []), do: id
   end
 
-  defp revision_upload_ids(nil), do: MapSet.new()
+  defp message_upload_ids(nil), do: MapSet.new()
 
-  defp revision_upload_ids(record) do
-    for {_revision, files} <- Map.get(record, :files_by_revision, %{}),
-        %{"tier" => "upload", "upload_id" => id} <- files,
-        into: MapSet.new(),
-        do: id
+  defp message_upload_ids(record) do
+    revision_ids =
+      for {_revision, files} <- Map.get(record, :files_by_revision, %{}),
+          %{"tier" => "upload", "upload_id" => id} <- files,
+          into: MapSet.new(),
+          do: id
+
+    MapSet.union(revision_ids, MapSet.new(entry_upload_ids(Map.get(record, :terminal))))
   end
 
   # The committed Engine satisfied the full validator. Each changed sequence

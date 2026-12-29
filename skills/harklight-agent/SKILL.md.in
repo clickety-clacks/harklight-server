@@ -147,3 +147,6 @@ Answers can include optional terminal-level `files`, accompanying written
 replies or choice notes without changing the answer value. Fetch their opaque
 file IDs through the existing Server `GET /v2/files/{file_id}` route, as for
 Chat reply files. Answer events retain files on their terminal.
+
+Answer attachments remain available from other devices after the submitting
+device is removed, including ordinary items without a conversation session.
