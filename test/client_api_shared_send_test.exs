@@ -842,7 +842,7 @@ defmodule AttentionServer.ClientAPISharedSendTest do
     {sender, first, second} = people(ctx, relay)
     assert :ok = Relay.replace_hosted_organization(relay, "org", [sender, first, second])
     headers = [{"harklight-features", "shared_messages"}]
-    assert {200, %{"rev" => baseline}, _} =
+    assert {200, %{"rev" => baseline, "continuation" => continuation}, _} =
       get_request(ctx, server, "a1", "/v2/agent/delivery-baseline", headers)
     for {n, fields} <- [{400, %{"comment" => "Written reply"}},
                        {410, %{"choice" => "yes", "comment" => "With a file in the note"}}] do
@@ -862,7 +862,8 @@ defmodule AttentionServer.ClientAPISharedSendTest do
       assert {200, ^result, _} = write_request(ctx, server, "a2", "POST", person_path <> "/answer", op_key(n + 2), answer, headers)
       assert {200, %{"message" => %{"terminal" => %{"files" => [%{"file_id" => ^file}]}}}, _} =
         get_request(ctx, server, "a1", "/v2/agent/messages/" <> id, headers)
-      assert {200, %{"changes" => changes}, _} = get_request(ctx, server, "a1", "/v2/agent/changes?since=#{baseline}", headers)
+      assert {200, %{"changes" => changes}, _} = get_request(ctx, server, "a1", "/v2/agent/changes?after=#{baseline}",
+        [{"harklight-continuation", continuation} | headers])
       event = Enum.find(changes, &(&1["kind"] == "answer" and &1["data"]["item_id"] == id))
       assert event["data"]["terminal"]["files"] == terminal["files"]
       assert %{status: 200, body: ^bytes} = raw_request(ctx, server, "a1", "GET", "/v2/files/" <> file, headers, nil)
