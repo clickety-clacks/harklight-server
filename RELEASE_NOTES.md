@@ -1,3 +1,25 @@
+# Harklight Server v0.2.104
+
+- Fixed: a self-hosted Server now serves the inline HTML frame page,
+  `/app/inline-frame.html`. In 0.2.103 that address returned 404, so a web
+  client could not show a message's inline HTML on a self-hosted Server. The
+  page is served with the frame's own content security policy, as 0.2.103
+  described.
+- Self-hosted web: the package now bundles Harklight Web 0.2.95 (client API
+  `2026-12-23`) in place of 0.2.58, so the web client on a self-hosted Server
+  shows inline HTML in its isolated frame, along with the web changes
+  released since 0.2.58.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.103 needs only the previous package; the
+web client then returns to Harklight Web 0.2.58.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.95. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.103
 
 - New: messages can carry inline HTML. FYI, Request and Progress messages,
@@ -8,8 +30,9 @@
   clients that do not show HTML. On revise, an omitted `html` keeps the stored
   HTML, a string replaces it and `null` clears it; a change is a normal
   visible revision. A superseding message does not inherit it. Servers with
-  this support advertise `features.message_html`. The Hosted MCP `send` and
-  `revise` tools accept `html`. `docs/client-api-v2.md` describes the field.
+  this support advertise `features.message_html`. The MCP tool definitions
+  (`docs/mcp-tools.json`) list `html` on `send` and `revise`.
+  `docs/client-api-v2.md` describes the field.
 - New: Request answers can carry files. A written reply or a choice note can
   include images and other files, staged with the existing upload endpoint and
   sent as optional `file_ids` with the answer, on ordinary and shared
