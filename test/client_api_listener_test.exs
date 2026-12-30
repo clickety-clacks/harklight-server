@@ -329,7 +329,17 @@ defmodule AttentionServer.ClientAPIListenerTest do
       assert %{"error" => "internal_error", "retryable" => false, "request_id" => ^request_id} =
                json(response)
 
-      assert log =~ "event=harklight_projection_failure request_id=#{request_id}"
+      # One failure event names the exception and where it was raised, but not its message.
+      assert [line] =
+               log
+               |> String.split("\n")
+               |> Enum.filter(&(&1 =~ "event=harklight_projection_failure"))
+
+      assert line =~ "event=harklight_projection_failure request_id=#{request_id}"
+      assert line =~ "cause=runtime_error exception=RuntimeError stacktrace="
+      assert line =~ "test/client_api_listener_test.exs:"
+      assert line =~ "TestRoutes.boom/2"
+      assert line =~ "lib/attention_server/client_api/router.ex:"
       refute log =~ "handler defect"
     end
   end
