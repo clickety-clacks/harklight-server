@@ -285,8 +285,9 @@ if server_enabled? and backend == "sqlite" do
     # Temporary flag (docs/feature-flags.md): Seen, unseen badge, Progress reminders.
     progress_seen: System.get_env("ATTENTION_SERVER_PROGRESS_SEEN", "1") == "1",
     # Temporary flag (docs/feature-flags.md): closed chats leave the Relay's
-    # memory after a day, or after the number of milliseconds given.
-    park_closed_chats: System.get_env("ATTENTION_SERVER_PARK_CLOSED_CHATS") == "1",
+    # memory after a day, or after the number of milliseconds given. On unless
+    # ATTENTION_SERVER_PARK_CLOSED_CHATS=0 opts out.
+    park_closed_chats: System.get_env("ATTENTION_SERVER_PARK_CLOSED_CHATS", "1") == "1",
     park_closed_chats_after_ms:
       (case Integer.parse(System.get_env("ATTENTION_SERVER_PARK_CLOSED_CHATS_AFTER_MS", "")) do
          {ms, ""} when ms >= 0 -> ms

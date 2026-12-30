@@ -117,9 +117,10 @@ chat already had are not saved again and add no change-log rows. Deleting an
 account brings every parked chat back first, because that commit weighs every
 record against every other.
 
-Chats are parked only while the temporary flag
-`ATTENTION_SERVER_PARK_CLOSED_CHATS=1` is set
-([feature-flags.md](feature-flags.md)); it is off by default. With it on, the
+Chats are parked while the temporary flag
+`ATTENTION_SERVER_PARK_CLOSED_CHATS` is on
+([feature-flags.md](feature-flags.md)). A packaged Server has it on by default,
+and `ATTENTION_SERVER_PARK_CLOSED_CHATS=0` turns it off. With it on, the
 Relay looks once a minute, and first a second after it starts, for chats in
 memory that are due: the item closed at least a day ago
 (`ATTENTION_SERVER_PARK_CLOSED_CHATS_AFTER_MS` sets another time, in
