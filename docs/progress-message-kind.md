@@ -1,6 +1,6 @@
 # Harklight Progress message kind contract
 
-Work item: wi_e95a06f3-3cde-4bae-8c2e-65e00c98e8d4. Implementation target: Harklight Server `main`. This contract specifies the implementation to follow; it is not a claim of deployed behavior.
+Implementation target: Harklight Server `main`. This contract specifies the implementation to follow; it is not a claim of deployed behavior.
 
 ## Kind and admission
 
@@ -38,7 +38,7 @@ Progress never belongs to an FYI digest, FYI count, FYI attention/sort class, or
 
 Explicit Seen remains available on Progress using its existing actions: while running, the existing single-item Seen operation records a nonterminal Seen flag; when finished, the Seen descriptor can be answered using the existing answer route. This is Progress-native behavior, not an exception that makes Progress an FYI. Do not add a new completion signal or change what counts as finished. Retain existing direct endpoint semantics and terminal validation.
 
-Revisions update the same item. Progress-only updates retain the existing Seen carry rules. Dismissal remains `POST /v2/items/{item_id}/dismiss` at the displayed request revision, gated by `features.progress_dismissal`. Preserve stale handling, idempotent replay, per-recipient state, same-progress dismissal retention, changed-progress reappearance and `progress_dismissed` projection from contract art_bc4d484d. The kind change itself is not substantive progress and must not reappear or clear Seen. Chat availability stays determined by existing capabilities, including reply-capable and explicitly one-way messages. Preserve existing bounce, retraction, answer and frozen-history rules. Do not widen Progress bounce eligibility merely because it now has a recognized distinct type.
+Revisions update the same item. Progress-only updates retain the existing Seen carry rules. Dismissal remains `POST /v2/items/{item_id}/dismiss` at the displayed request revision, gated by `features.progress_dismissal`. Preserve stale handling, idempotent replay, per-recipient state, same-progress dismissal retention, changed-progress reappearance and `progress_dismissed` projection from the existing dismissal contract. The kind change itself is not substantive progress and must not reappear or clear Seen. Chat availability stays determined by existing capabilities, including reply-capable and explicitly one-way messages. Preserve existing bounce, retraction, answer and frozen-history rules. Do not widen Progress bounce eligibility merely because it now has a recognized distinct type.
 
 ## Existing stores and PostgreSQL
 

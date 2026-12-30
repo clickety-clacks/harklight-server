@@ -54,7 +54,7 @@ unfinished behavior off by default. Prefer one flag per feature.
   including production settings with it off and intended next settings with it
   on. Gate server endpoints and background work as well as any client surface.
 - Record each temporary flag in [docs/feature-flags.md](docs/feature-flags.md):
-  name, purpose, owner, work item, current default and removal condition.
+  name, purpose, owner, current default and removal condition.
 - Change the default to on in its own small reviewed PR. Users receive the
   enabled default when they install a release containing that commit, or when
   the hosted deployment promotes it.

@@ -2,8 +2,7 @@
 
 Status: **accepted field contract.** It includes the delivery owner's rulings
 1 to 10, the contract rulings of rounds 2 to 4, and the product owner's chat
-and answer rules. It turns the client API r2 specification (work item
-wi_e41bc552-9279-41d0-b015-07174b692dec, r2.5) into
+and answer rules. It turns the client API r2 specification (r2.5) into
 exact JSON shapes and is the binding field-level contract. The behavior rules
 are the specification's: authentication, the version rule, gap-freedom,
 retention and retries. This file fixes names, types and the closed token list.
@@ -2624,8 +2623,7 @@ attempt, authenticated origin and session filter.
   tokenless preparation request. Propagate other errors and preserve an
   already-negotiated attempt.
 - Ordinary feed resumes recover a failed write within change-log retention.
-  Recovery after the ordinary feed cursor expires is tracked separately
-  (wi_b7c0f768-7e65-46f1-84af-1272b6faa71a).
+  Recovery after the ordinary feed cursor expires is tracked separately.
 
 ##### Caller-owned pending baseline
 

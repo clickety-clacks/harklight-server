@@ -1,7 +1,7 @@
 # Harklight Server groups v2 contract r3
 
-This revision incorporates the client review and Hosted provisioning
-readback art_2b95a06d. Hosted can launch with a default group under its own
+This revision incorporates the client review and the Hosted provisioning
+readback. Hosted can launch with a default group under its own
 stable reference. The API supports multiple groups within a business.
 
 The existing shared-message capability, strict legacy projections and revision
