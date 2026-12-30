@@ -15,6 +15,11 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
   alias AttentionServer.AgentAPI.Feed, as: AgentFeed
   alias AttentionServer.ClientAPI.{Context, Resources}
 
+  # An exception the Server has no named cause for.
+  defmodule UnrecognisedFault do
+    defexception [:message]
+  end
+
   @first_session "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   @other_session "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
@@ -875,15 +880,37 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
 
     test "the person entries read reports a terminal error without restarting Relay", ctx do
       entry = person_reply(ctx, ctx.item, 2)
-      fault_on_entry(entry)
+
+      # The fault is an exception the Server does not recognise, raised from a
+      # frame whose arguments hold a value that must not reach the log.
+      Application.put_env(:attention_server, :client_api_projection_fault, fn
+        {:entry, ^entry} ->
+          {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+          location = [file: ~c"test/client_api_agent_reads_test.exs", line: __ENV__.line]
+          frame = {__MODULE__, :render_fault, ["argument-sentinel"], location}
+          :erlang.raise(:error, %UnrecognisedFault{message: "message-sentinel"}, [frame | stack])
+
+        _ ->
+          :ok
+      end)
 
       {reply, log} =
         ExUnit.CaptureLog.with_log(fn -> get(ctx, "a2", "/v2/items/" <> ctx.item <> "/entries") end)
 
+      # The client's answer is unchanged by the diagnostic.
       assert_internal_error(reply)
+      assert [_, _, _] = Map.keys(Elixir.JSON.decode!(reply.body))
       {"request-id", request_id} = List.keyfind(reply.headers, "request-id", 0)
-      assert log =~ "request_id=#{request_id} resource=entry:#{entry}"
-      refute log =~ "deterministic projection fault"
+
+      # One failure event, carrying the exception module and an argument-free stack.
+      assert [line] = failure_lines(log)
+      assert line =~ "request_id=#{request_id} resource=entry:#{entry} cause=exception_unknown"
+      assert line =~ " exception=#{inspect(UnrecognisedFault)} stacktrace="
+      assert line =~ "test/client_api_agent_reads_test.exs:"
+      assert line =~ "lib/attention_server/client_api/resources.ex:"
+      assert line =~ "render_fault/1"
+      refute log =~ "message-sentinel"
+      refute log =~ "argument-sentinel"
       assert Server.relay(ctx.server) == ctx.relay
     end
 
@@ -1084,6 +1111,10 @@ defmodule AttentionServer.ClientAPIAgentReadsTest do
       {:entry, id} when id == target or target == :any -> raise "deterministic projection fault"
       _ -> :ok
     end)
+  end
+
+  defp failure_lines(log) do
+    log |> String.split("\n") |> Enum.filter(&(&1 =~ "event=harklight_projection_failure"))
   end
 
   defp assert_internal_error(reply) do
