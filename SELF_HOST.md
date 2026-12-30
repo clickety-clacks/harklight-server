@@ -722,6 +722,24 @@ the connecting address and are kept for 14 days.
 The relay is free and offered on fair use, with no guarantee of availability.
 We may stop serving a Server that abuses it.
 
+## Client API failure diagnostics
+
+The Server logs `harklight_projection_failure` once when a caught projection or
+handler exception becomes an internal error. The record includes the request ID,
+resource, cause category, exception module, and stack trace with source locations.
+Exception messages and stack argument values are omitted. The stack is escaped
+onto the same log line so it stays attached to the request ID.
+
+`resource=response` is the fallback for responses without an item, entry or file
+key; it does not identify a particular route. `cause=exception_unknown` means the
+exception has no named cause category; the `exception` and `stacktrace` fields
+identify it. A handler that returns without sending a response has
+`cause=no_response` and no exception details.
+
+Correlate the request with reverse-proxy access logs when investigating reported
+500s: a disconnected client can cause a response send to raise, so the Server's
+logged status alone does not establish what the client received.
+
 ## Optional direct APNs notifications
 
 Configured Apple keys take precedence over the relay URL. The Sandbox profile

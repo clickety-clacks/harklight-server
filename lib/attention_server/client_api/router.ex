@@ -748,10 +748,7 @@ defmodule AttentionServer.ClientAPI.Router do
     end
   rescue
     error ->
-      fault = %Projection{
-        key: Projection.resource(ctx.params),
-        cause: Diagnostics.cause_class(error)
-      }
+      fault = Projection.from_exception(Projection.resource(ctx.params), error, __STACKTRACE__)
 
       unless_sent(conn, &Errors.projection_error(&1, fault))
   catch

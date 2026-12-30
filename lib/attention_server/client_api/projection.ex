@@ -6,15 +6,31 @@ defmodule AttentionServer.ClientAPI.Projection do
   alias AttentionServer.Diagnostics
   alias AttentionServer.ClientAPI.Errors
 
-  defstruct [:key, :cause]
+  defstruct [:key, :cause, :exception, stacktrace: []]
 
   # Convert the fault where the resource key is known. Catch only its tagged
   # result at route/step boundaries, leaving mutation and store errors alone.
   def run(key, render) do
     render.()
   rescue
-    exception -> throw(%__MODULE__{key: key, cause: Diagnostics.cause_class(exception)})
+    exception -> throw(from_exception(key, exception, __STACKTRACE__))
   end
+
+  def from_exception(key, exception, stacktrace) do
+    %__MODULE__{
+      key: key,
+      cause: Diagnostics.cause_class(exception),
+      exception: exception.__struct__,
+      stacktrace: Enum.map(stacktrace, &without_arguments/1)
+    }
+  end
+
+  # Exception messages and stack arguments can contain response data. Retain
+  # the exception module and source locations without retaining those values.
+  defp without_arguments({module, function, args, location}) when is_list(args),
+    do: {module, function, length(args), location}
+
+  defp without_arguments(frame), do: frame
 
   def capture(render) do
     render.()
@@ -22,13 +38,20 @@ defmodule AttentionServer.ClientAPI.Projection do
     %__MODULE__{} = fault -> {:error, fault}
   end
 
-  def log(conn, %__MODULE__{key: key, cause: cause}) do
+  def log(conn, %__MODULE__{key: key, cause: cause} = fault) do
     Logger.error(
       "event=harklight_projection_failure request_id=#{Errors.request_id(conn)} " <>
-        "resource=#{safe_key(key)} cause=#{cause}"
+        "resource=#{safe_key(key)} cause=#{cause}" <> exception_details(fault)
     )
 
     conn
+  end
+
+  defp exception_details(%__MODULE__{exception: nil}), do: ""
+
+  defp exception_details(%__MODULE__{exception: exception, stacktrace: stacktrace}) do
+    stack = inspect(Exception.format_stacktrace(stacktrace), printable_limit: :infinity)
+    " exception=#{inspect(exception)} stacktrace=#{stack}"
   end
 
   def resource(%{entry_id: id}), do: {:entry, id}
