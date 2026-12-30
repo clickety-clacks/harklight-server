@@ -1,3 +1,27 @@
+# Harklight Server v0.2.105
+
+- Changed: a packaged Server now keeps only open and recently closed chats in
+  memory, by default. A chat whose item closed at least a day ago, with every
+  agent reply read, is read from the saved store when it is needed, so memory
+  stays about flat as history grows. Nothing a person or agent reads or writes
+  changes. Set `ATTENTION_SERVER_PARK_CLOSED_CHATS=0` to keep every chat in
+  memory as before. Servers started directly still opt in with
+  `park_closed_chats: true`. See `docs/relay-memory.md`.
+- Diagnostics: when a Client API read fails unexpectedly, the one
+  `harklight_projection_failure` log line now also names the exception and
+  where it was raised, without its message or any arguments. The response is
+  unchanged. `SELF_HOST.md` describes the line.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.104 needs only the previous package; with
+the variable unset it loads every chat into memory again.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.95. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.104
 
 - Fixed: a self-hosted Server now serves the inline HTML frame page,
