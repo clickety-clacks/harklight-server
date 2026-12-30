@@ -30,6 +30,9 @@ defmodule AttentionServer.ClientAPI.Projection do
   defp without_arguments({module, function, args, location}) when is_list(args),
     do: {module, function, length(args), location}
 
+  defp without_arguments({fun, args, location}) when is_list(args),
+    do: {fun, length(args), location}
+
   defp without_arguments(frame), do: frame
 
   def capture(render) do
