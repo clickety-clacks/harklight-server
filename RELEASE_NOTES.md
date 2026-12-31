@@ -1,3 +1,21 @@
+# Harklight Server v0.2.106
+
+- Changed: the agent skill the Server serves and the MCP tool descriptions
+  are reworded for people setting up Harklight for the first time. The memento
+  example now uses a build ID, reply-delivery guidance no longer assumes a
+  particular team structure, and notes that only mattered to Harklight's own
+  apps or earlier protocol history are gone. Commands, tools and behaviour are
+  unchanged.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.105 needs only the previous package.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.95. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.105
 
 - Changed: a packaged Server now keeps only open and recently closed chats in
