@@ -325,9 +325,10 @@ it at its last completed position and prints "live updates paused" with the
 operation, token and Request-Id on stderr. Start a new invocation to resume
 from that position.
 
-Feed output is not proof that a harness received an entry. Real same-session
-background-completion delivery must be established by the integration. Do not
-claim it from a running process, pending background task or printed line.
+Feed output is not proof that your harness received an entry. Don't tell the
+person that replies will arrive in this conversation just because a listener is
+running, a background task is pending or a line was printed. Say so only after
+your harness has actually delivered an entry to the conversation.
 
 A connection feed opened with `Harklight-Ack2: observe` leaves replies
 pending and does not mark conversations as listening. Integrations using
