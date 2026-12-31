@@ -736,9 +736,13 @@ exception has no named cause category; the `exception` and `stacktrace` fields
 identify it. A handler that returns without sending a response has
 `cause=no_response` and no exception details.
 
-Correlate the request with reverse-proxy access logs when investigating reported
-500s: a disconnected client can cause a response send to raise, so the Server's
-logged status alone does not establish what the client received.
+A client closure during a response send is logged at info level as
+`harklight_client_api_disconnect`, with `request_id`, `route`, and
+`reason=client_closed_before_response_sent`. This includes normal HTTP/2 stream
+cancellations. The Server does not emit a projection failure or attempt a second
+response with status 500 for that disconnect. Other exceptions retain the failure
+diagnostics above. Correlate request IDs with reverse-proxy access logs when
+investigating what a client received.
 
 ## Optional direct APNs notifications
 
