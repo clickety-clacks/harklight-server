@@ -4,9 +4,9 @@
   the Server now logs it at info level as
   `event=harklight_client_api_disconnect` with
   `reason=client_closed_before_response_sent`, instead of reporting a
-  projection failure and a 500. This applies over HTTP/1.1 and HTTP/2; the
-  connection or the remaining streams keep working. SELF_HOST.md describes the
-  new log line.
+  projection failure and a 500. This applies over HTTP/1.1 and HTTP/2. Later
+  requests are served normally, and an HTTP/2 cancellation leaves the other
+  streams on that connection working. SELF_HOST.md describes the new log line.
 
 **Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
 adds no migration. Rollback to 0.2.106 needs only the previous package.
