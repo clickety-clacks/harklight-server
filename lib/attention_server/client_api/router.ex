@@ -748,9 +748,13 @@ defmodule AttentionServer.ClientAPI.Router do
     end
   rescue
     error ->
-      fault = Projection.from_exception(Projection.resource(ctx.params), error, __STACKTRACE__)
+      if client_closed_during_send?(error, __STACKTRACE__) do
+        client_disconnected(conn, module, handler)
+      else
+        fault = Projection.from_exception(Projection.resource(ctx.params), error, __STACKTRACE__)
 
-      unless_sent(conn, &Errors.projection_error(&1, fault))
+        unless_sent(conn, &Errors.projection_error(&1, fault))
+      end
   catch
     %Projection{} = fault ->
       unless_sent(conn, &Errors.projection_error(&1, fault))
@@ -758,6 +762,42 @@ defmodule AttentionServer.ClientAPI.Router do
     :exit, reason ->
       Diagnostics.failure(:client_api, :relay_boundary, reason, :outcome_unknown, nil, opts.relay)
       unless_sent(conn, &Errors.send_error(&1, "retry_later"))
+  end
+
+  # Match Bandit's client-closure reasons, including normal HTTP/2 RST_STREAM.
+  # A transport failure while reading or in handler work keeps the usual handling.
+  defp client_closed_during_send?(%Bandit.TransportError{error: reason}, stacktrace)
+       when reason in [:closed, :enotconn, :einval, :econnaborted, :econnreset] do
+    Enum.any?(stacktrace, fn
+      {Plug.Conn, function, _arity, _location}
+      when function in [:send_resp, :send_file, :send_chunked] ->
+        true
+
+      _ ->
+        false
+    end)
+  end
+
+  defp client_closed_during_send?(_error, _stacktrace), do: false
+
+  defp client_disconnected(conn, module, handler) do
+    Logger.info(
+      "event=harklight_client_api_disconnect request_id=#{Errors.request_id(conn)} " <>
+        "route=#{inspect(module)}.#{handler} reason=client_closed_before_response_sent"
+    )
+
+    # The send raised before Plug could return its updated conn. Mark it complete
+    # without sending again, and prevent Bandit from draining a dead connection
+    # or finishing an HTTP/2 stream whose reset has already been consumed.
+    {adapter_module, adapter} = conn.adapter
+
+    transport =
+      case adapter.transport do
+        %Bandit.HTTP1.Socket{} = socket -> %{socket | keepalive: false}
+        %Bandit.HTTP2.Stream{} = stream -> %{stream | state: :closed}
+      end
+
+    %{conn | state: :sent, adapter: {adapter_module, %{adapter | transport: transport}}}
   end
 
   defp unless_sent(%Plug.Conn{state: :unset} = conn, fun), do: fun.(conn)
