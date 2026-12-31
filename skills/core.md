@@ -327,8 +327,9 @@ from that position.
 
 Feed output is not proof that your harness received an entry. Don't tell the
 person that replies will arrive in this conversation just because a listener is
-running, a background task is pending or a line was printed. Say so only after
-your harness has actually delivered an entry to the conversation.
+running, a background task is pending or a line was printed. Say so only when
+you are using your harness's supported delivery path, described in its section
+of this skill.
 
 A connection feed opened with `Harklight-Ack2: observe` leaves replies
 pending and does not mark conversations as listening. Integrations using
