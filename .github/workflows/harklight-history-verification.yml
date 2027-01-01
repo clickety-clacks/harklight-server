@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/history-continuity/**'
+      - 'scripts/*customer*.py'
+      - 'packaging/customer-boundary-allowlist.json'
       - '.github/workflows/harklight-history-verification.yml'
 
 permissions:
@@ -42,6 +44,21 @@ jobs:
           scripts/build-package.sh "$dist"
           (cd "$dist" && sha256sum --check SHA256SUMS)
           tar -xzf "$dist"/harklight-server-*-linux-x86_64.tar.gz -C "$dist"
+      - name: Check customer references in the exact candidate
+        run: |
+          version=$(sed -n 's/^version=//p' scripts/build-package.sh)
+          python3 scripts/verify_customer_boundary.py check \
+            --directory "$RUNNER_TEMP/history-dist" --version "$version" \
+            --source-commit "$(git rev-parse HEAD)"
+      - name: Preserve private Check A evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: customer-boundary-a
+          path: |
+            ${{ runner.temp }}/history-dist/customer-boundary-a.json
+            ${{ runner.temp }}/history-dist/customer-boundary-inventory.json
+          if-no-files-found: error
       - name: Read bundled Web source
         id: web
         if: github.event_name == 'workflow_dispatch'
@@ -89,6 +106,13 @@ jobs:
             HISTORY_CONNECTED_WEB="${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}" \
             "$GITHUB_WORKSPACE/scripts/history-continuity/connected-web.sh" \
             "$packages" "$RUNNER_TEMP/history-fixture" "$GITHUB_WORKSPACE/history-web"
+      - name: Bind Check A to the accepted history proof
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          version=$(sed -n 's/^version=//p' scripts/build-package.sh)
+          python3 scripts/verify_customer_boundary.py bind \
+            --directory "$RUNNER_TEMP/history-dist" --version "$version" \
+            --source-commit "$(git rev-parse HEAD)"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:
@@ -132,8 +156,46 @@ jobs:
           printf '%s\n' "$PROOF_JSON" > "$RUNNER_TEMP/history-proof.json"
           python3 scripts/history-continuity/verify.py release-gate \
             "$RUNNER_TEMP/history-proof.json" "$version" "$GITHUB_SHA"
+      - name: Read Server CI toolchain pins
+        id: pins
+        run: python3 .github/scripts/harklight_release_publish.py toolchain
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.pins.outputs.otp }}
+          elixir-version: ${{ steps.pins.outputs.elixir }}
+          version-type: strict
+      - name: Build and check the supplied proof's exact candidate
+        env:
+          ERL_FLAGS: '+S 2:2 +SDcpu 1 +SDio 1'
+        run: |
+          dist="$RUNNER_TEMP/history-dist"
+          scripts/build-package.sh "$dist"
+          (cd "$dist" && sha256sum --check SHA256SUMS)
+          cp "$RUNNER_TEMP/history-proof.json" "$dist/history-proof.json"
+          version=$(sed -n 's/^version=//p' scripts/build-package.sh)
+          # Supplied client results must already identify these exact bytes.
+          python3 scripts/verify_customer_boundary.py check \
+            --directory "$dist" --version "$version" --source-commit "$GITHUB_SHA"
+          python3 scripts/verify_customer_boundary.py bind \
+            --directory "$dist" --version "$version" --source-commit "$GITHUB_SHA"
+      - name: Preserve private Check A evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: customer-boundary-a
+          path: |
+            ${{ runner.temp }}/history-dist/customer-boundary-a.json
+            ${{ runner.temp }}/history-dist/customer-boundary-inventory.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: accepted-connected-history-proof
-          path: ${{ runner.temp }}/history-proof.json
+          path: ${{ runner.temp }}/history-dist/history-proof.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-package
+          path: |
+            ${{ runner.temp }}/history-dist/harklight-server-*-linux-x86_64.tar.gz
+            ${{ runner.temp }}/history-dist/SHA256SUMS
           if-no-files-found: error

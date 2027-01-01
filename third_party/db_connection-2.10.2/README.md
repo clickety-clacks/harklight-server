@@ -5,7 +5,7 @@ handling transaction, prepare/execute, cursors and client process
 describe/encode/decode.
 
 Examples of using the `DBConnection` behaviour are available in
-`./examples/db_agent/` and `./examples/tcp_connection/`.
+`https://github.com/elixir-ecto/db_connection/tree/v2.10.2/examples/db_agent` and `https://github.com/elixir-ecto/db_connection/tree/v2.10.2/examples/tcp_connection`.
 
 There is also [a series of articles on building database adapters](http://blog.plataformatec.com.br/2018/11/building-a-new-mysql-adapter-for-ecto-part-i-hello-world/). It includes articles covering both DBConnection and Ecto integrations.
 

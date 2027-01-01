@@ -83,10 +83,17 @@ jobs:
               echo "::error::The stored package ($actual) is not the package the history check tested ($tested)."
               exit 1
             fi
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name customer-boundary-a --dir "$proof_dir/package"
+            cp "$proof_dir/history-proof.json" "$proof_dir/package/"
+            python3 scripts/verify_customer_boundary.py verify \
+              --directory "$proof_dir/package" --version "$RELEASE_VERSION" \
+              --source-commit "$RELEASE_COMMIT"
             echo "Publishing the package the history check tested (SHA-256 $tested)."
             printf 'package_dir=%s\n' "$proof_dir/package" >> "$GITHUB_OUTPUT"
           else
-            echo "The history proof run has no tested package; rebuilding the package at the tag."
+            echo "::error::History proof has no exact package and clean Check A receipt; run history verification again."
+            exit 1
           fi
 
       - name: Prepare an isolated package directory
@@ -178,6 +185,16 @@ jobs:
           fi
           exit 1
 
+      - name: Prepare the checked version notes for publication
+        if: steps.release.outputs.mode == 'build'
+        env:
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          python3 scripts/verify_customer_boundary.py notes \
+            --directory "$DIST_DIR" --version "$RELEASE_VERSION" \
+            --source-commit "$RELEASE_COMMIT"
+
       # The verified package × Harklight Agent {current, previous} × Tightbeam current. A failing
       # cell against the current Agent stops publication; the previous-Agent cell is reported in
       # the compatibility line only. A rerun on an already-published tag (readback mode) skips it.
@@ -187,6 +204,27 @@ jobs:
         uses: ./.github/actions/harklight-compat
         with:
           dist-dir: ${{ env.DIST_DIR }}
+          notes-file: ${{ env.DIST_DIR }}/release-notes.md
+
+      - name: Check the final customer publication notes
+        if: steps.release.outputs.mode == 'build'
+        env:
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+          NOTES_FILE: ${{ steps.compat.outputs.notes-file }}
+        run: |
+          python3 scripts/verify_customer_boundary.py check \
+            --directory "$DIST_DIR" --version "$RELEASE_VERSION" \
+            --source-commit "$RELEASE_COMMIT" --notes "$NOTES_FILE" --publication-notes
+      - name: Preserve private publication Check A evidence
+        uses: actions/upload-artifact@v4
+        if: always() && steps.release.outputs.mode == 'build'
+        with:
+          name: customer-boundary-publication-a
+          path: |
+            ${{ env.DIST_DIR }}/customer-boundary-a.json
+            ${{ env.DIST_DIR }}/customer-boundary-inventory.json
+          if-no-files-found: error
 
       - name: Verify an existing published release without rebuilding
         id: existing

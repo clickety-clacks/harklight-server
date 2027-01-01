@@ -1,0 +1,313 @@
+{
+  "entries": [
+    {
+      "files": [
+        "GUIDED_JOIN.md"
+      ],
+      "quotes": [
+        "/enroll/status"
+      ],
+      "reason": "Customer HTTP route served by the packaged Server or bundled Web, relative to the operator-configured origin; not a host filesystem path. Authentication is part of the documented customer flow.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "SELF_HOST.md"
+      ],
+      "quotes": [
+        "/admin/activity",
+        "/agent-skills/SKILL.md",
+        "/agent-skills/core.md",
+        "/agent-skills/harklight-agent-saas/SKILL.md",
+        "/agent-skills/harklight/SKILL.md",
+        "/connections",
+        "/sign-in",
+        "/sign-in?setup=",
+        "/v1/systemone",
+        "/v2"
+      ],
+      "reason": "Customer HTTP route served by the packaged Server or bundled Web, relative to the operator-configured origin; not a host filesystem path. Authentication is part of the documented customer flow.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "SELF_HOST.md"
+      ],
+      "quotes": [
+        "https://192.168.1.20:18447",
+        "https://HOSTNAME:18443/v2",
+        "https://host",
+        "https://host:port",
+        "https://localhost:18447"
+      ],
+      "reason": "Explicit customer deployment address or scheme example; the operator supplies the host and port. No organization service or private link is referenced.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "SELF_HOST.md"
+      ],
+      "quotes": [
+        "https://api.typesafe.ai/v1/systemone"
+      ],
+      "reason": "Public provider POST API endpoint documented for optional configuration; unauthenticated GET returns method-not-allowed, not a missing link.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "SELF_HOST.md"
+      ],
+      "quotes": [
+        "~/.cursor/mcp.json"
+      ],
+      "reason": "Customer application configuration/state location documented in this passage; created by the separately installed Agent or editor, not a file expected inside the Server archive.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "THIRD_PARTY/db_connection-2.10.2/README.md"
+      ],
+      "quotes": [
+        "https://queue.acm.org/appendices/codel.html"
+      ],
+      "reason": "Retained upstream dependency README reference to the public ACM CoDel appendix; automated public fetch is refused by its publisher. This is attribution context, not a package command.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "bin/harklight-bootstrap"
+      ],
+      "quotes": [
+        "https://[A-Za-z0-9.-"
+      ],
+      "reason": "HTTPS address-validation regular expression in the shipped bootstrap script, not a URL for the operator to visit.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "bin/harklight-postgres",
+        "harklight-postgres --help"
+      ],
+      "quotes": [
+        "harklight-migration beside this command)"
+      ],
+      "reason": "Prose naming the packaged sibling executable in the PostgreSQL usage text, not a subcommand named beside.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "fixtures/e2e-stack/README.md"
+      ],
+      "quotes": [
+        "http://",
+        "https://",
+        "https://localhost"
+      ],
+      "reason": "Explicit customer deployment address or scheme example; the operator supplies the host and port. No organization service or private link is referenced.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "fixtures/e2e-stack/README.md"
+      ],
+      "quotes": [
+        "harklight-server PR #694 onward honour the test address.",
+        "harklight-server PR #694) and"
+      ],
+      "reason": "Public repository name and pull-request citation in fixture documentation, not a CLI invocation.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "fixtures/e2e-stack/README.md"
+      ],
+      "quotes": [
+        "/sign-in"
+      ],
+      "reason": "Customer HTTP route served by the packaged Server or bundled Web, relative to the operator-configured origin; not a host filesystem path. Authentication is part of the documented customer flow.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "quotes": [
+        "/?",
+        "/account/",
+        "/account/billing",
+        "/account/first-agent-prompt",
+        "/account/sign-in?add=1",
+        "/account/web-settings.json",
+        "/api/profile",
+        "/app/",
+        "/app/config.json",
+        "/components",
+        "/connect-agent",
+        "/connections",
+        "/devices",
+        "/devices/me/focus",
+        "/files",
+        "/inbox",
+        "/items/dismiss",
+        "/items/seen",
+        "/me",
+        "/sign-out",
+        "/v2",
+        "/account/..."
+      ],
+      "reason": "Customer HTTP route served by the packaged Server or bundled Web, relative to the operator-configured origin; not a host filesystem path. Authentication is part of the documented customer flow.",
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/assets/index-[^/]+\\.js(?:\\.map)?"
+    },
+    {
+      "quotes": [
+        "https://stackoverflow.com/questions/22123769/rangeerror-maximum-call-stack-size-exceeded-why"
+      ],
+      "reason": "Retained third-party JavaScript source comment explaining recursion; public question is bot-filtered in CI and is not an operational dependency.",
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/assets/index-[^/]+\\.js\\.map"
+    },
+    {
+      "files": [
+        "skills/core.md"
+      ],
+      "quotes": [
+        "~/.local/state/harklight-agent",
+        "~/Library/Application Support/Harklight/Agent"
+      ],
+      "reason": "Customer application configuration/state location documented in this passage; created by the separately installed Agent or editor, not a file expected inside the Server archive.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "skills/harklight/SKILL.md"
+      ],
+      "quotes": [
+        "~/.local/state/harklight-agent",
+        "~/Library/Application Support/Harklight/Agent"
+      ],
+      "reason": "Customer application configuration/state location documented in this passage; created by the separately installed Agent or editor, not a file expected inside the Server archive.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "skills/harklight-agent/SKILL.md"
+      ],
+      "quotes": [
+        "/app/",
+        "/inbox",
+        "/settings",
+        "/sign-in"
+      ],
+      "reason": "Customer HTTP route served by the packaged Server or bundled Web, relative to the operator-configured origin; not a host filesystem path. Authentication is part of the documented customer flow.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "skills/harklight-agent/SKILL.md"
+      ],
+      "quotes": [
+        "~/.local/state/harklight-agent",
+        "~/Library/Application Support/Harklight/Agent"
+      ],
+      "reason": "Customer application configuration/state location documented in this passage; created by the separately installed Agent or editor, not a file expected inside the Server archive.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "skills/harklight-agent-saas/SKILL.md"
+      ],
+      "quotes": [
+        "https://app.harklight.net/account/sign-in",
+        "https://app.harklight.net/connections"
+      ],
+      "reason": "Public customer sign-in or connections entry point intentionally starts the documented sign-in flow; it is not an organization-only resource.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "skills/harklight-agent-saas/SKILL.md"
+      ],
+      "quotes": [
+        "/reload-plugins"
+      ],
+      "reason": "Documented Claude Code slash command for reloading installed plugins; resolved by the separately installed customer harness.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "SELF_HOST.md"
+      ],
+      "quotes": [
+        "https://web.push.apple.com",
+        "https://fcm.googleapis.com",
+        "https://updates.push.services.mozilla.com"
+      ],
+      "reason": "Public Web Push provider origins, not human web pages; the configured sender uses provider-specific authenticated POST paths. Root GET may return 404, 405 or content negotiation errors.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "quotes": [
+        "//"
+      ],
+      "reason": "Bundled Web URL-validation literal rejecting protocol-relative addresses, not a filesystem reference.",
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/assets/index-[^/]+\\.js(?:\\.map)?"
+    },
+    {
+      "quotes": [
+        "/inbox"
+      ],
+      "reason": "Bundled service worker opens the customer Inbox route on its own origin.",
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/push-worker\\.js"
+    },
+    {
+      "quotes": [
+        "/home/runner/work/_temp/.setup-beam/otp"
+      ],
+      "reason": "Upstream embedded-target startup script retains the public CI toolchain build prefix as a fallback. Its dyn_erl --realpath branch relocates ROOTDIR when copied; the Server release uses bin/attention_server instead. This is upstream runtime implementation text, not a customer file dependency.",
+      "approved_by": "release-maintainers",
+      "file_pattern": "erts-[0-9.]+/bin/start"
+    },
+    {
+      "files": [
+        "SELF_HOST.md",
+        "bin/harklight-bootstrap",
+        "bin/harklight-postgres",
+        "fixtures/e2e-stack/README.md",
+        "fixtures/e2e-stack/stack"
+      ],
+      "quotes": [
+        "127.0.0.1"
+      ],
+      "reason": "Customer-local loopback endpoint used by the documented bootstrap, PostgreSQL configuration and isolated test fixture; this does not name an organization host.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "bin/harklight-bootstrap"
+      ],
+      "quotes": [
+        "0.0.0.0"
+      ],
+      "reason": "Customer Server wildcard bind address generated by bootstrap; not a destination or private organization host.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "bin/harklight-postgres"
+      ],
+      "quotes": [
+        "::1"
+      ],
+      "reason": "IPv6 loopback permitted for the customer-local PostgreSQL service.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "file_pattern": "releases/[^/]+/runtime\\.exs",
+      "quotes": [
+        "127.0.0.1"
+      ],
+      "reason": "Packaged runtime configuration defaults the customer-local listener to loopback.",
+      "approved_by": "release-maintainers"
+    }
+  ]
+}

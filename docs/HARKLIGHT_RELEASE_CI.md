@@ -144,3 +144,34 @@ package's bootstrap and generated web settings without a command-issued code.
 The final report job fails if this journey fails. See that repository's README
 and `contracts/C3-areas.md` (`enroll` and `install`). Installation CI remains a
 separate, authorized operation.
+
+## Exact-package customer references (Check A)
+
+History verification inventories all text in the built archive, including the
+guides, generated skills, fixture instructions, CLI scripts and emitted help,
+and bundled Web JavaScript and HTML. It also checks the version's section of
+`RELEASE_NOTES.md`. Reference resolution uses the archive and unauthenticated
+public links. Accepted passages live in
+`packaging/customer-boundary-allowlist.json`, with an exact file, quotation and
+reason. Unresolved references stop the candidate before an accepted proof is
+uploaded.
+
+The workflow-only `customer-boundary-a` artifact contains the inventory and JSON
+receipt: version, source commit, package SHA-256, inventory SHA-256, clean flag
+and findings. These are evidence artifacts, not published release assets. The
+history proof records the receipt's SHA-256. Publishing downloads both artifacts
+from the successful history run and verifies that binding against the exact
+archive and tagged source before uploading. Missing, changed or unclean evidence
+requires another history run. Supplied client results also build and check the exact package; their
+recorded package digest must match those bytes. The ancestry, history, archive identity, rehearsal,
+compatibility and public readback prerequisites remain in place.
+
+Publication uses the candidate version's notes section, rather than republishing
+older sections. After compatibility appends its computed line, Check A scans the
+entire final notes file with `--publication-notes`; its inventory and clean receipt
+are preserved in `customer-boundary-publication-a` before any upload. The history
+receipt remains tied to the exact archive as before. Shipped sourcemaps are
+scanned with all metadata strings and decoded sources. Private addresses are
+recognized in bare and SSH-style references as well as web URLs. Allowlist file
+patterns identify the candidate's Web asset roles across version and hash changes;
+accepted quotations remain exact.

@@ -212,7 +212,7 @@ PEM certificates the Server trusts for that address. Leave both unset in
 production. An address that is not `https` with a host is ignored with a
 warning. To capture pushes in relay mode instead, set
 `ATTENTION_SERVER_PUSH_RELAY_URL` to a local `http://` address that answers
-the [push relay contract](docs/push-relay.md).
+the [push relay contract](https://github.com/clickety-clacks/harklight-server/blob/main/docs/push-relay.md).
 
 ### Hosted loopback interface
 
@@ -266,7 +266,7 @@ backup and loses writes made after the backup.
 
 `POST /importance-feedback` with `{"person_id":"...","enabled":true}` switches
 Not pressing, Buried and the trace
-([client API](docs/client-api-v2.md), "Importance feedback") on for one Hosted
+([client API](https://github.com/clickety-clacks/harklight-server/blob/main/docs/client-api-v2.md), "Importance feedback") on for one Hosted
 person, and `"enabled":false` switches them off. It is off by default, and no
 other interface can set it. It answers `200` with the same two members,
 `400 {"error":"invalid_state"}` when `enabled` is not a boolean,
@@ -1392,7 +1392,7 @@ lifetime, at the first read that finds it so, without preventing startup or
 sync. APNs `attention.server` carries the same persisted identity.
 
 `message_files` is the temporary default-off inline image/document capability.
-See [the entry-local placement contract](docs/client-api-v2.md#inline-image-and-document-placement-default-off).
+See [the entry-local placement contract](https://github.com/clickety-clacks/harklight-server/blob/main/docs/client-api-v2.md#inline-image-and-document-placement-default-off).
 
 The Server no longer reads a `client_api_v2` entry; one left in the file from
 an earlier release is ignored.
