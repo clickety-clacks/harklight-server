@@ -107,7 +107,11 @@ def check(inventory):
                 value = value.rstrip('.,;:')
                 if placeholder(value):
                     continue
-                host = urlsplit(value).hostname or ''
+                try:
+                    host = urlsplit(value).hostname or ''
+                except ValueError:
+                    finding(name, value, 'URL literal requires an accepted template or a public resolution')
+                    continue
                 if host.endswith(('.example', '.example.com', '.example.org', '.example.net')) or host in ('example.com', 'example.org', 'example.net'):
                     report['runtime_references'].append(dict(file=name, quote=value, reason='Reserved documentation example domain'))
                     continue
