@@ -83,9 +83,31 @@ def check(inventory):
                     continue  # Plugin argument, rather than the Server CLI.
                 executable = match[1]
                 if executable == 'harklight-agent':
-                    # The public Agent is a separate installed prerequisite.
+                    public = inventory['public_agent']
+                    agent_helps = public['helps']
+                    command = []
+                    index = 0
+                    while index < len(tokens):
+                        token = tokens[index]
+                        if token in ('--account', '--remote', '--ca-file', '--identity-dir'):
+                            index += 2
+                            continue
+                        if token.startswith('-') or placeholder(token):
+                            break
+                        candidate = ' '.join([*command, token])
+                        if candidate in agent_helps:
+                            command.append(token)
+                            index += 1
+                        else:
+                            if re.fullmatch('[a-z][a-z0-9-]*', token):
+                                finding(name, quote, 'Command absent from public Agent help')
+                            break
+                    help_text = agent_helps.get(' '.join(command), '') + agent_helps['']
+                    for flag in FLAGS.findall(match[2]):
+                        if flag not in FLAGS.findall(help_text):
+                            finding(name, quote, f'Flag {flag} absent from public Agent command help')
                     report['runtime_references'].append(dict(file=name, quote=quote,
-                        reason='Public Agent prerequisite documented in SELF_HOST.md'))
+                        reason='Resolved against public Agent native help', url=public['url'], sha256=public['sha256']))
                     continue
                 help_text = helps.get(executable)
                 if help_text is None:

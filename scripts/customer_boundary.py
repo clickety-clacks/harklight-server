@@ -9,6 +9,8 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import urllib.request
+import io
 
 
 def digest(path):
@@ -92,6 +94,35 @@ def inventory(archive, commit):
             options = re.findall(r'([a-z][a-z0-9_]*): (?::(?:string|integer|boolean|float|keep)|\[)', body)
             definitions[module] = sorted(set(literals + ['--' + option.replace('_', '-') for option in options if option != 'strict']))
         report['command_definitions'] = definitions
+        # Agent commands are a public prerequisite, resolved from the public
+        # native package rather than assumed valid from their spelling.
+        release_url = 'https://api.github.com/repos/clickety-clacks/harklight-agent/releases/latest'
+        with urllib.request.urlopen(release_url, timeout=30) as response:
+            release = json.load(response)
+        asset = next(asset for asset in release['assets'] if
+            asset['name'].endswith('-x86_64-unknown-linux-gnu.tar.gz'))
+        with urllib.request.urlopen(asset['browser_download_url'], timeout=60) as response:
+            payload = response.read()
+        binary = room / 'harklight-agent'
+        with tarfile.open(fileobj=io.BytesIO(payload)) as external:
+            member = next(m for m in external.getmembers() if Path(m.name).name == 'harklight-agent' and m.isfile())
+            binary.write_bytes(external.extractfile(member).read())
+        binary.chmod(0o700)
+        external_help = {}
+        def agent_help(commands):
+            result = subprocess.run([str(binary), *commands, '--help'], cwd=home,
+                env=env, capture_output=True, text=True, check=True, timeout=30)
+            content = result.stdout + result.stderr
+            external_help[' '.join(commands)] = content
+            section = content.split('Commands:\n', 1)
+            if len(section) > 1:
+                for command in re.findall(r'^  ([a-z][a-z0-9-]*)\s', section[1].split('\nOptions:', 1)[0], re.M):
+                    if command != 'help':
+                        agent_help([*commands, command])
+        agent_help([])
+        report['public_agent'] = dict(url=asset['browser_download_url'],
+            sha256=hashlib.sha256(payload).hexdigest(), helps=external_help)
+
     return report
 
 
