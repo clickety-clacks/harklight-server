@@ -29,21 +29,30 @@ def verify(root, version, commit):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'bind', 'verify'])
+    parser.add_argument('command', choices=['check', 'bind', 'verify', 'notes'])
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--version', required=True)
     parser.add_argument('--source-commit', required=True)
     parser.add_argument('--notes', type=Path, default=Path('RELEASE_NOTES.md'))
+    parser.add_argument('--publication-notes', action='store_true',
+                        help='Check the entire final publication notes, including generated compatibility text')
     args = parser.parse_args()
     root = args.directory
+    if args.command == 'notes':
+        sections = args.notes.read_text().split('# Harklight Server v')
+        notes = next(section for section in sections if section.startswith(args.version + '\n'))
+        (root / 'release-notes.md').write_text('# Harklight Server v' + notes)
+        return
     if args.command == 'check':
         from customer_boundary import inventory, finish
         from check_customer_references import check
         archive = root / f'harklight-server-{args.version}-linux-x86_64.tar.gz'
         value = inventory(archive.resolve(), args.source_commit)
-        sections = args.notes.read_text().split('# Harklight Server v')
-        notes = next(section for section in sections if section.startswith(args.version + '\n'))
-        value['texts']['release/notes.md'] = '# Harklight Server v' + notes
+        notes = args.notes.read_text()
+        if not args.publication_notes:
+            sections = notes.split('# Harklight Server v')
+            notes = '# Harklight Server v' + next(section for section in sections if section.startswith(args.version + '\n'))
+        value['texts']['release/notes.md'] = notes
         path = root / 'customer-boundary-inventory.json'
         path.write_text(json.dumps(value, indent=2) + '\n')
         report = check(value)

@@ -185,6 +185,16 @@ jobs:
           fi
           exit 1
 
+      - name: Prepare the checked version notes for publication
+        if: steps.release.outputs.mode == 'build'
+        env:
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          python3 scripts/verify_customer_boundary.py notes \
+            --directory "$DIST_DIR" --version "$RELEASE_VERSION" \
+            --source-commit "$RELEASE_COMMIT"
+
       # The verified package × Harklight Agent {current, previous} × Tightbeam current. A failing
       # cell against the current Agent stops publication; the previous-Agent cell is reported in
       # the compatibility line only. A rerun on an already-published tag (readback mode) skips it.
@@ -194,6 +204,27 @@ jobs:
         uses: ./.github/actions/harklight-compat
         with:
           dist-dir: ${{ env.DIST_DIR }}
+          notes-file: ${{ env.DIST_DIR }}/release-notes.md
+
+      - name: Check the final customer publication notes
+        if: steps.release.outputs.mode == 'build'
+        env:
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+          NOTES_FILE: ${{ steps.compat.outputs.notes-file }}
+        run: |
+          python3 scripts/verify_customer_boundary.py check \
+            --directory "$DIST_DIR" --version "$RELEASE_VERSION" \
+            --source-commit "$RELEASE_COMMIT" --notes "$NOTES_FILE" --publication-notes
+      - name: Preserve private publication Check A evidence
+        uses: actions/upload-artifact@v4
+        if: always() && steps.release.outputs.mode == 'build'
+        with:
+          name: customer-boundary-publication-a
+          path: |
+            ${{ env.DIST_DIR }}/customer-boundary-a.json
+            ${{ env.DIST_DIR }}/customer-boundary-inventory.json
+          if-no-files-found: error
 
       - name: Verify an existing published release without rebuilding
         id: existing

@@ -24,6 +24,28 @@ def placeholder(value):
     return bool(re.search(r'<[^>]*>|\$[\w{]|\{[^}]+\}', value))
 
 
+def map_strings(value):
+    """Keep source text and every shipped sourcemap metadata string."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            yield key
+            yield from map_strings(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from map_strings(child)
+
+
+def private_address(value):
+    try:
+        address = ipaddress.ip_address(value)
+        return address.is_private or address.is_loopback or (address.version == 4 and
+            address in ipaddress.ip_network('100.64.0.0/10'))
+    except ValueError:
+        return False
+
+
 def check(inventory):
     report = {key: inventory[key] for key in ('package_file', 'package_sha256', 'source_commit')}
     report.update(check='A', digest_kind='archive', findings=[], errors=[],
@@ -64,7 +86,16 @@ def check(inventory):
     private_names = set(['2c8c4f00dee0bb25cb5cda2ef243456e7fa9a11dbb37a24b159d3c35177a0393', '34831eccb70007e3ed06bb8ba0e2c80e661c440d09fb6513c96cd1fdeb5c57cc', '8b3d8d8d557b66d3a2524117171e1ad4cb6affb18b29f5ef2196755736d649ef', 'b6ff9914366deb5d4d4a43d7d44c85ec462977d28600694816168ff707ade897', 'c0d93ea09e20eb4c5ca5b8f26dead01bd67c5599fadc8ceb44ba7e24d48722fc', 'd2f447346a412ee95872a46a3e2fa1348d08af52ff6ab3edd4dc48ed30c8660a', 'e5f3fb38acf855bcada5710aad0bb6ef29e18a4a71e646df138d4e0fa88c66c2', 'fe05771a3d1c86c1f2849cb099d8f5377f65e461ba999dbacf8337cdd501743e'])
     for name, content in texts.items():
         if name.endswith('.map'):
-            content = '\n'.join(json.loads(content).get('sourcesContent', []))
+            content = '\n'.join(map_strings(json.loads(content)))
+        # URL addresses retain the complete URL quotation below. Independently
+        # inspect bare addresses, including those in SSH/scp-style references.
+        url_spans = [match.span() for match in URL.finditer(content)]
+        address_pattern = r'(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])|(?<![\w:])(?:[0-9a-fA-F]{1,4}:)+[0-9a-fA-F:]*:[0-9a-fA-F:.]*(?![\w:])|(?<![\w:])::1(?![\w:])'
+        for match in re.finditer(address_pattern, content):
+            if any(start <= match.start() < end for start, end in url_spans):
+                continue
+            if private_address(match.group()):
+                finding(name, match.group(), 'Non-public address requires an accepted customer runtime passage')
         for token in re.findall(r'[A-Za-z]+', content):
             if hashlib.sha256(token.lower().encode()).hexdigest() in private_names:
                 finding(name, token, 'Internal host name in shipped text')

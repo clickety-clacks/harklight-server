@@ -130,13 +130,23 @@ def inventory(archive, commit):
 def finish(report, allowlist, output):
     groups = json.loads(Path(allowlist).read_text())['entries']
     entries = [dict(file=name, quote=quote, reason=group['reason'], approved_by=group['approved_by'])
-        for group in groups for name in group['files'] for quote in group['quotes']]
+        for group in groups for name in group.get('files', []) for quote in group['quotes']]
+    patterns = [group for group in groups if 'file_pattern' in group]
+    for group in patterns:
+        if not group.get('reason') or not group.get('approved_by') or not group.get('quotes'):
+            raise ValueError('Pattern allowlist entries need exact quotes, reason and approved_by')
+        re.compile(group['file_pattern'])
     for entry in entries:
         if not all(entry.get(key) for key in ('file', 'quote', 'reason', 'approved_by')):
             raise ValueError('Allowlist entries need file, quote, reason and approved_by')
     for finding in report['findings']:
         entry = next((entry for entry in entries if entry['file'] == finding['file']
                       and entry['quote'] == finding['quote']), None)
+        if entry is None:
+            group = next((group for group in patterns if re.fullmatch(group['file_pattern'], finding['file'])
+                          and finding['quote'] in group['quotes']), None)
+            if group:
+                entry = dict(group, file=finding['file'], quote=finding['quote'])
         finding['allowlisted'] = entry is not None
         if entry:
             finding['approval'] = entry

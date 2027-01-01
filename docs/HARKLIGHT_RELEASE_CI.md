@@ -165,3 +165,13 @@ archive and tagged source before uploading. Missing, changed or unclean evidence
 requires another history run. Supplied client results also build and check the exact package; their
 recorded package digest must match those bytes. The ancestry, history, archive identity, rehearsal,
 compatibility and public readback prerequisites remain in place.
+
+Publication uses the candidate version's notes section, rather than republishing
+older sections. After compatibility appends its computed line, Check A scans the
+entire final notes file with `--publication-notes`; its inventory and clean receipt
+are preserved in `customer-boundary-publication-a` before any upload. The history
+receipt remains tied to the exact archive as before. Shipped sourcemaps are
+scanned with all metadata strings and decoded sources. Private addresses are
+recognized in bare and SSH-style references as well as web URLs. Allowlist file
+patterns identify the candidate's Web asset roles across version and hash changes;
+accepted quotations remain exact.

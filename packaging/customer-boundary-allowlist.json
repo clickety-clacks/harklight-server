@@ -128,10 +128,6 @@
       "approved_by": "release-maintainers"
     },
     {
-      "files": [
-        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js",
-        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js.map"
-      ],
       "quotes": [
         "/?",
         "/account/",
@@ -157,17 +153,16 @@
         "/account/..."
       ],
       "reason": "Customer HTTP route served by the packaged Server or bundled Web, relative to the operator-configured origin; not a host filesystem path. Authentication is part of the documented customer flow.",
-      "approved_by": "release-maintainers"
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/assets/index-[^/]+\\.js(?:\\.map)?"
     },
     {
-      "files": [
-        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js.map"
-      ],
       "quotes": [
         "https://stackoverflow.com/questions/22123769/rangeerror-maximum-call-stack-size-exceeded-why"
       ],
       "reason": "Retained third-party JavaScript source comment explaining recursion; public question is bot-filtered in CI and is not an operational dependency.",
-      "approved_by": "release-maintainers"
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/assets/index-[^/]+\\.js\\.map"
     },
     {
       "files": [
@@ -249,35 +244,28 @@
       "approved_by": "release-maintainers"
     },
     {
-      "files": [
-        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js.map",
-        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js"
-      ],
       "quotes": [
         "//"
       ],
       "reason": "Bundled Web URL-validation literal rejecting protocol-relative addresses, not a filesystem reference.",
-      "approved_by": "release-maintainers"
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/assets/index-[^/]+\\.js(?:\\.map)?"
     },
     {
-      "files": [
-        "lib/attention_server-0.2.108/priv/static/app/push-worker.js"
-      ],
       "quotes": [
         "/inbox"
       ],
       "reason": "Bundled service worker opens the customer Inbox route on its own origin.",
-      "approved_by": "release-maintainers"
+      "approved_by": "release-maintainers",
+      "file_pattern": "lib/attention_server-[^/]+/priv/static/app/push-worker\\.js"
     },
     {
-      "files": [
-        "erts-15.2.7.16/bin/start"
-      ],
       "quotes": [
         "/home/runner/work/_temp/.setup-beam/otp"
       ],
       "reason": "Upstream embedded-target startup script retains the public CI toolchain build prefix as a fallback. Its dyn_erl --realpath branch relocates ROOTDIR when copied; the Server release uses bin/attention_server instead. This is upstream runtime implementation text, not a customer file dependency.",
-      "approved_by": "release-maintainers"
+      "approved_by": "release-maintainers",
+      "file_pattern": "erts-[0-9.]+/bin/start"
     }
   ]
 }
