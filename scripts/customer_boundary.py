@@ -97,7 +97,9 @@ def inventory(archive, commit):
 
 
 def finish(report, allowlist, output):
-    entries = json.loads(Path(allowlist).read_text())['entries']
+    groups = json.loads(Path(allowlist).read_text())['entries']
+    entries = [dict(file=name, quote=quote, reason=group['reason'], approved_by=group['approved_by'])
+        for group in groups for name in group['files'] for quote in group['quotes']]
     for entry in entries:
         if not all(entry.get(key) for key in ('file', 'quote', 'reason', 'approved_by')):
             raise ValueError('Allowlist entries need file, quote, reason and approved_by')
