@@ -162,6 +162,6 @@ and findings. These are evidence artifacts, not published release assets. The
 history proof records the receipt's SHA-256. Publishing downloads both artifacts
 from the successful history run and verifies that binding against the exact
 archive and tagged source before uploading. Missing, changed or unclean evidence
-requires another history run. Supplied client results alone do not establish
-Check A for a package. The ancestry, history, archive identity, rehearsal,
+requires another history run. Supplied client results also build and check the exact package; their
+recorded package digest must match those bytes. The ancestry, history, archive identity, rehearsal,
 compatibility and public readback prerequisites remain in place.
