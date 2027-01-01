@@ -12,7 +12,7 @@ from urllib.parse import quote as urlquote, urlsplit
 
 from customer_boundary import digest, finish
 
-RECORD = re.compile(r'\b(?:wi|asg|att|art|dr|s)_[0-9a-f]{8}(?:-[0-9a-f-]{27,})?\b')
+RECORD = re.compile(r'\b(?:wi|asg|att|art|dr|s|w|proc|turn)_[0-9a-f]{8}(?:-[0-9a-f-]{27,})?\b')
 FLAGS = re.compile(r'(?<![\w-])--[a-z][a-z0-9-]*')
 URL = re.compile(r'''https?://(?:<[^>\s]+>|[^\s<>`"'\)\]\\,])+''')
 PATH = re.compile(r'`((?:~/|/|\./|\.\./|skills/|docs/)[^`\n]+)`')
@@ -70,6 +70,8 @@ def check(inventory):
                 finding(name, token, 'Internal host name in shipped text')
         for match in re.finditer(r'(?<![\w-])tightbeam\s+[a-z][a-z-]+', content):
             finding(name, match.group(), 'Internal tool does not resolve in the Server archive')
+        for match in re.finditer(r'''(?:/(?:home|Users)/[^\s"'`<>]+|/mnt/shared-workspace[^\s"'`<>]*|~/\.tightbeam[^\s"'`<>]*)''', content):
+            finding(name, match.group(), 'Host-specific path does not resolve in the customer package')
         for match in RECORD.finditer(content):
             finding(name, match.group(), 'Internal record identifier in shipped text')
         for line in content.replace('\\\n', ' ').splitlines():
