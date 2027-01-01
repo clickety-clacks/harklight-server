@@ -30,19 +30,6 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Audit previous candidate (branch evidence)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download 53112105842 --repo "$GITHUB_REPOSITORY" --name release-candidate-package --dir "$RUNNER_TEMP/previous-candidate"
-          tar -xOf "$RUNNER_TEMP/previous-candidate/"*.tar.gz harklight-server-0.2.108-linux-x86_64/BUILD_INFO > "$RUNNER_TEMP/previous-build-info"
-          commit=$(sed -n 's/^source_commit=//p' "$RUNNER_TEMP/previous-build-info")
-          python3 scripts/verify_customer_boundary.py check --directory "$RUNNER_TEMP/previous-candidate" --version 0.2.108 --source-commit "$commit" || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: previous-candidate-check-a
-          path: ${{ runner.temp }}/previous-candidate/customer-boundary-*.json
       - name: Read Server CI toolchain pins
         id: pins
         run: python3 .github/scripts/harklight_release_publish.py toolchain
