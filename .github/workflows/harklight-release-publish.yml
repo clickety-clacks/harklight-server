@@ -83,10 +83,17 @@ jobs:
               echo "::error::The stored package ($actual) is not the package the history check tested ($tested)."
               exit 1
             fi
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name customer-boundary-a --dir "$proof_dir/package"
+            cp "$proof_dir/history-proof.json" "$proof_dir/package/"
+            python3 scripts/verify_customer_boundary.py verify \
+              --directory "$proof_dir/package" --version "$RELEASE_VERSION" \
+              --source-commit "$RELEASE_COMMIT"
             echo "Publishing the package the history check tested (SHA-256 $tested)."
             printf 'package_dir=%s\n' "$proof_dir/package" >> "$GITHUB_OUTPUT"
           else
-            echo "The history proof run has no tested package; rebuilding the package at the tag."
+            echo "::error::History proof has no exact package and clean Check A receipt; run history verification again."
+            exit 1
           fi
 
       - name: Prepare an isolated package directory

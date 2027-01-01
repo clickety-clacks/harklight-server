@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Digest-bound customer text inventory from a native release archive."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def inventory(archive, commit):
+    report = dict(schema=1, package_file=archive.name, package_sha256=digest(archive),
+                  source_commit=commit, files=[], texts={}, skipped_files=[])
+    with tempfile.TemporaryDirectory(prefix='customer-package-') as temporary:
+        room = Path(temporary)
+        root = room / 'package'
+        root.mkdir()
+        with tarfile.open(archive) as source:
+            members = source.getmembers()
+            for member in members:
+                path = Path(member.name)
+                if path.is_absolute() or '..' in path.parts or not (member.isfile() or member.isdir()):
+                    raise ValueError('Archive must contain only regular files and directories')
+            source.extractall(root)
+        roots = list(root.iterdir())
+        if len(roots) != 1 or not roots[0].is_dir():
+            raise ValueError('Archive must contain one package directory')
+        root = roots[0]
+        for path in sorted(root.rglob('*')):
+            if not path.is_file():
+                continue
+            name = path.relative_to(root).as_posix()
+            report['files'].append(dict(file=name, sha256=digest(path)))
+            reason = None
+            try:
+                content = path.read_text(encoding='utf-8')
+                if '\0' in content:
+                    reason = 'Binary file (NUL bytes)'
+                else:
+                    report['texts'][name] = content
+            except UnicodeError:
+                reason = 'Not UTF-8 text'
+            if reason:
+                report['skipped_files'].append(dict(file=name, reason=reason))
+        home = room / 'home'
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), ATTENTION_SERVER_ENABLE='0',
+                   MIX_ENV='prod', LANG='C.UTF-8')
+        # Only read-only help entry points. Other packaged wrappers expose their
+        # usage in the inventoried script, but do not implement --help safely.
+        for command in ('harklight', 'harklight-migration', 'harklight-check-store'):
+            result = subprocess.run([str(root / 'bin' / command), '--help'],
+                cwd=home, env=env, capture_output=True, text=True, timeout=60)
+            report['texts'][command + ' --help'] = result.stdout + result.stderr
+            if not report['texts'][command + ' --help'].strip():
+                raise ValueError('Packaged command emitted no help: ' + command)
+    return report
+
+
+
+def finish(report, allowlist, output):
+    entries = json.loads(Path(allowlist).read_text())['entries']
+    for entry in entries:
+        if not all(entry.get(key) for key in ('file', 'quote', 'reason', 'approved_by')):
+            raise ValueError('Allowlist entries need file, quote, reason and approved_by')
+    for finding in report['findings']:
+        entry = next((entry for entry in entries if entry['file'] == finding['file']
+                      and entry['quote'] == finding['quote']), None)
+        finding['allowlisted'] = entry is not None
+        if entry:
+            finding['approval'] = entry
+    report['clean'] = not report.get('errors') and not any(
+        not finding['allowlisted'] for finding in report['findings'])
+    Path(output).parent.mkdir(parents=True, exist_ok=True)
+    Path(output).write_text(json.dumps(report, indent=2) + '\n')
+    print(f"Check {report['check']}: {'clean' if report['clean'] else 'blocked'}; report: {output}")
+    return 0 if report['clean'] else 1
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('archive', type=Path)
+    parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--output', required=True, type=Path)
+    args = parser.parse_args()
+    value = inventory(args.archive.resolve(), args.source_commit)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(value, indent=2) + '\n')
+    print(f"Inventoried {len(value['texts'])} customer text surfaces: {args.archive.name}")
+
+
+if __name__ == '__main__':
+    main()

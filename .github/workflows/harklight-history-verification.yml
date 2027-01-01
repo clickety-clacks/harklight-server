@@ -28,6 +28,19 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Audit previous candidate (branch evidence)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 53112105842 --repo "$GITHUB_REPOSITORY" --name release-candidate-package --dir "$RUNNER_TEMP/previous-candidate"
+          tar -xOf "$RUNNER_TEMP/previous-candidate/"*.tar.gz harklight-server-0.2.108-linux-x86_64/BUILD_INFO > "$RUNNER_TEMP/previous-build-info"
+          commit=$(sed -n 's/^source_commit=//p' "$RUNNER_TEMP/previous-build-info")
+          python3 scripts/verify_customer_boundary.py check --directory "$RUNNER_TEMP/previous-candidate" --version 0.2.108 --source-commit "$commit" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: previous-candidate-check-a
+          path: ${{ runner.temp }}/previous-candidate/customer-boundary-*.json
       - name: Read Server CI toolchain pins
         id: pins
         run: python3 .github/scripts/harklight_release_publish.py toolchain
@@ -42,6 +55,21 @@ jobs:
           scripts/build-package.sh "$dist"
           (cd "$dist" && sha256sum --check SHA256SUMS)
           tar -xzf "$dist"/harklight-server-*-linux-x86_64.tar.gz -C "$dist"
+      - name: Check customer references in the exact candidate
+        run: |
+          version=$(sed -n 's/^version=//p' scripts/build-package.sh)
+          python3 scripts/verify_customer_boundary.py check \
+            --directory "$RUNNER_TEMP/history-dist" --version "$version" \
+            --source-commit "$(git rev-parse HEAD)"
+      - name: Preserve private Check A evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: customer-boundary-a
+          path: |
+            ${{ runner.temp }}/history-dist/customer-boundary-a.json
+            ${{ runner.temp }}/history-dist/customer-boundary-inventory.json
+          if-no-files-found: error
       - name: Read bundled Web source
         id: web
         if: github.event_name == 'workflow_dispatch'
@@ -89,6 +117,13 @@ jobs:
             HISTORY_CONNECTED_WEB="${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}" \
             "$GITHUB_WORKSPACE/scripts/history-continuity/connected-web.sh" \
             "$packages" "$RUNNER_TEMP/history-fixture" "$GITHUB_WORKSPACE/history-web"
+      - name: Bind Check A to the accepted history proof
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          version=$(sed -n 's/^version=//p' scripts/build-package.sh)
+          python3 scripts/verify_customer_boundary.py bind \
+            --directory "$RUNNER_TEMP/history-dist" --version "$version" \
+            --source-commit "$(git rev-parse HEAD)"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:
@@ -132,6 +167,10 @@ jobs:
           printf '%s\n' "$PROOF_JSON" > "$RUNNER_TEMP/history-proof.json"
           python3 scripts/history-continuity/verify.py release-gate \
             "$RUNNER_TEMP/history-proof.json" "$version" "$GITHUB_SHA"
+      - name: Supplied evidence needs an exact-package Check A run
+        run: |
+          echo "Supplied client evidence was validated. Run the exact candidate job to obtain an accepted package proof."
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: accepted-connected-history-proof
