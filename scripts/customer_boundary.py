@@ -96,11 +96,12 @@ def inventory(archive, commit):
         report['command_definitions'] = definitions
         # Agent commands are a public prerequisite, resolved from the public
         # native package rather than assumed valid from their spelling.
-        release_url = 'https://api.github.com/repos/clickety-clacks/harklight-agent/releases/latest'
+        release_url = 'https://github.com/clickety-clacks/harklight-agent/releases/latest'
         with urllib.request.urlopen(release_url, timeout=30) as response:
-            release = json.load(response)
-        asset = next(asset for asset in release['assets'] if
-            asset['name'].endswith('-x86_64-unknown-linux-gnu.tar.gz'))
+            tag = response.geturl().rstrip('/').rsplit('/', 1)[-1]
+        asset_name = f'harklight-agent-{tag.removeprefix("v")}-x86_64-unknown-linux-gnu.tar.gz'
+        asset = dict(browser_download_url=
+            f'https://github.com/clickety-clacks/harklight-agent/releases/download/{tag}/{asset_name}')
         with urllib.request.urlopen(asset['browser_download_url'], timeout=60) as response:
             payload = response.read()
         binary = room / 'harklight-agent'
