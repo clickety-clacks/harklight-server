@@ -1,1 +1,27 @@
+# The date the agent guidance (the skills under skills/) was last updated for a
+# change in agent-facing Server behavior. The e2e guidance check
+# (e2e/guidance-check) counts a change to this date as a guidance change. Bump
+# it when you have checked the guidance.
+# Documented opening URLs with Focus in the agent skill and MCP show tool.
+# Added self-hosted owner account creation and recovery sign-in to the Agent guide.
+# Hosted Agent guide: agent-link signup ends with one Connect tap.
+# Checked Agent guidance for browser session expiry in recipient reach.
+# Documented done_steps in Progress plans.
+# Claude Code uses the Harklight plugin for replies when it is running.
+# The MCP send tool asks for requests a newcomer can answer.
+# Checked for the importance trace operator command: agents are not told of it.
+# Documented threads: one UUID per idea, on every message that belongs to it.
+# A new self-hosted Server is claimed from the setup link bootstrap prints.
+# Documented sender-written ask on messages; CLI/MCP send and revise.
+# Replies can act on a chat turn from an earlier revision of the same item.
+# Documented default-off message_files discovery and entry-local attachment:N placement.
+# Documented search by item ID: i IDs in either case and exact shared_ IDs.
+# Documented showing a message's thread (show --thread, MCP show thread).
+# A send without a thread gets a new one, returned in the send result.
+# Documented automatic Progress report step snapshots.
+# Checked for parked chats (closed chats read from the saved store): nothing agents see changes.
+# Checked for parked agent-feed entries (an agent's copy of a closed chat read from the saved store): nothing agents see changes.
+# Checked for a start that leaves parked agent-feed entries in the saved store: nothing agents see changes.
+# Documented files attached to Request answers and notes.
+# Documented answer-file retention after submitting-device removal on sessionless items.
 2027-01-01
