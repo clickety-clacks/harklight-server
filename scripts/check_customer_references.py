@@ -86,7 +86,10 @@ def check(inventory):
     private_names = set(['2c8c4f00dee0bb25cb5cda2ef243456e7fa9a11dbb37a24b159d3c35177a0393', '34831eccb70007e3ed06bb8ba0e2c80e661c440d09fb6513c96cd1fdeb5c57cc', '8b3d8d8d557b66d3a2524117171e1ad4cb6affb18b29f5ef2196755736d649ef', 'b6ff9914366deb5d4d4a43d7d44c85ec462977d28600694816168ff707ade897', 'c0d93ea09e20eb4c5ca5b8f26dead01bd67c5599fadc8ceb44ba7e24d48722fc', 'd2f447346a412ee95872a46a3e2fa1348d08af52ff6ab3edd4dc48ed30c8660a', 'e5f3fb38acf855bcada5710aad0bb6ef29e18a4a71e646df138d4e0fa88c66c2', 'fe05771a3d1c86c1f2849cb099d8f5377f65e461ba999dbacf8337cdd501743e'])
     for name, content in texts.items():
         if name.endswith('.map'):
-            content = '\n'.join(map_strings(json.loads(content)))
+            sourcemap = json.loads(content)
+            metadata = {key: value for key, value in sourcemap.items() if key != 'sourcesContent'}
+            content = json.dumps(metadata, ensure_ascii=False) + '\n' + '\n'.join(
+                map_strings(sourcemap.get('sourcesContent', [])))
         # URL addresses retain the complete URL quotation below. Independently
         # inspect bare addresses, including those in SSH/scp-style references.
         url_spans = [match.span() for match in URL.finditer(content)]
