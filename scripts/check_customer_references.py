@@ -109,7 +109,8 @@ def check(inventory):
                 if not placeholder(value) and not (kind == 'skill' and any(value in f for f in files if f.startswith('skills/'))):
                     finding(name, named.group(), f'{kind} does not resolve in this package')
             code = name.endswith(('.js', '.js.map'))
-            paths = [m[1] for m in re.findall(r'''(["'])(/[^"'\\\s]*?)\1''', line)] if code else PATH.findall(line)
+            strings = re.findall(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`''', line) if code else []
+            paths = [value[1:-1] for value in strings if value[1:-1].startswith('/') and not re.search(r'\s', value[1:-1])] if code else PATH.findall(line)
             links = [] if code else [x for x in LINK.findall(line) if not re.match(r'[a-z]+:|#', x)]
             for value in paths + links:
                 value = value.split('#')[0]
