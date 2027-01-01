@@ -91,10 +91,17 @@ def check(inventory):
                 if help_text is None:
                     finding(name, quote, 'Command absent from archive')
                     continue
+                if executable == 'harklight' and tokens:
+                    family = tokens[0]
+                    module = 'Elixir.AttentionServer.CLI.' + {'store': 'StoreConversion'}.get(family, family.title())
+                    if module in definitions:
+                        help_text = ' '.join(definitions[module])
+                        if len(tokens) > 1 and re.fullmatch('[a-z][a-z0-9-]*', tokens[1]) and tokens[1] not in definitions[module]:
+                            finding(name, quote, 'Subcommand absent from shipped command definitions')
                 for flag in FLAGS.findall(match[2]):
                     if flag not in FLAGS.findall(help_text):
                         finding(name, quote, f'Flag {flag} absent from archive command help')
-                if tokens and re.fullmatch('[a-z][a-z0-9-]*', tokens[0]):
+                if executable != 'harklight' and tokens and re.fullmatch('[a-z][a-z0-9-]*', tokens[0]):
                     if not re.search(r'(?<![a-z-])' + re.escape(tokens[0]) + r'(?![a-z-])', help_text):
                         finding(name, quote, 'Subcommand absent from archive command help')
             for named in NAME.finditer(line):
@@ -102,7 +109,7 @@ def check(inventory):
                 if not placeholder(value) and not (kind == 'skill' and any(value in f for f in files if f.startswith('skills/'))):
                     finding(name, named.group(), f'{kind} does not resolve in this package')
             code = name.endswith(('.js', '.js.map'))
-            paths = re.findall(r'''["'](/[^"'\\\s]*?)["']''', line) if code else PATH.findall(line)
+            paths = [m[1] for m in re.findall(r'''(["'])(/[^"'\\\s]*?)\1''', line)] if code else PATH.findall(line)
             links = [] if code else [x for x in LINK.findall(line) if not re.match(r'[a-z]+:|#', x)]
             for value in paths + links:
                 value = value.split('#')[0]

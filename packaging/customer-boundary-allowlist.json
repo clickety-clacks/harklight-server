@@ -85,7 +85,8 @@
     },
     {
       "files": [
-        "bin/harklight-postgres"
+        "bin/harklight-postgres",
+        "harklight-postgres --help"
       ],
       "quotes": [
         "harklight-migration beside this command)"
@@ -128,7 +129,8 @@
     },
     {
       "files": [
-        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js"
+        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js",
+        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js.map"
       ],
       "quotes": [
         "/?",
@@ -151,7 +153,8 @@
         "/items/seen",
         "/me",
         "/sign-out",
-        "/v2"
+        "/v2",
+        "/account/..."
       ],
       "reason": "Customer HTTP route served by the packaged Server or bundled Web, relative to the operator-configured origin; not a host filesystem path. Authentication is part of the documented customer flow.",
       "approved_by": "release-maintainers"
@@ -231,6 +234,38 @@
         "/reload-plugins"
       ],
       "reason": "Documented Claude Code slash command for reloading installed plugins; resolved by the separately installed customer harness.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "SELF_HOST.md"
+      ],
+      "quotes": [
+        "https://web.push.apple.com",
+        "https://fcm.googleapis.com",
+        "https://updates.push.services.mozilla.com"
+      ],
+      "reason": "Public Web Push provider origins, not human web pages; the configured sender uses provider-specific authenticated POST paths. Root GET may return 404, 405 or content negotiation errors.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "lib/attention_server-0.2.108/priv/static/app/assets/index-DsJ2Tlbq.js.map"
+      ],
+      "quotes": [
+        "//"
+      ],
+      "reason": "Bundled Web URL-validation literal rejecting protocol-relative addresses, not a filesystem reference.",
+      "approved_by": "release-maintainers"
+    },
+    {
+      "files": [
+        "lib/attention_server-0.2.108/priv/static/app/push-worker.js"
+      ],
+      "quotes": [
+        "/inbox"
+      ],
+      "reason": "Bundled service worker opens the customer Inbox route on its own origin.",
       "approved_by": "release-maintainers"
     }
   ]

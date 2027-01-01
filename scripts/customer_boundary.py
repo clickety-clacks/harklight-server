@@ -81,16 +81,16 @@ def inventory(archive, commit):
                 read.(read, rest, [:erlang.binary_to_term(value) | acc])
             end
           end
-          IO.puts(Atom.to_string(module) <> " " <> inspect(read.(read, rows, []), limit: :infinity, printable_limit: :infinity))
+          IO.puts(Atom.to_string(module) <> " " <> inspect({read.(read, rows, []), :beam_disasm.file(:code.which(module))}, limit: :infinity, printable_limit: :infinity))
         end)'''
         result = subprocess.run([str(root / 'bin/attention_server'), 'eval', expression],
             cwd=home, env=env, capture_output=True, text=True, check=True, timeout=60)
         definitions = {}
         for line in result.stdout.splitlines():
             module, _, body = line.partition(' ')
-            literals = re.findall(r'"([a-z][a-z0-9-]*)"', body)
+            literals = re.findall(r'''["']([a-z][a-z0-9-]*)["']''', body) + re.findall(r'''["'](--[a-z][a-z0-9-]*)["']''', body)
             options = re.findall(r'([a-z][a-z0-9_]*): (?::(?:string|integer|boolean|float|keep)|\[)', body)
-            definitions[module] = sorted(set(literals + ['--' + option.replace('_', '-') for option in options]))
+            definitions[module] = sorted(set(literals + ['--' + option.replace('_', '-') for option in options if option != 'strict']))
         report['command_definitions'] = definitions
     return report
 
