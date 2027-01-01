@@ -72,7 +72,7 @@ def check(inventory):
         if name.endswith('.app'):
             match = re.search(r'\{vsn,\s*"([^"]+)"\}', content)
             if match:
-                application_versions[match[1]] = name
+                application_versions[match[1]] = dict(file=name, application=Path(name).stem)
     urls = {}
     release_files = inventory.get('release_files', {})
     release_context = inventory.get('release_context', {})
@@ -106,11 +106,19 @@ def check(inventory):
             if any(start <= match.start() < end for start, end in url_spans):
                 continue
             if private_address(match.group()):
-                if match.group() in application_versions and name.endswith(('.app', '.appup', '.rel', '.script')):
-                    report['runtime_references'].append(dict(file=name, quote=match.group(),
-                        reason='Application version in Erlang release metadata, declared by a bundled application',
-                        evidence=application_versions[match.group()]))
-                    continue
+                declaration = application_versions.get(match.group())
+                if declaration and name.endswith(('.app', '.appup', '.rel', '.script')):
+                    prefix = content[max(0, match.start() - 80):match.start()]
+                    application = re.escape(declaration['application'])
+                    version_field = re.search(r'\{vsn,\s*"$', prefix)
+                    release_tuple = name.endswith('.rel') and re.search(r'\{' + application + r',\s*"$', prefix)
+                    upgrade_tuple = name.endswith('.appup') and re.search(r'\{\s*"$', prefix)
+                    library_path = name.endswith('.script') and prefix.endswith('/' + declaration['application'] + '-')
+                    if version_field or release_tuple or upgrade_tuple or library_path:
+                        report['runtime_references'].append(dict(file=name, quote=match.group(),
+                            reason='Application version field or library path in Erlang release metadata',
+                            evidence=declaration['file']))
+                        continue
                 finding(name, match.group(), 'Non-public address requires an accepted customer runtime passage')
         for token in re.findall(r'[A-Za-z]+', content):
             if hashlib.sha256(token.lower().encode()).hexdigest() in private_names:
