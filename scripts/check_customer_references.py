@@ -36,6 +36,11 @@ def check(inventory):
             helps[name.removesuffix(' --help')] = content
         if name.startswith('bin/'):
             helps.setdefault(Path(name).name, content)
+    definitions = inventory.get('command_definitions', {})
+    helps['harklight'] = helps.get('harklight', '') + ' '.join(
+        token for module, tokens in definitions.items() if '.Migration.' not in module for token in tokens)
+    helps['harklight-migration'] = helps.get('harklight-migration', '') + ' '.join(
+        token for module, tokens in definitions.items() if '.Migration.' in module for token in tokens)
     global_flags = set()
     files = {row['file'] for row in inventory['files']}
     urls = {}
@@ -61,6 +66,8 @@ def check(inventory):
         for token in re.findall(r'[A-Za-z]+', content):
             if hashlib.sha256(token.lower().encode()).hexdigest() in private_names:
                 finding(name, token, 'Internal host name in shipped text')
+        for match in re.finditer(r'(?<![\w-])tightbeam\s+[a-z][a-z-]+', content):
+            finding(name, match.group(), 'Internal tool does not resolve in the Server archive')
         for match in RECORD.finditer(content):
             finding(name, match.group(), 'Internal record identifier in shipped text')
         for line in content.replace('\\\n', ' ').splitlines():
