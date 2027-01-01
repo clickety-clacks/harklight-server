@@ -65,23 +65,29 @@ def inventory(archive, commit):
             report['texts'][command + ' --help'] = result.stdout + result.stderr
             if not report['texts'][command + ' --help'].strip():
                 raise ValueError('Packaged command emitted no help: ' + command)
-        # Read option declarations from the shipped BEAM debug information. The
-        # Server's top-level help intentionally lists only command families.
+        # Literal tables survive release BEAM stripping and contain the parser's
+        # actual command strings and strict option declarations.
         expression = r'''modules = [AttentionServer.CLI.Operator, AttentionServer.CLI.Enroll,
           AttentionServer.CLI.Owner, AttentionServer.CLI.Device,
           AttentionServer.CLI.StoreConversion, AttentionServer.Migration.CLI]
         Enum.each(modules, fn module ->
-          {:ok, {_, [debug_info: {:debug_info_v1, _, {:elixir_v1, data, _}}]}} =
-            :beam_lib.chunks(:code.which(module), [:debug_info])
-          definitions = Map.fetch!(data, :definitions)
-          IO.puts(Atom.to_string(module) <> " " <> inspect(definitions, limit: :infinity, printable_limit: :infinity))
+          {:ok, {_, [{'LitT', <<_size::32, compressed::binary>>}]}} =
+            :beam_lib.chunks(:code.which(module), ['LitT'])
+          <<_count::32, rows::binary>> = :zlib.uncompress(compressed)
+          read = fn read, data, acc ->
+            case data do
+              <<>> -> acc
+              <<size::32, value::binary-size(size), rest::binary>> ->
+                read.(read, rest, [:erlang.binary_to_term(value) | acc])
+            end
+          end
+          IO.puts(Atom.to_string(module) <> " " <> inspect(read.(read, rows, []), limit: :infinity, printable_limit: :infinity))
         end)'''
         result = subprocess.run([str(root / 'bin/attention_server'), 'eval', expression],
             cwd=home, env=env, capture_output=True, text=True, check=True, timeout=60)
         definitions = {}
         for line in result.stdout.splitlines():
             module, _, body = line.partition(' ')
-            # Only literal commands and parser option declarations are retained.
             literals = re.findall(r'"([a-z][a-z0-9-]*)"', body)
             options = re.findall(r'([a-z][a-z0-9_]*): (?::(?:string|integer|boolean|float|keep)|\[)', body)
             definitions[module] = sorted(set(literals + ['--' + option.replace('_', '-') for option in options]))

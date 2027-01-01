@@ -14,7 +14,7 @@ from customer_boundary import digest, finish
 
 RECORD = re.compile(r'\b(?:wi|asg|att|art|dr|s)_[0-9a-f]{8}(?:-[0-9a-f-]{27,})?\b')
 FLAGS = re.compile(r'(?<![\w-])--[a-z][a-z0-9-]*')
-URL = re.compile(r'''https?://(?:<[^>\s]+>|[^\s<>`"'\)\]])+''')
+URL = re.compile(r'''https?://(?:<[^>\s]+>|[^\s<>`"'\)\]\\,])+''')
 PATH = re.compile(r'`((?:~/|/|\./|\.\./|skills/|docs/)[^`\n]+)`')
 LINK = re.compile(r'\[[^\]]*\]\(([^\s)]+)\)')
 NAME = re.compile(r'\b(skill|role|rule|bundle)\s+[`"]([a-z][\w.:-]*)[`"]')
@@ -63,6 +63,8 @@ def check(inventory):
 
     private_names = set(['2c8c4f00dee0bb25cb5cda2ef243456e7fa9a11dbb37a24b159d3c35177a0393', '34831eccb70007e3ed06bb8ba0e2c80e661c440d09fb6513c96cd1fdeb5c57cc', '8b3d8d8d557b66d3a2524117171e1ad4cb6affb18b29f5ef2196755736d649ef', 'b6ff9914366deb5d4d4a43d7d44c85ec462977d28600694816168ff707ade897', 'c0d93ea09e20eb4c5ca5b8f26dead01bd67c5599fadc8ceb44ba7e24d48722fc', 'd2f447346a412ee95872a46a3e2fa1348d08af52ff6ab3edd4dc48ed30c8660a', 'e5f3fb38acf855bcada5710aad0bb6ef29e18a4a71e646df138d4e0fa88c66c2', 'fe05771a3d1c86c1f2849cb099d8f5377f65e461ba999dbacf8337cdd501743e'])
     for name, content in texts.items():
+        if name.endswith('.map'):
+            content = '\n'.join(json.loads(content).get('sourcesContent', []))
         for token in re.findall(r'[A-Za-z]+', content):
             if hashlib.sha256(token.lower().encode()).hexdigest() in private_names:
                 finding(name, token, 'Internal host name in shipped text')
@@ -77,6 +79,8 @@ def check(inventory):
                     tokens = shlex.split(match[2])
                 except ValueError:
                     continue  # Wrapped prose; the reader also sees the complete file.
+                if re.search(r'claude plugin install\s*$', line[:match.start()]):
+                    continue  # Plugin argument, rather than the Server CLI.
                 executable = match[1]
                 if executable == 'harklight-agent':
                     # The public Agent is a separate installed prerequisite.
@@ -97,12 +101,16 @@ def check(inventory):
                 kind, value = named.groups()
                 if not placeholder(value) and not (kind == 'skill' and any(value in f for f in files if f.startswith('skills/'))):
                     finding(name, named.group(), f'{kind} does not resolve in this package')
-            for value in PATH.findall(line) + [x for x in LINK.findall(line) if not re.match(r'[a-z]+:|#', x)]:
+            code = name.endswith(('.js', '.js.map'))
+            paths = re.findall(r'''["'](/[^"'\\\s]*?)["']''', line) if code else PATH.findall(line)
+            links = [] if code else [x for x in LINK.findall(line) if not re.match(r'[a-z]+:|#', x)]
+            for value in paths + links:
                 value = value.split('#')[0]
                 if not value or placeholder(value):
                     continue
                 relative = str(Path(name).parent / value).removeprefix('./')
-                if value in files or relative in files:
+                web_path = next((f for f in files if '/priv/static' + value in f), None)
+                if value in files or relative in files or web_path:
                     continue
                 if value in runtime_paths or value.startswith('/v2/'):
                     report['runtime_references'].append(dict(file=name, quote=value,
@@ -119,7 +127,7 @@ def check(inventory):
                 except ValueError:
                     finding(name, value, 'URL literal requires an accepted template or a public resolution')
                     continue
-                if host.endswith(('.example', '.example.com', '.example.org', '.example.net')) or host in ('example.com', 'example.org', 'example.net'):
+                if host.endswith(('.example', '.test', '.invalid', '.example.com', '.example.org', '.example.net')) or host in ('example.com', 'example.org', 'example.net'):
                     report['runtime_references'].append(dict(file=name, quote=value, reason='Reserved documentation example domain'))
                     continue
                 try:
