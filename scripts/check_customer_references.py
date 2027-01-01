@@ -65,6 +65,14 @@ def check(inventory):
         token for module, tokens in definitions.items() if '.Migration.' in module for token in tokens)
     global_flags = set()
     files = {row['file'] for row in inventory['files']}
+    # Erlang application versions use dotted numeric strings, which can also
+    # parse as IP addresses. Resolve them from the package's own declarations.
+    application_versions = {}
+    for name, content in texts.items():
+        if name.endswith('.app'):
+            match = re.search(r'\{vsn,\s*"([^"]+)"\}', content)
+            if match:
+                application_versions[match[1]] = name
     urls = {}
     release_files = inventory.get('release_files', {})
     release_context = inventory.get('release_context', {})
@@ -98,6 +106,11 @@ def check(inventory):
             if any(start <= match.start() < end for start, end in url_spans):
                 continue
             if private_address(match.group()):
+                if match.group() in application_versions and name.endswith(('.app', '.appup', '.rel', '.script')):
+                    report['runtime_references'].append(dict(file=name, quote=match.group(),
+                        reason='Application version in Erlang release metadata, declared by a bundled application',
+                        evidence=application_versions[match.group()]))
+                    continue
                 finding(name, match.group(), 'Non-public address requires an accepted customer runtime passage')
         for token in re.findall(r'[A-Za-z]+', content):
             if hashlib.sha256(token.lower().encode()).hexdigest() in private_names:
