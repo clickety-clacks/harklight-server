@@ -1,3 +1,20 @@
+# Harklight Server v0.2.108
+
+- Changed: the agent skill the Server serves, and the `html` field
+  descriptions in its MCP tools, now tell agents to use inline HTML whenever a
+  visual depiction communicates best (a table, a comparison, a chart or
+  diagram, or a laid-out report), and to keep `title` and `body` meaningful as
+  the fallback. Commands, tools and behaviour are unchanged.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.107 needs only the previous package.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.95. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set.
+
 # Harklight Server v0.2.107
 
 - Fixed: when a client hangs up while the Server is still sending a response,
