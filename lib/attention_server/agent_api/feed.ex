@@ -19,7 +19,18 @@ defmodule AttentionServer.AgentAPI.Feed do
   # The account-wide feed for a reader that declares its owners in the body.
   def declared_changes(conn, %{principal: %{kind: :device}} = ctx) do
     case Owners.parse(conn) do
-      {:ok, owners, conn} -> changes(conn, ctx, owners)
+      {:ok, owners, conn} ->
+        if get_req_header(conn, "harklight-ack2") == ["observe"] do
+          case listening_sessions(conn.assigns[:declared_body]) do
+            {:ok, sessions} ->
+              ctx = %{ctx | params: Map.put(ctx.params, :listening_sessions, sessions)}
+              changes(conn, ctx, nil)
+
+            {:error, field} -> Errors.send_error(conn, "invalid_field", field: field)
+          end
+        else
+          changes(conn, ctx, owners)
+        end
       {:error, field} -> Errors.send_error(conn, "invalid_field", field: field)
     end
   end
@@ -36,15 +47,14 @@ defmodule AttentionServer.AgentAPI.Feed do
          {:ok, limit} <- Feed.limit(conn.query_params["limit"]),
          {:ok, session} <- session(conn.query_params["session"]),
          {:ok, focus} <- focus_opt_in(conn.query_params["focus"]),
-         {:ok, ack2} <- capability(conn, is_nil(owners)),
-         {:ok, listening_sessions} <- listening_sessions(conn, ack2) do
+         {:ok, ack2} <- capability(conn, is_nil(owners)) do
       ctx = %{
         ctx
         | params:
             Map.merge(ctx.params, %{
               session: session,
               ack2: ack2,
-              listening_sessions: listening_sessions,
+              listening_sessions: Map.get(ctx.params, :listening_sessions, []),
               shared_capability: shared,
               focus: focus,
               owners: owners
@@ -81,20 +91,13 @@ defmodule AttentionServer.AgentAPI.Feed do
   end
 
   # Observation may advertise only the sessions the integration can deliver.
-  defp listening_sessions(conn, :observe) do
-    case get_req_header(conn, "harklight-listening-sessions") do
-      [] -> {:ok, []}
-      [value] ->
-        sessions = String.split(value, ",", trim: true)
-        if Enum.all?(sessions, &Message.uuid_v4?/1),
-          do: {:ok, Enum.uniq(sessions)},
-          else: {:error, "harklight_listening_sessions"}
-
-      _ -> {:error, "harklight_listening_sessions"}
-    end
+  defp listening_sessions(%{"listening_sessions" => sessions}) when is_list(sessions) do
+    if Enum.all?(sessions, &Message.uuid_v4?/1),
+      do: {:ok, Enum.uniq(sessions)},
+      else: {:error, "listening_sessions"}
   end
 
-  defp listening_sessions(_conn, _ack2), do: {:ok, []}
+  defp listening_sessions(_), do: {:error, "listening_sessions"}
 
   @doc false
   def session(nil), do: {:ok, nil}

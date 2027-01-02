@@ -2748,14 +2748,16 @@ Use a separate checkpoint for this reader. The service uses observation so a
 reply with no registered destination stays pending for its owner. Send the
 same capability on every baseline page. Older Servers refuse the value
 before serving any change. Observation alone does not advertise listening.
-On `GET /v2/agent/changes`, an observing reply service may also send
-`Harklight-Listening-Sessions: <uuid>,<uuid>,...`, listing only sessions with
-registered reply destinations on this connection. An empty or absent list
-advertises none. These sessions use the existing listening activity lifecycle:
-an open SSE stream, or a JSON batch within the existing recent-reader window.
-Reconnect the stream when destinations change. This declaration does not mark
-replies Delivered or change ACK2 expectations. Servers without this extension
-ignore the header and retain the prior availability behavior.
+A Server advertising `features.reply_session_listening: true` on `/v2/me`
+accepts `POST /v2/agent/changes` with `Harklight-Ack2: observe` and a JSON
+body `{"listening_sessions":["<uuid>","<uuid>"]}`. This is a connection-scoped
+observation, listing only sessions with registered reply destinations on this
+connection; it is not an owner-declared account feed. An empty list advertises
+none. These sessions use the existing listening activity lifecycle: an open SSE
+stream, or a JSON batch within the existing recent-reader window. Reconnect the
+stream when destinations change. The declaration does not mark replies Delivered
+or change ACK2 expectations. If the capability is absent, use the existing GET
+observation feed without a declaration, retaining prior availability behavior.
 After a positive handoff for a shared Chat or answer, send
 `Harklight-Ack2: observe` with that turn's `outcome: handed` receipt. This
 records delivery and handoff for that turn in one commit.

@@ -336,10 +336,12 @@ of this skill.
 A connection feed opened with `Harklight-Ack2: observe` leaves replies
 pending. Observation alone does not mark conversations as listening. The Agent
 reply service declares only its registered reply sessions with
-`Harklight-Listening-Sessions` on the observing change feed; those conversations
+`listening_sessions` in the observing POST change feed; those conversations
 show listening while the feed is active. Sessions without a destination remain
 not listening. Integrations using this mode report handoff for a specific reply
-after its harness receives it. Older Servers ignore the session declaration.
+after its harness receives it. The service uses this declaration only when the
+Server advertises `features.reply_session_listening`; older Servers keep the
+existing GET observation feed.
 
 For a conversation routed by the Agent reply service or a managed runtime,
 receive updates through that integration. Use session-scoped `read` to catch

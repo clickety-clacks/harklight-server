@@ -1049,6 +1049,7 @@ defmodule AttentionServer.ClientAPI.Reads do
         |> Map.put("handoff_captions", true)
         |> Map.put("alarm", true)
         |> Map.put("choice_notes", true)
+        |> Map.put("reply_session_listening", true)
         |> Map.put("choice_groups", true)
         |> Map.put("progress_plan", true)
         |> Map.put("progress_plan_done_steps", true)
