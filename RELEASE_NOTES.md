@@ -1,3 +1,10 @@
+# Unreleased
+
+- Fixed: the Agent reply service can declare the sessions it delivers on an
+  observing change feed, so their Chats show listening. Conversations without
+  a registered destination stay not listening; observation still leaves replies
+  pending until handoff. Older Agents retain their existing behavior.
+
 # Harklight Server v0.2.108
 
 - Changed: the agent skill the Server serves, and the `html` field

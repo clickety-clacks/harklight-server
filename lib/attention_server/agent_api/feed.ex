@@ -36,13 +36,15 @@ defmodule AttentionServer.AgentAPI.Feed do
          {:ok, limit} <- Feed.limit(conn.query_params["limit"]),
          {:ok, session} <- session(conn.query_params["session"]),
          {:ok, focus} <- focus_opt_in(conn.query_params["focus"]),
-         {:ok, ack2} <- capability(conn, is_nil(owners)) do
+         {:ok, ack2} <- capability(conn, is_nil(owners)),
+         {:ok, listening_sessions} <- listening_sessions(conn, ack2) do
       ctx = %{
         ctx
         | params:
             Map.merge(ctx.params, %{
               session: session,
               ack2: ack2,
+              listening_sessions: listening_sessions,
               shared_capability: shared,
               focus: focus,
               owners: owners
@@ -77,6 +79,22 @@ defmodule AttentionServer.AgentAPI.Feed do
         Feed.send_read_error(conn, reason)
     end
   end
+
+  # Observation may advertise only the sessions the integration can deliver.
+  defp listening_sessions(conn, :observe) do
+    case get_req_header(conn, "harklight-listening-sessions") do
+      [] -> {:ok, []}
+      [value] ->
+        sessions = String.split(value, ",", trim: true)
+        if Enum.all?(sessions, &Message.uuid_v4?/1),
+          do: {:ok, Enum.uniq(sessions)},
+          else: {:error, "harklight_listening_sessions"}
+
+      _ -> {:error, "harklight_listening_sessions"}
+    end
+  end
+
+  defp listening_sessions(_conn, _ack2), do: {:ok, []}
 
   @doc false
   def session(nil), do: {:ok, nil}

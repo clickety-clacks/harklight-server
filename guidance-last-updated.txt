@@ -24,4 +24,4 @@
 # Checked for a start that leaves parked agent-feed entries in the saved store: nothing agents see changes.
 # Documented files attached to Request answers and notes.
 # Documented answer-file retention after submitting-device removal on sessionless items.
-2027-01-01
+2027-01-02
