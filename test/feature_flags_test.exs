@@ -119,6 +119,7 @@ defmodule AttentionServer.FeatureFlagsTest do
       "feedback" => true,
       "intent" => true,
       "choice_notes" => true,
+      "reply_session_listening" => true,
       "ui1_selections" => true,
       "choice_groups" => true,
       "handoff_captions" => true,

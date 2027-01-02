@@ -289,6 +289,7 @@ defmodule AttentionServer.ClientAPIDefaultStartupTest do
              "progress_kind" => true,
                  "alarm" => true,
                  "choice_notes" => true,
+                 "reply_session_listening" => true,
                  "ui1_selections" => true,
                  "choice_groups" => true,
                  "handoff_captions" => true,
