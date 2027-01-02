@@ -592,20 +592,13 @@ defmodule AttentionServer.DashboardReadHTTP do
 
   defp route(
          %{method: "GET", request_path: "/api/profile"} = conn,
-         %{hosted: false},
+         _opts,
          _principal
        ),
        do:
          conn
          |> put_resp_content_type("application/json", "utf-8")
          |> send_resp(200, JSON.encode!(%{"display_name" => ""}))
-
-  defp route(
-         %{method: "GET", request_path: "/api/profile"} = conn,
-         %{hosted: true},
-         _principal
-       ),
-       do: send_resp(conn, 503, "Profile unavailable")
 
   defp route(
          %{method: "GET", request_path: "/app/config.json"} = conn,

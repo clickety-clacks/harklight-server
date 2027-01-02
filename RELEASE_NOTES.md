@@ -1,3 +1,8 @@
+# Unreleased
+
+- Fixed: signed-in hosted profiles without a display name return an empty
+  display name with HTTP 200, matching self-hosted profiles.
+
 # Harklight Server v0.2.109
 
 - Fixed: the Agent reply service can declare the sessions it delivers on an

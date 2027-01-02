@@ -196,32 +196,35 @@ defmodule AttentionServer.DashboardBrowserSessionTest do
              DashboardBrowserSession.resolve(c.browser, "hbs1_approved")
   end
 
-  test "self-hosted profile returns an empty label for a signed-in principal without one", c do
+  test "profile returns an empty label for a signed-in principal without one in either mode", c do
     assert {:ok, cookie, nil} = DashboardBrowserSession.redeem(c.browser, "hbs1_approved")
     assert {:ok, principal} = DashboardBrowserSession.resolve(c.browser, cookie)
     assert principal.person_id == c.person
     refute Map.has_key?(principal, :display_name)
 
-    opts =
-      DashboardReadHTTP.init(
-        backend: {SignOutBackend, c.browser},
-        skill_path: __ENV__.file
-      )
+    for hosted <- [false, true] do
+      opts =
+        DashboardReadHTTP.init(
+          backend: {SignOutBackend, c.browser},
+          skill_path: __ENV__.file,
+          hosted: hosted
+        )
 
-    response =
-      Plug.Test.conn(:get, "/api/profile")
-      |> Plug.Conn.put_req_header("cookie", "__Host-harklight=#{cookie}")
-      |> Map.put(:scheme, :https)
-      |> Map.put(:port, 443)
-      |> DashboardReadHTTP.call(opts)
+      response =
+        Plug.Test.conn(:get, "/api/profile")
+        |> Plug.Conn.put_req_header("cookie", "__Host-harklight=#{cookie}")
+        |> Map.put(:scheme, :https)
+        |> Map.put(:port, 443)
+        |> DashboardReadHTTP.call(opts)
 
-    assert response.status == 200
+      assert response.status == 200
 
-    assert Plug.Conn.get_resp_header(response, "content-type") == [
-             "application/json; charset=utf-8"
-           ]
+      assert Plug.Conn.get_resp_header(response, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
 
-    assert {:ok, %{"display_name" => ""}} = JSON.decode_line(response.resp_body <> "\n")
+      assert {:ok, %{"display_name" => ""}} = JSON.decode_line(response.resp_body <> "\n")
+    end
   end
 
   test "owner recovery fences an existing browser cookie", c do
