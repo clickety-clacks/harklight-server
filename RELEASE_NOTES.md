@@ -1,9 +1,23 @@
-# Unreleased
+# Harklight Server v0.2.109
 
 - Fixed: the Agent reply service can declare the sessions it delivers on an
   observing change feed, so their Chats show listening. Conversations without
   a registered destination stay not listening; observation still leaves replies
   pending until handoff. Older Agents retain their existing behavior.
+
+- Release checks now inspect customer-facing references in the exact package
+  and final release notes before publication.
+
+**Store.** SQLite FORMAT32 and auth generation 1 are unchanged. This release
+adds no migration. Rollback to 0.2.108 needs only the previous package.
+
+**Compatibility.** Protocol 0.2 and auth generation 1 are unchanged. API
+versions 2026-12-09 through 2026-12-13 and 2026-12-23 remain accepted; this
+release adds no API version. The package bundles Harklight Web 0.2.95. The
+PostgreSQL serving preview stays inactive unless
+`ATTENTION_SERVER_STORE_BACKEND=postgres` is set. Older Agents retain their
+existing behavior; routed listening requires an Agent that declares the
+sessions its reply service delivers.
 
 # Harklight Server v0.2.108
 
